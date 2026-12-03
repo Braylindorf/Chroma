@@ -7,6 +7,7 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
         Self.applyAppearanceOverride()
+        AppModel.shared.colorPanel = ColorPanelPreferences(defaults: .standard)
     }
 
     /// Diagnostics: `CHROMA_APPEARANCE=dark|light` (or `-ChromaAppearance dark|light`) forces the app's

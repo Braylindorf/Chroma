@@ -36,13 +36,16 @@ final class CMYKBrush: Tool {
     }
     private final class Gesture {
         let worker: CMYKBrushStroke
+        /// The recipe the stroke lays down; nil for the eraser.
+        let ink: PaintInk?
         var sample: CMYKSampleJob?
         var finishing = false
         var changed = false
         var publishedRevision: UInt64
 
-        init(_ worker: CMYKBrushStroke, sample: CMYKSampleJob?, revision: UInt64) {
+        init(_ worker: CMYKBrushStroke, ink: PaintInk?, sample: CMYKSampleJob?, revision: UInt64) {
             self.worker = worker
+            self.ink = ink
             self.sample = sample
             publishedRevision = revision
         }
@@ -111,7 +114,7 @@ final class CMYKBrush: Tool {
                                  start: start, deferred: ctx.supportsDeferredBrushCommit &&
                                      (settings.diameter >= 64 || ctx.document.bounds.area >= 1_000_000),
                                  predecessor: previous, sampledSource: sample)
-        strokes.append(Gesture(worker, sample: sample, revision: base.revision))
+        strokes.append(Gesture(worker, ink: id == .eraser ? nil : ink, sample: sample, revision: base.revision))
         submit(.start(lineTo: nil), ctx)
     }
 
@@ -164,7 +167,11 @@ final class CMYKBrush: Tool {
             if update.started { releaseSample(first, ctx) }
             guard update.finished else { return }
             strokes.removeFirst()
-            if first.changed { ctx.commit("\(id.displayName) Tool") }
+            if first.changed {
+                // The stroke painted with this recipe, so a pending area sample has its value by now.
+                if let ink = first.ink { ctx.commit("\(id.displayName) Tool", painting: .ink(ink.resolved())) }
+                else { ctx.commit("\(id.displayName) Tool") }
+            }
             if strokes.first?.worker.layer == worker.layer { strokes.first?.publishedRevision = first.publishedRevision }
         }
     }

@@ -60,7 +60,7 @@ public enum PathOps {
                 changed = destination.render(into: &$0, in: dirty, mode: blendMode, opacity: strength) { _, _ in pigment }
             }
             guard let changed else { return }
-            ctx.commit("Fill Path")
+            ctx.commit("Fill Path", painting: .color(color))
             ctx.invalidate(changed)
             return
         }
@@ -73,7 +73,7 @@ public enum PathOps {
             }
         }
         guard ctx.document.layer(layer.id)?.raster?.surface.storageRevision != originalRevision else { return }
-        ctx.commit("Fill Path")
+        ctx.commit("Fill Path", painting: .color(color))
         ctx.invalidate(dirty)
     }
 
@@ -105,7 +105,7 @@ public enum PathOps {
         }
         guard let dirty else { return }
         ctx.document.updateLayer(layer.id) { $0 = result }
-        ctx.commit("Fill Path")
+        ctx.commit("Fill Path", painting: .color(color))
         ctx.invalidate(dirty)
     }
 
@@ -182,7 +182,7 @@ public enum PathOps {
         if continuous, let endpoint { brush.mouseUp(ToolEvent(location: endpoint), staged) }
         guard !staged.failed, let dirty = staged.dirty, staged.changed else { return }
         ctx.document = staged.document
-        ctx.commit("Stroke Path")
+        if let paint = staged.paint { ctx.commit("Stroke Path", painting: paint) } else { ctx.commit("Stroke Path") }
         ctx.invalidate(dirty)
     }
 
@@ -273,6 +273,8 @@ public enum PathOps {
     var paintPattern: Pattern? { source.paintPattern }
     private(set) var dirty: IntRect?
     private(set) var changed = false
+    /// The color the contours were painted with, when the brush lays one down.
+    private(set) var paint: UsedPaint?
     private let source: any ToolContext
     private let isMask: Bool
     private let initialRevision: PaintDestination.Revision?
@@ -299,6 +301,7 @@ public enum PathOps {
     }
 
     func commit(_ actionName: String) { committedDocument = document; changed = true }
+    func commit(_ actionName: String, painting paint: UsedPaint) { commit(actionName); self.paint = paint }
     func revert() { document = committedDocument }
     func invalidate(_ documentRect: IntRect?) { dirty = dirty.union(documentRect ?? document.bounds) }
     func invalidateOverlay() {}

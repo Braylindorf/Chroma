@@ -71,6 +71,8 @@ public final class AppModel {
     /// Tests give an app its own library and settings.
     @ObservationIgnored var profileLibrary: ProfileLibrary = .shared
     var colorSettings: ColorSettings { profileLibrary.settings }
+    /// The Color panel's mode and the recent colors. In memory until the app delegate installs the stored ones.
+    @ObservationIgnored var colorPanel = ColorPanelPreferences()
     /// Layer ▸ Layer Style ▸ Copy Layer Style clipboard.
     public var copiedLayerStyle: LayerStyle? { didSet { copiedLayerStyleGrayProfile = nil } }
     @ObservationIgnored var copiedLayerStyleGrayProfile: WorkingColorProfile?

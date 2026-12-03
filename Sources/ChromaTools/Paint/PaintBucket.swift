@@ -8,9 +8,13 @@ final class PaintBucket: Tool {
     @MainActor
     private final class Fill {
         let destination: PaintDestination
+        let paint: RGBA
         var worker: AreaPaintWorker<IntPoint, AreaPaintResult>?
 
-        init(destination: PaintDestination) { self.destination = destination }
+        init(destination: PaintDestination, paint: RGBA) {
+            self.destination = destination
+            self.paint = paint
+        }
         isolated deinit { worker?.cancel() }
     }
 
@@ -28,7 +32,8 @@ final class PaintBucket: Tool {
         let area = destination.selectionBounds
         let point = event.pixel
         guard area.contains(point), (destination.selection?[point.x, point.y] ?? 255) != 0 else { return }
-        let color = ctx.foregroundColor.premultiplied
+        let paint = ctx.foregroundColor
+        let color = paint.premultiplied
         guard color.w > 0 else { return }
         let merged = options.fillSampleAllLayers && !destination.isMask
         let exactComposite = merged && exactDocument ? ctx.exactCompositeSource() : nil
@@ -64,7 +69,7 @@ final class PaintBucket: Tool {
             return AreaPaintResult(destination: destination, layer: layer, dirty: damage)
         }
         if ctx.supportsDeferredBrushCommit && (merged || destination.isMask || area.area > 4096) {
-            let fill = Fill(destination: destination)
+            let fill = Fill(destination: destination, paint: paint)
             fill.worker = AreaPaintWorker(render: render, notify: { [weak self, weak fill, weak ctx] in
                 guard let self, let fill, let ctx else { return }
                 self.publish(fill, ctx)
@@ -72,7 +77,7 @@ final class PaintBucket: Tool {
             pending = fill
             fill.worker?.submit(point)
         } else {
-            apply(render(point), destination: destination, ctx)
+            apply(render(point), destination: destination, paint: paint, ctx)
         }
     }
 
@@ -99,14 +104,14 @@ final class PaintBucket: Tool {
     private func publish(_ fill: Fill, _ ctx: any ToolContext) {
         guard pending === fill, let result = fill.worker?.takeResult() else { return }
         pending = nil
-        apply(result, destination: fill.destination, ctx)
+        apply(result, destination: fill.destination, paint: fill.paint, ctx)
     }
 
-    private func apply(_ result: AreaPaintResult, destination: PaintDestination, _ ctx: any ToolContext) {
+    private func apply(_ result: AreaPaintResult, destination: PaintDestination, paint: RGBA, _ ctx: any ToolContext) {
         guard let dirty = result.dirty, destination.isCurrent(ctx, revision: destination.initialRevision) else { return }
         ctx.document.updateLayer(destination.id) { result.image.apply(to: &$0) }
         ctx.invalidate(dirty)
-        ctx.commit("Paint Bucket Tool")
+        ctx.commit("Paint Bucket Tool", painting: .color(paint))
     }
 }
 

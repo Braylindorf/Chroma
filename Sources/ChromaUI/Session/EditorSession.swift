@@ -303,6 +303,10 @@ public final class EditorSession: Identifiable, ToolContext {
         commit(actionName, constrainingEdits: true)
     }
 
+    public func commit(_ actionName: String, painting paint: UsedPaint) {
+        recordingPaint(paint) { commit(actionName) }
+    }
+
     private func commit(_ actionName: String, constrainingEdits: Bool) {
         let signpost = PerfSignpost.commit.beginInterval("commit", id: PerfSignpost.commit.makeSignpostID(), "\(actionName, privacy: .public)")
         defer { PerfSignpost.commit.endInterval("commit", signpost) }

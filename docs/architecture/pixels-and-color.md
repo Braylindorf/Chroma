@@ -188,10 +188,11 @@ compensation on). Grayscale at 32 bits uses the extended encoded RGB working rep
 A CMYK document owns real process channels and an ICC profile. Different ink recipes can display the same
 RGB color, so converting a preview back to ink would lose that distinction.
 
-The paint swatches are ink recipes (`Document.foregroundInk` and `backgroundInk`). The Color panel's square
-and hue strip pick an sRGB color and separate it into a new recipe through
+The paint swatches are ink recipes (`Document.foregroundInk` and `backgroundInk`). The Color panel's square,
+hue strip and RGB, HSB and Grayscale sliders pick an sRGB color and separate it into a new recipe through
 [`InkPreviewTransforms`](../../Sources/ChromaUI/Session/EditorSession+Inks.swift), which also produces the chips’ press
-previews; the ink dialog edits exact codes. Nothing rederives a recipe from its preview.
+previews. Its Lab sliders separate the Lab value through the document's profile. Its CMYK sliders and the ink dialog edit
+exact codes: a slider changes one code and leaves the other three alone. Nothing rederives a recipe from its preview.
 
 Use [`Document.inkFormat`](../../Sources/ChromaCore/CMYK/CMYKRaster.swift) to recognize a native-ink document and obtain its
 eight- or sixteen-bit format. Use `validateInkStack()` when the contents also need validation.

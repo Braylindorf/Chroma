@@ -22,17 +22,20 @@ extension EditorSession {
         guard !erase || !locked else { showMessage("Transparency is locked."); return }
         let selection = destination.selection
         let rect = (selection?.bounds ?? document.bounds).intersection(document.bounds)
-        perform(erase ? "Clear" : "Fill") { d in
-            d.updateLayer(layer.id) {
-                $0.withInks { raster in
-                    if selection == nil, !locked, opacity == 1, erase || sample.alpha == format.maximum {
-                        raster.fill(rect, with: erase ? .clear : sample)
-                    } else {
-                        raster.paintFill(rect, sample: sample, opacity: opacity, selection: selection, locked: locked, erase: erase)
+        func fill() {
+            perform(erase ? "Clear" : "Fill") { d in
+                d.updateLayer(layer.id) {
+                    $0.withInks { raster in
+                        if selection == nil, !locked, opacity == 1, erase || sample.alpha == format.maximum {
+                            raster.fill(rect, with: erase ? .clear : sample)
+                        } else {
+                            raster.paintFill(rect, sample: sample, opacity: opacity, selection: selection, locked: locked, erase: erase)
+                        }
                     }
                 }
             }
         }
+        if erase { fill() } else { recordingPaint(.ink(sample), fill) }
     }
 }
 

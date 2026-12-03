@@ -112,6 +112,9 @@ public protocol ToolContext: AnyObject {
 
     /// Records a history step named `actionName` from the current document.
     func commit(_ actionName: String)
+    /// Records a step that put `paint` on the document, so the interface can offer that color again. Tools pass the
+    /// color they captured when the gesture started: the swatch can change before a released stroke commits.
+    func commit(_ actionName: String, painting paint: UsedPaint)
     /// Restores `document` to `committedDocument` (Escape mid-gesture).
     func revert()
     /// Pixels changed in this document rect (nil = all). Schedules a redraw.
@@ -172,7 +175,16 @@ public protocol ToolContext: AnyObject {
     var documentRevision: UInt64 { get }
 }
 
+/// A color a finished edit painted, filled, stroked or typed with.
+public enum UsedPaint: Sendable, Equatable {
+    /// A document color: numbers in the working profile, or gray codes in managed Grayscale.
+    case color(RGBA)
+    /// An ink recipe at the document's CMYK depth.
+    case ink(CMYKSample)
+}
+
 public extension ToolContext {
+    func commit(_ actionName: String, painting paint: UsedPaint) { commit(actionName) }
     var canvasBackingScale: Double { 1 }
     var supportsDeferredBrushCommit: Bool { false }
     func finishReleasedPaint() {}

@@ -81,19 +81,23 @@ extension EditorSession {
         endPendingToolEdits()
         if let reason = availability.stroke { showMessage(reason); return }
         if paintTarget == .mask {
-            editActiveMask("Stroke") { mask, d in
-                guard let selection = d.selection else { return false }
-                return try MaskPixelOps.stroke(&mask, canvas: d.size, selection: selection, width: width,
-                                               color: d.constrainColor(color), location: location,
-                                               opacity: opacity, blendMode: blendMode)
+            recordingPaint(.color(document.constrainColor(color))) {
+                editActiveMask("Stroke") { mask, d in
+                    guard let selection = d.selection else { return false }
+                    return try MaskPixelOps.stroke(&mask, canvas: d.size, selection: selection, width: width,
+                                                   color: d.constrainColor(color), location: location,
+                                                   opacity: opacity, blendMode: blendMode)
+                }
             }
             return
         }
         guard let sel = document.selection else { return }
-        editActivePixels("Stroke", allowsExact16: true) { r, d in
-            PixelOps.stroke(&r, canvas: d.size, selection: sel, width: width, color: d.constrainColor(color),
-                            location: location, opacity: opacity, blendMode: blendMode,
-                            preserveTransparency: r.surface.format == .rgba16u && d.activeLayer?.locks.contains(.transparency) == true)
+        recordingPaint(.color(document.constrainColor(color))) {
+            editActivePixels("Stroke", allowsExact16: true) { r, d in
+                PixelOps.stroke(&r, canvas: d.size, selection: sel, width: width, color: d.constrainColor(color),
+                                location: location, opacity: opacity, blendMode: blendMode,
+                                preserveTransparency: r.surface.format == .rgba16u && d.activeLayer?.locks.contains(.transparency) == true)
+            }
         }
     }
 

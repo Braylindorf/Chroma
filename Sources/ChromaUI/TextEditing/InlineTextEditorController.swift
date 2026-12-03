@@ -188,9 +188,9 @@ public final class InlineTextEditorController {
             session.document.updateLayer(id) { $0.name = newName }
         }
         if isNew {
-            session.commit("Type Layer")
+            session.commit("Type Layer", painting: .color(text.color))
         } else if text != committedText || session.document.layer(id)?.name != committedLayer?.name {
-            session.commit("Edit Type Layer")
+            session.commit("Edit Type Layer", painting: .color(text.color))
         } else if let c = committedLayer {
             session.restoreCommittedLayer(c)   // unchanged: drop the re-rendered copy, no history step
         }

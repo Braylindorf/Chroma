@@ -85,7 +85,8 @@ public extension EditorSession {
         guard allows(.adjustmentLayer) else { return }
         var l = Layer(name: "Color Fill 1", content: .solidColor(document.constrainColor(color)))
         l.mask = newEffectLayerMask()
-        addLayer(l, name: "New Fill Layer")
+        endPendingToolEdits()
+        recordingPaint(.color(document.constrainColor(color))) { addLayer(l, name: "New Fill Layer") }
     }
 
     private func newEffectLayerMask() -> LayerMask {
@@ -634,16 +635,20 @@ public extension EditorSession {
         endPendingToolEdits()
         if let reason = availability.solidFill { showMessage(reason); return }
         if paintTarget == .mask {
-            editActiveMask("Fill") { mask, d in
-                try MaskPixelOps.fill(&mask, canvas: d.size, selection: d.selection, color: d.constrainColor(color),
-                                      opacity: opacity, blendMode: blendMode)
+            recordingPaint(.color(document.constrainColor(color))) {
+                editActiveMask("Fill") { mask, d in
+                    try MaskPixelOps.fill(&mask, canvas: d.size, selection: d.selection, color: d.constrainColor(color),
+                                          opacity: opacity, blendMode: blendMode)
+                }
             }
             return
         }
-        editActivePixels("Fill", allowsExact16: true) { r, d in
-            PixelOps.fill(&r, canvas: d.size, selection: d.selection, color: d.constrainColor(color), opacity: opacity,
-                          blendMode: blendMode, preserveTransparency: preserveTransparency || (r.surface.format == .rgba16u
-                               && d.activeLayer?.locks.contains(.transparency) == true))
+        recordingPaint(.color(document.constrainColor(color))) {
+            editActivePixels("Fill", allowsExact16: true) { r, d in
+                PixelOps.fill(&r, canvas: d.size, selection: d.selection, color: d.constrainColor(color), opacity: opacity,
+                              blendMode: blendMode, preserveTransparency: preserveTransparency || (r.surface.format == .rgba16u
+                                   && d.activeLayer?.locks.contains(.transparency) == true))
+            }
         }
     }
 

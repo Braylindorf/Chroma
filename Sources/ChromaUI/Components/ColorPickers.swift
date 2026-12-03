@@ -227,9 +227,6 @@ struct ColorFields: View {
     @Binding var color: RGBA
     var showsHSB = true
     var onCommit: () -> Void = {}
-    @State private var hexText = ""
-    @State private var hexInvalid = false
-    @FocusState private var hexFocused: Bool
 
     var body: some View {
         let b = color.bytes
@@ -247,37 +244,8 @@ struct ColorFields: View {
                     field("B", hsb.b * 100, 0...100, "%") { v in var n = hsb; n.b = v / 100; color = n.rgba }
                 }
             }
-            HStack(spacing: Theme.space2) {
-                Text("Hex").font(Theme.textLabel).foregroundStyle(Theme.muted).fixedSize()
-                HStack(spacing: 2) {
-                    Text("#").font(Theme.textData).foregroundStyle(Theme.muted)
-                    TextField("Hex", text: $hexText)
-                        .textFieldStyle(.plain).font(Theme.textData)
-                        .focused($hexFocused)
-                        .onSubmit(applyHex)
-                    if hexInvalid {
-                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 10)).foregroundStyle(Theme.danger)
-                            .help("Use six hex digits, like 2F63C7")
-                    }
-                }
-                .padding(.horizontal, Theme.space1 + 2)
-                .frame(height: 22)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall)
-                    .strokeBorder(hexInvalid ? Theme.danger : (hexFocused ? Theme.accent : Theme.line), lineWidth: hexFocused || hexInvalid ? 1.5 : 1))
-            }
+            HexField(color: $color, onCommit: onCommit)
         }
-        .onAppear { hexText = color.hex }
-        .onChange(of: color) { _, c in if !hexFocused { hexText = c.hex; hexInvalid = false } }
-        .onChange(of: hexFocused) { _, f in if !f { applyHex() } }
-    }
-
-    private func applyHex() {
-        guard let c = RGBA(hex: hexText) else { hexInvalid = !hexText.isEmpty; return }
-        hexInvalid = false
-        color = c.withAlpha(color.a)
-        hexText = color.hex
-        onCommit()
     }
 
     private func channel(_ name: String, _ v: Double, _ set: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
@@ -295,6 +263,51 @@ struct ColorFields: View {
 
     private func fullName(_ n: String) -> String {
         switch n { case "R": "Red"; case "G": "Green"; case "H": "Hue"; case "S": "Saturation"; default: showsHSB && n == "B" ? "Blue or brightness" : "Blue" }
+    }
+}
+
+/// Six hex digits for the color's numbers, whatever space they are in. Return or leaving the field applies them.
+struct HexField: View {
+    @Binding var color: RGBA
+    var onCommit: () -> Void = {}
+    @State private var text = ""
+    @State private var invalid = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.space2) {
+            Text("Hex").font(Theme.textLabel).foregroundStyle(Theme.muted).fixedSize()
+            HStack(spacing: 2) {
+                Text("#").font(Theme.textData).foregroundStyle(Theme.muted)
+                TextField("Hex", text: $text)
+                    .textFieldStyle(.plain).font(Theme.textData)
+                    .focused($focused)
+                    .onSubmit(apply)
+                    .help("The color as six hex digits, like 2F63C7")
+                    .accessibilityLabel("Hex")
+                if invalid {
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 10)).foregroundStyle(Theme.danger)
+                        .help("Use six hex digits, like 2F63C7")
+                }
+            }
+            .padding(.horizontal, Theme.space1 + 2)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall)
+                .strokeBorder(invalid ? Theme.danger : (focused ? Theme.accent : Theme.line), lineWidth: focused || invalid ? 1.5 : 1))
+        }
+        .onAppear { text = color.hex }
+        .onChange(of: color) { _, c in if !focused { text = c.hex; invalid = false } }
+        .onChange(of: focused) { _, f in if !f { apply() } }
+    }
+
+    private func apply() {
+        guard let c = RGBA(hex: text) else { invalid = !text.isEmpty; return }
+        invalid = false
+        // The digits the color already has would only round it to 8 bits.
+        if c.hex != color.hex { color = c.withAlpha(color.a) }
+        text = color.hex
+        onCommit()
     }
 }
 

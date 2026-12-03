@@ -25,6 +25,8 @@ final class BrushTool: Tool {
     private let isMixer: Bool
     let mixerLoad: MixerBrushLoad?
     private var mixerStroke: (settings: MixerBrushOptions, loadOnly: Bool)?
+    /// The foreground color this stroke lays down; nil for tools that take their color from the document.
+    private var strokePaint: UsedPaint?
     private var structureRevision: Int?
     private var stroke: Stroke?
     private var destination: PaintDestination?
@@ -112,6 +114,7 @@ final class BrushTool: Tool {
         guard let ink = makeInk(ctx, options: options, destination: destination, anchor: anchor,
                                 input: event.input, loadOnly: loadOnly) else { return }
         self.destination = destination
+        strokePaint = paintsForeground ? .color(event.input?.foreground ?? ctx.foregroundColor) : nil
         if isMixer { mixerStroke = (options.mixerBrush, loadOnly) }
         if cancelsBusyStroke || isMixer { structureRevision = ctx.structureRevision }
         publishedRevision = destination.initialRevision
@@ -125,6 +128,14 @@ final class BrushTool: Tool {
         }
         process(.start(lineTo: anchor.hasSamePathPoint(as: sample) ? nil : sample), ctx)
         startAirbrush(ctx, enabled: settings.airbrush)
+    }
+
+    private var paintsForeground: Bool {
+        switch id {
+        case .brush, .pencil, .colorReplacement: true
+        case .mixerBrush: if case .foreground? = mixerLoad?.source { true } else { false }
+        default: false
+        }
     }
 
     func mouseDragged(_ event: ToolEvent, _ ctx: any ToolContext) {
@@ -292,8 +303,11 @@ final class BrushTool: Tool {
                 if aligned { cloneOffset = strokeCloneOffset }
             }
         }
+        let paint = strokePaint
         resetStroke()
-        if shouldCommit { ctx.commit("\(id.displayName) Tool") }
+        if shouldCommit {
+            if let paint { ctx.commit("\(id.displayName) Tool", painting: paint) } else { ctx.commit("\(id.displayName) Tool") }
+        }
         ctx.invalidateOverlay()
         startQueuedStroke(ctx)
     }
@@ -340,6 +354,7 @@ final class BrushTool: Tool {
         if case .worker(let worker) = stroke { worker.cancel() }
         stroke = nil
         mixerStroke = nil
+        strokePaint = nil
         destination = nil
         strokeCloneOffset = nil
         publishedRevision = nil

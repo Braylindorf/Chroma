@@ -62,6 +62,8 @@ struct ChromaSlider: View {
     var scale: SliderScale = .linear
     /// Optional gradient drawn in the track (hue, color balance…).
     var track: [Color]? = nil
+    /// Drawn in the track instead, left to right (a color channel shown through the document's profile).
+    var trackImage: CGImage? = nil
     var accessibilityName: String
     var onEditingChanged: (Bool) -> Void = { _ in }
 
@@ -84,7 +86,13 @@ struct ChromaSlider: View {
             let ox = knob / 2 + CGFloat(origin) * w
             ZStack(alignment: .leading) {
                 Group {
-                    if let track {
+                    if let trackImage {
+                        // Ends where the knob's center stops, so the color under the knob is the one it gives.
+                        Image(decorative: trackImage, scale: 1).resizable().interpolation(.medium)
+                            .frame(height: 10)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                    } else if let track {
                         Capsule().fill(LinearGradient(colors: track, startPoint: .leading, endPoint: .trailing))
                             .frame(height: 6)
                             .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
@@ -95,7 +103,7 @@ struct ChromaSlider: View {
                             .offset(x: min(x, ox))
                     }
                 }
-                .padding(.horizontal, track == nil ? 0 : knob / 2 - 3)
+                .padding(.horizontal, trackImage != nil ? knob / 2 : (track == nil ? 0 : knob / 2 - 3))
                 Circle()
                     .fill(isEnabled ? Theme.surface : Theme.stage)
                     .overlay(Circle().strokeBorder(hovering || dragging ? Theme.muted : Theme.lineStrong, lineWidth: 1))
@@ -197,6 +205,7 @@ struct NumericField: View {
                 .focused($focused)
                 .onSubmit { finish() }
                 .onChange(of: text) { _, t in liveParse(t) }
+                .accessibilityLabel(accessibilityName)
             if !unit.isEmpty {
                 Text(unit).font(Theme.textLabel).foregroundStyle(Theme.muted).fixedSize()
             }

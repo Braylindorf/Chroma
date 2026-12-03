@@ -267,7 +267,8 @@ remain multiples of 1/255.
    calls `ctx.invalidate(rect)` with the changed document rectangle so the canvas redraws that area. Overlay
    feedback (handles, outlines, labels) is returned from `overlay(_:)` as `OverlayItem`s and refreshed with
    `ctx.invalidateOverlay()`; it never touches pixels.
-4. **Commit.** When the action is complete the tool calls `ctx.commit("Action Name")` exactly once.
+4. **Commit.** When the action is complete the tool calls `ctx.commit("Action Name")` exactly once. A tool that laid
+   down a paint color passes the one it captured at the press (`commit(_:painting:)`), which puts it in the recent colors.
    `EditorSession.commit` validates a CMYK document's ink stack (and reverts with a message if it is invalid),
    constrains edits to what the color mode allows, records a `History` entry, makes the live document the
    committed one, and bumps `structureRevision` and `pixelRevision`.

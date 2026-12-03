@@ -189,6 +189,20 @@ A Swatches panel swatch is an sRGB color: an RGB document converts it into the w
 a native CMYK pixel target, using one separates it into an ink recipe (`EditorSession.setInk(separating:target:)`)
 and adding one stores the recipe's press preview (`Panels/SmallPanels.swift`).
 
+The Color panel (`Panels/ColorPanel.swift`) edits the same swatches with the square and hue strip or with a slider
+and number per channel in RGB, HSB, Grayscale, CMYK or Lab. `ColorModelConverter` (`Components/ColorModels.swift`)
+gives the numbers the document's meaning: RGB and HSB are the swatch's own numbers, K goes through the document's gray
+profile, Lab is the D50 value the Color Samplers read, and CMYK uses the document's profile or the Color Settings
+default. Without a profile the CMYK mode is disabled and says why. The panel keeps the numbers being edited as the
+source until the swatch changes from elsewhere, so rounding in the swatch never moves the other numbers, and Lab
+numbers the document can't hold stay as typed above a note that the swatch is clipped. `ColorModelConverter.for(_:)`
+returns the same converter while the profiles stay the same; it holds the compiled transforms and the sliders'
+gradients, so a drag compiles nothing and redraws only the gradients that changed.
+
+Recent colors are sRGB like swatches. An edit that lays a paint color down hands that color to the commit
+(`ToolContext.commit(_:painting:)`) or runs inside `EditorSession.recordingPaint`, and the color joins the row only when
+the edit made a history step (`Panels/EditorSession+ColorPanel.swift`).
+
 CMYK paint colors are edited as inks. For a native recipe, `DialogHost` presents `SampledInkDialog`, which resolves
 a pending sample off the main thread before showing `InkColorDialog` (`Dialogs/InkDialogs.swift`). That dialog
 edits plate percentages; Convert sRGB separates a hex color through the document's profile and reports
@@ -287,6 +301,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Document window tabs and sizing | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen` | `App/ChromaScenes.swift` |
 | Grid & Guides window frame | AppKit frame autosave name `chroma.gridGuidesSettings` | `Dialogs/GridGuidesPreferences.swift` |
 | Color Settings: default profiles (catalog entry or included press IDs), intent, black point compensation, located files (path and bookmark per entry ID) | `chroma.colorSettings.rgbProfile`, `.grayProfile`, `.cmykProfile`, `.intent`, `.blackPointCompensation`, `.locatedProfiles`; frame autosave name `chroma.colorSettingsWindow` | `Session/ColorSettings.swift`, `Dialogs/ColorSettingsWindow.swift` |
+| Color panel mode, recent colors (sRGB, newest first) | `chroma.colorPanel.mode`, `chroma.recentColors.v1` | `Panels/ColorPanelPreferences.swift` |
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
 | Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
 | Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
@@ -363,6 +378,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
+| `ColorPanelTests.swift`, `ColorPanelHostedTests.swift` | Color panel numbers and gradients against the engine in every mode; one slider moving another; inexact inks; conversions compiled during a drag; what joins the recent colors; mode and recents persistence; the smallest dock |
 | `LabReadoutTests.swift` | Sampler and pointer Lab readouts drifting from the native samples |
 | `ColorProfileInterfaceTests.swift` | Every picker row against the engine's checks for every catalog entry at every depth; Assign and Convert in RGB, Grayscale and CMYK through the dispatch; cancelling; Color Settings persistence and located files; untagged files; swatch conversion |
 | `PanelSnapshots.swift`, `PathsPanelSnapshots.swift`, `StartSnapshots.swift` (opt-in) | Visual before/after in light and dark |

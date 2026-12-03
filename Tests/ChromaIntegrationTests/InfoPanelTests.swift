@@ -86,7 +86,7 @@ import Testing
     func pointerRowsDescribeOnePixel(_ mode: Mode) async {
         let s = Self.session(mode)
         s.pointerLocation = CGPoint(x: 10.5, y: 10.5)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         for active in 0...1 {
             s.selectLayer(s.document.layers[active].id)
@@ -117,7 +117,7 @@ import Testing
             }
         }
         let s = Self.session(doc)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         for (x, code) in [(1000, 0.0), (1001, 255.0), (1002, 0.0)] {
             s.pointerLocation = CGPoint(x: Double(x) + 0.5, y: 5.5)
@@ -139,7 +139,7 @@ import Testing
         doc.setActiveLayer(layer.id)
         let s = Self.session(doc)
         s.pointerLocation = CGPoint(x: 4.5, y: 4.5)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         for merged in [true, false] {
             s.options.paint.eyedropperSampleAllLayers = merged
@@ -167,7 +167,7 @@ import Testing
     func cmykPointerShowsInks(_ format: CMYKFormat) async throws {
         let s = try Self.inkSession(format)
         s.pointerLocation = CGPoint(x: 10.5, y: 10.5)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         let lower = ["C": "100%", "M": "20%", "Y": "0%", "K": "0%"], upper = ["C": "0%", "M": "60%", "Y": "80%", "K": "40%"]
         for active in 0...1 {
@@ -199,7 +199,7 @@ import Testing
         let sampler = ColorSampler(at: CGPoint(x: 10.5, y: 10.5))
         s.document.colorSamplers = [sampler]
         s.commit("Color Sampler")
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         await panel.settle { panel.rows.contains { $0.contains("#1") && $0.contains("60%") } }
         let reading = try #require(ColorSamplerReadings.for(s).readings[sampler.id])
@@ -217,7 +217,7 @@ import Testing
 
     @Test func cmykProfileIsTheOneTheStatusBarShows() throws {
         let s = try Self.inkSession(.cmyk8)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         let name = s.layerRows.document.profile.label
         #expect(name.contains("CMYK"))
@@ -230,7 +230,7 @@ import Testing
         let doc = Document(size: IntSize(width: 750, height: 1200), resolution: 300)
         let s = Self.session(doc)
         let prefs = CanvasPreferences(defaults: TestDefaults.make("info"))
-        let panel = HostedPanel(s, preferences: prefs)
+        let panel = HostedInfoPanel(s, preferences: prefs)
         defer { panel.close() }
         let cases: [(LengthUnit, ResolutionUnit, Double, Double, String)] = [
             (.inches, .pixelsPerInch, 2.5, 4, "in"), (.centimeters, .pixelsPerInch, 6.35, 10.16, "cm"),
@@ -262,7 +262,7 @@ import Testing
         let s = Self.session(Document(size: IntSize(width: 64, height: 48), background: .white))
         s.document.colorSamplers = (0..<10).map { ColorSampler(at: CGPoint(x: Double($0) * 5 + 0.5, y: 10.5)) }
         s.commit("Color Samplers")
-        let panel = HostedPanel(s, size: CGSize(width: 253, height: 240))
+        let panel = HostedInfoPanel(s, size: CGSize(width: 253, height: 240))
         defer { panel.close() }
         await panel.settle { panel.rows.contains { $0.contains("#10") } && panel.scroll != nil }
         let scroll = try #require(panel.scroll, "the panel has no scroll view")
@@ -282,7 +282,7 @@ import Testing
             }
         }
         let s = Self.session(doc)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         s.pointerLocation = CGPoint(x: 10.5, y: 10.5)
         await panel.settle { panel.value("R") == "0" }
@@ -301,7 +301,7 @@ import Testing
     func colorSamplerOffersSampleAllLayersInEveryMode(_ mode: ColorMode) async throws {
         let s = try mode == .cmyk ? Self.inkSession(.cmyk8) : Self.session(#require(Self.modes.first { $0.mode == mode }))
         s.setActiveTool(.colorSampler)
-        let bar = HostedPanel(s, size: CGSize(width: 1200, height: OptionMetrics.barHeight)) { OptionsBar() }
+        let bar = HostedInfoPanel(s, size: CGSize(width: 1200, height: OptionMetrics.barHeight)) { OptionsBar() }
         defer { bar.close() }
         await bar.settle { bar.rows.contains { $0.contains("Clear All") } }
         #expect(bar.rows.contains { $0.contains("Sample All Layers") }, "\(bar.rows)")
@@ -349,7 +349,7 @@ import Testing
         let s = Self.session(doc)
         s.options.paint.eyedropperSampleAllLayers = false
         s.pointerLocation = CGPoint(x: 10.5, y: 10.5)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         func notes() -> Int { panel.rows.count { $0 == "The active layer has no pixels to sample." } }
         await panel.settle { notes() == 2 }
@@ -384,7 +384,7 @@ import Testing
         }
         let s = Self.session(doc)
         s.selectLayer(s.document.layers[0].id)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         for round in 0..<3 {
             s.options.paint.eyedropperSampleAllLayers = true
@@ -413,7 +413,7 @@ import Testing
             }
         }
         let s = Self.session(doc)
-        let panel = HostedPanel(s)
+        let panel = HostedInfoPanel(s)
         defer { panel.close() }
         for x in stride(from: 3, through: 253, by: 5) {
             s.pointerLocation = CGPoint(x: Double(x) + 0.5, y: 3.5)
@@ -432,7 +432,7 @@ import Testing
 /// A panel in an offscreen window, read through accessibility. SwiftUI builds its accessibility elements only once an
 /// assistive app asks for them, which `assistive` stands in for while the panel is open.
 @MainActor
-final class HostedPanel {
+final class HostedInfoPanel {
     private let window: NSWindow
     let host: NSView
 

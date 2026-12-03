@@ -85,7 +85,11 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
         guard start != nil else { return }
         if let id = layerID, ctx.document.layer(id) != nil {
             renderFinal(id, ctx)
-            ctx.commit("\(kindName) Tool")
+            if let shape = ctx.document.layer(id)?.shapeContent, let color = shape.fill ?? shape.stroke {
+                ctx.commit("\(kindName) Tool", painting: .color(color))
+            } else {
+                ctx.commit("\(kindName) Tool")
+            }
         }
         reset(ctx)
     }

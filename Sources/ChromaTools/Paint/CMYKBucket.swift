@@ -8,6 +8,7 @@ import Dispatch
     private var layerID: LayerID?
     private var revision: UInt64 = 0
     private var dirty = IntRect.zero
+    private var ink: PaintInk?
     var hasPendingState: Bool { worker != nil }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
@@ -46,6 +47,7 @@ import Dispatch
         layerID = l.id
         revision = original.revision
         dirty = area
+        self.ink = ink
         if (area.area > 4096 || ink.pending != nil), ctx.supportsDeferredBrushCommit {
             worker = AreaPaintWorker(render: render, notify: { [weak self, weak ctx] in
                 guard let self, let ctx, let result = worker?.takeResult() else { return }
@@ -87,7 +89,7 @@ import Dispatch
         guard let raster, let id = layerID, ctx.document.layer(id)?.inkRaster?.revision == revision else { return }
         ctx.document.updateLayer(id) { $0.content = .inks(raster) }
         ctx.invalidate(dirty)
-        ctx.commit("Paint Bucket")
+        if let ink { ctx.commit("Paint Bucket", painting: .ink(ink.resolved())) } else { ctx.commit("Paint Bucket") }
     }
 
     func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) { commitPending(ctx) }
