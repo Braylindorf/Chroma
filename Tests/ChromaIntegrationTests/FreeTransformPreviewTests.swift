@@ -1,7 +1,7 @@
 import ChromaCore
 @testable import ChromaRender
 import ChromaTools
-import ChromaUI
+@testable import ChromaUI
 import CoreGraphics
 import Metal
 import simd
@@ -188,6 +188,112 @@ import Testing
         compare(preview, try read(frame(session, using: worker)), tolerance: 0.005)
         #expect(session.document.activeLayer?.mask?.origin == (linked ? IntPoint(x: 62, y: 53) : origin))
         #expect((preview.pixel(70, 70).w < 0.3) == linked)
+    }
+
+    @Test(arguments: [false, true])
+    func nestedGroupAndClippingStayInStackDuringPreview(inArtboard: Bool) throws {
+        var base = pixels()
+        var style = LayerStyle()
+        style.dropShadow = DropShadowEffect()
+        base.style = style
+        var clip = Layer.pixels("Clipped", buffer: PixelBuffer(width: 44, height: 35, fill: RGBA(white: 0.7)),
+                               at: IntPoint(x: 54, y: 52), format: .rgba8)
+        clip.isClippingMask = true
+        clip.blendMode = .multiply
+        clip.opacity = 0.6
+        var adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        var mask = LayerMask(size: IntSize(width: 36, height: 33), origin: IntPoint(x: 50, y: 49))
+        mask.defaultValue = 0
+        mask.buffer[0, 0] = 0
+        mask.touch()
+        adjustment.mask = mask
+        var group = Layer.group("Nested", children: [base, clip, adjustment])
+        group.mask = mask
+        group.blendMode = .normal
+        group.opacity = 0.75
+        var parent = Layer.group(inArtboard ? "Artboard" : "Outer group", children: [group])
+        if inArtboard {
+            parent.artboard = Artboard(rect: IntRect(x: 30, y: 30, width: 85, height: 65), background: .transparent)
+        }
+        let backdrop = Layer(name: "Backdrop", content: .solidColor(RGBA(white: 0.25)))
+        let stationary = Layer.pixels("Stationary", buffer: PixelBuffer(width: 18, height: 12, fill: RGBA(white: 0.6)),
+                                      at: IntPoint(x: 75, y: 65), format: .rgba8)
+        var top = Layer.pixels("Top", buffer: PixelBuffer(width: 10, height: 11, fill: RGBA(white: 0.8)),
+                               at: IntPoint(x: 80, y: 77), format: .rgba8)
+        top.blendMode = .multiply
+        top.opacity = 0.7
+        let s = multiSession([backdrop, parent, stationary, top], selected: [group.id, base.id, top.id], active: group.id)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let before = try read(frame(s, using: worker))
+        s.beginLayerTransform()
+        let tool = s.activeTool
+        drag(tool, s, from: CGPoint(x: 67, y: 63), to: CGPoint(x: 84, y: 71), modifiers: .control)
+        let preview = try read(frame(s, using: worker))
+        #expect(preview != before)
+        #expect(s.document.layer(clip.id)?.raster?.offset == clip.raster?.offset)
+        #expect(tool.keyDown(.return, modifiers: [], s))
+        let delta = IntPoint(x: 17, y: 8)
+        #expect(s.document.layer(base.id)?.raster?.offset == origin + delta)
+        #expect(s.document.layer(clip.id)?.raster?.offset == clip.raster.map { $0.offset + delta })
+        #expect(s.document.layer(top.id)?.raster?.offset == top.raster.map { $0.offset + delta })
+        #expect(s.document.layer(stationary.id)?.raster?.offset == stationary.raster?.offset)
+        #expect(s.document.layer(group.id)?.mask?.origin == mask.origin + delta)
+        #expect(s.document.layer(adjustment.id)?.mask?.origin == mask.origin + delta)
+        #expect(s.document.layer(parent.id)?.artboard == parent.artboard)
+        let committed = try read(frame(s, using: worker))
+        compare(preview, committed, tolerance: 0.008)
+        s.undo()
+        #expect(try read(frame(s, using: worker)) == before)
+        s.redo()
+        #expect(try read(frame(s, using: worker)) == committed)
+    }
+
+    @Test func mixedContentRefusesPerspectiveAndKeepsEditableGeometry() throws {
+        let base = pixels()
+        let space = ColorProfile.sRGB.cgColorSpace
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 12), fill: .black)
+        let vector = Layer(name: "Editable ellipse", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space)))
+        let text = TextContent(string: "Title", fontSize: 17, origin: CGPoint(x: 20, y: 40))
+        let title = Layer(name: "Editable title", content: .text(text, rendered: TextRenderer.render(text, colorSpace: space)))
+        var backdrop = Layer(name: "Canvas fill", content: .solidColor(RGBA(white: 0.5)))
+        backdrop.locks = [.position]
+        var fill = Layer(name: "Masked fill", content: .solidColor(RGBA(white: 0.9)))
+        var mask = LayerMask(size: IntSize(width: 16, height: 14), fill: 0, origin: IntPoint(x: 90, y: 20))
+        mask.defaultValue = 0
+        for i in 0..<100 { mask.buffer[i % 16, i / 16] = 255 }
+        mask.touch()
+        fill.mask = mask
+        let s = multiSession([backdrop, fill, base, vector, title], selected: [backdrop.id, fill.id, base.id, vector.id, title.id], active: base.id)
+        #expect(s.layerTransformReason(.perspective)?.contains(vector.name) == true)
+        SelectionTools.beginFreeTransform(s, mode: .perspective)
+        #expect(!s.isFreeTransforming)
+        s.beginLayerTransform()
+        let tool = s.activeTool
+        drag(tool, s, from: CGPoint(x: 67, y: 63), to: CGPoint(x: 78, y: 74), modifiers: .control)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let preview = try read(frame(s, using: worker))
+        tool.commitPending(s)
+        let delta = IntPoint(x: 11, y: 11)
+        #expect(s.document.layer(base.id)?.raster?.offset == origin + delta)
+        #expect(s.document.layer(vector.id)?.kind == .shape)
+        #expect(s.document.layer(title.id)?.kind == .text)
+        // A fill stays a fill of the whole canvas. Only its linked mask goes along.
+        #expect(s.document.layer(backdrop.id)?.kind == .solidColor && s.document.layer(fill.id)?.kind == .solidColor)
+        #expect(s.document.layer(fill.id)?.mask?.origin == mask.origin + delta)
+        compare(preview, try read(frame(s, using: worker)), tolerance: 0.008)
+    }
+
+    private func multiSession(_ layers: [Layer], selected: Set<LayerID>, active: LayerID) -> EditorSession {
+        var document = Document(size: size, pixelFormat: .rgba8, layers: layers)
+        document.setActiveLayer(active)
+        document.selectedLayerIDs = selected
+        let app = AppModel()
+        app.openWindow = nil
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("multi-transform")), files: [])
+        app.toolOptions.selection.interpolation = .nearestNeighbor
+        let session = EditorSession(document: document, name: "Free Transform Layers", app: app)
+        session.viewport = Viewport(zoom: 1)
+        return session
     }
 
     @Test func liftedPreviewMovesCoverageAndRestoresIdentity() throws {

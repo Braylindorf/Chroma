@@ -60,6 +60,7 @@ public enum SelectionTools {
 
     /// Opens the transform bounds or changes how the next drag manipulates the open bounds.
     public static func beginFreeTransform(_ ctx: any ToolContext, mode: TransformMode?) {
+        ctx.finishReleasedPaint()
         if let reason = layerTransformReason(in: ctx.document, mode: mode) {
             ctx.showMessage(reason)
             return
@@ -71,7 +72,7 @@ public enum SelectionTools {
     /// Shared menu, dispatch and tool reasons that do not need to read pixels.
     public static func layerTransformReason(in doc: Document, mode: TransformMode? = nil) -> String? {
         let target: TransformTarget = mode == .perspective ? .perspective : .interactive
-        return target.reason(in: doc, id: doc.activeLayerID, hardSelection: nil)
+        return target.reason(in: doc)
     }
 
     /// Availability for a right-angle turn or the geometry of a previously committed transform.
@@ -79,12 +80,12 @@ public enum SelectionTools {
                                              hardSelection: Bool? = nil) -> String? {
         let hard = doc.colorMode == .cmyk && transform.target == .permutation
             ? hardSelection ?? doc.selection?.isHardEdged : nil
-        return transform.target.reason(in: doc, id: doc.activeLayerID, hardSelection: hard)
+        return transform.target.reason(in: doc, hardSelection: hard)
     }
 
     /// Flips retain their canvas-centered geometry and group behavior.
     public static func flipLayerReason(in doc: Document) -> String? {
-        TransformTarget.canvasFlip.reason(in: doc, id: doc.activeLayerID, hardSelection: nil)
+        TransformTarget.canvasFlip.reason(in: doc)
     }
 
     /// A discrete turn changes the pending box when one is open.
@@ -96,17 +97,20 @@ public enum SelectionTools {
     /// Applies a transform as one history step. The caller resolves pending edits before applying it.
     public static func applyLayerTransform(_ operation: TransformRepeat, named name: String, in ctx: any ToolContext) {
         let doc = ctx.document
-        if let reason = repeatTransformReason(operation, in: doc) {
-            ctx.showMessage(reason)
+        let layers: TransformLayers
+        do {
+            let hard = doc.colorMode == .cmyk && operation.target == .permutation ? doc.selection?.isHardEdged : nil
+            layers = try TransformLayers(doc, target: operation.target, hardSelection: hard)
+        } catch {
+            ctx.showMessage(error.reason)
             return
         }
-        guard let layer = doc.activeLayer else { return }
-        let selection = layer.kind == .pixels ? doc.selection : nil
-        let content = layer.inkRaster?.losslessBounds() ?? transformBounds(layer)
-            ?? layer.raster?.surface.allocatedBounds?.offset(by: layer.raster?.offset ?? .zero)
-        guard let source = selection?.bounds ?? content, !source.isEmpty,
-              let content, content.intersects(source) else {
-            ctx.showMessage(selection == nil ? "The layer has no content to transform." : "The selection has no movable pixels.")
+        let selection = layers.selectionLayer == nil ? nil : doc.selection
+        let regions = layers.members.map { $0.bounds(forCommand: true) }
+        let bounds = layers.box(regions)
+        guard let source = selection?.bounds ?? bounds, !source.isEmpty,
+              selection == nil || bounds?.intersects(source) == true else {
+            ctx.showMessage(selection == nil ? "The selected layers have no content to transform." : "The selection has no movable pixels.")
             return
         }
         let quad = operation.quad(in: source)
@@ -115,38 +119,32 @@ public enum SelectionTools {
             return
         }
         if mapping.integerTranslation == .zero { return }
-        if let permutation = PixelPermutation(mapping), selection?.isHardEdged != false {
-            guard let result = ImageOps.permuteLayer(doc, id: layer.id, with: permutation, selection: selection) else {
-                ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
+        let canPermute = PixelPermutation(mapping) != nil && selection?.isHardEdged != false
+        var lifted: LiftedPixels?
+        if let selection, let layer = layers.selectionLayer, !canPermute {
+            let format = layer.raster?.surface.format ?? doc.pixelFormat
+            guard let pixels = LiftedPixels(layer: layer, selection: selection, format: format) else {
+                ctx.showMessage("The selection has no movable pixels.")
                 return
             }
-            ctx.document = result
-            ctx.commitTransform(name, repeating: operation, exact: true)
-            ctx.invalidate(nil)
-            ctx.invalidateOverlay()
-            return
+            lifted = pixels
         }
-        let format = layer.raster?.surface.format ?? doc.pixelFormat
-        let lifted = selection.flatMap { LiftedPixels(layer: layer, selection: $0, format: format) }
-        if selection != nil, lifted == nil {
-            ctx.showMessage("The selection has no movable pixels.")
-            return
-        }
-        let transform = FreeTransform(base: doc, layer: layer, source: source, lifted: lifted)
-        if transform.apply(quad, in: ctx, interpolation: operation.interpolation) {
+        let transform = FreeTransform(base: doc, layers: layers, source: source, lifted: lifted,
+                                      regions: regions, preparePreview: false)
+        if transform.apply(quad, in: ctx, interpolation: operation.interpolation, selection: selection,
+                           preferPermutation: canPermute) {
             ctx.commitTransform(name, repeating: operation, exact: transform.appliedPermutation)
         }
     }
 
-    /// Mirrors the active layer around the canvas center and records a repeatable flip.
+    /// Mirrors the selected layers around the canvas center and records a repeatable flip.
     public static func flipActiveLayer(in ctx: any ToolContext, horizontal: Bool) {
         let doc = ctx.document
         if let reason = flipLayerReason(in: doc) {
             ctx.showMessage(reason)
             return
         }
-        guard let id = doc.activeLayerID else { return }
-        guard let result = ImageOps.flippingLayer(doc, id, horizontal: horizontal) else {
+        guard let result = ImageOps.flippingLayers(doc, horizontal: horizontal) else {
             ctx.showMessage("The flip exceeds the supported raster or mask dimensions.")
             return
         }

@@ -30,11 +30,11 @@ final class LayerTextureCache {
         let region: IntRect
     }
 
-    private(set) var transformRequest: TransformRequest?
-    private(set) var transformedRaster: TransformedRaster?
+    private(set) var transformRequests: [TransformRequest] = []
+    private(set) var transformedRasters: [LayerID: TransformedRaster] = [:]
 
-    func setTransformedRaster(_ plane: CompositePlane, bounds: IntRect) {
-        transformedRaster = TransformedRaster(plane: plane, bounds: bounds)
+    func setTransformedRaster(_ plane: CompositePlane, bounds: IntRect, for layer: LayerID) {
+        transformedRasters[layer] = TransformedRaster(plane: plane, bounds: bounds)
     }
 
     func setTransformedMask(_ mask: Mask, for layer: LayerID) {
@@ -55,7 +55,7 @@ final class LayerTextureCache {
             let content = styleBounds?.contentRegion(for: layer.id, drawnIn: region) ?? region
             if node.includesLayer {
                 if let preview = node.transform {
-                    transformRequest = TransformRequest(preview: preview, layer: layer, content: content, region: region)
+                    transformRequests.append(TransformRequest(preview: preview, layer: layer, content: content, region: region))
                 } else if let raster = layer.raster {
                     let local = grid.documentRect(content).offsetBy(dx: -raster.offset.x, dy: -raster.offset.y)
                     let source = raster.surface.tiles

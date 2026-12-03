@@ -13,15 +13,18 @@ public struct TransformPreview: Sendable {
         public let selection: Selection?
         /// Vector geometry from the same snapshot as the raster cache.
         public let vectorContent: LayerContent?
+        public let linkedMaskBounds: IntRect?
 
         public init(layerID: LayerID, raster: RasterContent, bounds: IntRect,
-                    remainder: RasterContent?, selection: Selection?, vectorContent: LayerContent? = nil) {
+                    remainder: RasterContent?, selection: Selection?, vectorContent: LayerContent? = nil,
+                    linkedMaskBounds: IntRect? = nil) {
             self.layerID = layerID
             self.raster = raster
             self.bounds = bounds
             self.remainder = remainder
             self.selection = selection
             self.vectorContent = vectorContent
+            self.linkedMaskBounds = linkedMaskBounds
         }
     }
 
@@ -35,6 +38,7 @@ public struct TransformPreview: Sendable {
     public let linkedMaskBounds: IntRect?
     public let nearest: Bool
     public let isIdentity: Bool
+    package private(set) var additionalLayers: [TransformPreview] = []
 
     public init(source: Source, quad: [CGPoint], inverse: simd_double3x3, bounds: IntRect,
                 linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil) {
@@ -46,6 +50,19 @@ public struct TransformPreview: Sendable {
         self.linkedMaskBounds = linkedMaskBounds
         self.nearest = nearest
         self.isIdentity = isIdentity
+    }
+
+    /// Keeps the primary sample's identity and quad for the canvas and gesture.
+    package func includingLayers(_ layers: [Self]) -> Self {
+        var result = self
+        result.additionalLayers = layers
+        return result
+    }
+
+    package var displayBounds: IntRect {
+        additionalLayers.reduce(bounds.union(linkedMaskBounds ?? .zero)) {
+            $0.union($1.bounds).union($1.linkedMaskBounds ?? .zero)
+        }
     }
 
     /// Expands display damage for vector ink beyond the stored raster. The gesture's quad
@@ -68,5 +85,9 @@ public struct TransformPreview: Sendable {
 
     /// The stationary remainder is identical across drag samples. On entering or leaving
     /// preview, the source region must also be replaced to show or remove the lifted hole.
-    public var damage: IntRect { source.bounds.union(bounds) }
+    public var damage: IntRect {
+        additionalLayers.reduce(source.bounds.union(source.linkedMaskBounds ?? .zero).union(displayBounds)) {
+            $0.union($1.source.bounds).union($1.source.linkedMaskBounds ?? .zero)
+        }
+    }
 }

@@ -81,8 +81,8 @@ final class CanvasPreparation: @unchecked Sendable {
             image = try compositor.renderInks(document, target: target, forCanvas: true)
             lastOverview = nil
             isFinal = true
-        } else if sample != nil {
-            target = requested
+        } else if let sample {
+            target = viewport == nil ? requested : requested.forTransform(layerCount: 1 + sample.additionalLayers.count)
             image = try compositor.renderForDisplay(document, dirty: dirty, target: target, transform: sample)
             isFinal = true
         } else if let viewport, compositor.hasViewportFrame || cached != nil {

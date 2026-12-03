@@ -133,15 +133,19 @@ final class ViewportComposite {
         compositor.transformRenderer.retainSource(for: sample)
         let transform = sample.flatMap { preview -> TransformPreview? in
             guard !preview.isIdentity else { return nil }
-            guard preview.vectorAffine != nil else { return preview }
-            return compositor.transformRenderer.includingVectorBounds(preview, colorSpace: document.colorSpace)
+            let renderer = compositor.transformRenderer
+            let prepared = renderer.includingVectorBounds(preview, colorSpace: document.colorSpace)
+            if preview.additionalLayers.isEmpty { return prepared }
+            return prepared.includingLayers(preview.additionalLayers.map {
+                renderer.includingVectorBounds($0, colorSpace: document.colorSpace)
+            })
         }
         let plan = RenderLayer.plan(document, transform: transform)
         let transformChanged = previousTransform?.revision != transform?.revision
         let transformFrame = sample != nil || previousTransform != nil
         let sameSource = previousTransform?.source.id == transform?.source.id
         let transformDamage = transformChanged
-            ? (sameSource ? previousTransform.map(\.bounds).union(transform.map(\.bounds))
+            ? (sameSource ? previousTransform.map(\.displayBounds).union(transform.map(\.displayBounds))
                           : previousTransform.map(\.damage).union(transform.map(\.damage))) : nil
         previousTransform = transform
         let next = DisplayLayerState.stack(plan, light: document.globalLight)
@@ -179,7 +183,7 @@ final class ViewportComposite {
             let edited = transform?.source.layerID ?? document.activeLayerID
             split = plan.firstIndex { node in edited.map(node.contains) ?? false } ?? 0
         }
-        if let transform, let index = plan.firstIndex(where: { $0.contains(transform.source.layerID) }) {
+        if transform != nil, let index = plan.firstIndex(where: \.containsTransform) {
             split = min(split, index)
         }
         split = min(split, plan.count)
@@ -408,7 +412,7 @@ final class ViewportComposite {
         } else {
             try cache.prepare(plan, region: region, context: context, styleBounds: styles)
         }
-        if let request = cache.transformRequest {
+        for request in cache.transformRequests {
             try transformRenderer.prepare(request.preview, layer: request.layer, content: request.content,
                                           region: request.region, cache: cache, context: context,
                                           command: command, pyramid: pyramid)

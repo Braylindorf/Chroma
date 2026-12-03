@@ -273,6 +273,7 @@ public extension EditorSession {
     var transformAgainReason: String? { menuFacts.transformAgain }
 
     func beginLayerTransform(_ mode: TransformMode? = nil) {
+        finishReleasedPaint()
         if let reason = SelectionTools.layerTransformReason(in: document, mode: mode) {
             showMessage(reason)
             return

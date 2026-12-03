@@ -218,8 +218,8 @@ final class CompositePass {
             let sampled = core.insetBy(dx: -pad, dy: -pad)
             let key = LayerStyleCache.TileKey(layer: layer.id, rect: core)
             let dependencies = styles.dependencies(node, region: sampled)
-            if node.transform != nil {
-                guard cache.transformedRaster?.bounds.intersects(sampled) == true else { continue }
+            if node.hasTransformedRaster {
+                guard cache.transformedRasters[layer.id]?.bounds.intersects(sampled) == true else { continue }
             } else if layer.raster != nil, dependencies.first?.versions.isEmpty == true {
                 continue
             }
@@ -280,8 +280,8 @@ final class CompositePass {
             }
         default:
             if !styled { try apply(.replace, to: target, region: region) }
-            if node.transform != nil {
-                if let warped = cache.transformedRaster {
+            if node.hasTransformedRaster {
+                if let warped = cache.transformedRasters[layer.id] {
                     let overlap = region.intersection(warped.bounds)
                     if !overlap.isEmpty {
                         try apply(styled ? .blend : .replace, from: warped.plane, to: target, region: overlap,

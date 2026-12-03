@@ -144,21 +144,190 @@ import Testing
         s.beginLayerTransform(.scale)
         let tool = s.activeTool
         let start = CGPoint(x: rect.x + 11, y: rect.y + 11)
-        tool.mouseDown(ToolEvent(location: start), s)
-        tool.mouseDragged(ToolEvent(location: CGPoint(x: start.x + 3, y: start.y + 2)), s)
+        tool.mouseDown(ToolEvent(location: start, modifiers: .control), s)
+        tool.mouseDragged(ToolEvent(location: CGPoint(x: start.x + 3, y: start.y + 2), modifiers: .control), s)
         s.turnActiveLayer(.clockwise90)
         let turned = try #require(s.transformPreview?.quad)
-        tool.mouseUp(ToolEvent(location: start), s)
+        tool.mouseUp(ToolEvent(location: start, modifiers: .control), s)
         #expect(s.transformPreview?.quad == turned)
         #expect(s.history.entries.count == 1)
         tool.commitPending(s)
         #expect(s.history.entries.count == 2)
-        #expect(s.document.layer(second.id)?.raster?.planeBounds() == second.raster?.planeBounds())
+        #expect(s.document.layer(second.id)?.raster?.planeBounds() != second.raster?.planeBounds())
         s.selectLayer(second.id)
         s.transformAgain()
         #expect(s.history.current.name == "Transform Again")
         #expect(s.history.entries.count == 3)
-        #expect(s.document.activeLayer?.raster?.planeBounds()?.width == rect.height)
+        #expect(s.document.activeLayer?.raster?.planeBounds()?.width == rect.width)
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [ColorMode.rgb, .grayscale, .lab])
+    func selectedLayersShareOneMappingAndHistoryStep(format: PixelFormat, mode: ColorMode) throws {
+        let first = rasterLayer(format: format, rect: IntRect(x: 12, y: 14, width: 19, height: 15))
+        let second = rasterLayer(format: format, rect: IntRect(x: 40, y: 30, width: 23, height: 20))
+        var doc = Document(size: size, pixelFormat: format, layers: [first, second])
+        doc.selectedLayerIDs = [first.id, second.id]
+        doc.colorMode = mode
+        let s = session(doc)
+        let before = s.document
+        s.beginLayerTransform(.scale)
+        let source = IntRect(x: 12, y: 14, width: 51, height: 36)
+        drag(s, from: CGPoint(x: 63, y: 50), to: CGPoint(x: 74, y: 60), modifiers: [.control, .shift])
+        let preview = try #require(s.transformPreview)
+        #expect(preview.quad.first == source.cgRect.origin)
+        #expect(preview.quad[2] == CGPoint(x: 74, y: 60))
+        #expect(s.history.entries.count == 1)
+        s.activeTool.commitPending(s)
+        #expect(s.history.entries.count == 2)
+        var expected = before
+        for id in [first.id, second.id] {
+            let original = try #require(before.layer(id)?.raster)
+            let raster = ImageOps.transform(original, sourceRect: source, to: preview.quad,
+                                            interpolation: s.options.selection.interpolation)
+            expected.updateLayer(id) { $0.withPixels { $0 = raster } }
+        }
+        _ = expected.constrainEdits(since: before)
+        for id in [first.id, second.id] {
+            checkRaster(try #require(s.document.layer(id)?.raster), try #require(expected.layer(id)?.raster))
+        }
+        let after = s.document
+        s.undo()
+        s.redo()
+        for layer in [first, second] {
+            checkRaster(try #require(s.document.layer(layer.id)?.raster), try #require(after.layer(layer.id)?.raster))
+        }
+        s.undo()
+        for layer in [first, second] {
+            checkRaster(try #require(s.document.layer(layer.id)?.raster), try #require(before.layer(layer.id)?.raster))
+            #expect(s.document.layer(layer.id)?.mask?.wordBuffer == layer.mask?.wordBuffer)
+        }
+    }
+
+    @Test(arguments: [LayerLocks.position, .pixels, []])
+    func refusesTheWholeSetWhenAMemberCannotTransform(locks: LayerLocks) {
+        let rect = IntRect(x: 12, y: 14, width: 19, height: 15)
+        let first = rasterLayer(format: .rgba8, rect: rect)
+        var second = rasterLayer(format: .rgba8, rect: rect)
+        second.name = "Protected member"
+        second.locks = locks
+        second.isVisible = !locks.isEmpty
+        var doc = Document(size: size, layers: [first, second])
+        doc.setActiveLayer(first.id)
+        doc.selectedLayerIDs = [first.id, second.id]
+        let s = session(doc)
+        #expect(s.layerTransformReason()?.contains(second.name) == true)
+        #expect(s.menuFacts.layerTurn?.contains(second.name) == true)
+        #expect(s.menuFacts.layerFlip?.contains(second.name) == true)
+        SelectionTools.beginFreeTransform(s)
+        SelectionTools.applyLayerTransform(.turn(.half), named: "Rotate 180°", in: s)
+        #expect(!s.isFreeTransforming)
+        #expect(s.history.entries.count == 1)
+    }
+
+    /// A hidden layer stays in register with the group it is in, without widening the group's box.
+    @Test func hiddenLayersInAGroupComeAlong() throws {
+        let shown = rasterLayer(format: .rgba8, rect: IntRect(x: 12, y: 14, width: 48, height: 44))
+        var hidden = rasterLayer(format: .rgba8, rect: IntRect(x: 40, y: 30, width: 23, height: 20))
+        hidden.name = "Hidden member"
+        hidden.isVisible = false
+        let group = Layer.group("Group", children: [shown, hidden])
+        var doc = Document(size: size, layers: [group])
+        doc.setActiveLayer(group.id)
+        let s = session(doc)
+        #expect(s.layerTransformReason() == nil)
+        s.beginLayerTransform()
+        let delta = IntPoint(x: 9, y: 5)
+        drag(s, from: CGPoint(x: 36, y: 36), to: CGPoint(x: 45, y: 41), modifiers: .control)
+        #expect(s.transformPreview?.quad == IntRect(x: 21, y: 19, width: 48, height: 44).cgRect.corners, "the box is around what shows")
+        s.activeTool.commitPending(s)
+        for layer in [shown, hidden] {
+            #expect(s.document.layer(layer.id)?.raster?.offset == layer.raster.map { $0.offset + delta }, "\(layer.name)")
+        }
+        s.undo()
+        s.flipActiveLayer(horizontal: true)
+        var seen = doc
+        seen.updateLayer(hidden.id) { $0.isVisible = true }
+        for layer in [shown, hidden] {
+            let expected = ImageOps.flipLayer(seen, layer.id, horizontal: true)
+            checkRaster(try #require(s.document.layer(layer.id)?.raster), try #require(expected.layer(layer.id)?.raster))
+        }
+        s.undo()
+        // Selected itself, or with nothing showing around it, it can't be seen to change.
+        s.selectLayer(hidden.id)
+        #expect(s.layerTransformReason() == "“Hidden member” is hidden.")
+        s.setVisibility(shown.id, false)
+        s.selectLayer(group.id)
+        #expect(s.layerTransformReason() == "The group has no content to transform.")
+    }
+
+    @Test(arguments: [false, true])
+    func commandDuringDragResolvesBothMembers(deleting: Bool) {
+        let first = rasterLayer(format: .rgba8, rect: IntRect(x: 12, y: 14, width: 19, height: 15))
+        let second = rasterLayer(format: .rgba8, rect: IntRect(x: 40, y: 30, width: 23, height: 20))
+        var doc = Document(size: size, layers: [first, second])
+        doc.selectedLayerIDs = [first.id, second.id]
+        let s = session(doc)
+        s.beginLayerTransform()
+        let tool = s.activeTool
+        tool.mouseDown(ToolEvent(location: CGPoint(x: 30, y: 26), modifiers: .control), s)
+        let destination = ToolEvent(location: CGPoint(x: 40, y: 34), modifiers: .control)
+        tool.mouseDragged(destination, s)
+        #expect(s.transformPreview != nil)
+        if deleting {
+            s.deleteLayers([second.id])
+            #expect(s.history.entries.map(\.name).suffix(1) == ["Delete Layer"])
+            #expect(s.history.entries.count == 2)
+            #expect(s.document.layer(first.id)?.raster?.offset == first.raster?.offset)
+            #expect(s.document.layer(second.id) == nil)
+        } else {
+            s.setOpacity(second.id, 0.5, commit: true)
+            #expect(Array(s.history.entries.map(\.name).suffix(2)) == ["Free Transform", "Opacity"])
+            let delta = IntPoint(x: 10, y: 8)
+            #expect(s.document.layer(first.id)?.raster?.offset == first.raster.map { $0.offset + delta })
+            #expect(s.document.layer(second.id)?.raster?.offset == second.raster.map { $0.offset + delta })
+            #expect(s.document.layer(second.id)?.opacity == 0.5)
+        }
+        tool.mouseUp(destination, s)
+        #expect(!s.isFreeTransforming)
+        #expect(s.transformPreview == nil)
+    }
+
+    @Test func exactTurnsFlipsAndRepeatUseTheSelectedSet() throws {
+        let first = rasterLayer(format: .rgba16u, rect: IntRect(x: 12, y: 14, width: 19, height: 15))
+        let second = rasterLayer(format: .rgba16u, rect: IntRect(x: 40, y: 30, width: 23, height: 20))
+        var doc = Document(size: size, pixelFormat: .rgba16u, layers: [first, second])
+        doc.selectedLayerIDs = [first.id, second.id]
+        let s = session(doc)
+        s.turnActiveLayer(.half)
+        let union = IntRect(x: 12, y: 14, width: 51, height: 36)
+        let mapping = ImageMapping(LayerTurn.half.affine(in: union))
+        let permutation = try #require(PixelPermutation(mapping))
+        for layer in [first, second] {
+            let expected = try #require(ImageOps.permuteLayer(doc, id: layer.id, with: permutation, selection: nil))
+            checkRaster(try #require(s.document.layer(layer.id)?.raster), try #require(expected.layer(layer.id)?.raster))
+        }
+        s.transformAgain()
+        for layer in [first, second] {
+            checkRaster(try #require(s.document.layer(layer.id)?.raster), try #require(layer.raster))
+        }
+        s.flipActiveLayer(horizontal: true)
+        for layer in [first, second] {
+            let expected = ImageOps.flipLayer(doc, layer.id, horizontal: true)
+            checkRaster(try #require(s.document.layer(layer.id)?.raster), try #require(expected.layer(layer.id)?.raster))
+        }
+        #expect(s.history.entries.count == 4)
+    }
+
+    private func checkRaster(_ lhs: RasterContent, _ rhs: RasterContent) {
+        #expect(lhs.offset == rhs.offset)
+        #expect(lhs.surface.format == rhs.surface.format)
+        #expect(lhs.surface.tiles.keys == rhs.surface.tiles.keys)
+        for (coordinate, tile) in lhs.surface.tiles {
+            let other = rhs.surface.tiles[coordinate]
+            #expect(other.map { expected in
+                tile.withUnsafeBytes { bytes in expected.withUnsafeBytes { bytes.elementsEqual($0) } }
+            } == true)
+        }
     }
 
     @Test(arguments: [LayerLocks.position, .pixels, []])
@@ -205,7 +374,7 @@ import Testing
         style.isEnabled = false
         layer.style = style
         let s = session(Document(size: size, layers: [layer]))
-        #expect(s.layerTransformReason(.perspective) == "Perspective requires a pixel layer.")
+        #expect(s.layerTransformReason(.perspective)?.contains(layer.name) == true)
         SelectionTools.beginFreeTransform(s, mode: .perspective)
         #expect(!s.isFreeTransforming)
         s.turnActiveLayer(.clockwise90)
@@ -228,7 +397,7 @@ import Testing
         let adjustment = Layer(name: "Invert", content: .adjustment(.invert))
         let s = session(Document(size: size, layers: [pixels, group, adjustment]))
         for (id, reason) in [(nil as LayerID?, "Select a layer to transform."),
-                             (group.id, "Select a layer inside the group to transform."),
+                             (group.id, "The group has no content to transform."),
                              (adjustment.id, "Adjustment layers have no content to transform.")] {
             s.modifyWithoutHistory { $0.setActiveLayer(id) }
             #expect(s.layerTransformReason() == reason)

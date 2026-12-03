@@ -24,6 +24,18 @@ struct CanvasTarget: Equatable, Sendable {
         Self(rect: rect, grid: DisplayGrid(factor: min(grid.factor * 2, Tile.size)))
     }
 
+    /// Keep the whole transformed stack in one frame when many layers cover the viewport.
+    /// Each layer still goes through its normal compositor pass at the shared display level.
+    func forTransform(layerCount: Int) -> Self {
+        guard layerCount > 1 else { return self }
+        let texelBudget = 7_500_000
+        var target = self
+        while target.grid.factor < Tile.size && target.size.area > texelBudget / layerCount {
+            target = target.coarser
+        }
+        return target
+    }
+
     /// A first frame for large visible areas. Keep the document grid so the next
     /// frame can refine it in place on screen.
     var initialFrame: Self {

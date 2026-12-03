@@ -12,6 +12,16 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     /// `ctx.structureRevision` when the pending state began. Commits, history steps and layer changes made
     /// outside this tool's own previews change it; then the pending state's document snapshot is stale.
     private var pendingRevision = 0
+    /// Move changes offsets without changing surface storage. Keep the handles tight without
+    /// rescanning the selected rasters when their offsets change on a drag.
+    private var controlRasterBounds: [LayerID: ControlRasterBounds] = [:]
+
+    private struct ControlRasterBounds {
+        let revision: UInt64
+        let format: PixelFormat
+        let extent: IntRect?
+        let local: IntRect?
+    }
 
     func didPresentTransform(_ preview: TransformPreview) -> Bool { transform?.didPresent(preview) ?? false }
 
@@ -27,31 +37,41 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         discardIfStale(ctx)
         if move != nil || boxResize != nil { commitPending(ctx) }
         ctx.finishReleasedPaint()
+        let doc = ctx.document
         let target: TransformTarget = mode == .perspective ? .perspective : .interactive
-        if let reason = target.reason(in: ctx.document, id: ctx.document.activeLayerID, hardSelection: nil) {
-            ctx.showMessage(reason)
-            return
-        }
         if let transform {
-            if let mode {
+            if let reason = target.reason(in: doc) {
+                ctx.showMessage(reason)
+            } else if let mode {
                 transform.setMode(mode)
                 ctx.invalidateOverlay()
             }
             return
         }
-        guard let layer = ctx.document.activeLayer else { return }
-        let selection = layer.kind == .pixels ? ctx.document.selection : nil
-        let format = ctx.document.pixelFormat == .rgba16u ? layer.raster?.surface.format ?? .rgba16u : ctx.document.pixelFormat
-        let lifted = selection.flatMap { LiftedPixels(layer: layer, selection: $0, format: format) }
-        if selection != nil, lifted == nil {
-            ctx.showMessage("The selection has no movable pixels.")
+        let layers: TransformLayers
+        do {
+            layers = try TransformLayers(doc, target: target)
+        } catch {
+            ctx.showMessage(error.reason)
             return
         }
-        guard let source = lifted?.sourceRect ?? transformBounds(layer), !source.isEmpty else {
-            ctx.showMessage("The layer has no content to transform.")
+        var lifted: LiftedPixels?
+        if let layer = layers.selectionLayer, let selection = doc.selection {
+            let format = doc.pixelFormat == .rgba16u ? layer.raster?.surface.format ?? .rgba16u : doc.pixelFormat
+            guard let pixels = LiftedPixels(layer: layer, selection: selection, format: format) else {
+                ctx.showMessage("The selection has no movable pixels.")
+                return
+            }
+            lifted = pixels
+        }
+        let regions = layers.members.map { lifted?.sourceRect ?? $0.bounds() }
+        let bounds = layers.box(regions)
+        guard let source = bounds, !source.isEmpty else {
+            ctx.showMessage("The selected layers have no content to transform.")
             return
         }
-        transform = FreeTransform(base: ctx.document, layer: layer, source: source, lifted: lifted, mode: mode ?? .scale)
+        transform = FreeTransform(base: doc, layers: layers, source: source, lifted: lifted,
+                                  regions: regions, mode: mode ?? .scale)
         pendingRevision = ctx.structureRevision
         ctx.invalidateOverlay()
     }
@@ -60,7 +80,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     func turnTransform(_ turn: LayerTurn, in ctx: any ToolContext) -> Bool {
         discardIfStale(ctx)
         guard let transform else { return false }
-        if let reason = TransformTarget.permutation.reason(in: ctx.document, id: transform.id, hardSelection: nil) {
+        if let reason = TransformTarget.permutation.reason(in: ctx.document) {
             ctx.showMessage(reason)
         } else {
             transform.turn(turn, in: ctx)
@@ -71,11 +91,12 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         discardIfStale(ctx)
         if let transform {
-            transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: [transform.id]))
+            transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: transform.snapExclusions))
             return
         }
         let showsControls = ctx.options.selection.showTransformControls
-        if showsControls, let resize = TextBoxResize(ctx, at: e.location) {
+        if showsControls, TransformLayers.selected(in: ctx.document).count == 1,
+           let resize = TextBoxResize(ctx, at: e.location) {
             boxResize = resize
             pendingRevision = ctx.structureRevision
             return
@@ -84,7 +105,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
            BoxHandles.hit(e.location, among: BoxHandles.points(bounds.cgRect.corners), zoom: ctx.viewport.zoom) != nil {
             beginTransform(ctx)
             if let transform {
-                transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: [transform.id]))
+                transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: transform.snapExclusions))
             }
             return
         }
@@ -199,7 +220,8 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         discardIfStale(ctx, redraw: false)
         if let transform { return transform.overlay(zoom: ctx.viewport.zoom) }
         guard ctx.options.selection.showTransformControls else { return [] }
-        if let layer = ctx.document.activeLayer, case .text(let text, _) = layer.content, text.boxSize != nil,
+        if TransformLayers.selected(in: ctx.document).count == 1, let layer = ctx.document.activeLayer,
+           case .text(let text, _) = layer.content, text.boxSize != nil,
            !layer.locks.contains(.position) {
             // Paragraph text shows its box: dragging a handle resizes the box and reflows the text.
             var items: [OverlayItem] = [.path(TextRenderer.framePath(of: text), .solid), .handles(TextBoxGeometry.handles(of: text))]
@@ -263,7 +285,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
 
     /// Layers the pending transform, move or box resize writes.
     private var pendingLayerIDs: [LayerID] {
-        if let transform { return [transform.id] }
+        if let transform { return transform.layerIDs }
         if let move {
             switch move.target {
             case .lifted(let lifted): return [lifted.layerID]
@@ -321,8 +343,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             }
             return gesture
         }
-        var selected = doc.selectedLayerIDs
-        if selected.isEmpty, let id = doc.activeLayerID { selected.insert(id) }
+        let selected = TransformLayers.selected(in: doc)
         let movable = Self.movable(in: doc.layers, selected: selected)
         guard !movable.isEmpty else {
             if !selected.isEmpty { ctx.showMessage("There are no unlocked layers to move.") }
@@ -353,9 +374,25 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     }
 
     private func controlBounds(_ ctx: any ToolContext) -> IntRect? {
-        guard let layer = ctx.document.activeLayer, !layer.locks.contains(.position) else { return nil }
-        if layer.kind == .pixels, let selection = ctx.document.selection { return selection.bounds }
-        return transformBounds(layer)
+        let doc = ctx.document
+        guard let layers = try? TransformLayers(doc, target: .interactive) else { return nil }
+        if layers.selectionLayer != nil, let selection = doc.selection { return selection.bounds }
+        let ids = Set(layers.members.map(\.id))
+        controlRasterBounds = controlRasterBounds.filter { ids.contains($0.key) }
+        return layers.box(layers.members.map { member in
+            member.bounds { raster in
+                let revision = raster.surface.storageRevision
+                let format = raster.surface.format
+                if let cached = controlRasterBounds[member.id], cached.revision == revision,
+                   cached.format == format, cached.extent == raster.declaredExtent {
+                    return cached.local?.offset(by: raster.offset)
+                }
+                let bounds = transformRasterBounds(raster)
+                controlRasterBounds[member.id] = ControlRasterBounds(revision: revision, format: format,
+                    extent: raster.declaredExtent, local: bounds?.offset(by: .zero - raster.offset))
+                return bounds
+            }
+        })
     }
 
     private static func movable(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> [LayerID] {

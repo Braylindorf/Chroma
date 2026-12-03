@@ -20,6 +20,14 @@ scripts/bench-lock.sh env CHROMA_BENCH=complex swift test -c release -Xswiftc -e
 It alternates an ordinary group and an artboard around the same paint layer. It reports fit and 100% viewport
 frame medians and 95th percentiles.
 
+To measure Free Transform at fit, set `CHROMA_TRANSFORM_DRAG_LAYERS` to `1` or `20`.
+`FreeTransformDragBenchmark` uses 4000 × 3000 pixel layers and reports main-thread pointer time and
+completed compositor frame time after the initial preview frame.
+
+```sh
+scripts/bench-lock.sh env CHROMA_TRANSFORM_DRAG_LAYERS=20 swift test -c release --jobs 2 -Xswiftc -enable-testing --filter sizedTransformDrag
+```
+
 ## Running it
 
 ```sh

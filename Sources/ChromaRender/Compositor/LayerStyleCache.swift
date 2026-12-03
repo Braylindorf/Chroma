@@ -136,7 +136,7 @@ final class LayerStyleCache {
 
     private func contentBounds(_ node: RenderLayer, measured: inout Set<LayerID>) -> IntRect? {
         let layer = node.layer
-        if let transform = node.transform {
+        if node.hasTransformedRaster, let transform = node.transform {
             let remainder = transform.source.remainder
             return transform.bounds.union(remainder?.surface.allocatedBounds?.offset(by: remainder?.offset ?? .zero) ?? .zero)
         }

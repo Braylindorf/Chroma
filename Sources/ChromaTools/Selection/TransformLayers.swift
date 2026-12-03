@@ -1,0 +1,114 @@
+import ChromaCore
+import CoreGraphics
+
+struct TransformRefusal: Error {
+    let reason: String
+
+    init(_ reason: String) { self.reason = reason }
+}
+
+/// Resolves the selection in stack order. Descendants inherit a group's selection, so selecting
+/// both a group and a child produces one entry for that child.
+struct TransformLayers {
+    struct Member {
+        let layer: Layer
+        /// Hidden layers of a selected group come along and have no part in the box.
+        let isShown: Bool
+
+        var id: LayerID { layer.id }
+        var isVector: Bool { layer.kind == .text || layer.kind == .shape }
+        var linkedMask: LayerMask? { layer.mask?.isLinked == true ? layer.mask : nil }
+
+        var canHaveBounds: Bool {
+            isShown && (isVector || linkedMask?.bounds.isEmpty == false
+                || layer.raster.map { !$0.surface.isEmpty || $0.declaredExtent?.isEmpty == false } == true
+                || layer.inkRaster?.tiles.isEmpty == false)
+        }
+
+        func bounds(forCommand: Bool = false,
+                    rasterBounds: (RasterContent) -> IntRect? = transformRasterBounds) -> IntRect? {
+            if let bounds = transformBounds(layer, rasterBounds: rasterBounds) { return bounds }
+            if forCommand {
+                if let ink = layer.inkRaster?.losslessBounds() { return ink }
+                if let raster = layer.raster, let allocated = raster.surface.allocatedBounds {
+                    return allocated.offset(by: raster.offset)
+                }
+            }
+            return nil
+        }
+    }
+
+    let members: [Member]
+    let selected: Set<LayerID>
+    let selectionLayer: Layer?
+
+    init(_ doc: Document, target: TransformTarget, selected explicit: Set<LayerID>? = nil,
+         hardSelection: Bool? = nil) throws(TransformRefusal) {
+        let selected = explicit ?? Self.selected(in: doc)
+        let single = selected.count == 1 ? selected.first.flatMap(doc.layer) : nil
+        let selectionLayer = target != .canvasFlip && single?.kind == .pixels ? single : nil
+        if target != .permutation,
+           let reason = InkOperation.freeTransform.reason(mode: doc.colorMode, depth: doc.bitDepth) {
+            throw TransformRefusal(reason)
+        }
+        if selectionLayer != nil, doc.colorMode == .cmyk, hardSelection == false {
+            throw TransformRefusal("Feathered selections cannot be transformed on native CMYK plates.")
+        }
+        if doc.selection != nil, selectionLayer?.locks.contains(.transparency) == true {
+            throw TransformRefusal("Transparency is locked.")
+        }
+
+        var members: [Member] = []
+        func collect(_ layers: [Layer], insideSelection: Bool, visible: Bool) throws(TransformRefusal) {
+            for layer in layers {
+                let applies = insideSelection || selected.contains(layer.id)
+                let shown = visible && layer.isVisible
+                let member = Member(layer: layer, isShown: shown)
+                // Adjustments and solid fills cover the canvas. Only their masks have a place on it.
+                let hasPlace = layer.kind != .adjustment && layer.kind != .solidColor
+                if applies && (hasPlace || member.linkedMask != nil) {
+                    if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
+                    if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
+                    if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
+                    if target == .perspective && member.isVector {
+                        throw TransformRefusal("Perspective is unavailable for “\(layer.name)”.")
+                    }
+                    if !layer.isGroup || member.linkedMask != nil { members.append(member) }
+                }
+                if let children = layer.children {
+                    try collect(children, insideSelection: applies, visible: shown)
+                }
+            }
+        }
+        if let single {
+            let visible = doc.parentID(of: single.id).map(doc.isEffectivelyVisible) ?? true
+            try collect([single], insideSelection: false, visible: visible)
+        } else {
+            try collect(doc.layers, insideSelection: false, visible: true)
+        }
+        guard members.contains(where: \.canHaveBounds) else {
+            let reason: String
+            switch single?.kind {
+            case .group: reason = "The group has no content to transform."
+            case .adjustment: reason = "Adjustment layers have no content to transform."
+            case .solidColor: reason = "Solid color layers have no bounds to transform."
+            default: reason = selected.isEmpty ? "Select a layer to transform." : "The selected layers have no content to transform."
+            }
+            throw TransformRefusal(reason)
+        }
+        self.members = members
+        self.selected = selected
+        self.selectionLayer = selectionLayer
+    }
+
+    static func selected(in doc: Document) -> Set<LayerID> {
+        doc.selectedLayerIDs.isEmpty ? Set(doc.activeLayerID.map { [$0] } ?? []) : doc.selectedLayerIDs
+    }
+
+    /// The box around what the members paint, given each one's own region. With only masks to place, it is around those.
+    func box(_ regions: [IntRect?]) -> IntRect? {
+        let shown = zip(members, regions).filter { $0.0.isShown }
+        let content = shown.reduce(nil as IntRect?) { $0.union($1.1) }
+        return content ?? shown.reduce(nil as IntRect?) { $0.union($1.0.linkedMask.map { $0.bounds.offset(by: $0.origin) }) }
+    }
+}

@@ -27,7 +27,7 @@ struct MoveTransformControls: View {
         OptionToggle(title: "Show Transform Controls", isOn: Binding(
             get: { session.inkReason(.freeTransform) == nil && session.options.selection.showTransformControls },
             set: { session.options.selection.showTransformControls = $0 }
-        ), help: "Show handles around the active layer")
+        ), help: "Show handles around selected layers")
         .disabled(because: session.inkReason(.freeTransform))
         let transforming = session.isFreeTransforming
         OptionToggle(title: "Free Transform", isOn: Binding(
@@ -35,14 +35,14 @@ struct MoveTransformControls: View {
             set: { on in
                 if on { session.beginLayerTransform() } else { session.endPendingToolEdits() }
             }
-        ), help: transforming ? "Apply the transform (Return); Esc cancels it" : "Scale, rotate and skew the layer (⌘T)")
+        ), help: transforming ? "Apply the transform (Return); Esc cancels it" : "Scale, rotate and skew selected layers (⌘T)")
         .disabled(because: session.layerTransformReason())
         if transforming {
             OptionMenu(label: "Mode", selection: Binding(
                 get: { session.freeTransformMode ?? .scale },
                 set: { session.beginLayerTransform($0) }
             ), options: TransformMode.allCases, title: \.title,
-                       reason: { session.layerTransformReason($0) }, help: "Choose how dragging the transform box edits the layer")
+                       reason: { session.layerTransformReason($0) }, help: "Choose how to transform selected layers")
             OptionMenu(label: "Interpolation", selection: Binding(
                 get: { session.options.selection.interpolation },
                 set: { session.options.selection.interpolation = $0 }

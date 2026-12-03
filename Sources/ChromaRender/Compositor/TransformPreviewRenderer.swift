@@ -12,36 +12,47 @@ final class TransformPreviewRenderer {
         let bounds: IntRect
     }
 
+    private final class Sources {
+        var raster: Source?
+        var remainder: Source?
+        var mask: Source?
+        var maskRevision: UInt64?
+        var selection: Source?
+        var vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?
+        var preparedVector = false
+    }
+
     private var sourceID: UInt64?
-    private var raster: Source?
-    private var remainder: Source?
-    private var mask: Source?
-    private var maskRevision: UInt64?
-    private var selection: Source?
-    private var vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?
-    private var preparedVector = false
+    private var sources: [UInt64: Sources] = [:]
+    private var sourceAreaLimit = 16_777_216
 
     func retainSource(for preview: TransformPreview?) {
         guard sourceID != preview?.source.id else { return }
         sourceID = preview?.source.id
-        raster = nil
-        remainder = nil
-        mask = nil
-        maskRevision = nil
-        selection = nil
-        vector = nil
-        preparedVector = false
+        sources.removeAll(keepingCapacity: true)
+        let count = (preview?.additionalLayers.count ?? 0) + 1
+        // Bound residency for all the immutable raster sources retained during the gesture.
+        sourceAreaLimit = min(16_777_216, 33_554_432 / count)
+    }
+
+    private func sources(for preview: TransformPreview) -> Sources {
+        let id = preview.source.id
+        if let cached = sources[id] { return cached }
+        let cached = Sources()
+        sources[id] = cached
+        return cached
     }
 
     /// Use the captured vector geometry for both drawing and damage. A stored cache
     /// may be smaller than the live glyphs, for example after a font is removed.
     func includingVectorBounds(_ preview: TransformPreview, colorSpace: CGColorSpace) -> TransformPreview {
         guard let affine = preview.vectorAffine, let content = preview.source.vectorContent else { return preview }
-        if !preparedVector {
-            vector = VectorDrawing.prepare(content, colorSpace: colorSpace).map { ($0, colorSpace) }
-            preparedVector = true
+        let cached = sources(for: preview)
+        if !cached.preparedVector {
+            cached.vector = VectorDrawing.prepare(content, colorSpace: colorSpace).map { ($0, colorSpace) }
+            cached.preparedVector = true
         }
-        guard let vector else { return preview }
+        guard let vector = cached.vector else { return preview }
         let ink = vector.drawing.bounds.applying(affine)
         let limit = CGFloat(Int.max / 4)
         guard [ink.minX, ink.minY, ink.maxX, ink.maxY].allSatisfy({ abs($0) < limit }) else { return preview }
@@ -51,39 +62,39 @@ final class TransformPreviewRenderer {
     func prepare(_ preview: TransformPreview, layer: Layer, content: IntRect, region: IntRect,
                  cache: LayerTextureCache, context: MetalContext, command: FrameCommand,
                  pyramid: LayerPyramid) throws {
-        retainSource(for: preview)
+        let cached = sources(for: preview)
         let grid = cache.grid
         let source = preview.source
         let remainingBounds = source.remainder.flatMap { $0.surface.allocatedBounds?.offset(by: $0.offset) }
         let occupied = grid.covering(preview.bounds.union(remainingBounds ?? .zero)).intersection(content)
         if !occupied.isEmpty {
             let plane: CompositePlane
-            if let drawn = try drawVector(preview, region: occupied, grid: grid, context: context) {
+            if let drawn = try drawVector(preview, vector: cached.vector, region: occupied, grid: grid, context: context) {
                 plane = drawn
             } else {
-                if raster == nil {
-                    raster = try assemble(source.raster, rect: source.bounds, context: context,
+                if cached.raster == nil {
+                    cached.raster = try assemble(source.raster, rect: source.bounds, context: context,
                                           command: command, pyramid: pyramid)
                 }
-                if remainder == nil, let remainingBounds, let remaining = source.remainder {
-                    remainder = try assemble(remaining, rect: remainingBounds, context: context,
+                if cached.remainder == nil, let remainingBounds, let remaining = source.remainder {
+                    cached.remainder = try assemble(remaining, rect: remainingBounds, context: context,
                                               command: command, pyramid: pyramid)
                 }
-                plane = try warp(raster, remainder: remainder, using: preview, region: occupied,
+                plane = try warp(cached.raster, remainder: cached.remainder, using: preview, region: occupied,
                                  grid: grid, context: context, command: command)
             }
-            cache.setTransformedRaster(plane, bounds: occupied)
+            cache.setTransformedRaster(plane, bounds: occupied, for: layer.id)
         }
         if let linked = layer.mask, linked.isEnabled, let destination = preview.linkedMaskBounds {
             let rect = grid.covering(destination).intersection(region)
             let outside = Float(linked.defaultValue) / 255
             var plane: CompositePlane?
             if !rect.isEmpty {
-                if maskRevision != linked.revision {
-                    mask = try maskSource(linked, context: context)
-                    maskRevision = linked.revision
+                if cached.maskRevision != linked.revision {
+                    cached.mask = try maskSource(linked, context: context)
+                    cached.maskRevision = linked.revision
                 }
-                plane = try warp(mask, using: preview, region: rect, grid: grid, context: context,
+                plane = try warp(cached.mask, using: preview, region: rect, grid: grid, context: context,
                                  command: command, outside: outside, wordMask: linked.is16Bit)
             }
             cache.setTransformedMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
@@ -91,7 +102,8 @@ final class TransformPreviewRenderer {
         }
     }
 
-    private func drawVector(_ preview: TransformPreview, region: IntRect,
+    private func drawVector(_ preview: TransformPreview, vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?,
+                            region: IntRect,
                             grid: DisplayGrid, context: MetalContext) throws -> CompositePlane? {
         guard let affine = preview.vectorAffine, let vector else { return nil }
         let scale = 1 / CGFloat(grid.factor)
@@ -112,9 +124,12 @@ final class TransformPreviewRenderer {
             .intersection(target.rect).intersection(canvas))
         guard !region.isEmpty else { return nil }
         retainSource(for: preview)
-        if selection == nil { selection = try graySource(picked.mask, crop: bounds, origin: .zero, context: context) }
+        let cached = sources(for: preview)
+        if cached.selection == nil {
+            cached.selection = try graySource(picked.mask, crop: bounds, origin: .zero, context: context)
+        }
         let command = try context.makeFrameCommand(label: "Chroma transform selection")
-        let coverage = try warp(selection, using: preview, region: region, grid: grid, context: context,
+        let coverage = try warp(cached.selection, using: preview, region: region, grid: grid, context: context,
                                 command: command, outside: 0)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
             width: region.width, height: region.height, mipmapped: true)
@@ -142,7 +157,7 @@ final class TransformPreviewRenderer {
     private func assemble(_ raster: RasterContent, rect: IntRect, context: MetalContext, command: FrameCommand,
                           pyramid: LayerPyramid) throws -> Source {
         let local = IntRect(size: rect.size)
-        let grid = Self.sourceGrid(for: local)
+        let grid = Self.sourceGrid(for: local, areaLimit: sourceAreaLimit)
         let region = grid.covering(local)
         guard max(region.width, region.height) <= Compositor.textureLimit else {
             throw RenderError.canvasSize(region.size, limit: Compositor.textureLimit)
@@ -176,7 +191,7 @@ final class TransformPreviewRenderer {
     private func graySource(_ buffer: GrayBuffer, crop: IntRect, origin: IntPoint,
                             context: MetalContext) throws -> Source? {
         guard !crop.isEmpty else { return nil }
-        let grid = Self.sourceGrid(for: crop)
+        let grid = Self.sourceGrid(for: crop, areaLimit: sourceAreaLimit)
         let rect = grid.documentRect(grid.covering(crop))
         let texture: (any MTLTexture)?
         if grid == .full {
@@ -206,7 +221,7 @@ final class TransformPreviewRenderer {
             return try graySource(mask.buffer, crop: crop, origin: mask.origin, context: context)
         }
         guard !crop.isEmpty else { return nil }
-        let grid = Self.sourceGrid(for: crop)
+        let grid = Self.sourceGrid(for: crop, areaLimit: sourceAreaLimit)
         let region = grid.covering(crop)
         let rect = grid.documentRect(region)
         var input = mask
@@ -227,11 +242,11 @@ final class TransformPreviewRenderer {
         return Source(plane: plane, rect: rect.offset(by: mask.origin), bounds: crop.offset(by: mask.origin))
     }
 
-    private static func sourceGrid(for rect: IntRect) -> DisplayGrid {
+    private static func sourceGrid(for rect: IntRect, areaLimit: Int) -> DisplayGrid {
         var grid = DisplayGrid.full
         while grid.factor < Tile.size {
             let size = grid.covering(rect).size
-            if max(size.width, size.height) <= 8192 && Double(size.width) * Double(size.height) <= 16_777_216 {
+            if max(size.width, size.height) <= 8192 && Double(size.width) * Double(size.height) <= Double(areaLimit) {
                 break
             }
             grid = DisplayGrid(factor: grid.factor * 2)

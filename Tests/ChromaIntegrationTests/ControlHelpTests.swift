@@ -93,7 +93,7 @@ import Testing
     }
 
     @Test func anOptionSaysWhyItIsDisabledAndOtherwiseWhatItDoes() throws {
-        for (mode, help) in [(ColorMode.rgb, "Show handles around the active layer"), (.cmyk, nil)] {
+        for (mode, help) in [(ColorMode.rgb, "Show handles around selected layers"), (.cmyk, nil)] {
             let session = try Self.session(.move, mode)
             let bar = Hosted(OptionsBar().environment(session).environment(session.app), size: CGSize(width: 2400, height: 60))
             defer { bar.close() }

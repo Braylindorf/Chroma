@@ -126,40 +126,23 @@ public struct TransformRepeat: Sendable {
 enum TransformTarget {
     case interactive, perspective, permutation, canvasFlip
 
-    /// Returns a reason using only layer metadata. A possibly empty plane is checked when reading its bounds.
-    func reason(in doc: Document, id: LayerID?, hardSelection: Bool?) -> String? {
-        guard let id, let layer = doc.layer(id) else { return "Select a layer to transform." }
-        if !doc.isEffectivelyVisible(id) { return "The target layer is hidden." }
-        if !layer.locks.intersection([.position, .pixels]).isEmpty { return "The layer is locked." }
-        if self != .canvasFlip {
-            switch layer.kind {
-            case .group: return "Select a layer inside the group to transform."
-            case .adjustment: return "Adjustment layers have no content to transform."
-            case .solidColor: return "Solid color layers have no bounds to transform."
-            case .pixels, .text, .shape: break
-            }
+    /// Returns a reason using only layer metadata. Tight pixel bounds are read when a transform opens.
+    func reason(in doc: Document, hardSelection: Bool? = nil) -> String? {
+        do {
+            _ = try TransformLayers(doc, target: self, hardSelection: hardSelection)
+            return nil
+        } catch {
+            return error.reason
         }
-        if self == .perspective, layer.kind != .pixels { return "Perspective requires a pixel layer." }
-        if self == .interactive || self == .perspective || self == .canvasFlip {
-            return InkOperation.freeTransform.reason(mode: doc.colorMode, depth: doc.bitDepth)
-                ?? selectionLockReason(layer, doc: doc)
-        }
-        if doc.colorMode == .cmyk, hardSelection == false {
-            return "Feathered selections cannot be transformed on native CMYK plates."
-        }
-        return selectionLockReason(layer, doc: doc)
-    }
-
-    private func selectionLockReason(_ layer: Layer, doc: Document) -> String? {
-        guard self != .canvasFlip, doc.selection != nil, layer.kind == .pixels,
-              layer.locks.contains(.transparency) else { return nil }
-        return "Transparency is locked."
     }
 }
 
-func transformBounds(_ layer: Layer) -> IntRect? {
-    if let raster = layer.raster,
-       let bounds = raster.surface.format == .rgba16u ? raster.planeBounds() : raster.contentBounds() { return bounds }
+func transformRasterBounds(_ raster: RasterContent) -> IntRect? {
+    raster.surface.format == .rgba16u ? raster.planeBounds() : raster.contentBounds()
+}
+
+func transformBounds(_ layer: Layer, rasterBounds: (RasterContent) -> IntRect? = transformRasterBounds) -> IntRect? {
+    if let raster = layer.raster, let bounds = rasterBounds(raster) { return bounds }
     let rect: CGRect
     switch layer.content {
     case .text(let text, _):

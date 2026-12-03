@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// The floating coverage and remaining raster are prepared once per gesture. Subsequent
 /// previews are made from that same baseline, so rounding and alpha changes don't accumulate.
-struct LiftedPixels {
+struct LiftedPixels: Sendable {
     let layerID: LayerID
     let sourceRect: IntRect
     let selection: Selection

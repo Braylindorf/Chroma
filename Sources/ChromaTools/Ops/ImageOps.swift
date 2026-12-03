@@ -308,24 +308,30 @@ public enum ImageOps {
     }
 
     static func flippingLayer(_ doc: Document, _ id: LayerID, horizontal: Bool) -> Document? {
-        guard TransformTarget.canvasFlip.reason(in: doc, id: id, hardSelection: nil) == nil else { return nil }
-        let affine = flip(doc.size, horizontal: horizontal)
-        let mapping = ImageMapping(affine)
-        var out = doc
-        var mappedAll = true
-        out.updateLayer(id) { layer in
-            mappedAll = mapLayer(&layer, mapping: mapping, interpolation: .nearestNeighbor, area: false,
-                                 colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
-            layer.withChildren { children in
-                walk(&children) {
-                    if mappedAll {
-                        mappedAll = mapLayer(&$0, mapping: mapping, interpolation: .nearestNeighbor, area: false,
-                                             colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
-                    }
-                }
-            }
+        flippingLayers(doc, selected: [id], horizontal: horizontal)
+    }
+
+    static func flippingLayers(_ doc: Document, selected: Set<LayerID>? = nil, horizontal: Bool) -> Document? {
+        guard let targets = try? TransformLayers(doc, target: .canvasFlip, selected: selected) else { return nil }
+        let mapping = ImageMapping(flip(doc.size, horizontal: horizontal))
+        for member in targets.members {
+            if let mask = member.linkedMask, !mask.bounds.isEmpty,
+               TransformContent.mappedMaskBounds(mask, mapping: mapping) == nil { return nil }
         }
-        return mappedAll ? out : nil
+        let ids = targets.members.map(\.id)
+        return TransformWorker.finish(layerCount: ids.count) {
+            let colorSpace = doc.colorSpace
+            var out = doc
+            for id in ids {
+                var mapped = true
+                out.updateLayer(id) {
+                    mapped = mapLayer(&$0, mapping: mapping, interpolation: .nearestNeighbor, area: false,
+                                      colorSpace: colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
+                }
+                if !mapped { return nil }
+            }
+            return out
+        }
     }
 
     /// Rotates one layer (and a group's children) by `degrees` clockwise on screen about the center of its

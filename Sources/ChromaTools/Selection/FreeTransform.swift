@@ -16,10 +16,12 @@ final class FreeTransform {
     }
 
     let base: Document
-    let id: LayerID
+    let layerIDs: [LayerID]
+    let snapExclusions: Set<LayerID>
     let source: IntRect
     let lifted: LiftedPixels?
-    let isVector: Bool
+    private let vectorName: String?
+    private var isVector: Bool { vectorName != nil }
     var quad: [CGPoint]
     private(set) var mode: TransformMode
     private var preferPermutation = false
@@ -27,30 +29,25 @@ final class FreeTransform {
     private(set) var appliedPermutation = false
     var drag: Drag?
     private var lastValidPreview = false
-    private let previewSource: TransformPreview.Source?
-    private let linkedMask: LayerMask?
+    private let members: [TransformContent]
     private var displayedQuad: [CGPoint]?
     /// Snapping for the current drag (collected at mouse-down, without the layer being transformed).
     private var snapper: Snapper?
     private(set) var snapFeedback: SnapFeedback?
 
-    init(base: Document, layer: Layer, source: IntRect, lifted: LiftedPixels?, mode: TransformMode = .scale) {
+    init(base: Document, layers: TransformLayers, source: IntRect, lifted: LiftedPixels?,
+         regions: [IntRect?], mode: TransformMode = .scale, preparePreview: Bool = true) {
         self.base = base
-        self.id = layer.id
+        layerIDs = layers.members.map(\.id)
+        snapExclusions = layers.selected.union(layerIDs)
         self.source = source
         self.lifted = lifted
         self.mode = mode
-        let vectorLayer = layer.kind == .text || layer.kind == .shape
-        isVector = vectorLayer
         quad = source.cgRect.corners
-        let raster = lifted?.floating ?? layer.raster
-        previewSource = raster.map {
-            let vectorContent = vectorLayer && lifted == nil && $0.surface.format != .rgba16u ? layer.content : nil
-            return TransformPreview.Source(layerID: layer.id, raster: $0, bounds: source,
-                                           remainder: lifted?.remainder, selection: lifted?.selection,
-                                           vectorContent: vectorContent)
+        members = zip(layers.members, regions).map {
+            TransformContent($0, bounds: $1, format: base.pixelFormat, lifted: lifted, preparePreview: preparePreview)
         }
-        linkedMask = lifted == nil && layer.mask?.isLinked == true ? layer.mask : nil
+        vectorName = members.lazy.compactMap(\.vectorName).first
     }
 
     var changed: Bool { !matches(quad, source.cgRect.corners) }
@@ -163,7 +160,7 @@ final class FreeTransform {
                 let perspective = index.isMultiple(of: 2)
                     && (command ? event.modifiers.contains([.option, .shift]) : mode == .perspective)
                 if isVector && perspective {
-                    ctx.showMessage("Perspective requires a pixel layer.")
+                    ctx.showMessage(perspectiveReason)
                     return
                 }
                 let handle = !command && mode == .skew && index.isMultiple(of: 2)
@@ -189,29 +186,50 @@ final class FreeTransform {
               let mapping = ImageMapping(source: source, quad: proposed),
               let bounds = mapping.bounds(of: source),
               Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4) else { return false }
-        guard ImageOps.canMapExactMask(linkedMask, mapping: mapping) else {
-            ctx.showMessage("The transform exceeds the supported layer-mask dimensions.")
+        if let reason = invalidMappingReason(mapping) {
+            ctx.showMessage(reason)
             return false
         }
         quad = proposed
         let interpolation = ctx.options.selection.interpolation
-        if let previewSource {
-            let maskBounds = linkedMask.flatMap { mask -> IntRect? in
-                let old = mask.bounds.offset(by: mask.origin)
-                if let delta = mapping.integerTranslation { return old.offset(by: delta) }
-                guard let mapped = mapping.bounds(of: old),
-                      Double(mapped.width) * Double(mapped.height) <= 67_108_864 else { return nil }
-                return mapped
-            }
-            let sample = TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse, bounds: bounds,
-                                          linkedMaskBounds: maskBounds, nearest: interpolation == .nearestNeighbor || (preferPermutation && mapping.isPixelPermutation),
-                                          isIdentity: !changed,
-                                          vectorAffine: previewSource.vectorContent == nil ? nil : mapping.affine)
+        let nearest = interpolation == .nearestNeighbor || (preferPermutation && mapping.isPixelPermutation)
+        let identity = !changed
+        func sample(_ member: TransformContent) -> TransformPreview? {
+            guard let previewSource = member.previewSource else { return nil }
+            let destination = member.bounds == source ? bounds : mapping.bounds(of: member.bounds) ?? .zero
+            return TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse,
+                                    bounds: member.bounds.isEmpty ? .zero : destination,
+                                    linkedMaskBounds: member.mappedMaskBounds(mapping), nearest: nearest,
+                                    isIdentity: identity,
+                                    vectorAffine: previewSource.vectorContent == nil ? nil : mapping.affine)
+        }
+        if let first = members.first.flatMap(sample) {
+            let sample = members.count == 1 ? first : first.includingLayers(members.dropFirst().compactMap(sample))
             if displayedQuad == nil { displayedQuad = source.cgRect.corners }
             if ctx.setTransformPreview(sample) { return true }
             displayedQuad = nil
         }
+        if members.count > 1 {
+            ctx.invalidateOverlay()
+            return true
+        }
         return apply(ctx, interpolation: interpolation == .bicubic ? .bilinear : interpolation)
+    }
+
+    private var perspectiveReason: String {
+        if let vectorName { return "Perspective is unavailable for “\(vectorName)”." }
+        return "Perspective requires a pixel layer."
+    }
+
+    private func invalidMappingReason(_ mapping: ImageMapping, applyingSelection: Bool = false) -> String? {
+        if isVector, mapping.affine == nil { return perspectiveReason }
+        if applyingSelection { return nil }
+        for member in members {
+            if let mask = member.linkedMask, !mask.bounds.isEmpty, member.mappedMaskBounds(mapping) == nil {
+                return "The transform exceeds the supported layer-mask dimensions."
+            }
+        }
+        return nil
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
@@ -224,20 +242,21 @@ final class FreeTransform {
         zip(a, b).allSatisfy { $0.distance(to: $1) < 1e-8 }
     }
 
-    func apply(_ quad: [CGPoint], in ctx: any ToolContext, interpolation: Interpolation) -> Bool {
+    func apply(_ quad: [CGPoint], in ctx: any ToolContext, interpolation: Interpolation,
+               selection: Selection? = nil, preferPermutation: Bool = false) -> Bool {
         guard let mapping = ImageMapping(source: source, quad: quad),
               let bounds = mapping.bounds(of: source),
-              Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4),
-              ImageOps.canMapExactMask(linkedMask, mapping: mapping) else {
-            ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
+              preferPermutation || Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4) else {
+            ctx.showMessage("The transform exceeds the supported raster dimensions.")
             return false
         }
         self.quad = quad
-        return apply(ctx, interpolation: interpolation)
+        self.preferPermutation = preferPermutation
+        return apply(ctx, interpolation: interpolation, selection: selection)
     }
 
     @discardableResult
-    func apply(_ ctx: any ToolContext, interpolation: Interpolation) -> Bool {
+    func apply(_ ctx: any ToolContext, interpolation: Interpolation, selection: Selection? = nil) -> Bool {
         appliedPermutation = false
         if !changed {
             if lastValidPreview {
@@ -248,46 +267,23 @@ final class FreeTransform {
             return false
         }
         guard let mapping = ImageMapping(source: source, quad: quad) else { return false }
-        if preferPermutation, let permutation = PixelPermutation(mapping), lifted?.selection.isHardEdged != false {
-            guard let doc = ImageOps.permuteLayer(base, id: id, with: permutation, selection: lifted?.selection) else {
-                ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
-                return false
-            }
-            appliedPermutation = true
-            publish(doc, in: ctx)
-            return true
-        }
-        var doc = base
-        var valid = true
-        if let lifted {
-            lifted.apply(to: &doc, quad: quad, mapping: mapping, interpolation: interpolation)
-        } else {
-            doc.updateLayer(id) { layer in
-                if isVector, let affine = mapping.affine {
-                    VectorGeometry.apply(&layer, affine: affine, colorSpace: base.colorSpace, format: base.pixelFormat,
-                                         interpolation: interpolation)
-                } else {
-                    layer.withPixels {
-                        let format = $0.surface.format == .rgba16u || base.pixelFormat == .rgba16u
-                            ? $0.surface.format : base.pixelFormat
-                        if let result = ImageResampler.raster($0, source: source, mapping: mapping,
-                                                             interpolation: interpolation, format: format) { $0 = result }
-                        else if format == .rgba16u { valid = false }
-                    }
-                }
-                if var mask = layer.mask, mask.isLinked {
-                    ImageOps.mapMask(&mask, mapping: mapping, interpolation: interpolation)
-                    layer.mask = mask
-                }
-            }
-        }
-        guard valid else {
-            ctx.document = base
-            ctx.invalidate(nil)
-            ctx.showMessage("The transform exceeds the supported raster dimensions.")
+        if let reason = invalidMappingReason(mapping, applyingSelection: selection != nil) {
+            ctx.showMessage(reason)
             return false
         }
-        publish(doc, in: ctx)
+        let commit = TransformCommit(base: base, members: members, mapping: mapping, quad: quad, lifted: lifted,
+                                     interpolation: interpolation, preferPermutation: preferPermutation,
+                                     selection: selection ?? lifted?.selection)
+        guard let result = commit.finish() else {
+            if lastValidPreview {
+                ctx.document = base
+                ctx.invalidate(nil)
+            }
+            ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
+            return false
+        }
+        appliedPermutation = result.exact
+        publish(result.document, in: ctx)
         return true
     }
 
@@ -299,7 +295,7 @@ final class FreeTransform {
     }
 
     func didPresent(_ preview: TransformPreview) -> Bool {
-        guard preview.source.id == previewSource?.id, displayedQuad != preview.quad else { return false }
+        guard preview.source.id == members.first?.previewSource?.id, displayedQuad != preview.quad else { return false }
         displayedQuad = preview.quad
         return true
     }

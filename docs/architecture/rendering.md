@@ -57,13 +57,14 @@ uses the background `panelPreview` path. [`CanvasRenderer`](../../Sources/Chroma
 its separate instance to `CanvasPreparation` on the serial preparation queue. Export creates a fresh compositor for
 the file worker or band producer. [Native-ink layer thumbnails](../../Sources/ChromaUI/Panels/LayerThumbnail.swift) also create their own.
 
-During affine Free Transform, `TransformPreviewRenderer` prepares drawing commands from the captured
-text or shape once per gesture. It includes ink outside the stored cache in display damage and paints
-affected chunks directly in the destination grid. The preview uses the same Core Text and Quartz
-drawing commands as the committed cache and goes through the ordinary mask, blend and style passes.
-Raster layers, lifted selections and retained
-UInt16 vector caches use the immutable raster preview source. The settled document is displayed from
-its document-resolution composite.
+During Free Transform, each layer in the sample substitutes its raster, linked mask or both in the
+ordinary render plan. Clipping, group isolation, blend modes and layer styles use the same passes as
+a committed edit. `TransformPreviewRenderer` prepares drawing commands from captured text and shape
+geometry once per gesture. It adds ink outside the stored cache to display damage and draws affected
+chunks in the destination grid. Raster layers, lifted selections and retained UInt16 vector caches
+use immutable preview sources. Large layer sets share a source-texture budget and can use a coarser
+viewport grid during the preview. The canvas presents the entire sample and its handles together and
+returns to the requested viewport grid after commit or cancel.
 
 The Metal 4 display queue is the default on supported GPUs, with the classic queue as fallback.
 See [`MetalContext.init`](../../Sources/ChromaRender/Metal/MetalContext.swift).

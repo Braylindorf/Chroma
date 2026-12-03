@@ -218,12 +218,19 @@ struct RenderLayer {
 
     static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
                      transform: TransformPreview? = nil) -> [RenderLayer] {
+        let additional = transform?.additionalLayers ?? []
+        let transforms = Dictionary(uniqueKeysWithValues: additional.map { ($0.source.layerID, $0) })
+        return plan(layers, profile: profile, only: only, primary: transform, additional: transforms)
+    }
+
+    private static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
+                             primary: TransformPreview?, additional: [LayerID: TransformPreview]) -> [RenderLayer] {
         layers.map { layer in
             let includesLayer = only?.contains(layer.id) ?? true
             let children = layer.isVisible ? plan(layer.children ?? [], profile: profile,
-                                                  only: includesLayer ? nil : only, transform: transform) : []
+                                                  only: includesLayer ? nil : only, primary: primary, additional: additional) : []
             return RenderLayer(layer: resolved(layer, for: profile), children: children, includesLayer: includesLayer,
-                               transform: layer.id == transform?.source.layerID ? transform : nil)
+                               transform: layer.id == primary?.source.layerID ? primary : additional[layer.id])
         }
     }
 
@@ -233,6 +240,9 @@ struct RenderLayer {
         layer.content = .adjustment(adjustment.resolved(for: profile))
         return layer
     }
+
+    var hasTransformedRaster: Bool { transform?.source.bounds.isEmpty == false }
+    var containsTransform: Bool { transform != nil || children.contains(where: \.containsTransform) }
 
     var clipsToBase: Bool { (includesLayer || children.isEmpty) && layer.isClippingMask }
     var isDrawn: Bool { layer.isVisible && (includesLayer || !children.isEmpty) }

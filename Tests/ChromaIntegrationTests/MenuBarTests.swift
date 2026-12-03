@@ -79,8 +79,8 @@ import Testing
                     "View ▸ Pixel Aspect Ratio ▸ Square Pixels", "View ▸ Rulers", "Window ▸ Hide Panels",
                 ]
                 let reasons = [
-                    "Edit ▸ Free Transform": "The layer is locked.",
-                    "Edit ▸ Transform ▸ Flip Horizontal": "The layer is locked.",
+                    "Edit ▸ Free Transform": "“Background” is position-locked.",
+                    "Edit ▸ Transform ▸ Flip Horizontal": "“Background” is position-locked.",
                     "File ▸ Export ▸ Export Slices…": "Draw slices with the Slice tool first.",
                     "File ▸ Export ▸ Artboards to Files…": "Create a visible artboard first.",
                     "Edit ▸ Cut": "Make a selection first.",
