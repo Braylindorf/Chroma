@@ -210,6 +210,8 @@ public final class EditorSession: Identifiable, ToolContext {
     public var dockHidden = false
     /// The canvas view hosting this session (weak), used for animated zooms and fit-to-window.
     @ObservationIgnored public weak var canvasHost: (any CanvasHosting)?
+    /// Takes the canvas's clicks while a panel or dialog asks for a point in the image.
+    @ObservationIgnored var canvasPicker: CanvasPicker?
     /// Called by `invalidateOverlay()` so the canvas can redraw its overlay without SwiftUI.
     @ObservationIgnored public var onOverlayInvalidate: (() -> Void)?
 

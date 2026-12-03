@@ -14,12 +14,12 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`, `ExportSlicesItem.swift`), the rules its items share (`MenuItems.swift`) and what it shows that isn't observable (`MenuWindowState.swift`) |
 | `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
 | `Session/` | `AppModel`, `EditorSession` and its core extensions, `DialogRequest`, the profile library, gate and Color Settings (see [Color profiles](#color-profiles)) |
-| `Canvas/` | `CanvasNSView` (input and the Metal view), the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
+| `Canvas/` | `CanvasNSView` (input and the Metal view), `CanvasPicker`, the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
 | `Workspace/` | A document window's layout: options bar, tool palette, panel dock, status bar |
 | `Panels/` | Every dock panel, the AppKit Layers list and Properties host, preset stores, and the session extensions panels need |
 | `Settings/` | The Settings window and its General, Performance and Color panes (`SettingsWindow.swift`), and what General edits (`GeneralPreferences.swift`) |
 | `Dialogs/` | Sheets for New Document, image and canvas size, filters and adjustments, Layer Style, Assign and Convert to Profile, ink colors and export. Also document templates, the Units & Grid settings pane (`GridGuidesPreferences.swift`) and the Color Settings window |
-| `Components/` | Shared controls (numeric fields, sliders, color pickers, the profile picker, curves, levels, gradient editor), `InterfaceColors`, `Units`, image sampling for thumbnails |
+| `Components/` | Shared controls (numeric fields, sliders, color pickers, the profile picker, curves, levels, their point pickers, gradient editor), `InterfaceColors`, `Units`, image sampling for thumbnails |
 | `TextEditing/` | The inline text editor the Type tool opens, and the type settings it publishes to Properties (`EditedTypeStyle.swift`) |
 | `Theme/` | Aurora tokens and button styles |
 
@@ -71,6 +71,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | The catalog profiles a picker lists | `app.profileLibrary` (`ProfileLibrary`) | Resolved once off the main thread; `options` and `isReady` change when resolution finishes, `options` when a file is located. |
 | The Ruler's measurement, Slice Select's selected slice | `RulerTool.readout`, `SliceSelectTool.selection` (through `session.rulerTool`, `session.sliceSelectTool`) | Written when a gesture ends and at most 30 times a second during a ruler drag. |
 | A picture of the document (Navigator, Histogram) | `CompositeRevision(session)` with `CompositeSampler` | Refreshes use `CompositeRevision` (session, pixel and structure revisions). The sampler debounces updates and calls `Compositor.panelPreview` off the main thread, keeping the encoded sample buffer (`preview`) beside the display image. |
+| The histogram in an adjustment's editor | `AdjustmentSource` | Reads the image going into the adjustment, so it doesn't depend on the settings. `refresh` takes a `CompositeRevision` and reads off the main thread with `HistogramReader`. |
 | A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). |
 | The window's edited dot | `session.isDirty` | Written only when it flips. |
 
@@ -316,6 +317,40 @@ unless the shape is turned or slanted; then it stretches `transform`, as Free Tr
 `Layer.place` moves a linked mask along and reuses the pixels of a shape moved by whole pixels. A position lock
 disables the fields, and `EditorSession.updateShape` refuses the change (`shapeLockReason`).
 
+### Auto and the point pickers
+
+Levels and Curves share [`TonePointRow`](../../Sources/ChromaUI/Components/TonePointControls.swift): black, gray and
+white point pickers, Auto, and Reset for the chosen channel. The arithmetic is in
+[`TonePoints.swift`](../../Sources/ChromaCore/Adjustments/TonePoints.swift).
+
+- [`AdjustmentSource`](../../Sources/ChromaUI/Components/AdjustmentSource.swift) supplies the histogram and the picked
+  colors. For an adjustment layer it reads `Document.inputOfAdjustment`, the document whose composite is what that layer
+  receives. For a dialog it reads the committed pixels or mask of the active layer, over the whole layer.
+- Auto clips 0.1% of the pixels at each end. With RGB chosen, one pair of points covers the widest range any channel
+  needs. With one channel chosen it sets that channel. In Curves the chosen curve becomes a straight line.
+- Black and white set the end points of the red, green and blue channels, whichever channel is shown. Gray sets their
+  midtones, or one middle curve point, and no end point. A grayscale image or a mask has one channel, so black and white
+  set the shared settings and there is no gray picker.
+- A pick averages the Eyedropper's Sample Size by coverage, at the source's own precision. A click outside the canvas, on
+  a transparent pixel, or on a color that can't become that point shows a message and changes nothing. So does a click
+  while a tool other than Crop holds an unfinished edit, because recording the change would finish that edit.
+- Each pick is one history step, or one change in the dialog. Picks apply in the order of their clicks.
+
+### Picking on the canvas
+
+[`CanvasPicker`](../../Sources/ChromaUI/Canvas/CanvasPicker.swift) lends the canvas's clicks to a panel or dialog. It
+reports presses and drags as document points with their modifiers, shows its cursor, and knows nothing about who asked.
+The active tool gets none of those events, its hover feedback is hidden, and its pending state stays as it was.
+
+`CanvasNSView` offers each mouse event to `session.canvasPicker` first. A sheet keeps events from the canvas, so under
+one a local event monitor takes them before the window does, and a tracking area follows the pointer. Space-drag and
+scrolling still move the view where the canvas can receive them.
+
+A picker ends on Escape, which the tool and the dialog then don't see. It also ends when the active tool, active layer or
+front document changes, a dialog opens or closes, the canvas leaves its window, or another picker starts. The controls
+that start one call `end()` when they go away. SwiftUI may not call `onDisappear` for the content of a closed sheet, which
+is why the picker watches the dialog itself.
+
 ## Panels and the dock
 
 `PanelKind` (`Panels/Panels.swift`) is the registry: add a case, a title, an SF Symbol and the view in
@@ -439,6 +474,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys |
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
+| `CanvasPickerTests.swift`, `TonePointPickerTests.swift` | Canvas clicks with and without a sheet reaching the tool; a picker outliving what it was started for; picked colors off by more than one code in any depth or mode; history steps; Auto, Reset and their disabled reasons |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
 | `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
 | `BrushTipControlsTests.swift` | The brush button and popover changing another tool's brush, a disabled control that doesn't say why, the pointer's outline |

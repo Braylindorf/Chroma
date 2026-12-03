@@ -209,7 +209,7 @@ public enum AdjustmentMath {
         }
     }
 
-    private static func level(_ x: Float, _ p: LevelsChannel) -> Float {
+    static func level(_ x: Float, _ p: LevelsChannel) -> Float {
         let normalized = clamp((x - p.inputBlack) / max(p.inputWhite - p.inputBlack, 1e-6), 0, 1)
         return clamp(lerp(p.outputBlack, p.outputWhite, pow(normalized, 1 / max(0.01, p.gamma))), 0, 1)
     }
@@ -267,7 +267,7 @@ public enum AdjustmentMath {
         return t * t * (3 - 2 * t)
     }
 
-    private static func luma(_ c: SIMD3<Float>) -> Float { dot(c, SIMD3(0.299, 0.587, 0.114)) }
+    static func luma(_ c: SIMD3<Float>) -> Float { dot(c, SIMD3(0.299, 0.587, 0.114)) }
 
     private static func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
 

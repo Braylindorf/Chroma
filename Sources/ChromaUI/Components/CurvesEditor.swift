@@ -1,4 +1,4 @@
-// Curves editor: per-channel points over a histogram backdrop.
+// Curves editor: per-channel points over a histogram backdrop, Auto and the point pickers.
 import ChromaCore
 import ChromaRender
 import SwiftUI
@@ -9,6 +9,9 @@ enum CurveChannel: String, CaseIterable, Identifiable {
     var label: String { switch self { case .rgb: "RGB"; case .red: "Red"; case .green: "Green"; case .blue: "Blue" } }
     var keyPath: WritableKeyPath<CurvesParams, [CurvePoint]> {
         switch self { case .rgb: \.rgb; case .red: \.red; case .green: \.green; case .blue: \.blue }
+    }
+    var tone: ToneChannel {
+        switch self { case .rgb: .all; case .red: .red; case .green: .green; case .blue: .blue }
     }
     var histogramChannel: HistogramChannel {
         switch self { case .rgb: .luminosity; case .red: .red; case .green: .green; case .blue: .blue }
@@ -22,7 +25,7 @@ enum CurveChannel: String, CaseIterable, Identifiable {
 /// Keyboard: arrows move the selected point (⇧ ×10), [ and ] select the previous/next point.
 struct CurvesEditor: View {
     @Binding var params: CurvesParams
-    var histogram: Histogram?
+    var source: AdjustmentSource?
     var onCommit: () -> Void
 
     @State private var channel: CurveChannel = .rgb
@@ -40,6 +43,12 @@ struct CurvesEditor: View {
             graph
                 .aspectRatio(1, contentMode: .fit)
             pointFields
+            TonePointRow(params: $params, channel: channel.tone, source: source,
+                         resetReason: points == CurvePoint.identity ? "This curve is already straight." : nil,
+                         reset: { params[keyPath: channel.keyPath] = CurvePoint.identity }, onCommit: {
+                             selected = nil
+                             onCommit()
+                         })
         }
     }
 
@@ -48,7 +57,7 @@ struct CurvesEditor: View {
             let s = geo.size
             ZStack {
                 RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage)
-                HistogramView(histogram: histogram, channel: channel.histogramChannel, neutral: true)
+                HistogramView(histogram: source?.histogram, channel: channel.histogramChannel, neutral: true)
                 Canvas { ctx, size in
                     // Quarter grid and identity diagonal.
                     var grid = Path()
@@ -105,11 +114,6 @@ struct CurvesEditor: View {
                 Text("Select a point to type its values.").font(Theme.textLabel).foregroundStyle(Theme.muted)
             }
             Spacer()
-            Button("Reset") {
-                params[keyPath: channel.keyPath] = CurvePoint.identity; selected = nil; onCommit()
-            }
-            .buttonStyle(ChromaButtonStyle(.ghost))
-            .disabled(because: points == CurvePoint.identity ? "This curve is already straight." : nil)
         }
     }
 

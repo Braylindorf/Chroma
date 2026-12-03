@@ -71,7 +71,16 @@ extension Compositor {
     public func panelPreview(_ document: Document, maxDimension: Int) throws
         -> (encoded: PixelBuffer, display: PixelBuffer, histogram: Histogram) {
         guard !document.bounds.isEmpty, maxDimension > 0 else { return (PixelBuffer(size: .zero), PixelBuffer(size: .zero), Histogram()) }
-        let source = try context.displayOverview.image(document, compositor: self)
+        let (output, histogram) = try panelPixels(document, maxDimension: maxDimension, overview: context.displayOverview)
+        let encoded = context.readback(output)
+        guard document.convertsCompositeForDisplay else { return (encoded, encoded, histogram) }
+        let transform = try context.profileDisplays.resolve(document.colorProfile, context: context)
+        return try (encoded, context.readback(transform.converted(output, context: context)), histogram)
+    }
+
+    fileprivate func panelPixels(_ document: Document, maxDimension: Int, overview: DisplayOverview) throws
+        -> (pixels: any MTLTexture, histogram: Histogram) {
+        let source = try overview.image(document, compositor: self)
         try Task.checkCancellation()
         let size = Self.previewSize(document.size, maxDimension: maxDimension)
         let output = try context.makeCompositeTexture(size, storage: .shared)
@@ -91,10 +100,21 @@ extension Compositor {
         // The GPU histogram reads the same low-resolution texture, without a CPU re-upload.
         let bins = try context.encodeHistogram(output, command: command)
         try command.complete()
-        let histogram = readHistogram(bins)
-        let encoded = context.readback(output)
-        guard document.convertsCompositeForDisplay else { return (encoded, encoded, histogram) }
-        let transform = try context.profileDisplays.resolve(document.colorProfile, context: context)
-        return try (encoded, context.readback(transform.converted(output, context: context)), histogram)
+        return (output, readHistogram(bins))
+    }
+}
+
+/// The histogram of a document that isn't on the canvas, such as the image going into an adjustment. It is made as the
+/// panels' histogram is, with its own caches, so the canvas and the panels keep theirs. Use one at a time, on a
+/// background executor.
+public final class HistogramReader: @unchecked Sendable {
+    private let compositor = Compositor()
+    private let overview = DisplayOverview()
+
+    public init() {}
+
+    public func read(_ document: Document, maxDimension: Int) throws -> Histogram {
+        guard !document.bounds.isEmpty, maxDimension > 0 else { return Histogram() }
+        return try compositor.panelPixels(document, maxDimension: maxDimension, overview: overview).histogram
     }
 }

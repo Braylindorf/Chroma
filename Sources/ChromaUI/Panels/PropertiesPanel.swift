@@ -20,7 +20,7 @@ enum PropertiesEditors {
     @MainActor @ViewBuilder static func content(for layer: Layer) -> some View {
         switch layer.content {
         case .adjustment(let a):
-            AdjustmentLayerProperties(layer: layer, adjustment: a)
+            AdjustmentLayerProperties(layer: layer, adjustment: a).id(layer.id)
         case .text(let t, _):
             TextProperties(layerID: layer.id, text: t)
         case .shape(let s, _):
@@ -38,11 +38,16 @@ enum PropertiesEditors {
 private struct AdjustmentLayerProperties: View {
     var layer: Layer
     var adjustment: Adjustment
+    @State private var source: AdjustmentSource
     @Environment(EditorSession.self) private var session
 
+    init(layer: Layer, adjustment: Adjustment) {
+        self.layer = layer
+        self.adjustment = adjustment
+        _source = State(initialValue: AdjustmentSource(.below(layer.id)))
+    }
+
     var body: some View {
-        let sampler = CompositeSampler.for(session)
-        let rev = session.pixelRevision
         PanelSection {
             HStack {
                 Text(adjustment.kind.displayName)
@@ -55,11 +60,12 @@ private struct AdjustmentLayerProperties: View {
             Drafting(source: adjustment) { v, commit in
                 session.updateAdjustment(layer.id, v, commit: commit)
             } content: { b, commit in
-                AdjustmentEditor(adjustment: b, histogram: sampler.histogram, onCommit: commit)
+                AdjustmentEditor(adjustment: b, source: source, onCommit: commit)
             }
-            .id(layer.id)
         }
-        .task(id: rev) { sampler.refresh(session) }
+        .task(id: adjustment.kind.showsHistogram ? CompositeRevision(session) : nil) {
+            if adjustment.kind.showsHistogram { source.refresh(session) }
+        }
     }
 }
 

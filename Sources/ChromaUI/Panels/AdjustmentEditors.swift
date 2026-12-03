@@ -6,7 +6,8 @@ import SwiftUI
 
 struct AdjustmentEditor: View {
     @Binding var adjustment: Adjustment
-    var histogram: Histogram?
+    /// The image going into the adjustment. Without one there is no histogram, Auto or point picker.
+    var source: AdjustmentSource?
     var onCommit: () -> Void = {}
     @State var hueRange: HueSaturationRange?
 
@@ -16,9 +17,9 @@ struct AdjustmentEditor: View {
             case .brightnessContrast(let p):
                 BrightnessContrastEditor(p: bind(p) { if case .brightnessContrast(let x) = $0 { x } else { nil } } wrap: { .brightnessContrast($0) }, onCommit: onCommit)
             case .levels(let p):
-                LevelsEditor(params: bind(p) { if case .levels(let x) = $0 { x } else { nil } } wrap: { .levels($0) }, histogram: histogram, onCommit: onCommit)
+                LevelsEditor(params: bind(p) { if case .levels(let x) = $0 { x } else { nil } } wrap: { .levels($0) }, source: source, onCommit: onCommit)
             case .curves(let p):
-                CurvesEditor(params: bind(p) { if case .curves(let x) = $0 { x } else { nil } } wrap: { .curves($0) }, histogram: histogram, onCommit: onCommit)
+                CurvesEditor(params: bind(p) { if case .curves(let x) = $0 { x } else { nil } } wrap: { .curves($0) }, source: source, onCommit: onCommit)
             case .exposure(let p):
                 ExposureEditor(p: bind(p) { if case .exposure(let x) = $0 { x } else { nil } } wrap: { .exposure($0) }, onCommit: onCommit)
             case .vibrance(let p):
@@ -39,8 +40,9 @@ struct AdjustmentEditor: View {
             case .posterize(let levels):
                 NumericSliderRow(label: "Levels", int: bind(levels) { if case .posterize(let x) = $0 { x } else { nil } } wrap: { .posterize(levels: $0) },
                                  range: 2...255, scale: .power(2), onCommit: onCommit)
+                resetRow
             case .threshold(let level):
-                HistogramView(histogram: histogram, channel: .luminosity, neutral: false)
+                HistogramView(histogram: source?.histogram, channel: .luminosity, neutral: false)
                     .frame(height: 72)
                     .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
@@ -48,6 +50,7 @@ struct AdjustmentEditor: View {
                 NumericSliderRow(label: "Threshold level",
                                  value: Binding(get: { Double(b.wrappedValue * 255).rounded() }, set: { b.wrappedValue = Float($0 / 255) }),
                                  range: 1...255, onCommit: onCommit)
+                resetRow
             case .gradientMap(let p):
                 GradientMapEditor(p: bind(p) { if case .gradientMap(let x) = $0 { x } else { nil } } wrap: { .gradientMap($0) }, onCommit: onCommit)
             case .invert:
@@ -58,13 +61,18 @@ struct AdjustmentEditor: View {
         }
     }
 
+    private var resetRow: some View {
+        let initial = adjustment.kind.defaultValue
+        return ResetRow(isDefault: adjustment == initial) { adjustment = initial; onCommit() }
+    }
+
     /// A binding to one case's parameters that always reads the live value.
     private func bind<P>(_ fallback: P, _ extract: @escaping (Adjustment) -> P?, wrap: @escaping (P) -> Adjustment) -> Binding<P> {
         Binding(get: { extract(adjustment) ?? fallback }, set: { adjustment = wrap($0) })
     }
 }
 
-/// "Auto"-style reset footer shared by the simple editors.
+/// Reset footer shared by the simple editors.
 private struct ResetRow: View {
     var isDefault: Bool
     var help = "Restore the default settings."
@@ -329,12 +337,16 @@ private struct GradientMapEditor: View {
         GradientEditor(gradient: $p.gradient, onCommit: onCommit)
         Toggle("Reverse", isOn: Binding(get: { p.reverse }, set: { p.reverse = $0; onCommit() })).toggleStyle(.chroma)
         Toggle("Dither", isOn: Binding(get: { p.dither }, set: { p.dither = $0; onCommit() })).toggleStyle(.chroma)
+        ResetRow(isDefault: p == GradientMapParams()) { p = GradientMapParams(); onCommit() }
     }
 }
 
 // MARK: - Icons
 
 extension AdjustmentKind {
+    /// Whether the editor draws the histogram of the image going in.
+    var showsHistogram: Bool { [.levels, .curves, .threshold].contains(self) }
+
     /// SF Symbol for the Adjustments panel and layer rows.
     var symbol: String {
         switch self {

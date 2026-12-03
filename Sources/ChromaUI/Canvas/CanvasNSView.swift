@@ -314,6 +314,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             setWindowVisible(false)
             removeWindowObservers()
             removeKeyMonitor()
+            session.canvasPicker?.end()
             if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor) }
             pointerMonitor = nil
             clearCanvasPointer()
@@ -417,7 +418,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         c.zoom = session.viewport.zoom
         let tool = effectiveTool
         var items = tool.overlay(session)
-        if pointer == nil {
+        if pointer == nil || session.canvasPicker != nil {
             // Pressure and eyedropper sampling outlines come from tool state, which outlives mouse exit.
             items.removeAll { if case .brushOutline = $0 { true } else { false } }
         }
@@ -480,6 +481,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private var canvasHoverAllowed: Bool {
         pointer != nil && !mouseIsDown && !spaceHeld && panAnchor == nil && guideDrag == nil && textEditor == nil
             && effectiveTool.id == .move && session.pendingTool(for: .move) == nil && hoveredGuide == nil
+            && session.canvasPicker == nil
     }
 
     /// Recomputes the hover outline after the pointer or gesture state changed; redraws only when it changed.
@@ -498,7 +500,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     /// The brush outline (or tiny-brush crosshair) drawn at the pointer in place of the system cursor.
     private func brushOutline() -> ((center: CGPoint, diameter: CGFloat)?, CGPoint?) {
-        guard let p = pointer, !spaceHeld, guideDrag == nil, hoveredGuide == nil,
+        guard let p = pointer, !spaceHeld, guideDrag == nil, hoveredGuide == nil, session.canvasPicker == nil,
               case .brush(let d) = effectiveTool.cursor(session) else { return (nil, nil) }
         let vd = CGFloat(d * session.viewport.zoom)
         if vd < CanvasStyle.minBrushOutline { return (nil, nil) }   // the system crosshair cursor shows instead
@@ -586,6 +588,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     private func cursor() -> NSCursor {
         if spaceHeld { return panAnchor != nil ? .closedHand : .openHand }
+        if let picker = session.canvasPicker { return picker.cursor }
         if let g = guideDrag ?? hoveredGuide.map({ ($0.id, $0.orientation) }) {
             return g.orientation == .horizontal ? .resizeUpDown : .resizeLeftRight
         }
@@ -614,6 +617,13 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private func toolChanged() {
         if textEditor != nil, session.activeToolID != .text { endTextEditing(commit: true) }
         temporaryTool = nil
+        refreshOverlay()
+        updateCursor()
+    }
+
+    /// A `CanvasPicker` took the canvas from the tool, or gave it back.
+    func pickerChanged() {
+        updateTemporaryTool(NSEvent.modifierFlags)
         refreshOverlay()
         updateCursor()
     }
@@ -655,6 +665,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     // MARK: Mouse
 
     override public func mouseDown(with e: NSEvent) {
+        if !spaceHeld, session.canvasPicker?.takesMouse(e, in: self) == true { return }
         let signpost = PerfSignpost.input.beginInterval("mouseDown", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("mouseDown", signpost) }
         window?.makeFirstResponder(self)
@@ -699,6 +710,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     override public func mouseDragged(with e: NSEvent) {
+        if session.canvasPicker?.takesMouse(e, in: self) == true { return }
         let signpost = PerfSignpost.input.beginInterval("mouseDragged", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("mouseDragged", signpost) }
         MainThreadMonitor.shared.noteInput(at: e.timestamp)
@@ -726,6 +738,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     override public func mouseUp(with e: NSEvent) {
+        if session.canvasPicker?.takesMouse(e, in: self) == true { return }
         let signpost = PerfSignpost.input.beginInterval("mouseUp", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("mouseUp", signpost) }
         mouseIsDown = false
@@ -765,7 +778,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         defer { PerfSignpost.input.endInterval("mouseMoved", signpost) }
         guard isCanvasHit(e.locationInWindow) else { clearCanvasPointer(); return }
         pointerHovered(at: convert(e.locationInWindow, from: nil))
-        effectiveTool.mouseMoved(toolEvent(e, stripOption: temporaryTool != nil), session)
+        if session.canvasPicker == nil { effectiveTool.mouseMoved(toolEvent(e, stripOption: temporaryTool != nil), session) }
         updateCursor()
     }
 
@@ -784,7 +797,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private func clearCanvasPointer() {
         guard pointer != nil else { return }
         pointerMoved(to: nil)
-        effectiveTool.mouseExited(session)
+        if session.canvasPicker == nil { effectiveTool.mouseExited(session) }
         refreshOverlay()
         session.pointerFeed.update(nil, documentSize: session.document.size)
         pointerPublisher.submit(nil)
@@ -959,12 +972,14 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     func handleKey(_ e: NSEvent) -> Bool {
         let signpost = PerfSignpost.input.beginInterval("key", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("key", signpost) }
+        if session.canvasPicker?.takesKey(e) == true { return true }
         var isKey = window?.isKeyWindow == true
         #if DEBUG
         if Self.selfTestIgnoresKeyWindow { isKey = true }
         #endif
         guard isKey, window?.attachedSheet == nil else { return false }
         if e.type == .flagsChanged {
+            guard session.canvasPicker == nil else { return false }
             updateTemporaryTool(e.modifierFlags)
             effectiveTool.modifiersChanged(Self.modifiers(e.modifierFlags), session)
             updateCursor()

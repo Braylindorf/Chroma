@@ -1,4 +1,4 @@
-// Levels editor: histogram, input black/gamma/white and output black/white.
+// Levels editor: histogram, input black/gamma/white, output black/white, Auto and the point pickers.
 import ChromaCore
 import ChromaRender
 import SwiftUI
@@ -10,6 +10,9 @@ enum LevelsChannelKind: String, CaseIterable, Identifiable {
     var keyPath: WritableKeyPath<LevelsParams, LevelsChannel> {
         switch self { case .rgb: \.rgb; case .red: \.red; case .green: \.green; case .blue: \.blue }
     }
+    var tone: ToneChannel {
+        switch self { case .rgb: .all; case .red: .red; case .green: .green; case .blue: .blue }
+    }
     var histogramChannel: HistogramChannel {
         switch self { case .rgb: .luminosity; case .red: .red; case .green: .green; case .blue: .blue }
     }
@@ -17,7 +20,7 @@ enum LevelsChannelKind: String, CaseIterable, Identifiable {
 
 struct LevelsEditor: View {
     @Binding var params: LevelsParams
-    var histogram: Histogram?
+    var source: AdjustmentSource?
     var onCommit: () -> Void
     @State private var channel: LevelsChannelKind = .rgb
 
@@ -28,7 +31,7 @@ struct LevelsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
             ChromaSegmented("Channel", selection: $channel, options: LevelsChannelKind.allCases.map { ($0, $0.label) })
-            HistogramView(histogram: histogram, channel: channel.histogramChannel, neutral: false)
+            HistogramView(histogram: source?.histogram, channel: channel.histogramChannel, neutral: false)
                 .frame(height: 96)
                 .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
@@ -49,12 +52,9 @@ struct LevelsEditor: View {
                 Spacer()
                 NumericField(value: byte(\.outputWhite), range: 0...255, accessibilityName: "Output white", onCommit: onCommit)
             }
-            HStack {
-                Spacer()
-                Button("Reset") { ch.wrappedValue = LevelsChannel(); onCommit() }
-                    .buttonStyle(ChromaButtonStyle(.ghost))
-                    .disabled(because: ch.wrappedValue.isIdentity ? "These levels are unchanged." : nil)
-            }
+            TonePointRow(params: $params, channel: channel.tone, source: source,
+                         resetReason: ch.wrappedValue.isIdentity ? "These levels are unchanged." : nil,
+                         reset: { ch.wrappedValue = LevelsChannel() }, onCommit: onCommit)
         }
     }
 

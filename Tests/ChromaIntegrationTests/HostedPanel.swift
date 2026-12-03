@@ -22,6 +22,13 @@ final class HostedPanel {
         for _ in 0..<50 where elements.isEmpty { settle() }
     }
 
+    /// Reads a window the app opened itself, such as a panel's sheet. Its owner closes it.
+    init(reading window: NSWindow) {
+        self.window = window
+        host = window.contentView ?? NSView()
+        for _ in 0..<50 where elements.isEmpty { settle() }
+    }
+
     /// The test process is never the active app, so its windows never become key on their own.
     private final class FrontWindow: NSWindow {
         override var isKeyWindow: Bool { true }

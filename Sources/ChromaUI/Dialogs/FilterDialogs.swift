@@ -162,18 +162,18 @@ struct AdjustmentDialog: View {
     @Environment(EditorSession.self) private var session
     @Environment(\.closeDialog) private var close
     @State private var adjustment: Adjustment?
+    @State private var source = AdjustmentSource(.activeLayer)
     @State private var preview = LayerPreview()
     @State private var problem: String?
 
     var body: some View {
         let current = adjustment ?? kind.defaultValue
-        let sampler = CompositeSampler.for(session)
         DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.error,
                     width: kind == .curves || kind == .levels ? 420 : 380, onOK: ok, onCancel: cancel) {
             if let problem {
                 InlineError(text: problem)
             } else {
-                AdjustmentEditor(adjustment: Binding(get: { current }, set: { adjustment = $0 }), histogram: sampler.histogram)
+                AdjustmentEditor(adjustment: Binding(get: { adjustment ?? current }, set: { adjustment = $0 }), source: source)
                 if let e = preview.error { InlineError(text: e) }
             }
         } accessory: {
@@ -183,10 +183,10 @@ struct AdjustmentDialog: View {
                 .disabled(because: problem)
         }
         .onAppear {
-            sampler.refresh(session, debounce: .zero)
             if adjustment == nil { adjustment = current }
             // The mode can change between the request and the sheet, when a running conversion finishes.
             problem = session.adjustmentReason(kind) ?? preview.begin(session)
+            if problem == nil, kind.showsHistogram { source.refresh(session) }
             preview.update(session, delay: .zero, edit(current))
         }
         .onChange(of: adjustment) { _, a in if let a { preview.update(session, edit(a)) } }
