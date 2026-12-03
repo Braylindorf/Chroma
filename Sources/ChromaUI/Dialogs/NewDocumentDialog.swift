@@ -383,10 +383,7 @@ struct NewDocumentDialog: View {
         row("Color mode") {
             HStack(spacing: Theme.space1) {
                 Picker("Color mode", selection: Binding(get: { colorMode }, set: { setColorMode($0) })) {
-                    ForEach(ColorMode.allCases) { m in
-                        Text(m.isEditingSupported ? Self.modeName(m) : "\(Self.modeName(m)) (coming soon)").tag(m)
-                            .disabled(!m.isEditingSupported)
-                    }
+                    ForEach(ColorMode.allCases) { Text(Self.modeName($0)).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible)
                 .frame(width: Self.controlWidth - Self.sideMenuWidth - Theme.space1)
@@ -400,7 +397,6 @@ struct NewDocumentDialog: View {
     private static func modeName(_ m: ColorMode) -> String { m == .grayscale ? "Grayscale" : m.shortName }
 
     private func setColorMode(_ mode: ColorMode) {
-        guard mode.isEditingSupported else { return }
         colorMode = mode
         bitDepth = mode.clampedDepth(bitDepth)
         ensureValidProfile()
@@ -495,7 +491,7 @@ struct NewDocumentDialog: View {
         storedResolutionUnit = t.resolutionUnit.rawValue
         pixelAspectRatio = t.pixelAspectRatio
         if saved {
-            let mode = t.colorMode.isEditingSupported ? t.colorMode : .rgb
+            let mode = t.colorMode
             colorMode = mode; bitDepth = mode.clampedDepth(t.bitDepth)
             let bytes: Data? = mode == .cmyk ? t.inkICC : (mode == .rgb || mode == .grayscale ? t.workingProfile.bytes : nil)
             if let bytes {

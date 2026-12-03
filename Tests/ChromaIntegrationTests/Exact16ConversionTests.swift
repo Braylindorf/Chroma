@@ -142,7 +142,6 @@ import Testing
         let upper = Layer(name: "Fill", content: .solidColor(fill))
         let document = Document(size: size, workingProfile: profile, pixelFormat: .rgba16u, layers: [base, upper])
         let source = EditorSession(document: document, name: "Exact", app: AppModel())
-        #expect(source.modeChangeReason(to: .cmyk, depth: .sixteen) == nil)
         source.convertInks(profile: inks, format: .cmyk16, settings: settings, flattenedCopy: true)
         try await settle(source)
         let output = try #require(source.app.sessions.last)

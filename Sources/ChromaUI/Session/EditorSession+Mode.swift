@@ -3,16 +3,10 @@ import ChromaCore
 import Foundation
 
 extension EditorSession {
-    func modeChangeReason(to mode: ColorMode, depth: BitDepth, observed: Bool = false) -> String? {
-        guard mode.isEditingSupported else { return "This mode is coming soon." }
-        return nil
-    }
-
     /// Converts the document as one undoable step. Large tile conversions run off the main actor.
     func convertMode(to mode: ColorMode, depth: BitDepth, settings: InkConversionSettings = .init()) {
         let depth = mode.clampedDepth(depth)
         let exact = document.exact16BitEditingUnavailableReason != nil
-        if let reason = modeChangeReason(to: mode, depth: depth) { showMessage(reason); return }
         guard !isConvertingMode, document.colorMode != mode || document.bitDepth != depth else { return }
         if mode == .cmyk {
             do { convertInks(profile: try document.cmykProfile ?? .generic(), format: depth == .eight ? .cmyk8 : .cmyk16, settings: settings) }

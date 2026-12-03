@@ -64,8 +64,6 @@ final class LayerStyleEditor {
     var blending: Blending { didSet { if blending != oldValue { push() } } }
     /// Off shows the layer as it was when the dialog opened (the edits are kept).
     var preview = true { didSet { if preview != oldValue { push() } } }
-    /// Bumped by Reset to Default / Make Default so the pane can say what happened.
-    private(set) var defaultsRevision = 0
 
     private let originalStyle: LayerStyle?
     private let originalLight: GlobalLight
@@ -205,12 +203,10 @@ final class LayerStyleEditor {
             s = s.mappingColors { session.document.previewInterfaceColor(session.document.constrainColor($0)) }
         }
         defaults.makeDefault(k, from: s)
-        defaultsRevision += 1
     }
 
     func resetToDefault(_ k: LayerEffectKind) {
         defaults.resetToDefault(k, in: &style, using: documentDefaults)
-        defaultsRevision += 1
     }
 
     // MARK: List navigation

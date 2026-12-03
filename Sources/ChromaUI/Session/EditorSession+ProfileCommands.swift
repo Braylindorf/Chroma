@@ -96,10 +96,6 @@ extension EditorSession {
     /// Color Settings, with its intent and black point setting. Other changes go to `convertMode` unchanged.
     func changeMode(to mode: ColorMode, depth requested: BitDepth) {
         let depth = mode.clampedDepth(requested)
-        if let reason = modeChangeReason(to: mode, depth: depth) {
-            showMessage(reason)
-            return
-        }
         guard !isConvertingMode, document.colorMode != mode || document.bitDepth != depth else { return }
         let colorSettings = app.colorSettings
         let settings = colorSettings.conversion

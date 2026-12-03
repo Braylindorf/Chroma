@@ -59,8 +59,6 @@ struct FilterDialog: View {
 struct FilterEditor: View {
     @Binding var filter: Filter
     var canvas: IntSize
-    /// Clouds writes its two colors into the layer as document numbers; its chips show them that way.
-    @Environment(\.documentColors) private var colors
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space3) {
@@ -140,16 +138,7 @@ struct FilterEditor: View {
                 row("Vertical", Float(dy), Double(-canvas.height)...Double(canvas.height), unit: "px") { .offset(dx: dx, dy: Int($0.rounded()), wrap: wrap) }
                 ChromaSegmented("Undefined areas", selection: Binding(get: { wrap }, set: { filter = .offset(dx: dx, dy: dy, wrap: $0) }),
                                 options: [(true, "Wrap around"), (false, "Transparent")])
-            case .clouds(let fg, let bg, let seed):
-                HStack {
-                    ColorChip(fg, colors: colors).frame(width: 22, height: 22)
-                    ColorChip(bg, colors: colors).frame(width: 22, height: 22)
-                    Text("Uses the foreground and background colors.").font(Theme.textLabel).foregroundStyle(Theme.muted)
-                    Spacer()
-                    Button("New Pattern") { filter = .clouds(foreground: fg, background: bg, seed: seed &+ 1) }
-                        .buttonStyle(ChromaButtonStyle(.ghost))
-                }
-            case .sharpen, .findEdges, .solarize:
+            case .sharpen, .findEdges, .solarize, .clouds:
                 EmptyNote(text: "This filter has no settings.")
             }
         }

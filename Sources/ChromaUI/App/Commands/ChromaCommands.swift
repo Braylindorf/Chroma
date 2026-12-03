@@ -278,7 +278,6 @@ struct ImageCommands: Commands {
                 get: { choice == mode },
                 set: { if $0 { s?.changeMode(to: choice, depth: depth) } }
             ))
-            .disabled(because: s?.modeChangeReason(to: choice, depth: depth, observed: true))
         }
         Divider()
         ForEach(BitDepth.allCases) { choice in
@@ -288,7 +287,6 @@ struct ImageCommands: Commands {
                 set: { if $0 { s?.changeMode(to: mode, depth: choice) } }
             ))
             .disabled(!supported)
-            .disabled(because: s?.modeChangeReason(to: mode, depth: choice, observed: true))
             .help(supported ? "" : "\(mode.displayName) does not support \(choice.displayName.lowercased()).")
         }
     }

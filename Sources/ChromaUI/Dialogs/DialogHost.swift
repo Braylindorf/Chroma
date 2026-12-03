@@ -53,7 +53,7 @@ public struct DialogHost: View {
         case .modifySelection(let k): ModifySelectionDialog(kind: k)
         case .colorRange: ColorRangeDialog()
         case .selectAndMask: SelectAndMaskDialog()
-        case .inkProfile(let convert), .colorProfile(let convert): ProfileDialog(convert: convert)
+        case .colorProfile(let convert): ProfileDialog(convert: convert)
         case .colorPicker(let t):
             if let session, let recipe = session.pickerInk, let format = session.snapshot.inkFormat,
                let profile = session.snapshot.cmykProfile {

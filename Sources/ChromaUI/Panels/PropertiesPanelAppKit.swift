@@ -386,7 +386,6 @@ final class PropertiesContentView: NSView {
         resolutionField.setAccessibilityElement(false)
         resolutionUnit.setItems(ResolutionUnit.allCases.map { ($0.rawValue, $0.label) })
         modePopup.setItems(ColorMode.allCases.map { ($0.rawValue, $0.displayName) })
-        for m in ColorMode.allCases where !m.isEditingSupported { modePopup.setItemDisabled(m.rawValue, reason: "\(m.displayName) is coming soon.") }
         unitPopup.setItems(LengthUnit.allCases.map { ($0.rawValue, $0.label) })
         guideStylePopup.setItems(GuideLineStyle.allCases.map { ($0.rawValue, "\($0.label) Lines") })
         fillPopup.setItems([("white", "White"), ("black", "Black"), ("transparent", "Transparent"), (nil, ""),
@@ -528,13 +527,6 @@ final class PropertiesContentView: NSView {
                              range: NumberText.quantize(ru.fromPPI(1), precision: 2)...ru.fromPPI(30_000))
         resolutionField.accessibilityName = "Resolution, \(ru.label)"
         resolutionUnit.select(id: ru.rawValue)
-        for m in ColorMode.allCases {
-            guard let item = modePopup.itemArray.first(where: { $0.representedObject as? String == m.rawValue }) else { continue }
-            let reason: String? = m.isEditingSupported ? nil : "This mode is coming soon."
-            item.isEnabled = reason == nil
-            item.toolTip = reason
-        }
-        modePopup.autoenablesItems = false
         modePopup.select(id: c.mode.rawValue)
         depthPopup.setItems(c.mode.supportedDepths.map { ("\($0.rawValue)", $0.shortName) })
         depthPopup.autoenablesItems = false

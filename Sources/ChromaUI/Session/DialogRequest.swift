@@ -22,8 +22,7 @@ public enum DialogRequest: Identifiable, Hashable, Sendable {
     /// Select ▸ Select and Mask… (also the selection tools' options-bar button).
     case selectAndMask
     case colorPicker(ColorTarget)
-    case inkProfile(convert: Bool)
-    /// Edit ▸ Assign Profile… / Convert to Profile… in RGB, Grayscale and CMYK (`inkProfile` opens the same dialog).
+    /// Edit ▸ Assign Profile… / Convert to Profile… in RGB, Grayscale and CMYK.
     case colorProfile(convert: Bool)
     case export
     case layerStyle(LayerID)

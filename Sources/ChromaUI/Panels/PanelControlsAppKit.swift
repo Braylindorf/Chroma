@@ -589,14 +589,6 @@ final class MenuPopUpView: NSPopUpButton {
         self.menu = menu
     }
 
-    /// Disables one item (it stays visible) and explains why in its tooltip.
-    func setItemDisabled(_ id: String, reason: String) {
-        autoenablesItems = false
-        guard let item = itemArray.first(where: { ($0.representedObject as? String) == id }) else { return }
-        item.isEnabled = false
-        item.toolTip = reason
-    }
-
     func select(id: String) {
         if let item = itemArray.first(where: { ($0.representedObject as? String) == id }), selectedItem !== item { select(item) }
     }

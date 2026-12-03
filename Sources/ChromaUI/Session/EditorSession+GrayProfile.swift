@@ -27,10 +27,6 @@ extension EditorSession {
     /// Runs the managed Gray mode transition with an optional explicit destination profile.
     public func convertGrayMode(to mode: ColorMode, depth: BitDepth, profile: WorkingColorProfile? = nil,
                                 intent: RenderingIntent = .relativeColorimetric, compensateBlack: Bool = true) {
-        if let reason = modeChangeReason(to: mode, depth: depth) {
-            showMessage(reason)
-            return
-        }
         do {
             _ = try document.grayModeDestination(to: mode, depth: mode.clampedDepth(depth), profile: profile)
             runDocumentConversion("Convert Mode", convert: {

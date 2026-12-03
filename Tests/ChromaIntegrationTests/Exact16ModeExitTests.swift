@@ -39,7 +39,6 @@ import Testing
         var document = Document(size: size, workingProfile: profile, pixelFormat: .rgba16f, layers: [layer])
         if gray { document.colorMode = .grayscale }
         let session = EditorSession(document: document, name: "Mode Exit", app: AppModel())
-        #expect(session.modeChangeReason(to: route.mode, depth: route.depth, observed: true) == nil)
         let settings = session.app.colorSettings.conversion
         session.changeMode(to: route.mode, depth: route.depth)
         let deadline = ContinuousClock.now + .seconds(60)
