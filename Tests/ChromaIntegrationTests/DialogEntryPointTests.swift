@@ -307,6 +307,30 @@ import Testing
         expectNoUncommittedStyle(session, id)
     }
 
+    /// However Global Light goes away, the document shows the last commit, or the light OK recorded.
+    @Test(arguments: ["dismissed", "OK", "Cancel", "after a newer commit"])
+    func globalLightLeavesNothingUncommitted(_ ending: String) async throws {
+        let (session, id) = try styledSession()
+        try await host(session) { window in
+            session.activeDialog = .globalLight
+            try await type("45", over: "77", in: window) { session.document.globalLight.angle == 45 }
+            #expect(session.history.entries.count == 1)
+            switch ending {
+            case "OK": #expect(await press(.ok, in: window))
+            case "Cancel": #expect(await press(.cancel, in: window))
+            case "dismissed": session.activeDialog = nil
+            default:
+                session.setGlobalLight(newerLight, commit: "Newer Light")
+                session.activeDialog = nil
+            }
+            await pump()
+        }
+        #expect(session.activeDialog == nil)
+        expectNoUncommittedStyle(session, id)
+        #expect(session.document.globalLight.angle == (ending == "OK" ? 45 : ending == "after a newer commit" ? 12 : 77))
+        #expect(session.history.entries.dropFirst().map(\.name) == (ending == "OK" ? ["Global Light"] : ending == "after a newer commit" ? ["Newer Light"] : []))
+    }
+
     /// `onDisappear` can run after the next edit has started: that edit, committed or live, stays.
     @Test func lateLayerStyleDismissalLeavesNewerEditsAlone() throws {
         for commit in ["Newer", nil] {
