@@ -32,7 +32,11 @@ public enum InkOperation: Sendable {
         case .maskApplication: feature = "Applying a layer mask"
         case .stroke: feature = "Stroking a selection"
         }
-        return "\(feature) is unavailable for native CMYK plates."
+        let verb = switch self {
+        case .filter, .transform, .imageSize, .rotate, .freeTransform, .layerEffects, .adjustmentLayer, .clipping: "are"
+        default: "is"
+        }
+        return "\(feature) \(verb) unavailable for native CMYK plates."
     }
 }
 

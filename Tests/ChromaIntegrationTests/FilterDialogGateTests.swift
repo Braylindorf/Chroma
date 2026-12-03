@@ -81,7 +81,7 @@ import Testing
     func nativeInksRefuseFiltersAtEveryEntry(depth: BitDepth) throws {
         let session = AppModel().createDocument(.init(size: Self.size, colorMode: .cmyk, bitDepth: depth))
         try #require(session.document.inkFormat != nil)
-        let reason = "Filters is unavailable for native CMYK plates."
+        let reason = "Filters are unavailable for native CMYK plates."
         let entry = session.history.current.id
         for kind in FilterKind.allCases {
             #expect(session.filterReason(kind, observed: true) == reason)
