@@ -3,14 +3,16 @@ import CoreGraphics
 
 enum VectorGeometry {
     static func translate(_ layer: inout Layer, by delta: IntPoint, colorSpace: CGColorSpace, format: PixelFormat,
-                          linkedMasksOnly: Bool = false) {
+                          linkedMasksOnly: Bool = false, renderCache: Bool = true) {
         guard delta != .zero else { return }
         layer.withPixels { $0.offset = $0.offset + delta }
         switch layer.content {
         case .text(var text, var rendered):
             text.origin = text.origin + delta.cgPoint
-            if rendered.surface.format == .rgba16u { rendered.offset = rendered.offset + delta }
-            else { rendered = TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format) }
+            if renderCache {
+                if rendered.surface.format == .rgba16u { rendered.offset = rendered.offset + delta }
+                else { rendered = TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format) }
+            }
             layer.content = .text(text, rendered: rendered)
         case .shape(var shape, var rendered):
             let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
@@ -19,8 +21,10 @@ enum VectorGeometry {
             if case .path(let points, let closed) = shape.kind {
                 shape.kind = .path(points.map { $0 + delta.cgPoint }, closed: closed)
             }
-            if rendered.surface.format == .rgba16u { rendered.offset = rendered.offset + delta }
-            else { rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format) }
+            if renderCache {
+                if rendered.surface.format == .rgba16u { rendered.offset = rendered.offset + delta }
+                else { rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format) }
+            }
             layer.content = .shape(shape, rendered: rendered)
         default:
             break
@@ -33,22 +37,26 @@ enum VectorGeometry {
     }
 
     static func apply(_ layer: inout Layer, affine: CGAffineTransform, colorSpace: CGColorSpace, format: PixelFormat,
-                      interpolation: Interpolation = .bicubic) {
+                      interpolation: Interpolation = .bicubic, renderCache: Bool = true) {
         switch layer.content {
         case .text(var text, var rendered):
             text.transform = text.transform.concatenating(relative(affine, about: text.origin))
-            if rendered.surface.format == .rgba16u {
-                rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
-            } else {
-                rendered = TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
+            if renderCache {
+                if rendered.surface.format == .rgba16u {
+                    rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
+                } else {
+                    rendered = TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
+                }
             }
             layer.content = .text(text, rendered: rendered)
         case .shape(var shape, var rendered):
             shape.transform = shape.transform.concatenating(affine)
-            if rendered.surface.format == .rgba16u {
-                rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
-            } else {
-                rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
+            if renderCache {
+                if rendered.surface.format == .rgba16u {
+                    rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
+                } else {
+                    rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
+                }
             }
             layer.content = .shape(shape, rendered: rendered)
         default:
@@ -57,7 +65,7 @@ enum VectorGeometry {
     }
 
     static func resize(_ layer: inout Layer, by scale: CGSize, colorSpace: CGColorSpace, format: PixelFormat,
-                       interpolation: Interpolation, area: Bool) {
+                       interpolation: Interpolation, area: Bool, cacheTransform: CGAffineTransform? = nil) {
         let sx = scale.width, sy = scale.height
         let scalar = (sx * sy).squareRoot()
         let documentScale = CGAffineTransform(scaleX: sx, y: sy)
@@ -70,7 +78,7 @@ enum VectorGeometry {
             }
             text.transform = CGAffineTransform(scaleX: 1 / scalar, y: 1 / scalar)
                 .concatenating(text.transform).concatenating(documentScale)
-            let raster = resamplingExactCache(rendered, by: documentScale, interpolation: interpolation, area: area)
+            let raster = resamplingExactCache(rendered, by: cacheTransform ?? documentScale, interpolation: interpolation, area: area)
                 ?? TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
             layer.content = .text(text, rendered: raster)
         case .shape(var shape, let rendered):
@@ -86,7 +94,7 @@ enum VectorGeometry {
                 break
             }
             shape.transform = documentScale.inverted().concatenating(shape.transform).concatenating(documentScale)
-            let raster = resamplingExactCache(rendered, by: documentScale, interpolation: interpolation, area: area)
+            let raster = resamplingExactCache(rendered, by: cacheTransform ?? documentScale, interpolation: interpolation, area: area)
                 ?? ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
             layer.content = .shape(shape, rendered: raster)
         default:

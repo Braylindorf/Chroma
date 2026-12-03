@@ -1,0 +1,418 @@
+import AppKit
+import ChromaCore
+@testable import ChromaTools
+@testable import ChromaUI
+import Testing
+
+@MainActor @Suite(.serialized) struct CropOptionsTests {
+    @Test(arguments: [false, true])
+    func straightensEitherAxisInARotatedView(vertical: Bool) throws {
+        let size = IntSize(width: 120, height: 100)
+        var raster = RasterContent(format: .rgba8)
+        var pixels = PixelBuffer(size: size)
+        for y in 0..<size.height {
+            for x in 0..<size.width {
+                let light = vertical ? Double(x - 60) > -Double(y - 50) / 4
+                                     : Double(y - 50) > Double(x - 60) / 4
+                let gray: Float = light ? 1 : 0
+                pixels.setPixel(x, y, SIMD4(gray, gray, gray, 1))
+            }
+        }
+        raster.write(pixels, atDocument: .zero)
+        let session = makeSession(Document(size: size, layers: [Layer(name: "Edge", content: .pixels(raster))]))
+        let bar = Bar(session, scheme: .light)
+        defer { bar.close() }
+        let armed = bar.press("Straighten")
+        try #require(armed, "The Crop bar offers Straighten")
+        let tool = session.activeTool
+        let a = event(vertical ? CGPoint(x: 68, y: 18) : CGPoint(x: 24, y: 41), in: session)
+        let b = event(vertical ? CGPoint(x: 52, y: 82) : CGPoint(x: 96, y: 59), in: session)
+        tool.mouseDown(a, session)
+        tool.mouseDragged(b, session)
+        tool.mouseUp(b, session)
+        try #require(tool.keyDown(.return, modifiers: [], session))
+        let result = try #require(session.document.activeLayer?.raster)
+        let output = session.document.size
+        #expect(output.width < size.width && output.height < size.height)
+        for y in [0, output.height - 1] {
+            for x in [0, output.width - 1] {
+                #expect(result.pixel(atDocument: IntPoint(x: x, y: y)).w == 1)
+            }
+        }
+        let length = vertical ? output.height : output.width
+        let across = vertical ? output.width : output.height
+        func edge(_ at: Int) -> Int? {
+            (0..<across).first { i in
+                result.pixel(atDocument: IntPoint(x: vertical ? i : at, y: vertical ? at : i)).x > 0.5
+            }
+        }
+        let first = try #require(edge(length / 4))
+        let last = try #require(edge(3 * length / 4))
+        #expect(abs(first - last) <= 1)
+    }
+
+    @Test func sizedCropUsesExactDimensionsAndHasOneUndoStep() throws {
+        let beforeSize = IntSize(width: 96, height: 72)
+        let session = makeSession(Document(size: beforeSize, background: .white))
+        let bar = Bar(session)
+        defer { bar.close() }
+        let typedW = bar.type("48", into: "W")
+        try #require(typedW, "The Crop bar offers W")
+        let typedH = bar.type("36", into: "H")
+        try #require(typedH, "The Crop bar offers H")
+        let typedResolution = bar.type("240", into: "Resolution")
+        try #require(typedResolution, "The Crop bar offers Resolution")
+        #expect(bar.isEnabled("Ratio", settlingOn: false) == false)
+        let count = session.history.entries.count
+        let tool = session.activeTool
+        try #require(tool.keyDown(.return, modifiers: [], session))
+        let expected = IntSize(width: 48, height: 36)
+        #expect(session.document.size == expected)
+        #expect(session.document.resolution == 240)
+        #expect(session.history.entries.count == count + 1)
+        session.undo()
+        #expect(session.document.size == beforeSize)
+        #expect(session.document.resolution == 72)
+        session.redo()
+        #expect(session.document.size == expected)
+        #expect(session.document.resolution == 240)
+        try #require(tool.keyDown(.return, modifiers: [], session))
+        #expect(session.history.entries.count == count + 1)
+    }
+
+    @Test(arguments: [ColorMode.rgb, .grayscale, .lab])
+    func sizedRotationSamplesNativePixelsDirectly(mode: ColorMode) throws {
+        for depth in mode.supportedDepths {
+            let size = IntSize(width: 96, height: 72)
+            let format = mode.pixelFormat(for: depth)
+            let raster = referenceRaster(size, format: format)
+            var paint = Layer(name: "Pattern", content: .pixels(raster))
+            paint.locks = .all
+            paint.isVisible = false
+            var document = Document(size: size, pixelFormat: format, layers: [paint])
+            document.colorMode = mode
+            let session = makeSession(document)
+            let crop = try #require(session.activeTool as? CropTool)
+            session.options.selection.cropOutput.width = 48
+            session.options.selection.cropOutput.height = 36
+            session.options.selection.cropOutput.resolution = 300
+            session.options.selection.interpolation = .nearestNeighbor
+            crop.setAngle(15, session)
+            crop.commitPending(session)
+            #expect(session.document.size == IntSize(width: 48, height: 36))
+            #expect(session.document.resolution == 300)
+            let output = try #require(session.document.activeLayer?.raster)
+            #expect(output.surface.format == format)
+            #expect(session.document.activeLayer?.isVisible == false)
+            #expect(session.document.activeLayer?.locks == .all)
+            // Aligning -15° expands 96 × 72 to 112 × 95. The integral crop starts at (8, 12).
+            let points = (8..<28).flatMap { y in (8..<40).map { x in IntPoint(x: x, y: y) } }
+            for point in points {
+                let centered = CGPoint(x: Double(2 * point.x + 1 + 8) - 56,
+                                       y: Double(2 * point.y + 1 + 12) - 47.5)
+                let p = centered.applying(CGAffineTransform(rotationAngle: .pi / 12))
+                let source = IntPoint(x: Int(floor(p.x + 48)), y: Int(floor(p.y + 36)))
+                if format == .rgba16u {
+                    #expect(output.exact16Pixel(at: point) == raster.exact16Pixel(at: source))
+                } else {
+                    #expect(output.pixel(atDocument: point) == raster.pixel(atDocument: source))
+                }
+            }
+            session.undo()
+            #expect(session.document.size == size && session.document.resolution == 72)
+            #expect(session.document.activeLayer?.raster?.surface.tiles[.init(x: 0, y: 0)]?.storage
+                    === raster.surface.tiles[.init(x: 0, y: 0)]?.storage)
+            session.redo()
+            #expect(session.document.resolution == 300)
+            #expect(session.document.activeLayer?.raster?.surface.tiles[.init(x: 0, y: 0)]?.storage
+                    === output.surface.tiles[.init(x: 0, y: 0)]?.storage)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func masksAndEditableGeometryFollowCropThenImageSize(deletePixels: Bool) throws {
+        let size = IntSize(width: 96, height: 72)
+        let rect = IntRect(x: 8, y: 12, width: 96, height: 72)
+        let target = IntSize(width: 48, height: 36)
+        let raster = referenceRaster(size, format: .rgba16u)
+        var mask = LayerMask(size: .zero, fill: 37, origin: IntPoint(x: 10, y: 10))
+        let maskSize = IntSize(width: 60, height: 50)
+        mask.setWordBuffer(GrayMask16(size: maskSize, data: (0..<maskSize.area).map { UInt16(177 + 17 * $0) }))
+        var paint = Layer(name: "Pattern", content: .pixels(raster))
+        paint.mask = mask
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 1), rect: CGRect(x: 20, y: 20, width: 22, height: 17))
+        let text = TextContent(string: "Crop", fontSize: 10, origin: CGPoint(x: 23, y: 21))
+        let shapeLayer = Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)))
+        let textLayer = Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)))
+        let board = Layer.artboard("Board", Artboard(rect: IntRect(x: 19, y: 17, width: 70, height: 45)),
+                                   children: [paint, textLayer, shapeLayer])
+        var doc = Document(size: size, pixelFormat: .rgba16u, layers: [board])
+        doc.selection = Selection(rect: IntRect(x: 28, y: 18, width: 28, height: 31), canvas: size)
+        doc.slices = [Slice(rect: IntRect(x: 12, y: 22, width: 30, height: 17))]
+        doc.guides = [Guide(orientation: .vertical, position: 24)]
+        doc.colorSamplers = [ColorSampler(at: CGPoint(x: 35.5, y: 25.5))]
+        doc.workPath = VectorPath(name: "Path", subpaths: [Subpath(anchors: [PathAnchor(CGPoint(x: 15, y: 17))])])
+        let reference = ImageOps.resizeImage(
+            ImageOps.crop(ImageOps.rotateCanvas(doc, .arbitrary(degrees: -15), interpolation: .nearestNeighbor),
+                          to: rect, deletePixels: deletePixels),
+            to: target, interpolation: .nearestNeighbor)
+        let session = makeSession(doc)
+        let crop = try #require(session.activeTool as? CropTool)
+        session.options.selection.cropOutput.width = 48
+        session.options.selection.cropOutput.height = 36
+        session.options.selection.interpolation = .nearestNeighbor
+        session.options.selection.deleteCroppedPixels = deletePixels
+        crop.setAngle(15, session)
+        crop.commitPending(session)
+        let result = session.document
+        #expect(result.size == target)
+        #expect(result.guides == reference.guides)
+        #expect(result.slices == reference.slices)
+        #expect(result.colorSamplers == reference.colorSamplers)
+        #expect(result.workPath == reference.workPath)
+        #expect(result.layer(board.id)?.artboard == reference.layer(board.id)?.artboard)
+        #expect(result.selection?.coverage(20, 16) == 1)
+        guard case .text(let newText, _)? = result.layer(textLayer.id)?.content,
+              case .text(let oldText, _)? = reference.layer(textLayer.id)?.content,
+              case .shape(let newShape, _)? = result.layer(shapeLayer.id)?.content,
+              case .shape(let oldShape, _)? = reference.layer(shapeLayer.id)?.content else {
+            Issue.record("Crop must preserve editable type and shape layers")
+            return
+        }
+        #expect(newText == oldText)
+        #expect(newShape == oldShape)
+        let newMask = try #require(result.layer(paint.id)?.mask)
+        #expect(newMask.identity == mask.identity)
+        #expect(newMask.origin == reference.layer(paint.id)?.mask?.origin)
+        #expect(newMask.size == reference.layer(paint.id)?.mask?.size)
+        #expect(newMask.wordBuffer != nil)
+        let outside = IntPoint(x: -1, y: 13)
+        let after = try #require(result.layer(paint.id)?.raster?.exact16Pixel(at: outside))
+        #expect((after.w != 0) == !deletePixels)
+        session.undo()
+        #expect(session.document.layer(paint.id)?.mask?.wordBuffer == mask.wordBuffer)
+        session.redo()
+        #expect(session.document.layer(paint.id)?.mask?.wordBuffer == newMask.wordBuffer)
+    }
+
+    @Test func straightenInterleavingAndEscapeKeepTheReleasedFrame() throws {
+        let session = makeSession(Document(size: .init(width: 120, height: 100)))
+        let tool = try #require(session.activeTool as? CropTool)
+        tool.setAngle(10, session)
+        func start() -> ToolEvent {
+            tool.toggleStraightening(session)
+            tool.mouseDown(event(CGPoint(x: 20, y: 30), in: session), session)
+            let end = event(CGPoint(x: 95, y: 55), in: session)
+            tool.mouseDragged(end, session)
+            return end
+        }
+        let end = start()
+        #expect(tool.overlay(session).contains { if case .line = $0 { true } else { false } })
+        #expect(tool.keyDown(.escape, modifiers: [], session))
+        tool.mouseUp(end, session)
+        #expect(tool.hasPendingState && abs(tool.controls.angle - 10) < 1e-9)
+        #expect(tool.keyDown(.escape, modifiers: [], session))
+        #expect(!tool.hasPendingState)
+        let commandEnd = start()
+        session.perform("Rename") { doc in doc.layers[0].name = "Renamed" }
+        tool.mouseUp(commandEnd, session)
+        #expect(!tool.hasPendingState)
+        #expect(session.history.entries.count == 2)
+        #expect(session.document.layers[0].name == "Renamed")
+        let undoEnd = start()
+        session.undo()
+        tool.mouseUp(undoEnd, session)
+        #expect(!tool.hasPendingState && session.document.layers[0].name == "Renamed")
+        let switchEnd = start()
+        session.setActiveTool(.hand)
+        tool.mouseUp(switchEnd, session)
+        #expect(!tool.hasPendingState)
+        session.setActiveTool(.crop)
+        session.app.activeSession = session
+        let documentEnd = start()
+        let next = EditorSession(document: session.document, name: "Other", app: session.app)
+        session.app.activeSession = next
+        tool.mouseUp(documentEnd, session)
+        #expect(!tool.hasPendingState)
+        #expect(session.history.entries.count == 2)
+    }
+
+    @Test func switchingToolsWhileStraightenIsOnCommitsTheFrameAndDropsARefusedOne() {
+        let size = IntSize(width: 120, height: 100)
+        let session = makeSession(Document(size: size))
+        let tool = session.activeTool as? CropTool
+        tool?.setAngle(10, session)
+        tool?.toggleStraightening(session)
+        session.setActiveTool(.hand)
+        #expect(session.history.entries.count == 2 && session.history.entries.last?.name == ToolID.crop.displayName)
+        #expect(tool?.hasPendingState == false && tool?.controls.straightening == false)
+
+        session.undo()
+        session.perform("Select") { $0.selection = Selection(rect: IntRect(x: 10, y: 10, width: 20, height: 20), canvas: size) }
+        session.setActiveTool(.crop)
+        tool?.setAngle(10, session)
+        session.options.selection.cropOutput.width = 20_000
+        session.options.selection.cropOutput.height = 15_000
+        session.setActiveTool(.hand)
+        #expect(session.document.size == size && session.history.entries.count == 2)
+        #expect(tool?.hasPendingState == false)
+        #expect(session.statusMessage?.contains("supported raster or mask dimensions") == true)
+    }
+
+    @Test func optionsWithoutCropSettingsKeepTheirDefaults() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        var settings = SelectionOptions()
+        settings.cropOutput.width = 10
+        settings.cropOverlay = .diagonal
+        let bytes = try encoder.encode(settings)
+        #expect(try decoder.decode(SelectionOptions.self, from: bytes) == settings)
+        var legacy = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        legacy.removeValue(forKey: "storedCropOutput")
+        legacy.removeValue(forKey: "storedCropOverlay")
+        let decoded = try decoder.decode(SelectionOptions.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(decoded.cropOutput == CropOutput())
+        #expect(decoded.cropOverlay == .ruleOfThirds)
+    }
+
+    @Test func nativeCMYKDisablesCropAndItsResamplingControls() throws {
+        _ = NSApplication.shared
+        let app = AppModel(swatchDefaults: TestDefaults.make("crop-ink-swatches"))
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("crop-ink-profiles")), files: [])
+        let session = app.createDocument(.init(size: .init(width: 96, height: 72), background: .transparent, colorMode: .cmyk))
+        try #require(session.document.colorMode == .cmyk)
+        session.setActiveTool(.crop)
+        #expect(session.activeToolID != .crop)
+        // A second document can inherit the app-wide tool choice.
+        app.activeToolID = .crop
+        let bar = Bar(session, scheme: .dark)
+        defer { bar.close() }
+        for label in ["Straighten", "Angle", "W", "H", "Resolution", "Clear"] {
+            #expect(bar.isEnabled(label, settlingOn: false) == false, "\(bar.labels)")
+        }
+        let doc = session.document
+        let reason = InkOperation.rotate.reason(mode: .cmyk, depth: doc.bitDepth)
+        let crop = CropTool()
+        crop.toggleStraightening(session)
+        #expect(!crop.controls.straightening)
+        #expect(session.statusMessage == reason)
+        var output = CropOutput()
+        output.width = 48
+        session.options.selection.cropOutput = output
+        crop.commitPending(session)
+        #expect(session.statusMessage == reason)
+        let flat = try #require(ImageOps.rotationGeometry(doc.size, .arbitrary(degrees: 0)))
+        let tilted = try #require(ImageOps.rotationGeometry(doc.size, .arbitrary(degrees: 15)))
+        #expect(throws: (any Error).self) {
+            try ImageOps.commitCrop(doc, rotation: flat, rect: doc.bounds, aspect: 4.0 / 3,
+                                    output: output, deletePixels: true, interpolation: .bilinear)
+        }
+        #expect(throws: (any Error).self) {
+            try ImageOps.commitCrop(doc, rotation: tilted, rect: doc.bounds, aspect: 4.0 / 3,
+                                    output: CropOutput(), deletePixels: true, interpolation: .bilinear)
+        }
+        #expect(session.history.entries.count == 1)
+    }
+
+    @Test func overlayFollowsTheFrameAndATinyLineDoesNotChangeIt() throws {
+        let session = makeSession(Document(size: IntSize(width: 96, height: 72)))
+        let tool = try #require(session.activeTool as? CropTool)
+        func grid() -> CGPath? {
+            for case .path(let path, .accent) in tool.overlay(session) { return path }
+            return nil
+        }
+        #expect(grid() == nil)
+        tool.setAngle(15, session)
+        let thirds = try #require(grid())
+        #expect(polygonVertices(thirds).count == 8)
+        let first = polygonVertices(thirds)[0]
+        let second = polygonVertices(thirds)[1]
+        #expect(first.x != second.x && first.y != second.y)
+        for (choice, count) in [(CropOverlay.grid, 28), (.diagonal, 8), (.goldenRatio, 8), (.none, 0)] {
+            session.options.selection.cropOverlay = choice
+            #expect(grid().map(polygonVertices)?.count ?? 0 == count)
+        }
+        tool.toggleStraightening(session)
+        tool.mouseDown(event(CGPoint(x: 10, y: 10), in: session), session)
+        tool.mouseUp(event(CGPoint(x: 10.5, y: 10.25), in: session), session)
+        #expect(!tool.controls.straightening && abs(tool.controls.angle - 15) < 1e-9)
+    }
+
+    @Test func singleDimensionUsesTheFrameRatioAndClearKeepsTheFrame() throws {
+        let session = makeSession(Document(size: IntSize(width: 96, height: 72)))
+        let tool = try #require(session.activeTool as? CropTool)
+        session.options.selection.cropRatio = .ratio(3, 2)
+        session.options.selection.cropOutput.height = 32
+        tool.commitPending(session)
+        #expect(session.document.size == IntSize(width: 48, height: 32))
+        session.options.selection.cropRatio = .free
+        tool.setAngle(10, session)
+        let bar = Bar(session)
+        defer { bar.close() }
+        let cleared = bar.press("Clear")
+        #expect(cleared)
+        #expect(session.options.selection.cropOutput == CropOutput())
+        #expect(tool.hasPendingState && abs(tool.controls.angle - 10) < 1e-9)
+    }
+
+    @Test func oversizedSelectionOutputIsRejectedAsOneOperation() {
+        let size = IntSize(width: 96, height: 72)
+        var doc = Document(size: size)
+        doc.selection = Selection(rect: IntRect(x: 10, y: 10, width: 20, height: 20), canvas: size)
+        let session = makeSession(doc)
+        session.options.selection.cropOutput.width = 20_000
+        session.options.selection.cropOutput.height = 15_000
+        session.options.selection.cropOutput.resolution = 240
+        session.activeTool.commitPending(session)
+        #expect(session.document.size == size)
+        #expect(session.document.selection?.mask == doc.selection?.mask)
+        #expect(session.document.resolution == 72)
+        #expect(session.history.entries.count == 1)
+        #expect(session.statusMessage?.contains("supported raster or mask dimensions") == true)
+    }
+
+    private func referenceRaster(_ size: IntSize, format: PixelFormat) -> RasterContent {
+        var raster = RasterContent(format: format)
+        func code(_ x: Int, _ y: Int) -> UInt16 { UInt16((x * 2377 + y * 1823) % 65521) }
+        let bounds = IntRect(size: size)
+        switch format {
+        case .rgba16u:
+            raster.editExact16(in: bounds) { p, _ in
+                let value = code(p.x, p.y)
+                return SIMD4(value, value, value, UInt16.max)
+            }
+        case .rgba32f:
+            let pixels = (0..<bounds.area).map { index in
+                let value = Float(code(index % size.width, index / size.width)) / 65535
+                return SIMD4(value, value, value, 1)
+            }
+            raster.writeFloatPixels(pixels, in: bounds, selection: nil)
+        default:
+            var pixels = PixelBuffer(size: size)
+            for y in 0..<size.height {
+                for x in 0..<size.width {
+                    let value = Float(code(x, y) % 256) / 255
+                    pixels.setPixel(x, y, SIMD4(value, value, value, 1))
+                }
+            }
+            raster.write(pixels, atDocument: .zero)
+        }
+        return raster
+    }
+
+    private func makeSession(_ document: Document) -> EditorSession {
+        _ = NSApplication.shared
+        let app = AppModel(swatchDefaults: TestDefaults.make("crop-swatches"))
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("crop-options")), files: [])
+        let session = EditorSession(document: document, name: "Crop", app: app)
+        session.viewSize = CGSize(width: 320, height: 240)
+        session.viewport = Viewport(zoom: 2.5, center: CGPoint(x: 60, y: 50), rotation: 0.4)
+        session.setActiveTool(.crop)
+        return session
+    }
+
+    private func event(_ point: CGPoint, in session: EditorSession) -> ToolEvent {
+        let view = session.viewport.documentToView(point, viewSize: session.viewSize)
+        return ToolEvent(location: session.viewport.viewToDocument(view, viewSize: session.viewSize), viewLocation: view)
+    }
+}

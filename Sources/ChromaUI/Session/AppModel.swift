@@ -110,6 +110,7 @@ public final class AppModel {
         didSet {
             guard let previous = oldValue, previous !== activeSession else { return }
             previous.pendingTool(for: .rotateView)?.commitPending(previous)
+            (previous.pendingTool(for: .crop) as? CropTool)?.endStraightening(previous)
         }
     }
     /// Last tool used in each palette group (the slot shows it; the group's shortcut selects it).

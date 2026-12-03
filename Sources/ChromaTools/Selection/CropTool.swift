@@ -1,15 +1,17 @@
 import ChromaCore
 import CoreGraphics
 import Foundation
+import Observation
 
 @MainActor
-final class CropTool: Tool, SnapFeedbackProviding {
-    let id = ToolID.crop
+package final class CropTool: Tool, SnapFeedbackProviding {
+    package let id = ToolID.crop
 
     private struct Frame: Equatable {
         var center: CGPoint
         var size: CGSize
         var angle: Double = 0
+        var fitted = false
 
         var localRect: CGRect {
             CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
@@ -29,23 +31,84 @@ final class CropTool: Tool, SnapFeedbackProviding {
     /// Canvas size the pending frame was drawn on. A canvas size change, rotation, crop or undo to another
     /// size makes the frame meaningless; it is dropped instead of cropping the new canvas with old coordinates.
     private var frameCanvas: IntSize?
-    private var ratio: CropRatio?
+    private var aspect: Double?
     private var drag: Drag?
     private var snapper: Snapper?
-    private(set) var snapFeedback: SnapFeedback?
+    package private(set) var snapFeedback: SnapFeedback?
     private var lastEvent: ToolEvent?
+    private var straightenDrag: (start: CGPoint, canvas: IntSize)?
 
-    var hasPendingState: Bool { frame != nil || drag != nil }
-    func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
+    @Observable @MainActor
+    package final class Controls {
+        package fileprivate(set) var angle: Double = 0
+        package fileprivate(set) var straightening = false
+    }
+    package let controls = Controls()
 
-    func activate(_ ctx: any ToolContext) {
-        frame = nil
-        ratio = nil
-        drag = nil
+    package var hasPendingState: Bool { frame != nil || drag != nil || controls.straightening }
+    package func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
+
+    package func activate(_ ctx: any ToolContext) {
+        reset()
     }
 
-    func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+    package func deactivate(_ ctx: any ToolContext) {
+        endStraightening(ctx)
+        if hasPendingState { commitPending(ctx) }
+        // A refused crop has said why. Its frame doesn't outlive the tool.
+        if hasPendingState { cancelPending(ctx) }
+    }
+
+    package func endStraightening(_ ctx: any ToolContext) {
+        guard controls.straightening else { return }
+        straightenDrag = nil
+        lastEvent = nil
+        controls.straightening = false
+        ctx.invalidateOverlay()
+    }
+
+    package func toggleStraightening(_ ctx: any ToolContext) {
+        guard canRotate(ctx) else { return }
+        if controls.straightening { endStraightening(ctx); return }
+        controls.straightening = true
+        ctx.invalidateOverlay()
+    }
+
+    package func setAngle(_ degrees: Double, _ ctx: any ToolContext) {
+        guard degrees.isFinite, degrees != controls.angle, canRotate(ctx) else { return }
+        endStraightening(ctx)
         dropStaleFrame(ctx)
+        var current = displayedFrame(ctx)
+        let angle = degrees.truncatingRemainder(dividingBy: 360) * .pi / 180
+        if current.fitted {
+            current = fittedFrame(canvas: ctx.document.size, aspect: current.size.width / current.size.height, angle: angle)
+        } else {
+            current.angle = angle
+        }
+        frame = current
+        frameCanvas = ctx.document.size
+        aspect = aspectRatio(ctx)
+        updateAngle()
+        ctx.invalidateOverlay()
+    }
+
+    private func canRotate(_ ctx: any ToolContext) -> Bool {
+        if let reason = InkOperation.rotate.reason(mode: ctx.document.colorMode, depth: ctx.document.bitDepth) {
+            ctx.showMessage(reason)
+            return false
+        }
+        return true
+    }
+
+    package func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        dropStaleFrame(ctx)
+        if controls.straightening {
+            guard canRotate(ctx) else { endStraightening(ctx); return }
+            straightenDrag = (e.location, ctx.document.size)
+            lastEvent = nil
+            ctx.invalidateOverlay()
+            return
+        }
         let current = displayedFrame(ctx)
         let mode: Manipulation
         if let handle = BoxHandles.hit(e.location, among: BoxHandles.points(current.corners), zoom: ctx.viewport.zoom) {
@@ -53,22 +116,24 @@ final class CropTool: Tool, SnapFeedbackProviding {
         } else {
             mode = closedPath(current.corners).contains(e.location) ? .move : .rotate
         }
-        if case .rotate = mode, let reason = InkOperation.rotate.reason(mode: ctx.document.colorMode, depth: ctx.document.bitDepth) {
-            ctx.showMessage(reason)
-            return
-        }
-        ratio = ctx.options.selection.cropRatio
+        if case .rotate = mode, !canRotate(ctx) { return }
         drag = Drag(start: e.location, frame: current, mode: mode, canvas: ctx.document.size)
         snapper = ctx.makeSnapper()
         snapFeedback = nil
     }
 
-    func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
+    package func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
         dropStaleFrame(ctx)
+        if straightenDrag != nil {
+            lastEvent = e
+            ctx.invalidateOverlay()
+            return
+        }
         guard let drag else { return }
         lastEvent = e
         var delta = e.location - drag.start
         var next = drag.frame
+        next.fitted = false
         let zoom = ctx.viewport.zoom
         let snapping = snapper != nil && !e.modifiers.disablesSnapping
         var feedback: SnapFeedback?
@@ -99,121 +164,186 @@ final class CropTool: Tool, SnapFeedbackProviding {
                 delta = target - handle
             }
             next = resize(drag.frame, index: index, delta: delta,
-                          ratio: aspectRatio(ctx.options.selection.cropRatio, size: ctx.document.size))
+                          ratio: aspectRatio(ctx))
             feedback = snapper?.feedback(forPoint: BoxHandles.points(next.corners)[index])
         }
         frame = next
+        aspect = aspectRatio(ctx)
         frameCanvas = drag.canvas
         snapFeedback = feedback
         ctx.invalidateOverlay()
     }
 
-    func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
+    package func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
+        dropStaleFrame(ctx)
+        if let line = straightenDrag {
+            if let angle = straightenAngle(e.location - line.start, viewport: ctx.viewport) {
+                let current = displayedFrame(ctx)
+                frame = fittedFrame(canvas: line.canvas, aspect: current.size.width / current.size.height, angle: angle)
+                frameCanvas = line.canvas
+                aspect = aspectRatio(ctx)
+                updateAngle()
+            }
+            endStraightening(ctx)
+            return
+        }
         if let drag, e.location != drag.start || frame != nil { mouseDragged(e, ctx) }
         drag = nil
         snapper = nil
         snapFeedback = nil
         lastEvent = nil
+        updateAngle()
         ctx.invalidateOverlay()
     }
 
-    func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+    package func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
         guard drag != nil, var e = lastEvent else { return }
         e.modifiers = modifiers
         mouseDragged(e, ctx)
     }
 
-    func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
+    package func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
         dropStaleFrame(ctx)
-        let current = displayedFrame(ctx)
+        var current = displayedFrame(ctx)
+        let lineEnd = lastEvent?.location
+        let correction = straightenDrag.flatMap { line in
+            lineEnd.flatMap { straightenAngle($0 - line.start, viewport: ctx.viewport) }
+        }
+        if let correction {
+            current = fittedFrame(canvas: ctx.document.size, aspect: current.size.width / current.size.height, angle: correction)
+        }
         let corners = current.corners
-        return [.path(cropShield(corners, canvas: ctx.document.bounds), .shield), .path(closedPath(corners), .dashed),
+        var items: [OverlayItem] = [.path(cropShield(corners, canvas: ctx.document.bounds), .shield), .path(closedPath(corners), .dashed),
                 .handles(BoxHandles.points(corners)),
                 .label(geometryLabel(current.size, angle: current.angle), at: corners[2])]
+        if (frame != nil || drag != nil || straightenDrag != nil),
+           let grid = compositionPath(ctx.options.selection.cropOverlay, frame: current) {
+            items.append(.path(grid, .accent))
+        }
+        if let line = straightenDrag, let end = lineEnd {
+            items.append(.line(from: line.start, to: end, .accent))
+            if let correction {
+                let label = (correction * 180 / .pi).formatted(.number.precision(.fractionLength(1)))
+                items.append(.label(label + "°", at: end))
+            }
+        }
+        return items
     }
 
-    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+    package func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         switch key {
         case .return: commitPending(ctx)
-        case .escape: cancelPending(ctx)
+        case .escape:
+            if controls.straightening { endStraightening(ctx) } else { cancelPending(ctx) }
         default: return false
         }
         return true
     }
 
-    func commitPending(_ ctx: any ToolContext) {
+    package func commitPending(_ ctx: any ToolContext) {
         dropStaleFrame(ctx)
         let frame = displayedFrame(ctx)
         let doc = ctx.document
-        let rotation = CanvasRotation.arbitrary(degrees: -frame.angle * 180 / .pi)
-        guard let geometry = ImageOps.rotationGeometry(doc.size, rotation) else { return }
-        if frame.angle != 0, let reason = InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) {
+        let options = ctx.options.selection
+        if frame.angle != 0, !canRotate(ctx) { return }
+        if options.cropOutput != CropOutput(),
+           let reason = InkOperation.imageSize.reason(mode: doc.colorMode, depth: doc.bitDepth) {
             ctx.showMessage(reason)
             return
         }
+        let rotation = CanvasRotation.arbitrary(degrees: -frame.angle * 180 / .pi)
+        guard let geometry = ImageOps.rotationGeometry(doc.size, rotation) else { return }
         let center = frame.center.applying(geometry.transform)
-        let width = max(1, Int(frame.size.width.rounded())), height = max(1, Int(frame.size.height.rounded()))
-        let rect = IntRect(x: Int((center.x - Double(width) / 2).rounded()),
-                           y: Int((center.y - Double(height) / 2).rounded()), width: width, height: height)
-        let unchanged = rect == doc.bounds && frame.angle == 0
-        self.frame = nil
-        drag = nil
-        ratio = nil
-        snapper = nil
-        snapFeedback = nil
-        if !unchanged {
-            let aligned = frame.angle == 0 ? doc : ImageOps.rotateCanvas(doc, rotation, interpolation: ctx.options.selection.interpolation)
-            guard aligned.size == geometry.size else {
-                ctx.showMessage("The crop rotation exceeds the supported raster or mask dimensions.")
-                ctx.invalidateOverlay()
-                return
+        let aligned = CGRect(origin: center - CGPoint(x: frame.size.width / 2, y: frame.size.height / 2), size: frame.size)
+        var rect: IntRect
+        var samplingRect: CGRect?
+        if frame.fitted && frame.angle != 0 {
+            // Inset to pixel boundaries so the output footprint stays inside the source image.
+            let x = Int(aligned.minX.rounded(.up)), y = Int(aligned.minY.rounded(.up))
+            rect = IntRect(x: x, y: y, width: Int(aligned.maxX.rounded(.down)) - x,
+                           height: Int(aligned.maxY.rounded(.down)) - y)
+            if rect.isEmpty {
+                // A very narrow frame, or a tiny source, may have no whole aligned pixel.
+                // Sample that exact plane into at least one output pixel per side.
+                samplingRect = aligned
+                rect = IntRect(x: x, y: y, width: max(1, rect.width), height: max(1, rect.height))
             }
-            ctx.document = ImageOps.crop(aligned, to: rect, deletePixels: ctx.options.selection.deleteCroppedPixels)
-            ctx.viewport.center = ctx.viewport.center.applying(geometry.transform) - rect.origin.cgPoint
-            ctx.commit(id.displayName)
-            ctx.invalidate(nil)
+        } else {
+            let width = max(1, Int(frame.size.width.rounded())), height = max(1, Int(frame.size.height.rounded()))
+            rect = IntRect(x: Int((center.x - Double(width) / 2).rounded()),
+                           y: Int((center.y - Double(height) / 2).rounded()), width: width, height: height)
+        }
+        do {
+            let result = try ImageOps.commitCrop(doc, rotation: geometry, rect: rect, samplingRect: samplingRect,
+                                                 aspect: frame.size.width / frame.size.height, output: options.cropOutput,
+                                                 deletePixels: options.deleteCroppedPixels, interpolation: options.interpolation)
+            reset()
+            if let (document, transform) = result {
+                ctx.document = document
+                ctx.viewport.center = ctx.viewport.center.applying(transform)
+                ctx.commit(id.displayName)
+                ctx.invalidate(nil)
+            }
+        } catch {
+            ctx.showMessage(error.localizedDescription)
         }
         ctx.invalidateOverlay()
     }
 
-    func cancelPending(_ ctx: any ToolContext) {
-        frame = nil
-        ratio = nil
-        drag = nil
-        snapper = nil
-        snapFeedback = nil
+    package func cancelPending(_ ctx: any ToolContext) {
+        reset()
         ctx.invalidateOverlay()
     }
 
-    /// The crop frame holds geometry only, never a document snapshot, so it can't overwrite a command's
-    /// change: it stays across commands and applies to the document as it is when committed.
-    func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {}
+    /// A command discards an unreleased line. A released frame can apply to the updated document.
+    package func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
+        endStraightening(ctx)
+    }
 
-    /// Forgets a frame (and any drag) drawn on a canvas of another size.
-    private func dropStaleFrame(_ ctx: any ToolContext) {
-        let size = ctx.document.size
-        guard (frame != nil && frameCanvas != size) || (drag.map { $0.canvas != size } ?? false) else { return }
+    private func reset() {
         frame = nil
         frameCanvas = nil
         drag = nil
-        ratio = nil
+        aspect = nil
         snapper = nil
         snapFeedback = nil
+        lastEvent = nil
+        straightenDrag = nil
+        if controls.straightening { controls.straightening = false }
+        updateAngle()
+    }
+
+    private func updateAngle() {
+        let degrees = (frame?.angle ?? 0) * 180 / .pi
+        if controls.angle != degrees { controls.angle = degrees }
+    }
+
+    /// Forgets a frame or gesture drawn on a canvas of another size.
+    private func dropStaleFrame(_ ctx: any ToolContext) {
+        let size = ctx.document.size
+        if (frame != nil && frameCanvas != size) || (drag.map { $0.canvas != size } ?? false)
+            || (straightenDrag.map { $0.canvas != size } ?? false) {
+            reset()
+        }
     }
 
     private func displayedFrame(_ ctx: any ToolContext) -> Frame {
-        dropStaleFrame(ctx)
-        let selected = ctx.options.selection.cropRatio
+        let selected = aspectRatio(ctx)
         var current = frame ?? Frame(center: ctx.document.bounds.cgRect.midpoint, size: ctx.document.size.cgSize)
-        if ratio != selected, let aspect = aspectRatio(selected, size: ctx.document.size) {
-            current.size.width = min(current.size.width, current.size.height * aspect)
-            current.size.height = current.size.width / aspect
+        if aspect != selected, let selected {
+            if current.fitted { return fittedFrame(canvas: ctx.document.size, aspect: selected, angle: current.angle) }
+            current.size.width = min(current.size.width, current.size.height * selected)
+            current.size.height = current.size.width / selected
         }
         return current
     }
 
-    private func aspectRatio(_ ratio: CropRatio, size: IntSize) -> Double? {
-        switch ratio {
+    private func aspectRatio(_ ctx: any ToolContext) -> Double? {
+        let options = ctx.options.selection
+        let size = ctx.document.size
+        if InkOperation.imageSize.reason(mode: ctx.document.colorMode, depth: ctx.document.bitDepth) == nil,
+           let aspect = options.cropOutput.aspect { return aspect }
+        switch options.cropRatio {
         case .free: return nil
         case .original: return size.height > 0 ? Double(size.width) / Double(size.height) : nil
         case .square: return 1
@@ -221,6 +351,57 @@ final class CropTool: Tool, SnapFeedbackProviding {
             let aspect = width / height
             return width > 0 && height > 0 && aspect.isFinite && aspect > 0 ? clamp(aspect, 0.001, 1000) : nil
         }
+    }
+
+    private func straightenAngle(_ direction: CGPoint, viewport: Viewport) -> Double? {
+        guard hypot(direction.x * viewport.pixelAspect, direction.y) * viewport.zoom >= 3 else { return nil }
+        let angle = atan2(direction.y, direction.x)
+        let turn = Double.pi / 2
+        let correction = angle - (angle / turn).rounded() * turn
+        return abs(correction) < 1e-10 ? 0 : correction
+    }
+
+    private func fittedFrame(canvas: IntSize, aspect: Double, angle: Double) -> Frame {
+        let c = abs(cos(angle)), s = abs(sin(angle))
+        let w = Double(canvas.width), h = Double(canvas.height)
+        // The projected width and height of a centered rectangle bound its scale.
+        let height = min(w / (aspect * c + s), h / (aspect * s + c))
+        return Frame(center: CGPoint(x: w / 2, y: h / 2), size: CGSize(width: height * aspect, height: height),
+                     angle: angle, fitted: true)
+    }
+
+    private func compositionPath(_ overlay: CropOverlay, frame: Frame) -> CGPath? {
+        guard overlay != .none else { return nil }
+        let path = CGMutablePath()
+        func point(_ x: Double, _ y: Double) -> CGPoint {
+            frame.center + rotate(CGPoint(x: (x - 0.5) * frame.size.width, y: (y - 0.5) * frame.size.height),
+                                  by: frame.angle)
+        }
+        func line(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double) {
+            path.move(to: point(x0, y0))
+            path.addLine(to: point(x1, y1))
+        }
+        if overlay == .diagonal {
+            let side = min(frame.size.width, frame.size.height)
+            let x = side / frame.size.width, y = side / frame.size.height
+            line(0, 0, x, y)
+            line(1, 0, 1 - x, y)
+            line(0, 1, x, 1 - y)
+            line(1, 1, 1 - x, 1 - y)
+            return path
+        }
+        let golden = (3 - sqrt(5.0)) / 2
+        let fractions: [Double] = switch overlay {
+        case .ruleOfThirds: [1.0 / 3, 2.0 / 3]
+        case .grid: (1..<8).map { Double($0) / 8 }
+        case .goldenRatio: [golden, 1 - golden]
+        default: []
+        }
+        for f in fractions {
+            line(f, 0, f, 1)
+            line(0, f, 1, f)
+        }
+        return path
     }
 
     private func resize(_ frame: Frame, index: Int, delta: CGPoint, ratio: Double?) -> Frame {
@@ -233,10 +414,12 @@ final class CropTool: Tool, SnapFeedbackProviding {
         var h = edgeY ? clamp((target.y - anchor.y) * signY, 1, 100_000) : frame.size.height
         if let ratio {
             if edgeX && (!edgeY || abs(w / frame.size.width - 1) >= abs(h / frame.size.height - 1)) {
-                w = clamp(w, max(1, ratio), min(100_000, 100_000 * ratio))
+                let maxWidth = min(100_000, 100_000 * ratio)
+                w = clamp(w, min(maxWidth, max(1, ratio)), maxWidth)
                 h = w / ratio
             } else {
-                h = clamp(h, max(1, 1 / ratio), min(100_000, 100_000 / ratio))
+                let maxHeight = min(100_000, 100_000 / ratio)
+                h = clamp(h, min(maxHeight, max(1, 1 / ratio)), maxHeight)
                 w = h * ratio
             }
         }

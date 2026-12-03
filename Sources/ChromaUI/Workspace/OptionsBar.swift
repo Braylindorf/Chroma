@@ -118,8 +118,7 @@ struct OptionsBar: View {
         case .move:
             MoveControls()
         case .crop:
-            CropRatioMenu(selection: bind(\.selection.cropRatio))
-            OptionToggle(title: "Delete Cropped Pixels", isOn: bind(\.selection.deleteCroppedPixels), help: "Off keeps pixels outside the crop so you can move them back")
+            CropControls()
         case .text:
             TypeControls()
         case .rectangle, .ellipse, .polygon, .line:
@@ -295,7 +294,7 @@ private struct GradientControls: View {
     }
 }
 
-private struct CropRatioMenu: View {
+struct CropRatioMenu: View {
     @Binding var selection: CropRatio
     private static let options: [CropRatio] = [.free, .original, .square, .ratio(4, 3), .ratio(3, 2), .ratio(16, 9), .ratio(5, 4), .ratio(3, 4), .ratio(2, 3), .ratio(9, 16)]
     var body: some View {

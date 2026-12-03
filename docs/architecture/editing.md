@@ -198,7 +198,7 @@ or target raster’s format.
 - Arbitrary canvas rotation and Straighten Layer use the same sampler for raster planes, cached
   vector rasters and word masks. Quarter turns with integer grid alignment permute words. The
   arbitrary rotation test checks bilinear color, alpha and mask results within one UInt16 code.
-  Rotating with the Crop tool resamples once and clips the resulting native plane. Byte and word
+  A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Byte and word
   mask maps share a 67,108,864-sample limit. A geometry edit requiring a larger word mask stops
   before publication so a stale mask cannot remain over moved pixels. Trim finds its bounds from
   the Float32 CPU composite before cropping the native pixels and masks.
@@ -330,7 +330,7 @@ Commands and readers that require a settled document use the pending-edit bounda
   `resolvePendingPaint(_, includeInProgress: true)` and then calls `resolvePendingBeforeCommand(removing:_:)`
   on tools still pending. By default this commits. For deletion, the boundary includes every descendant of
   the removed layers in `removing` so tools such as Move and Content-Aware Move can discard targeted edits.
-  Crop keeps only frame geometry across ordinary layer commands.
+  Crop keeps a released frame across ordinary layer commands and discards an unreleased Straighten line.
   `CropTool.dropStaleFrame` resets it when the canvas size changes.
 - **Undo, redo and history jumps** call `cancelPendingToolEditsForHistory()`. This drains released paint
   first, so Undo can revert the finished stroke. Mixer Brush cancels any stroke the worker has yet to publish.
@@ -609,6 +609,20 @@ uses color luma on a mask. Stroke Path runs the selected brush along straight se
 using its dab spacing, bypassing pointer smoothing and interpolation. It honors the current pixels or mask
 target and commits once. Geometry and selection conversion work in native CMYK. Fill Path and Stroke Path
 require a non-CMYK document.
+
+## Crop
+
+`CropTool` holds a movable, resizable frame. Straighten fits the largest centered box of the current
+aspect ratio inside the image, aligning the drawn line to the nearest canvas axis. Escape cancels the
+line first and then the frame. The Angle field edits the pending rotation. The composition overlay
+draws within the frame in document coordinates while a drag or frame is pending.
+
+Width and height specify output pixels. Together they set the frame ratio. A single dimension derives
+the other from the frame, and zero resolution keeps the document’s value. Clear resets the output
+fields. Return applies one history step when the output changes. Raster pixels, masks and the selection
+use the combined inverse transform for a sized rotation, while guides, slices, samplers, artboards,
+paths and editable layers follow the geometry of rotation, crop and Image Size. Turning off Delete
+Cropped Pixels keeps off-canvas raster pixels and masks. Rotation and sizing require resampling support.
 
 ## Perspective Crop
 

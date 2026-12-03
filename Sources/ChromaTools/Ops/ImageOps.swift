@@ -34,9 +34,9 @@ public enum ImageOps {
         let scale = CGSize(width: Double(size.width) / Double(doc.size.width),
                            height: Double(size.height) / Double(doc.size.height))
         let mapping = ImageMapping(CGAffineTransform(scaleX: scale.width, y: scale.height))
-        var out = mapped(doc, to: size, mapping: mapping, interpolation: interpolation,
-                         area: interpolation == .bicubic && (scale.width < 1 || scale.height < 1), scale: scale)
-        guard out.size == size else { return doc }
+        guard var out = mapped(doc, to: size, mapping: mapping, interpolation: interpolation,
+                               area: interpolation == .bicubic && (scale.width < 1 || scale.height < 1), scale: scale)
+        else { return doc }
         if let resolution, resolution.isFinite, resolution > 0 { out.resolution = resolution }
         return out
     }
@@ -87,13 +87,13 @@ public enum ImageOps {
               let geometry = rotationGeometry(doc.size, rotation), !geometry.size.isEmpty else { return doc }
         guard !geometry.transform.isIdentity else { return doc }
         return mapped(doc, to: geometry.size, mapping: ImageMapping(geometry.transform), interpolation: interpolation,
-                      boundedSolidFills: !geometry.isQuarterTurn)
+                      boundedSolidFills: !geometry.isQuarterTurn) ?? doc
     }
 
     /// Mirrors the image, including masks and selection, about the canvas center.
     public static func flipCanvas(_ doc: Document, horizontal: Bool) -> Document {
         return mapped(doc, to: doc.size, mapping: ImageMapping(flip(doc.size, horizontal: horizontal)),
-                      interpolation: .nearestNeighbor)
+                      interpolation: .nearestNeighbor) ?? doc
     }
 
     /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
@@ -115,17 +115,7 @@ public enum ImageOps {
             }
             VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: doc.pixelFormat)
             if deletePixels {
-                layer.withRaster { raster in
-                    if raster.surface.format == .rgba16u {
-                        raster = raster.clippingExact16(to: bounds)
-                        return
-                    }
-                    let format = doc.pixelFormat == .rgba16u ? raster.surface.format : doc.pixelFormat
-                    if let clipped = ImageResampler.raster(raster, source: bounds, mapping: ImageMapping(.identity),
-                                                           interpolation: .nearestNeighbor, format: format) {
-                        raster = clipped
-                    }
-                }
+                clipRaster(&layer, to: bounds, format: doc.pixelFormat)
                 if var mask = layer.mask {
                     let kept = mask.bounds.offset(by: mask.origin).intersection(bounds)
                     let local = kept.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y)
@@ -144,6 +134,20 @@ public enum ImageOps {
         out.guides = mappedGuides(doc.guides, by: shift)
         out.mapAnnotations(by: shift)
         return out
+    }
+
+    static func clipRaster(_ layer: inout Layer, to bounds: IntRect, format: PixelFormat) {
+        layer.withRaster { raster in
+            if raster.surface.format == .rgba16u {
+                raster = raster.clippingExact16(to: bounds)
+            } else {
+                let format = format == .rgba16u ? raster.surface.format : format
+                if let clipped = ImageResampler.raster(raster, source: bounds, mapping: ImageMapping(.identity),
+                                                       interpolation: .nearestNeighbor, format: format) {
+                    raster = clipped
+                }
+            }
+        }
     }
 
     /// Rectifies a convex, canvas-bound quadrilateral. Preserves the layer stack and warps layer masks
@@ -369,8 +373,9 @@ public enum ImageOps {
                                      interpolation: interpolation, format: format) ?? raster
     }
 
-    static func rotationGeometry(_ size: IntSize, _ rotation: CanvasRotation)
-    -> (transform: CGAffineTransform, size: IntSize, isQuarterTurn: Bool)? {
+    typealias RotationGeometry = (transform: CGAffineTransform, size: IntSize, isQuarterTurn: Bool)
+
+    static func rotationGeometry(_ size: IntSize, _ rotation: CanvasRotation) -> RotationGeometry? {
         let degrees: Double = switch rotation {
         case .clockwise90: 90
         case .counterClockwise90: -90
@@ -424,28 +429,18 @@ public enum ImageOps {
         mask.touch()
     }
 
-    private static func mapped(_ doc: Document, to size: IntSize, mapping: ImageMapping, interpolation: Interpolation,
-                               area: Bool = false, scale: CGSize? = nil, boundedSolidFills: Bool = false) -> Document {
+    static func mapped(_ doc: Document, to size: IntSize, mapping: ImageMapping, interpolation: Interpolation,
+                               area: Bool = false, scale: CGSize? = nil, boundedSolidFills: Bool = false) -> Document? {
         if size == doc.size, mapping.integerTranslation == .zero { return doc }
         if doc.layers.contains(where: { $0.contains16BitLayerMask }), mapping.integerTranslation == nil,
-           !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return doc }
+           !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return nil }
         var out = doc
         out.size = size
         let colorSpace = doc.colorSpace
         var mappedAll = true
         walk(&out.layers) { layer in
             guard mappedAll else { return }
-            let rasterizingExactFill = boundedSolidFills && doc.pixelFormat == .rgba16u && layer.kind == .solidColor
-            if boundedSolidFills, case .solidColor(let color) = layer.content {
-                // A canvas-spanning fill has finite extent when rotating onto transparent corners.
-                if doc.pixelFormat == .rgba32f || rasterizingExactFill {
-                    var raster = RasterContent(format: .rgba32f)
-                    raster.surface.fill(premultiplied: color.premultiplied, in: doc.bounds)
-                    layer.content = .pixels(raster)
-                } else {
-                    layer.content = .pixels(doc.makeRaster(PixelBuffer(width: doc.size.width, height: doc.size.height, fill: color)))
-                }
-            }
+            let rasterizingExactFill = boundedSolidFills && boundSolidFill(&layer, to: doc)
             if var board = layer.artboard, let affine = mapping.affine {
                 board.rect = IntRect(enclosing: board.rect.cgRect.applying(affine))
                 layer.artboard = board
@@ -454,18 +449,29 @@ public enum ImageOps {
                                  colorSpace: colorSpace, format: doc.pixelFormat, scale: scale)
             if rasterizingExactFill { layer.withPixels { $0.surface = $0.surface.converted(to: .rgba16u) } }
         }
-        guard mappedAll else { return doc }
+        guard mappedAll else { return nil }
         if let selection = doc.selection {
             let mask = ImageResampler.gray(selection.mask, origin: .zero, output: out.bounds, mapping: mapping,
                                            interpolation: interpolation, area: area)
             let result = Selection(mask: mask)
             out.selection = result.isEmpty ? nil : result
         }
-        if let affine = mapping.affine {
-            out.guides = mappedGuides(doc.guides, by: affine)
-            out.mapAnnotations(by: affine)
-        }
+        if let affine = mapping.affine { mapCanvasAnnotations(&out, by: affine) }
         return out
+    }
+
+    /// Makes a canvas-spanning fill finite before rotating it onto transparent corners.
+    static func boundSolidFill(_ layer: inout Layer, to doc: Document) -> Bool {
+        guard case .solidColor(let color) = layer.content else { return false }
+        let exact = doc.pixelFormat == .rgba16u
+        if doc.pixelFormat == .rgba32f || exact {
+            var raster = RasterContent(format: .rgba32f)
+            raster.surface.fill(premultiplied: color.premultiplied, in: doc.bounds)
+            layer.content = .pixels(raster)
+        } else {
+            layer.content = .pixels(doc.makeRaster(PixelBuffer(width: doc.size.width, height: doc.size.height, fill: color)))
+        }
+        return exact
     }
 
     static func canMapExactMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {
@@ -512,11 +518,16 @@ public enum ImageOps {
         return true
     }
 
-    private static func walk(_ layers: inout [Layer], _ edit: (inout Layer) -> Void) {
+    static func walk(_ layers: inout [Layer], _ edit: (inout Layer) -> Void) {
         for i in layers.indices {
             edit(&layers[i])
             layers[i].withChildren { walk(&$0, edit) }
         }
+    }
+
+    static func mapCanvasAnnotations(_ doc: inout Document, by transform: CGAffineTransform) {
+        doc.guides = mappedGuides(doc.guides, by: transform)
+        doc.mapAnnotations(by: transform)
     }
 
     private static func mappedGuides(_ guides: [Guide], by transform: CGAffineTransform) -> [Guide] {

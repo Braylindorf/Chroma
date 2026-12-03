@@ -56,6 +56,17 @@ public struct SelectionOptions: Codable, Sendable, Equatable {
     // Crop
     public var cropRatio: CropRatio = .free
     public var deleteCroppedPixels = true
+    // Optional storage lets options encoded without these settings decode with the same defaults.
+    private var storedCropOutput: CropOutput?
+    private var storedCropOverlay: CropOverlay?
+    public var cropOutput: CropOutput {
+        get { storedCropOutput ?? CropOutput() }
+        set { storedCropOutput = newValue == CropOutput() ? nil : newValue }
+    }
+    public var cropOverlay: CropOverlay {
+        get { storedCropOverlay ?? .ruleOfThirds }
+        set { storedCropOverlay = newValue == .ruleOfThirds ? nil : newValue }
+    }
     // Perspective Crop. Zero derives the dimension from the quadrilateral or keeps document resolution.
     public var perspectiveWidth: Double = 0
     public var perspectiveHeight: Double = 0
@@ -64,4 +75,38 @@ public struct SelectionOptions: Codable, Sendable, Equatable {
     // Free Transform
     public var interpolation: Interpolation = .bicubic
     public init() {}
+}
+
+/// Composition guides drawn inside the pending crop.
+public enum CropOverlay: String, Codable, Sendable, CaseIterable {
+    case none, ruleOfThirds, grid, diagonal, goldenRatio
+
+    public var displayName: String {
+        switch self {
+        case .none: "None"
+        case .ruleOfThirds: "Rule of Thirds"
+        case .grid: "Grid"
+        case .diagonal: "Diagonal"
+        case .goldenRatio: "Golden Ratio"
+        }
+    }
+}
+
+/// Zero derives a dimension from the crop frame or keeps the document resolution.
+public struct CropOutput: Codable, Sendable, Equatable {
+    public var width: Double = 0
+    public var height: Double = 0
+    public var resolution: Double = 0
+
+    public init() {}
+
+    package var aspect: Double? {
+        guard let w = Self.dimension(width), let h = Self.dimension(height) else { return nil }
+        return Double(w) / Double(h)
+    }
+
+    static func dimension(_ value: Double) -> Int? {
+        guard value.isFinite, value > 0, value <= 300_000 else { return nil }
+        return max(1, Int(value.rounded()))
+    }
 }
