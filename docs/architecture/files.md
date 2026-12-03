@@ -11,7 +11,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 
 | User action | Route |
 | --- | --- |
-| Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which tries direct 16-bit rows before ImageIO. |
+| Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
 | Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports and PSB go through Save As. |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExportPNG`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
@@ -303,7 +303,7 @@ on the streamed `RasterIO.write` path.
 
 | Document mode | Flat export available through [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) |
 | --- | --- |
-| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, TIFF, WebP, GIF and BMP are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes managed Gray codes in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
+| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, TIFF, WebP, GIF, BMP, OpenEXR and Radiance are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes managed Gray codes in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
 | CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF as the flat choice. It requires actual size and the embedded working profile for TIFF, PSD and Chroma. Quick Export as PNG is gated too. |
 
 [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) requests 16-bit channels for PNG/TIFF when selected. TIFF
@@ -325,6 +325,28 @@ The `PixelBuffer` export overload can also buffer encoded data in memory.
 for PSD plane order. Lab uses this path even with a materialized composite, which `PSDWriter.write` wraps as
 a band source. `DocumentIO.writePSD` can write other materialized RGB-backed composites directly. Native CMYK PSD
 has its own row writer.
+
+### HDR interchange
+
+[`OpenEXR`](../../Sources/ChromaIO/OpenEXR.swift) validates the single-part scanline header and chunk table
+before ImageIO decoding. It copies the packed floating-point provider samples as associated RGB or replicated
+luminance. The display window is the canvas, and the data window places the raster in it. The chromaticities supply a linear ICC, defaulting
+to Rec. 709 primaries with D65. Tiled, multipart and deep files are outside this path.
+[OpenEXR file layout](https://openexr.com/en/latest/OpenEXRFileLayout.html)
+
+[`Radiance`](../../Sources/ChromaIO/Radiance.swift) reads RGBE scanlines in either axis order and combines
+`EXPOSURE` and `COLORCORR` to recover the original linear values. `PRIMARIES` describes the
+ICC, with Radiance primaries and equal-energy white as the default. Both formats open as one RGB Float32
+raster. Radiance XYZE is outside the RGBE path.
+[Radiance picture format](https://radsite.lbl.gov/radiance/refer/Notes/picture_format.html)
+
+HDR export uses associated Float32 compositor bands or native Float32 rows for an eligible single raster.
+[`LinearExport`](../../Sources/ChromaIO/HDRRaster.swift) decodes matrix-profile channels in their own
+primaries and passes linear samples directly. A profile represented only by lookup tables converts to linear sRGB.
+Both writers include RGB chromaticities. OpenEXR writes uncompressed scanlines with associated alpha and
+defaults to half through 16-bit documents and full float for 32-bit documents. Radiance composites over white
+and writes nonnegative RGBE samples, using planar runs from 8 through 32,767 pixels per scanline and flat pixels
+outside that range. Scaling uses bounded Float32 bands, and both writers use the atomic file transaction.
 
 ## Printing
 

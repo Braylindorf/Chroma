@@ -285,7 +285,16 @@ public enum DocumentActions {
             let composite = try Compositor.exportSource(for: document)
             try DocumentIO.writePSD(document, composite: composite, options: options, to: url)
         default:
-            let composite = try Compositor.exportSource(for: document)
+            let composite: any CompositeBandSource
+            if format.isHDR {
+                if let direct = DocumentIO.directFloatExportSource(document) {
+                    composite = direct
+                } else {
+                    composite = try Compositor.exportFloatSource(for: document)
+                }
+            } else {
+                composite = try Compositor.exportSource(for: document)
+            }
             try DocumentIO.export(document: document, composite: composite, format: format, options: options, to: url)
         }
     }

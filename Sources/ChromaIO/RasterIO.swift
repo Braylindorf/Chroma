@@ -10,6 +10,7 @@ enum RasterIO {
     static func read(_ url: URL, labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
                      labConversion: InkConversionSettings = .init()) throws -> Document {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        if let hdr = try HDRRaster.read(data, extension: url.pathExtension.lowercased()) { return hdr }
         if let exact = exactRows(data) { return exact }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
               CGImageSourceGetType(source) != nil else {
@@ -24,6 +25,7 @@ enum RasterIO {
     }
 
     static func readTransferImage(_ data: Data, labTransfer: LabImageTransfer? = nil) throws -> Document {
+        if let hdr = try HDRRaster.read(data) { return hdr }
         if let exact = exactRows(data) { return exact }
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
             throw IOError.corrupt("ImageIO could not read the clipboard image")
@@ -303,6 +305,10 @@ enum RasterIO {
     static func write(_ source: any CompositeBandSource, profile: WorkingColorProfile, resolution: Double?,
                       format: ExportFormat, options: ExportOptions, documentMode: ColorMode = .rgb,
                       bitDepth: BitDepth = .eight, to url: URL) throws {
+        if format.isHDR {
+            if let reason = format.unavailableReason(in: documentMode) { throw IOError.unsupportedFormat(reason) }
+            return try HDRRaster.write(source, profile: profile, format: format, options: options, bitDepth: bitDepth, to: url)
+        }
         let type = try destinationType(format)
         if documentMode == .rgb { try profile.requireRGB(.export, depth: bitDepth) }
         if profile.graySpace != nil { try profile.requireGray(.export, depth: bitDepth) }

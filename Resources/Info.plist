@@ -31,6 +31,23 @@
             <key>UTTypeConformsTo</key><array><string>public.data</string></array>
         </dict>
     </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.ilm.openexr-image</string>
+            <key>UTTypeDescription</key><string>OpenEXR Image</string>
+            <key>UTTypeConformsTo</key><array><string>public.image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>exr</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>public.radiance</string>
+            <key>UTTypeDescription</key><string>Radiance Image</string>
+            <key>UTTypeConformsTo</key><array><string>public.image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>hdr</string></array></dict>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -48,6 +65,7 @@
                 <string>public.png</string><string>public.jpeg</string><string>public.heic</string>
                 <string>public.tiff</string><string>com.compuserve.gif</string><string>com.microsoft.bmp</string>
                 <string>org.webmproject.webp</string><string>com.adobe.photoshop-image</string>
+                <string>com.ilm.openexr-image</string><string>public.radiance</string>
             </array>
         </dict>
     </array>

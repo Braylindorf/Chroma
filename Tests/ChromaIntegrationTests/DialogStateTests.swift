@@ -36,7 +36,9 @@ import Testing
             let choice = ExportDepth(format, depth: depth, requested: true)
             #expect((choice.fixedReason != nil) == (written[0] == written[1]),
                     "\(format) from \(mode) \(depth) writes \(written) bits, reason \(choice.fixedReason ?? "nil")")
-            if let reason = choice.fixedReason {
+            if format == .hdr {
+                #expect(choice.fixedReason == "Radiance uses RGBE with a shared exponent.")
+            } else if let reason = choice.fixedReason {
                 #expect(reason.hasSuffix(" \(written[0]) bit\(written[0] == 1 ? "" : "s") per channel."), "\(format) from \(mode) \(depth)")
                 // These can hold more than the document does, so the reason is the document, not the format.
                 if format.isLayered || format == .tiff { #expect(reason.hasPrefix("\(format.displayName) keeps this document's ")) }
@@ -89,13 +91,56 @@ import Testing
                 }
                 #expect(width == Self.size.width / 2, "\(format) from \(mode) \(depth)")
             }
-            #expect((profile != nil) == (format == .chroma || mode == .cmyk))
+            #expect((profile != nil) == (format == .chroma || format.isHDR || mode == .cmyk))
             #expect(scale == (format.isLayered ? "\(format.displayName) saves at full size." : mode == .cmyk ? "CMYK documents export at full size." : nil))
         }
         if mode != .cmyk {
             let copy = try Self.exported(document, .chroma, embedProfile: false) { try DocumentIO.read(from: $0) }
             #expect(copy.colorProfile == document.colorProfile, "Chroma always keeps the profile")
         }
+    }
+
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo], [false, true])
+    func openEXRDialogDefaultsToTheDocumentsFloatPrecision(depth: BitDepth, dark: Bool) async throws {
+        _ = NSApplication.shared
+        let session = Self.hdrSession(depth)
+        let host = HostedDialog(ExportDialog(initialFormat: .exr)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { host.close() }
+        let label = "Half float (16 bits per channel)"
+        let toggleFound = await eventually { host.elements.contains { $0.label == label } }
+        try #require(toggleFound)
+        let toggle = try #require(host.elements.first { $0.label == label })
+        #expect(toggle.isEnabled && toggle.isOn == (depth != .thirtyTwo))
+        #expect(toggle.help == "Turn off to export full float (32 bits per channel).")
+        let embedFound = await eventually { host.elements.contains { $0.label == "Include RGB chromaticities" } }
+        try #require(embedFound)
+        let embed = try #require(host.elements.first { $0.label == "Include RGB chromaticities" })
+        #expect(!embed.isEnabled && embed.help == "OpenEXR stores RGB chromaticities in its header.")
+    }
+
+    @Test(arguments: [false, true])
+    func radianceDialogExplainsSharedExponentAndWhiteBackdrop(dark: Bool) async throws {
+        _ = NSApplication.shared
+        let session = Self.hdrSession(.thirtyTwo)
+        let host = HostedDialog(ExportDialog(initialFormat: .hdr)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { host.close() }
+        let toggleFound = await eventually { host.elements.contains { $0.label == "16 bits per channel" } }
+        try #require(toggleFound)
+        let toggle = try #require(host.elements.first { $0.label == "16 bits per channel" })
+        #expect(!toggle.isEnabled && !toggle.isOn && toggle.help == "Radiance uses RGBE with a shared exponent.")
+        let text = "Radiance has no transparency. Transparent areas export over white."
+        let helpFound = await eventually { host.elements.contains { $0.label == text } }
+        try #require(helpFound)
+        let help = try #require(host.elements.first { $0.label == text })
+        #expect(help.help == text)
+    }
+
+    private static func hdrSession(_ depth: BitDepth) -> EditorSession {
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("hdr-export-dialog")), files: [])
+        return EditorSession(document: Document(size: size, pixelFormat: depth.pixelFormat), name: "HDR", app: app)
     }
 
     // MARK: Color Range
@@ -349,6 +394,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         var options = ExportOptions()
         options.sixteenBit = sixteenBit
+        if format == .exr { options.exrPrecision = sixteenBit ? .half : .full }
         options.scale = scale
         options.embedColorProfile = embedProfile
         try DocumentActions.exportDocument(document, format: format, options: options, to: url)
@@ -364,6 +410,10 @@ import Testing
                 let header = try Data(contentsOf: url).prefix(26)
                 return Int(header[22]) << 8 | Int(header[23])
             case .tiff: return try #require(bitsPerSample(Data(contentsOf: url)))
+            case .hdr:
+                let header = try Data(contentsOf: url).prefix(1024)
+                try #require(header.range(of: Data("\nFORMAT=32-bit_rle_rgbe\n".utf8)) != nil)
+                return 8 // RGBE stores three byte mantissas and a shared exponent.
             default:
                 let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
                 let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])

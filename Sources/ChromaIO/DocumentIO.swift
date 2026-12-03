@@ -20,6 +20,7 @@ public enum IOError: LocalizedError, CustomStringConvertible {
 
 public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable {
     case png, jpeg, heic, tiff, webp, gif, bmp, psd, chroma
+    case exr, hdr
     public func unavailableReason(in mode: ColorMode, exact16Reason _: String? = nil) -> String? {
         guard mode == .cmyk else { return nil }
         switch self {
@@ -32,6 +33,7 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         switch self {
         case .png: "PNG"; case .jpeg: "JPEG"; case .heic: "HEIC"; case .tiff: "TIFF"; case .webp: "WebP"
         case .gif: "GIF"; case .bmp: "BMP"; case .psd: "PSD"; case .chroma: "Chroma Document"
+        case .exr: "OpenEXR"; case .hdr: "Radiance"
         }
     }
     public var fileExtension: String {
@@ -42,8 +44,13 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
     /// Whether the format keeps layers.
     public var isLayered: Bool { self == .psd || self == .chroma }
     public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp }
-    public var supportsTransparency: Bool { self != .jpeg && self != .bmp }
+    public var supportsTransparency: Bool { self != .jpeg && self != .bmp && self != .hdr }
+    /// Whether color samples are encoded as scene-linear HDR.
+    public var isHDR: Bool { self == .exr || self == .hdr }
 }
+
+/// The channel precision of an OpenEXR export.
+public enum OpenEXRPrecision: String, Sendable, Equatable { case half, full }
 
 public struct ExportOptions: Sendable, Equatable {
     /// 0…1 for lossy formats.
@@ -52,6 +59,8 @@ public struct ExportOptions: Sendable, Equatable {
     public var embedColorProfile = true
     /// Write 16 bits per channel where the format supports it (PNG, TIFF, PSD).
     public var sixteenBit = false
+    /// Defaults to half through 16-bit documents, and full for 32-bit documents.
+    public var exrPrecision: OpenEXRPrecision?
     /// Scale factor applied on export (1 = actual size).
     public var scale: Double = 1
     /// Intent and black point compensation for Lab file channels.
@@ -65,7 +74,9 @@ public enum DocumentIO {
 
     /// Types the Open panel accepts.
     public static var readableTypes: [UTType] {
-        [chromaType, .png, .jpeg, .heic, .heif, .tiff, .gif, .bmp, .webP, UTType(filenameExtension: "psd") ?? .image, .image]
+        [chromaType, .png, .jpeg, .heic, .heif, .tiff, .gif, .bmp, .webP, UTType(filenameExtension: "psd") ?? .image,
+         UTType(importedAs: HDRRaster.exrType, conformingTo: .image),
+         UTType(importedAs: HDRRaster.radianceType, conformingTo: .image), .image]
     }
 
     /// Opens any supported file. Layered formats (.chroma, .psd) keep layers; others become a
@@ -161,6 +172,10 @@ public enum DocumentIO {
     /// Writes a flattened image with its exact working profile.
     public static func export(_ flattened: PixelBuffer, workingProfile colorProfile: WorkingColorProfile, resolution: Double,
                               format: ExportFormat, options: ExportOptions, to url: URL) throws {
+        if format.isHDR {
+            return try RasterIO.write(BufferCompositeSource(flattened), profile: colorProfile, resolution: resolution,
+                                      format: format, options: options, to: url)
+        }
         let data = try RasterIO.encode(flattened, profile: colorProfile, resolution: resolution,
                                        format: format, options: options)
         try FileIO.atomically(to: url) { try $0.write(contentsOf: data) }

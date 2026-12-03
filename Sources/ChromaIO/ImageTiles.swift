@@ -17,7 +17,13 @@ enum ImageTiles {
                 }
                 fill(rect, raw)
                 let tile = Tile(format: format, bytes: UnsafeRawBufferPointer(raw))
-                return (keepHiddenColor ? tile.uniformPixelBits == 0 : tile.isFullyTransparent) ? nil : tile
+                if keepHiddenColor {
+                    guard tile.uniformPixelBits == 0 else { return tile }
+                    // Float32's uniform tag covers only the last two channels.
+                    if format == .rgba32f, raw.load(as: UInt64.self) != 0 { return tile }
+                    return nil
+                }
+                return tile.isFullyTransparent ? nil : tile
             }
         }
         var surface = TiledSurface(format: format)
@@ -68,7 +74,8 @@ enum ImageTiles {
     /// round low-alpha channels before they can be unassociated.
     static func decodedSamples(_ image: CGImage, size: IntSize, orientation: Int, format: ChromaCore.PixelFormat,
                                preserveClipboardPrecision: Bool = false,
-                               planarAlpha: Planar16TIFF.Alpha? = nil) -> TiledSurface? {
+                               planarAlpha: Planar16TIFF.Alpha? = nil,
+                               associatedProviderSamples: Bool = false) -> TiledSurface? {
         let colorCount: Int
         switch image.colorSpace?.model {
         case .rgb: colorCount = 3
@@ -81,7 +88,8 @@ enum ImageTiles {
         let stride = image.bytesPerRow
         let little32 = image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
         let first = [.first, .noneSkipFirst, .premultipliedFirst].contains(image.alphaInfo)
-        let associated = planarAlpha?.associated ?? [.premultipliedFirst, .premultipliedLast].contains(image.alphaInfo)
+        let associated = associatedProviderSamples || (planarAlpha?.associated
+            ?? [.premultipliedFirst, .premultipliedLast].contains(image.alphaInfo))
         let alpha = first ? 0 : colorCount
         let opaque = planarAlpha == nil && [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
         if colorCount == 1, opaque, format == .rgba8, (bits == 1 && preserveClipboardPrecision) || bits == 2 || bits == 4 {
@@ -128,7 +136,7 @@ enum ImageTiles {
         let little16 = image.bitmapInfo.intersection(.byteOrderMask) != .byteOrder16Big
         let width = image.width, height = image.height
         let sampleBytes = bits / 8
-        return makeSurface(size: size, format: format, keepHiddenColor: !opaque && !associated && !format.isPremultiplied) { rect, output in
+        return makeSurface(size: size, format: format, keepHiddenColor: associatedProviderSamples || (!opaque && !associated && !format.isPremultiplied)) { rect, output in
             data.withUnsafeBytes { source in
                 guard let input = source.baseAddress, let target = output.baseAddress else { return }
                 if bits == 8, format == .rgba8, colorCount == 3, fields == 3, !(2...8).contains(orientation) {
@@ -194,10 +202,10 @@ enum ImageTiles {
                                 return Float(bitPattern: little32 ? UInt32(littleEndian: raw) : UInt32(bigEndian: raw))
                             }
                             let a = opaque ? 1 : sample(alpha)
-                            let factor = associated ? 1 : a
-                            PixelConversion.write(SIMD4(sample(firstColor) * factor, sample(firstColor + (colorCount == 1 ? 0 : 1)) * factor,
-                                                        sample(firstColor + colorCount - 1) * factor, a),
-                                                  to: target, at: index, format: format)
+                            let rgb = SIMD3(sample(firstColor), sample(firstColor + (colorCount == 1 ? 0 : 1)),
+                                            sample(firstColor + colorCount - 1))
+                            let color = associated ? rgb : rgb * a
+                            PixelConversion.write(SIMD4(color.x, color.y, color.z, a), to: target, at: index, format: format)
                         }
                     }
                 }

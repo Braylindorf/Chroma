@@ -154,6 +154,8 @@ RGB Float32, preserving values outside 0…1.
 `WorkingColorProfile.requireRGB` checks 32-bit display and export as `.openPreserving`, like an open
 that preserves an encoded profile and depth. For creation, assignment and Convert to Profile with a 32-bit
 RGB destination, the policy requires a linear profile. Convert to Profile can lower 32-bit RGB to 16-bit CMYK.
+[HDR interchange](files.md#hdr-interchange) opens linear Float32 RGB in the file’s primaries and exports
+OpenEXR or Radiance in linear light.
 `ProfileGate` requires a built `CMYKProfile` for CMYK destinations, as described in [Interface](ui.md#color-profiles).
 
 ## Grayscale working profiles

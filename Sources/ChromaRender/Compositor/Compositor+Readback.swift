@@ -98,6 +98,12 @@ extension Compositor {
         }
     }
 
+    /// Renders the visible composite in associated Float32, including for integer source documents.
+    package static func exportFloatSource(for document: Document) throws -> any CompositeBandSource {
+        guard document.colorMode != .cmyk else { throw RenderError.commandFailure("CMYK export requires native ink bands.") }
+        return try autoreleasepool { try MetalCompositeBands(document, context: .shared, exactOutput: true) }
+    }
+
     /// Renders an area of the canvas in bounded bands, for a page that prints it. Create and consume it on one thread.
     package static func printSource(for document: Document, in region: IntRect) throws -> any CompositeBandSource {
         guard document.colorMode != .cmyk else { throw RenderError.commandFailure("CMYK printing requires native ink bands.") }
