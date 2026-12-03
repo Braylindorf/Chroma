@@ -109,7 +109,10 @@ import Testing
         #expect(s.filterReason(.gaussianBlur) == nil)
         let operations: [InkOperation] = [.transform, .clipboard, .layerEffects, .adjustmentLayer, .pattern,
                                           .colorSelection, .merge, .clipping, .maskApplication, .stroke, .adjustment(.vibrance)]
-        for op in operations { #expect(s.inkReason(op) == nil && s.allows(op)) }
+        for op in operations {
+            let reason = op.readsComposite ? Document.exactCompositeReason(mode: mode, depth: depth) : nil
+            #expect(s.inkReason(op) == (depth == .sixteen ? reason : nil) && s.allows(op) == (s.inkReason(op) == nil), "\(op)")
+        }
 
         s.undo()
         #expect(s.menuFacts.colorMode == .cmyk && s.activeInkSwatches != nil)

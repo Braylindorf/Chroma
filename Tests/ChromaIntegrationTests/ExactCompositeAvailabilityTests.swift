@@ -63,7 +63,7 @@ import Testing
         #expect(s.availability.definePattern == (refuses ? Self.reason : nil))
     }
 
-    @Test(arguments: [ToolID.magicWand, .paintBucket, .magicEraser, .magneticLasso])
+    @Test(arguments: [ToolID.magicWand, .paintBucket, .magicEraser])
     func toolsThatSampleAllLayersSayWhy(_ id: ToolID) {
         let s = session(.lab, .rgba16u)
         s.app.toolOptions.selection.wandSampleAllLayers = true

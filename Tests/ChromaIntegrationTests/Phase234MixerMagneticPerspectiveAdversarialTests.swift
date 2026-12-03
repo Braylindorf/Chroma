@@ -320,6 +320,46 @@ import Testing
         }
     }
 
+    /// The pointer ends 6 px right of a vertical edge, where a straight line would leave a wedge of the far side selected.
+    @Test(arguments: [(ColorMode.rgb, BitDepth.eight), (.rgb, .sixteen), (.grayscale, .sixteen), (.lab, .eight), (.lab, .sixteen)])
+    func magneticLassoFollowsTheEdge(mode: ColorMode, depth: BitDepth) async throws {
+        let app = AppModel()
+        let s = try makeSession(mode: mode, depth: depth, size: IntSize(width: 80, height: 80), background: .white, app: app)
+        fillLayer(s, try #require(s.document.activeLayerID), color: SIMD4(0, 0, 0, 1), rect: IntRect(x: 0, y: 0, width: 40, height: 80))
+        s.setActiveTool(.magneticLasso)
+        app.toolOptions.selection.mode = .replace
+        app.toolOptions.selection.magneticWidth = 12
+        app.toolOptions.selection.magneticContrast = 0.1
+        let lasso = s.activeTool
+        lasso.mouseDown(ToolEvent(location: CGPoint(x: 40, y: 10)), s)
+        lasso.mouseUp(ToolEvent(location: CGPoint(x: 40, y: 10)), s)
+        lasso.mouseMoved(ToolEvent(location: CGPoint(x: 46, y: 65)), s)
+        func tracesEdge() -> Bool {
+            lasso.overlay(s).contains {
+                guard case .path(let path, .accent) = $0 else { return false }
+                return Self.x(of: path, atY: 50) < 41.5
+            }
+        }
+        await waitUntil(tracesEdge, timeout: .seconds(20))
+        lasso.mouseDown(ToolEvent(location: CGPoint(x: 46, y: 65)), s)
+        lasso.mouseUp(ToolEvent(location: CGPoint(x: 46, y: 65)), s)
+        for corner in [CGPoint(x: 10, y: 65), CGPoint(x: 10, y: 10)] {
+            lasso.mouseDown(ToolEvent(location: corner, modifiers: .option), s)
+            lasso.mouseUp(ToolEvent(location: corner, modifiers: .option), s)
+        }
+        #expect(lasso.keyDown(.return, modifiers: [], s))
+        await waitUntil { !lasso.hasPendingState }
+        let selection = try #require(s.document.selection, "\(s.statusMessage ?? "")")
+        #expect(selection.mask[25, 50] == 255 && selection.mask[38, 50] == 255)
+        #expect(selection.mask[42, 50] == 0, "the outline cut straight across")
+    }
+
+    private static func x(of path: CGPath, atY y: CGFloat) -> CGFloat {
+        var points: [CGPoint] = []
+        path.applyWithBlock { if $0.pointee.type != .closeSubpath { points.append($0.pointee.points[0]) } }
+        return points.min { abs($0.y - y) < abs($1.y - y) }?.x ?? .infinity
+    }
+
     @Test func magneticLassoDeleteAllAnchorsModesAndCommandUndoInterleavings() async throws {
         let app = AppModel()
         let s = try makeSession(size: IntSize(width: 64, height: 64), app: app)

@@ -33,13 +33,15 @@ final class MagneticLassoTool: Tool {
             let snapshot = ctx.document
             if let exact = ctx.exactCompositeSource() {
                 source = { .exact(try exact($0), $0, maxDimension: $1) }
-            } else if ctx.document.exact16BitEditingUnavailableReason == nil, let analysis = ctx.foregroundAnalysisSource() {
+            // Tracing doesn't need exact samples, so 16-bit Lab, which has no exact composite, uses this image too.
+            } else if ctx.document.exact16BitEditingUnavailableReason == nil || ctx.document.exactCompositeReason != nil,
+                      let analysis = ctx.foregroundAnalysisSource() {
                 source = {
                     let sample = try analysis(snapshot, $0, $1)
                     return .image(sample.image, sample.region)
                 }
             } else {
-                ctx.showMessage(ctx.document.exactCompositeReason ?? "The visible image is unavailable for edge tracing.")
+                ctx.showMessage("The visible image is unavailable for edge tracing.")
                 return
             }
             edits.beginGesture(in: ctx)
