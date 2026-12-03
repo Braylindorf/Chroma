@@ -167,8 +167,8 @@ import Testing
         guard let dir = ProcessInfo.processInfo.environment["CHROMA_PANEL_SNAPSHOTS"] else { return }
         _ = NSApplication.shared
         let prefs = CanvasPreferences(defaults: TestDefaults.make("snapPrefs"))
-        let host = NSHostingView(rootView: GridGuidesPreferencesView(prefs: prefs) {})
-        let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 340, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: GridGuidesPreferencesView(prefs: prefs))
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 440, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()

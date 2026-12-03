@@ -260,7 +260,7 @@ public final class EditorSession: Identifiable, ToolContext {
         self.document = document
         self.committedDocument = document
         self.pathPaintAvailability = PathOps.PaintAvailability(in: document, target: .pixels)
-        self.history = History(initial: document, name: "Open")
+        self.history = History(initial: document, name: "Open", limit: app.preferences.historyLimit)
         self.displayName = name
         self.app = app
         self.savedPixelAspectRatio = document.pixelAspectRatio
@@ -271,6 +271,11 @@ public final class EditorSession: Identifiable, ToolContext {
         layerRows.update(from: document, paintTarget: paintTarget)
         pathRows.update(from: document)
         refreshMenuFacts()
+    }
+
+    /// Keeps at most `limit` history entries. Not an edit: the document, its saved state and pending tool work stay.
+    func setHistoryLimit(_ limit: Int) {
+        if history.limit != limit { history.limit = limit }
     }
 
     private func historyDidChange() {

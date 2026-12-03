@@ -147,7 +147,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 
 | Variable | Effect |
 | --- | --- |
-| `CHROMA_APPEARANCE=light\|dark` | Forces the app's appearance (also the launch argument `-ChromaAppearance light\|dark`). Use it instead of changing system settings. |
+| `CHROMA_APPEARANCE=light\|dark` | Forces the app's appearance over the one in Settings (also the launch argument `-ChromaAppearance light\|dark`). Use it instead of changing system settings. |
 | `CHROMA_METAL_BACKEND=legacy` | Draws display frames on the classic queue instead of Metal 4. Any other value leaves the default. |
 | `CHROMA_METAL_RESIDENCY=frame` | Metal 4: per-frame residency instead of persistent (also turns display heaps off). |
 | `CHROMA_METAL_HEAPS=off` | Metal 4: no heap-backed display caches. |

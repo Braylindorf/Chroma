@@ -644,7 +644,13 @@ finish an already submitted crop before acting, and Undo and Redo cancel a crop 
 
 `History` (`Sources/ChromaCore/History/History.swift`) is a linear list of whole-`Document` snapshots. A
 snapshot shares every unchanged tile with its neighbours, so an entry costs about the pixels its action touched.
-The default limit is 60 entries; recording discards redo states and trims the oldest.
+Recording discards redo states and trims the oldest entries over `limit`, which is 60 unless Settings ▸ General says
+otherwise.
+
+`EditorSession` takes the limit from `GeneralPreferences` when it is created, and `AppModel` passes a change to every
+open session, so an edit never reads the preference. Setting `limit` trims at once. `History.trim` removes only entries
+before the current one, so the current state and every redo entry stay: after undoing far back, the list can hold more
+than the limit until the next edit discards the redo entries. A limit change is not an entry and touches no document.
 
 Restoring an entry keeps session choices that are not part of an edit: the current pixel aspect ratio and, for
 a compatible CMYK document, the foreground and background inks. `isDirty` compares the current entry's

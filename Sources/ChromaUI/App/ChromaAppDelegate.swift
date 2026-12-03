@@ -6,19 +6,17 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
     override public init() { super.init() }
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
-        Self.applyAppearanceOverride()
+        Self.install(GeneralPreferences(defaults: .standard, environment: ProcessInfo.processInfo.environment,
+                                        launchArguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)),
+                     in: .shared, appearanceOf: NSApp)
         AppModel.shared.colorPanel = ColorPanelPreferences(defaults: .standard)
     }
 
-    /// Diagnostics: `CHROMA_APPEARANCE=dark|light` (or `-ChromaAppearance dark|light`) forces the app's
-    /// appearance for screenshots and contrast checks, without touching the system setting.
-    static func applyAppearanceOverride() {
-        let value = ProcessInfo.processInfo.environment["CHROMA_APPEARANCE"] ?? UserDefaults.standard.string(forKey: "ChromaAppearance")
-        switch value?.lowercased() {
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        default: break
-        }
+    /// Makes `preferences` the app's and gives `target` (the app, so every window) their appearance as it changes.
+    static func install(_ preferences: GeneralPreferences, in app: AppModel, appearanceOf target: any NSAppearanceCustomization) {
+        app.preferences = preferences
+        target.appearance = preferences.appearance.nsAppearance
+        preferences.onAppearanceChange = { [weak target] in target?.appearance = $0.nsAppearance }
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {

@@ -225,7 +225,7 @@ final class PropertiesController {
         refresh(force: false)
     }
     func setGuideStyle(_ s: GuideLineStyle) { prefs.guides.style = s; refresh(force: false) }
-    func showGridPreferences() { GridGuidesPreferencesWindow.show(prefs) }
+    func showGridPreferences() { app.showSettings(.unitsAndGrid) }
 }
 
 // MARK: - Views

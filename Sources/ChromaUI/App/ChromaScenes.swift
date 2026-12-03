@@ -1,4 +1,4 @@
-// App scenes: the start window and one window per document (native tabs work).
+// App scenes: the start window, one window per document (native tabs work) and Settings.
 import AppKit
 import ChromaCore
 import ChromaTools
@@ -29,6 +29,8 @@ public struct ChromaScenes: Scene {
         .windowToolbarStyle(.unifiedCompact(showsTitle: true))
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.suppressed)
+
+        SettingsScene(app: app)
     }
 }
 
@@ -42,10 +44,12 @@ struct WindowHooks: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.openSettings) private var openSettings
 
     func body(content: Content) -> some View {
         content.onAppear {
-            let open = openWindow, dismiss = dismissWindow
+            let open = openWindow, dismiss = dismissWindow, settings = openSettings
+            app.openSettingsWindow = { settings() }
             app.openStartWindow = { open(id: SceneID.start) }
             app.closeStartWindow = { dismiss(id: SceneID.start) }
             app.openWindow = { open(value: $0) }
@@ -102,29 +106,28 @@ struct WindowBridge: NSViewRepresentable {
             super.viewDidMoveToWindow()
             guard let w = window, let s = session else { return }
             w.tabbingIdentifier = "chroma.document"
-            w.tabbingMode = .preferred
             w.collectionBehavior.insert(.fullScreenPrimary)
-            // Open documents as tabs: join the current document window's tab group.
-            let asTabs = UserDefaults.standard.object(forKey: "chroma.openDocumentsAsTabs") as? Bool ?? true
-            if asTabs, (w.tabbedWindows?.count ?? 1) <= 1,
-               let anchor = (NSApp.mainWindow.flatMap { m in SessionWindows.shared.documentWindows.first { $0.1 === m }?.1 })
-                   ?? SessionWindows.shared.documentWindows.first(where: { $0.1 !== w && $0.1.isVisible })?.1,
-               anchor !== w {
-                anchor.addTabbedWindow(w, ordered: .above)
+            let prefs = AppModel.shared.preferences
+            // A window that prefers tabs joins the others whenever it comes back on screen, so one opened apart doesn't.
+            w.tabbingMode = prefs.opensDocumentsAsTabs ? .preferred : .automatic
+            let anchor = (NSApp.mainWindow.flatMap { m in SessionWindows.shared.documentWindows.first { $0.1 === m }?.1 })
+                ?? SessionWindows.shared.documentWindows.first(where: { $0.1 !== w && $0.1.isVisible })?.1
+            switch DocumentWindowPlacement.choose(asTabs: prefs.opensDocumentsAsTabs, fillsScreen: prefs.fillsScreen,
+                                                  isInTabGroup: (w.tabbedWindows?.count ?? 1) > 1,
+                                                  hasDocumentWindow: anchor != nil && anchor !== w,
+                                                  isFullScreen: w.styleMask.contains(.fullScreen)) {
+            case .tab:
+                anchor?.addTabbedWindow(w, ordered: .above)
                 w.makeKeyAndOrderFront(nil)
-            } else if (w.tabbedWindows?.count ?? 1) <= 1 {
-                fillScreen(w)
+            case .fillScreen: fillScreen(w)
+            case .unchanged: break
             }
             SessionWindows.shared.register(w, for: s)
             apply()
             AppModel.shared.closeStartWindow?()
         }
 
-        /// A new document window (not a tab in an existing one) opens filling the screen's usable area.
-        /// `chroma.openDocumentsFillScreen = false` keeps the default size.
         private func fillScreen(_ w: NSWindow) {
-            guard UserDefaults.standard.object(forKey: "chroma.openDocumentsFillScreen") as? Bool ?? true,
-                  !w.styleMask.contains(.fullScreen) else { return }
             let place = { [weak w] in
                 guard let w, let screen = w.screen ?? NSScreen.main, !w.styleMask.contains(.fullScreen) else { return }
                 if w.frame != screen.visibleFrame { w.setFrame(screen.visibleFrame, display: true) }

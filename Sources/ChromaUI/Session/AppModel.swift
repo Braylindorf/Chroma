@@ -81,6 +81,12 @@ public final class AppModel {
     var colorSettings: ColorSettings { profileLibrary.settings }
     /// The Color panel's mode and the recent colors. In memory until the app delegate installs the stored ones.
     @ObservationIgnored var colorPanel = ColorPanelPreferences()
+    /// Settings ▸ General. In memory until the app delegate installs the stored ones.
+    var preferences = GeneralPreferences() { didSet { followPreferences() } }
+    /// The pane the Settings window shows.
+    var settingsPane = SettingsPane.general
+    /// Set by the shell: shows the Settings window.
+    @ObservationIgnored var openSettingsWindow: (() -> Void)?
     /// Layer ▸ Layer Style ▸ Copy Layer Style clipboard.
     public var copiedLayerStyle: LayerStyle? { didSet { copiedLayerStyleGrayProfile = nil } }
     @ObservationIgnored var copiedLayerStyleGrayProfile: WorkingColorProfile?
@@ -130,7 +136,22 @@ public final class AppModel {
 
     public convenience init() { self.init(swatchDefaults: nil) }
 
-    init(swatchDefaults: UserDefaults?) { self.swatchDefaults = swatchDefaults }
+    init(swatchDefaults: UserDefaults?) {
+        self.swatchDefaults = swatchDefaults
+        followPreferences()
+    }
+
+    /// Gives every open document the history limit, and each new one as it is chosen.
+    private func followPreferences() {
+        let apply: (Int) -> Void = { [weak self] limit in self?.sessions.forEach { $0.setHistoryLimit(limit) } }
+        preferences.onHistoryLimitChange = apply
+        apply(preferences.historyLimit)
+    }
+
+    func showSettings(_ pane: SettingsPane) {
+        settingsPane = pane
+        openSettingsWindow?()
+    }
 
     public func session(_ id: UUID) -> EditorSession? { sessions.first { $0.id == id } }
 

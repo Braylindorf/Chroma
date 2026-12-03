@@ -14,11 +14,17 @@ final class PerformanceHUDSettings {
     static let shared = PerformanceHUDSettings()
     private static let key = "chroma.showPerformanceHUD"
 
-    var isVisible = UserDefaults.standard.bool(forKey: PerformanceHUDSettings.key) {
-        didSet { if persists { UserDefaults.standard.set(isVisible, forKey: Self.key) } }
+    var isVisible: Bool {
+        didSet { if persists { defaults.set(isVisible, forKey: Self.key) } }
     }
     /// False for scripted runs (the probe), which must not change the user's settings.
     @ObservationIgnored var persists = true
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        isVisible = defaults.bool(forKey: Self.key)
+    }
 }
 
 /// The HUD itself. Not interactive: clicks and the pointer pass through to the canvas.

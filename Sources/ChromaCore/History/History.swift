@@ -14,7 +14,8 @@ public struct HistoryEntry: Identifiable, Sendable {
 public struct History: Sendable {
     public private(set) var entries: [HistoryEntry]
     public private(set) var currentIndex: Int
-    public var limit: Int
+    /// The most entries to keep. Lowering it drops the oldest at once; it may leave more than this (see `trim`).
+    public var limit: Int { didSet { trim() } }
 
     public init(initial: Document, name: String = "Open", limit: Int = 60) {
         entries = [HistoryEntry(name: name, document: initial)]
@@ -33,8 +34,18 @@ public struct History: Sendable {
     public mutating func record(_ name: String, _ document: Document, stateID: UUID = UUID()) {
         if canRedo { entries.removeSubrange((currentIndex + 1)...) }
         entries.append(HistoryEntry(name: name, document: document, stateID: stateID))
-        if entries.count > limit { entries.removeFirst(entries.count - limit) }
         currentIndex = entries.count - 1
+        trim()
+    }
+
+    /// Drops the oldest entries over the limit, but only ones before the current state: that state and every redo
+    /// entry stay, so after undoing far back the list can hold more than `limit` until the next edit drops the redo
+    /// entries.
+    private mutating func trim() {
+        let excess = min(entries.count - limit, currentIndex)
+        guard excess > 0 else { return }
+        entries.removeFirst(excess)
+        currentIndex -= excess
     }
 
     public mutating func undo() -> Document? {

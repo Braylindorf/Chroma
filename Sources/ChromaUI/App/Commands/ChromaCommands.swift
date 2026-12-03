@@ -599,7 +599,7 @@ struct ViewCommands: Commands {
                 Toggle("Color Samplers", isOn: markBinding(\.showsColorSamplers, session: s))
                 Toggle("Artboard Outlines", isOn: markBinding(\.showsArtboardOutlines, session: s))
             }
-            Button("Grid & Guides…") { GridGuidesPreferencesWindow.show() }
+            Button("Grid & Guides…") { AppModel.shared.showSettings(.unitsAndGrid) }
             Divider()
             Toggle("Snap", isOn: snapBinding(\.isEnabled))
                 .keyboardShortcut(";", modifiers: [.command, .shift])

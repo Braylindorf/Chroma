@@ -169,6 +169,12 @@ struct ChromaSlider: View {
 
 // MARK: - Numeric field
 
+extension EnvironmentValues {
+    /// What Escape does in a number field that has nothing to put back. A field handles Escape, so a window that
+    /// closes on it sets this too.
+    @Entry var numericFieldEscape: (() -> Void)?
+}
+
 /// Editable number with a unit inside the field. Errors show inside the field, which keeps its size.
 /// ↑/↓ step (⇧ ×10). Typing applies live once the text parses; Return or leaving the field commits.
 struct NumericField: View {
@@ -181,6 +187,9 @@ struct NumericField: View {
     /// Where the number sits in the field. Trailing (the default) lines up digits in panels; dialogs whose
     /// text fields read left-aligned (File ▸ New) pass `.leading`.
     var alignment: SwiftUI.TextAlignment = .trailing
+    /// False waits for Return or for the person to leave the field, where a number passed on the way to another
+    /// (10 in 100) would do harm.
+    var appliesWhileTyping = true
     var accessibilityName: String
     var onCommit: () -> Void = {}
 
@@ -189,6 +198,7 @@ struct NumericField: View {
     @State private var keyTask: Task<Void, Never>?
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.numericFieldEscape) private var escape
 
     var body: some View {
         HStack(spacing: 2) {
@@ -226,13 +236,15 @@ struct NumericField: View {
             return .handled
         }
         .onExitCommand {
-            text = NumberText.format(value, precision: precision); invalid = false
+            let shown = NumberText.format(value, precision: precision)
+            if text == shown, !invalid { escape?(); return }
+            text = shown; invalid = false
         }
         .accessibilityValue("\(text) \(unit)")
     }
 
     private func liveParse(_ t: String) {
-        guard focused else { return }
+        guard focused, appliesWhileTyping else { return }
         if let v = NumberText.parse(t), range.contains(v) {
             invalid = false
             let q = NumberText.quantize(v, precision: precision)

@@ -17,7 +17,8 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | `Canvas/` | `CanvasNSView` (input and the Metal view), the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
 | `Workspace/` | A document window's layout: options bar, tool palette, panel dock, status bar |
 | `Panels/` | Every dock panel, the AppKit Layers list and Properties host, preset stores, and the session extensions panels need |
-| `Dialogs/` | Sheets for New Document, image and canvas size, filters and adjustments, Layer Style, Assign and Convert to Profile, ink colors and export. Also document templates and the Grid & Guides and Color Settings windows |
+| `Settings/` | The Settings window and its General, Performance and Color panes (`SettingsWindow.swift`), and what General edits (`GeneralPreferences.swift`) |
+| `Dialogs/` | Sheets for New Document, image and canvas size, filters and adjustments, Layer Style, Assign and Convert to Profile, ink colors and export. Also document templates, the Units & Grid settings pane (`GridGuidesPreferences.swift`) and the Color Settings window |
 | `Components/` | Shared controls (numeric fields, sliders, color pickers, the profile picker, curves, levels, gradient editor), `InterfaceColors`, `Units`, image sampling for thumbnails |
 | `TextEditing/` | The inline text editor the Type tool opens, and the type settings it publishes to Properties (`EditedTypeStyle.swift`) |
 | `Theme/` | Aurora tokens and button styles |
@@ -34,8 +35,11 @@ Search `extension EditorSession` across the whole module before deciding an oper
 
 ## Scenes, sessions and the app model
 
-- `ChromaScenes` declares two scenes: the Start window (`Window`, shown when no document is open) and one
-  `WindowGroup` window per document, addressed by the session's UUID. Native window tabs work.
+- `ChromaScenes` declares three scenes: the Start window (`Window`, shown when no document is open), one
+  `WindowGroup` window per document, addressed by the session's UUID, and the Settings window. Native window tabs work.
+- `DocumentWindowPlacement` decides whether a new document window joins the front one as a tab, fills the screen or
+  stays where macOS put it. AppKit tabs a window whose `tabbingMode` is `.preferred` whenever it comes back on
+  screen, so a window opened apart is `.automatic`.
 - `AppModel` is the app-wide state: open `sessions`, the `activeSession` menus act on, the active tool, tool
   options, colors and swatches (`swatches` is the colors of its `SwatchStore`). The active tool ID is shared. Read options through `EditorSession.options` so
   native CMYK gets its session-specific settings.
@@ -134,8 +138,12 @@ commit writes.
   decision use sheets and alerts from `DocumentActions`. A running profile or mode conversion shows a spinner
   there; when it runs on the cancellable conversion worker the status bar offers Cancel and Esc on the canvas
   cancels it (`EditorSession.cancelRunningConversion`).
-- App-wide settings windows (Grid & Guides, Color Settings) are single `NSWindow`s opened from menus, applied
-  live, with a frame autosave name.
+- App-wide preferences are in the Settings window (Chroma ▸ Settings…, ⌘,): a SwiftUI `Settings` scene with one
+  toolbar tab per `SettingsPane`. Panes apply changes live to the same stores the menus use and lay out with
+  `SettingsGrid`, `SettingsRow` and `SettingsNote`. `AppModel.showSettings(_:)` opens it at a pane, as View ▸ Grid &
+  Guides… and the Properties panel do. A number that does harm when it is half typed, such as History steps, sets
+  `NumericField.appliesWhileTyping` to false.
+- Color Settings is its own `NSWindow` with a frame autosave name, applied live.
 
 ## Color profiles
 
@@ -347,8 +355,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*` | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift` |
 | Rulers, grid, guides, units | `chroma.rulerUnit`, `chroma.resolutionUnit`, `chroma.gridSettings`, `chroma.guideAppearance`, `chroma.showRulers`, `chroma.showGrid`, `chroma.showPixelGrid` | `Canvas/CanvasPreferences.swift`, `EditorSession` |
 | Properties aspect lock and open sections | `chroma.properties.canvasAspectLocked`, `chroma.properties.open.<section>` | `Canvas/CanvasPreferences.swift` |
-| Document window tabs and sizing | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen` | `App/ChromaScenes.swift` |
-| Grid & Guides window frame | AppKit frame autosave name `chroma.gridGuidesSettings` | `Dialogs/GridGuidesPreferences.swift` |
+| Document window tabs and sizing, appearance, history steps (10 to 500) | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen`, `ChromaAppearance` (`system`, `light` or `dark`), `chroma.historyLimit` | `Settings/GeneralPreferences.swift` |
 | Color Settings: default profiles (catalog entry or included press IDs), intent, black point compensation, located files (path and bookmark per entry ID) | `chroma.colorSettings.rgbProfile`, `.grayProfile`, `.cmykProfile`, `.intent`, `.blackPointCompensation`, `.locatedProfiles`; frame autosave name `chroma.colorSettingsWindow` | `Session/ColorSettings.swift`, `Dialogs/ColorSettingsWindow.swift` |
 | Color panel mode, recent colors (sRGB, newest first) | `chroma.colorPanel.mode`, `chroma.recentColors.v1` | `Panels/ColorPanelPreferences.swift` |
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
@@ -359,13 +366,17 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Layer-style defaults | `chroma.layerStyleDefaults` | `Panels/EditorSession+Styles.swift` |
 | Recent documents, Start window layout | `chroma.recentDocuments`, `chroma.start.*` | `App/RecentDocuments.swift`, `StartView.swift` |
 | Projects (Start window) | `Application Support/<bundle id>/Projects.json` | `App/ProjectLibrary.swift` |
-| Performance HUD, forced appearance | `chroma.showPerformanceHUD`, `ChromaAppearance` | `Canvas/PerformanceHUD.swift`, `App/ChromaAppDelegate.swift` |
+| Performance HUD | `chroma.showPerformanceHUD` | `Canvas/PerformanceHUD.swift` |
 
 Projects keep files as bookmarks plus a last known path, so a renamed or moved document still opens and a
 missing one can be located again. Removing anything from a project or from Recent never touches the file on
 disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
 Guide positions belong to the `Document`, guide appearance is an app preference, and
 `EditorSession.showGuides` controls visibility per window.
+
+The app delegate gives `AppModel.shared` the stored `GeneralPreferences` and applies their appearance to the app. An
+`AppModel` without a delegate keeps them in memory. `CHROMA_APPEARANCE`, then the launch argument `-ChromaAppearance`,
+win over the saved appearance; the Settings control is then disabled and says why.
 
 Tests must not write the real defaults: use `TestDefaults.make(_:)` in `Tests/ChromaIntegrationTests`.
 
@@ -431,6 +442,8 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
 | `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
 | `BrushTipControlsTests.swift` | The brush button and popover changing another tool's brush, a disabled control that doesn't say why, the pointer's outline |
+| `GeneralPreferencesTests.swift`, `SettingsPaneTests.swift` | Stored preferences that can't be read or are out of range; appearance precedence; a history limit that misses an open document, loses a redo step or counts as an edit; unlabelled Settings controls; a half-typed number that applies |
+| `SettingsWindowTests.swift` | The real scenes in a child process: ⌘, with no document and over a dialog, one instance, Escape and ⌘W, each pane's size; documents opening in tabs or separate windows |
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
 | `ColorPanelTests.swift`, `ColorPanelHostedTests.swift` | Color panel numbers and gradients against the engine in every mode; one slider moving another; inexact inks; conversions compiled during a drag; what joins the recent colors; mode and recents persistence; the smallest dock |
