@@ -437,10 +437,7 @@ enum PSDWriter {
         } else if layout.mode == .rgb || document.usesGrayProfile {
             if document.usesGrayProfile { try document.colorProfile.requireGray(.export, depth: document.bitDepth) }
             else { try document.colorProfile.requireRGB(.export, depth: document.bitDepth) }
-            let exactAssumption = document.colorProfile.origin == .assumed
-                && document.exact16BitEditingUnavailableReason != nil
-            if embedProfile, !exactAssumption,
-               !document.colorProfile.intentionallyUntagged || document.colorProfile.origin != .assumed {
+            if embedProfile, !ExportFormat.keepsUntaggedPSD(document) {
                 try resource(0x040F, bytes: document.colorProfile.bytes, to: &resources)
             }
             if document.colorProfile.intentionallyUntagged {

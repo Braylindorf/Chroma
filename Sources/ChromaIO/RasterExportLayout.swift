@@ -18,17 +18,21 @@ struct RasterExportLayout {
     init(format: ExportFormat, profile: WorkingColorProfile, options: ExportOptions, documentMode: ColorMode = .rgb,
          bitDepth: BitDepth = .eight) {
         gray = profile.graySpace
-        let grayOutput = documentMode == .grayscale && (format == .jpeg || (format == .png && gray != nil))
+        let grayOutput = documentMode == .grayscale && (format == .jpeg || format == .png)
         let mode = format == .tiff || grayOutput ? documentMode : .rgb
         self.mode = mode
         let requested = options.sixteenBit && (format == .png || format == .tiff) ? 16 : 8
         depth = format == .tiff ? (mode == .bitmap ? 1 : max(bitDepth.rawValue, requested)) : requested
-        exportProfile = mode == .grayscale && gray != nil ? profile : profile.rgbRepresentation
+        let monochrome = mode == .grayscale || mode == .bitmap
+        exportProfile = monochrome ? (gray == nil ? .genericGray() : profile) : profile.rgbRepresentation
         untaggedGrayAsRGB = gray != nil && mode == .rgb && !options.embedColorProfile
-        if mode == .grayscale, gray != nil {
-            space = options.embedColorProfile ? profile.cgColorSpace : CGColorSpaceCreateDeviceGray()
+        // These encoders can convert tagged RGB to sRGB. Pass device codes and attach
+        // the profile to the resulting container without changing its pixels.
+        let tagsAfterEncoding = format == .bmp || format == .gif || format == .webp
+        if options.embedColorProfile && !tagsAfterEncoding {
+            space = exportProfile.cgColorSpace
         } else {
-            space = mode.channelColorSpace ?? (options.embedColorProfile ? exportProfile.cgColorSpace : CGColorSpaceCreateDeviceRGB())
+            space = monochrome ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
         }
         opaque = format == .jpeg || format == .bmp || mode == .bitmap
         channels = mode == .rgb ? 4 : space.numberOfComponents + (opaque ? 0 : 1)

@@ -67,15 +67,12 @@ extension DocumentIO {
         }
     }
 
-    /// Exports a bounded Float32 composite and performs the only integer conversion in the row encoder.
+    /// Exports exact composite samples for a document or an already cropped region.
     package static func exportExact16Composite(_ composite: any CompositeBandSource, document: Document,
                                               format: ExportFormat, options: ExportOptions, to url: URL) throws {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
-        let output = try Exact16ExportBands(composite, scale: options.scale)
-        var actualSize = options
-        actualSize.scale = 1
-        try RasterIO.write(output, profile: document.colorProfile, resolution: document.resolution, format: format,
-                           options: actualSize, documentMode: document.colorMode, bitDepth: document.bitDepth, to: url)
+        try RasterIO.write(composite, profile: document.colorProfile, resolution: document.resolution, format: format,
+                           options: options, documentMode: document.colorMode, bitDepth: document.bitDepth, to: url)
     }
 
     package static func encodeExact16Clipboard(_ raster: RasterContent, size: IntSize,

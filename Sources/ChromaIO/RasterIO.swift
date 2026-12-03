@@ -64,7 +64,9 @@ enum RasterIO {
             if let document = try? readHDR(hdr, from: source) { return document }
             colorTag = try RasterColorTag.read(data, container: container, recognizeHDR: false)
         }
-        let (image, properties) = try decodedImage ?? image(from: source)
+        let (image, properties) = try decodedImage ?? (
+            container == .bitmap ? bitmapImage(from: source, data: data) : image(from: source)
+        )
         if image.colorSpace?.model == .cmyk || properties[kCGImagePropertyColorModel] as? String == "CMYK" {
             guard image.colorSpace?.model == .cmyk, CGImageSourceGetType(source) == UTType.tiff.identifier as CFString else {
                 throw IOError.unsupportedFormat("native CMYK requires a TIFF, layered PSD or Chroma document")
@@ -235,6 +237,19 @@ enum RasterIO {
         return dpi.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 72
     }
 
+    private static func bitmapImage(from source: CGImageSource, data: Data) throws -> (CGImage, [CFString: Any]) {
+        guard try RasterICC.bitmapProfile(in: data) != nil else { return try image(from: source) }
+        // Decode the device samples with an sRGB header. ImageIO can refuse a BMP
+        // with an embedded profile. The ordinary RGB path retags the resulting samples.
+        var untagged = data
+        untagged.replaceSubrange(70..<74, with: [0x42, 0x47, 0x52, 0x73])
+        untagged.resetBytes(in: 126..<134)
+        guard let decoder = CGImageSourceCreateWithData(untagged as CFData, sourceOptions) else {
+            throw IOError.corrupt("ImageIO could not read the BMP pixels")
+        }
+        return try image(from: decoder)
+    }
+
     private static func image(from source: CGImageSource, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
         let index = CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
@@ -299,66 +314,37 @@ enum RasterIO {
         return result
     }
 
-    static func scaled(_ pixels: PixelBuffer, profile: WorkingColorProfile, scale: Double) throws -> PixelBuffer {
-        guard scale.isFinite, scale > 0, !pixels.size.isEmpty,
-              let w = Int(exactly: (Double(pixels.width) * scale).rounded()),
-              let h = Int(exactly: (Double(pixels.height) * scale).rounded()) else {
-            throw IOError.writeFailed("invalid export scale or image size")
-        }
-        let size = IntSize(width: max(1, w), height: max(1, h))
-        guard size != pixels.size else { return pixels }
-        guard (try? FileIO.rasterByteCount(width: size.width, height: size.height,
-                                          stride: PixelBuffer.bytesPerPixel)) != nil else {
-            throw IOError.writeFailed("scaled image exceeds the supported allocation size")
-        }
-        let space = profile.rgbRepresentation.cgColorSpace
-        guard let source = pixels.makeCGImage(colorSpace: space) else { throw IOError.writeFailed("invalid source image") }
-        var result = PixelBuffer(size: size)
-        let drawn: Bool? = result.withCGContext(colorSpace: space, flipped: false) {
-            $0.interpolationQuality = .high
-            $0.draw(source, in: CGRect(origin: .zero, size: size.cgSize))
-            return true
-        }
-        guard drawn == true else { throw IOError.writeFailed("could not resample the image") }
-        return result
-    }
-
     static func encode(_ buffer: PixelBuffer, profile: WorkingColorProfile, resolution: Double?,
                        format: ExportFormat, options: ExportOptions) throws -> Data {
         let type = try destinationType(format)
-        let buffer = try scaled(buffer, profile: profile, scale: options.scale)
+        let source = try ScaledExportBands.source(BufferCompositeSource(buffer), scale: options.scale)
         let mode: ColorMode = profile.graySpace != nil ? .grayscale : .rgb
         let layout = RasterExportLayout(format: format, profile: profile, options: options, documentMode: mode)
-        guard let image = integerImage(buffer, layout: layout),
+        let provider = try ExportRasterProvider(source, layout: layout)
+        guard let image = layout.image(size: source.size, provider: provider.makeProvider(sequential: format == .png || format == .jpeg)),
               let data = CFDataCreateMutable(nil, 0),
               let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
             throw IOError.writeFailed("could not create the \(format.displayName) encoder")
         }
 
-        try finalize(destination, image: image, resolution: resolution, format: format, options: options)
+        let encoded = Result { try finalize(destination, image: image, resolution: resolution, format: format, options: options) }
+        try provider.checkError()
+        try encoded.get()
         let profileBytes = options.embedColorProfile ? layout.exportProfile.bytes : nil
         return try RasterICCExport.exact(profileBytes, in: data as Data, container: .init(type.identifier))
     }
 
-    static func write(_ source: any CompositeBandSource, profile: WorkingColorProfile, resolution: Double?,
+    static func write(_ input: any CompositeBandSource, profile: WorkingColorProfile, resolution: Double?,
                       format: ExportFormat, options: ExportOptions, documentMode: ColorMode = .rgb,
                       bitDepth: BitDepth = .eight, to url: URL) throws {
+        try Task.checkCancellation()
+        let source = try ScaledExportBands.source(input, scale: options.scale)
         if format.isHDR {
             if let reason = format.unavailableReason(in: documentMode) { throw IOError.unsupportedFormat(reason) }
             return try HDRRaster.write(source, profile: profile, format: format, options: options, bitDepth: bitDepth, to: url)
         }
         if documentMode == .rgb { try profile.requireRGB(.export, depth: bitDepth) }
         if profile.graySpace != nil { try profile.requireGray(.export, depth: bitDepth) }
-        if options.scale != 1 {
-            // Keep the shared CoreGraphics resampling path for scaled exports.
-            let image = try scaled(flatten(source), profile: profile, scale: options.scale)
-            var actualSize = options
-            actualSize.scale = 1
-            try write(BufferCompositeSource(image), profile: profile, resolution: resolution, format: format,
-                      options: actualSize, documentMode: documentMode, bitDepth: bitDepth, to: url)
-            return
-        }
-
         if documentMode == .lab, format == .tiff {
             let depth = max(bitDepth.rawValue, options.sixteenBit ? 16 : 8)
             return try TIFFLab.write(source, profile: profile, resolution: resolution, depth: depth, options: options, to: url)
@@ -369,11 +355,9 @@ enum RasterIO {
         let embedded = options.embedColorProfile ? layout.exportProfile.bytes : nil
         if format == .tiff {
             let monochrome = documentMode == .grayscale || documentMode == .bitmap
-            let tiffProfile = options.embedColorProfile && monochrome && profile.graySpace == nil
-                ? WorkingColorProfile.genericGray().bytes : embedded
             return try TIFFStripWriter.write(size: source.size, colors: layout.colorChannels,
                                              alpha: documentMode == .bitmap ? false : nil, depth: layout.depth,
-                                             photometric: monochrome ? 1 : 2, profile: tiffProfile,
+                                             photometric: monochrome ? 1 : 2, profile: embedded,
                                              resolution: resolution ?? 72, compression: options.tiffCompression, to: url) { emit in
                 try layout.writePackedRows(source, emit: emit)
             }
@@ -399,42 +383,10 @@ enum RasterIO {
             try provider.checkError()
             if let error = output.error { throw error }
             try encoded.get()
-            if options.embedColorProfile, documentMode == .rgb || profile.graySpace != nil {
-                try RasterICCExport.restore(layout.exportProfile.bytes, in: temporary, container: .init(type.identifier))
-            } else if !options.embedColorProfile, format == .png {
-                try RasterICCExport.restore(nil, in: temporary, container: .png)
-            }
+            try Task.checkCancellation()
+            try RasterICCExport.restore(embedded, in: temporary, container: .init(type.identifier))
+            try Task.checkCancellation()
         })
-    }
-
-    private static func flatten(_ source: any CompositeBandSource) throws -> PixelBuffer {
-        let size = source.size
-        let (area, overflow) = size.width.multipliedReportingOverflow(by: size.height)
-        guard !size.isEmpty, !overflow, area <= Int.max / PixelBuffer.bytesPerPixel else {
-            throw IOError.writeFailed("invalid export dimensions")
-        }
-        let pixels = try [Float16](unsafeUninitializedCapacity: area * 4) { target, initialized in
-            guard let base = target.baseAddress else { return }
-            var y = 0
-            while y < size.height {
-                try source.withBand(containing: y) { band in
-                    for row in band.rows {
-                        let output = base + row * size.width * 4
-                        if band.format == .rgba16f {
-                            output.initialize(from: band.row(row), count: size.width * 4)
-                        } else {
-                            for x in 0..<size.width {
-                                let p = band.pixel(x: x, y: row)
-                                for component in 0..<4 { (output + x * 4 + component).initialize(to: Float16(p[component])) }
-                            }
-                        }
-                    }
-                    y = band.rows.upperBound
-                }
-            }
-            initialized = target.count
-        }
-        return PixelBuffer(width: size.width, height: size.height, data: pixels)
     }
 
     private static func destinationType(_ format: ExportFormat) throws -> UTType {
@@ -469,18 +421,6 @@ enum RasterIO {
         guard CGImageDestinationFinalize(destination) else {
             throw IOError.writeFailed("ImageIO could not encode \(format.displayName)")
         }
-    }
-
-    private static func integerImage(_ buffer: PixelBuffer, layout: RasterExportLayout) -> CGImage? {
-        let count = buffer.height * layout.rowBytes(buffer.width)
-        var data = Data(count: count)
-        buffer.data.withUnsafeBufferPointer { pixels in
-            data.withUnsafeMutableBytes { raw in
-                guard let source = pixels.baseAddress, let dest = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-                layout.convert(source, count: buffer.width * buffer.height, to: dest)
-            }
-        }
-        return layout.image(size: buffer.size, provider: CGDataProvider(data: data as CFData))
     }
 
     static func unit(_ value: Float) -> Float { value.isNaN ? 0 : clamp(value, 0, 1) }

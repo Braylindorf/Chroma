@@ -24,15 +24,12 @@ import zlib
         let width = document.size.width, height = document.size.height
         for row in 0..<size.height {
             for col in 0..<size.width {
-                let x = (Double(col) + 0.5) / Double(size.width) * Double(width) - 0.5
-                let y = (Double(row) + 0.5) / Double(size.height) * Double(height) - 0.5
-                let ix = Int(floor(x)), iy = Int(floor(y))
+                let xTaps = Self.referenceTaps(col, source: width, output: size.width)
+                let yTaps = Self.referenceTaps(row, source: height, output: size.height)
                 var value = SIMD4<Double>.zero
-                for sy in iy...(iy + 1) {
-                    for sx in ix...(ix + 1) {
-                        let p = IntPoint(x: min(max(0, sx), width - 1), y: min(max(0, sy), height - 1))
-                        let weight = (1 - abs(x - Double(sx))) * (1 - abs(y - Double(sy)))
-                        value += Self.composite(layers, at: p) * weight
+                for (y, wy) in yTaps {
+                    for (x, wx) in xTaps {
+                        value += Self.composite(layers, at: IntPoint(x: x, y: y)) * (wx * wy)
                     }
                 }
                 let expected = Self.encoded(value)
@@ -154,6 +151,25 @@ import zlib
             }
         }
         return pixels
+    }
+
+    private static func referenceTaps(_ index: Int, source: Int, output: Int) -> [(Int, Double)] {
+        if source == output { return [(index, 1)] }
+        let ratio = Double(source) / Double(output)
+        if ratio > 1 {
+            let lo = Double(index) * ratio, hi = Double(index + 1) * ratio
+            return (0..<source).compactMap { sample in
+                let weight = min(hi, Double(sample + 1)) - max(lo, Double(sample))
+                return weight > 0 ? (sample, weight / ratio) : nil
+            }
+        }
+        let center = (Double(index) + 0.5) * ratio - 0.5
+        let left = Int(floor(center)) - 1
+        return (left..<left + 4).map { sample in
+            let d = abs(center - Double(sample))
+            let weight = d < 1 ? 1.5 * pow(d, 3) - 2.5 * pow(d, 2) + 1 : -0.5 * pow(d, 3) + 2.5 * pow(d, 2) - 4 * d + 2
+            return (min(max(0, sample), source - 1), weight)
+        }
     }
 
     static func fixture() -> Document {

@@ -80,25 +80,43 @@ import Testing
         for format in ExportFormat.allCases where format.unavailableReason(in: mode) == nil {
             if format == .webp, !encoders.contains("org.webmproject.webp") { continue }
             let profile = format.profileReason(in: mode), scale = format.scaleReason(in: mode)
-            if profile == nil, mode == .rgb {
+            if profile == nil {
                 let files = try [true, false].map { embed in try Self.exported(document, format, embedProfile: embed) { try Data(contentsOf: $0) } }
                 #expect(files[0] != files[1], "\(format) from \(mode) \(depth) ignores Embed color profile")
             }
             if scale == nil {
-                let width = try Self.exported(document, format, scale: 0.5) { url in
+                let width: Int? = try Self.exported(document, format, scale: 0.5) { url in
+                    if format == .bmp { return try Self.bmpLayout(url).width }
                     let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
                     let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
                     return properties?[kCGImagePropertyPixelWidth] as? Int
                 }
                 #expect(width == Self.size.width / 2, "\(format) from \(mode) \(depth)")
             }
-            #expect((profile != nil) == (format == .chroma || format.isHDR || mode == .cmyk))
+            let fixedOff = format == .psd && (mode == .bitmap || mode == .lab)
+            #expect((profile != nil) == (format == .chroma || format.isHDR || mode == .cmyk || fixedOff))
             #expect(scale == (format.isLayered ? "\(format.displayName) saves at full size." : mode == .cmyk ? "CMYK documents export at full size." : nil))
         }
         if mode != .cmyk {
             let copy = try Self.exported(document, .chroma, embedProfile: false) { try DocumentIO.read(from: $0) }
             #expect(copy.colorProfile == document.colorProfile, "Chroma always keeps the profile")
         }
+    }
+
+    @Test(arguments: [ColorMode.bitmap, .lab], [false, true])
+    func psdShowsWhyTheProfileSwitchIsOff(mode: ColorMode, dark: Bool) async throws {
+        _ = NSApplication.shared
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("psd-profile-dialog")), files: [])
+        let document = try Self.document(mode, mode == .bitmap ? .one : .eight)
+        let session = EditorSession(document: document, name: "PSD profile", app: app)
+        let host = HostedDialog(ExportDialog(initialFormat: .psd)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { host.close() }
+        let help = try #require(ExportFormat.psd.profileReason(in: mode))
+        let toggle = try await host.element("Embed color profile") { $0.help == help }
+        #expect(!toggle.isEnabled && !toggle.isOn)
+        #expect(host.elements.contains { $0.label == help })
     }
 
     @Test(arguments: [false, true])
@@ -135,7 +153,7 @@ import Testing
         let embedFound = await eventually { host.elements.contains { $0.label == "Include RGB chromaticities" } }
         try #require(embedFound)
         let embed = try #require(host.elements.first { $0.label == "Include RGB chromaticities" })
-        #expect(!embed.isEnabled && embed.help == "OpenEXR stores RGB chromaticities in its header.")
+        #expect(!embed.isEnabled && embed.help == "OpenEXR stores RGB chromaticities in its header without an ICC profile.")
     }
 
     @Test(arguments: [false, true])
@@ -420,6 +438,15 @@ import Testing
         return try read(url)
     }
 
+    private static func bmpLayout(_ url: URL) throws -> (width: Int, bitsPerPixel: Int) {
+        // ImageIO does not report dimensions or depth for a BMP with an embedded ICC.
+        let header = try Data(contentsOf: url, options: .mappedIfSafe).prefix(54)
+        try #require(header.count == 54 && header.prefix(2) == Data("BM".utf8))
+        let width = header[18..<22].reversed().reduce(0) { ($0 << 8) | Int($1) }
+        let bits = Int(header[28]) | Int(header[29]) << 8
+        return (width, bits)
+    }
+
     /// Bits per channel in the file, read from the file rather than through Chroma's own importers where it can be.
     private static func exportedBits(_ document: ChromaCore.Document, _ format: ExportFormat, sixteenBit: Bool) throws -> Int {
         try exported(document, format, sixteenBit: sixteenBit) { url in
@@ -429,6 +456,10 @@ import Testing
                 let header = try Data(contentsOf: url).prefix(26)
                 return Int(header[22]) << 8 | Int(header[23])
             case .tiff: return try #require(bitsPerSample(Data(contentsOf: url)))
+            case .bmp:
+                let layout = try bmpLayout(url)
+                try #require(layout.bitsPerPixel == 24)
+                return layout.bitsPerPixel / 3
             case .hdr:
                 let header = try Data(contentsOf: url).prefix(1024)
                 try #require(header.range(of: Data("\nFORMAT=32-bit_rle_rgbe\n".utf8)) != nil)

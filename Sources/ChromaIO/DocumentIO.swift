@@ -28,6 +28,40 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         default: return "\(displayName) export requires converting this CMYK document to RGB."
         }
     }
+    /// Why the export dialog fixes the color metadata setting.
+    package func profileReason(in mode: ColorMode) -> String? {
+        if self == .chroma { return "\(displayName) always keeps the document's color profile." }
+        if isHDR { return "\(displayName) stores RGB chromaticities in its header without an ICC profile." }
+        if mode == .cmyk { return "CMYK files embed the working profile." }
+        if self == .psd, mode == .bitmap { return "Bitmap PSD stores black and white without a color profile." }
+        if self == .psd, mode == .lab { return "Lab PSD uses D50 Lab without an ICC profile." }
+        return nil
+    }
+
+    /// Nil when the user can choose whether to include the profile.
+    package func fixedProfileSetting(in mode: ColorMode) -> Bool? {
+        guard profileReason(in: mode) != nil else { return nil }
+        return self != .psd || mode == .cmyk
+    }
+
+    package func profileReason(for document: Document) -> String? {
+        if self == .psd, Self.keepsUntaggedPSD(document) {
+            return "PSD keeps this document's assumed profile unembedded."
+        }
+        return profileReason(in: document.colorMode)
+    }
+
+    package func fixedProfileSetting(for document: Document) -> Bool? {
+        if self == .psd, Self.keepsUntaggedPSD(document) { return false }
+        return fixedProfileSetting(in: document.colorMode)
+    }
+
+    static func keepsUntaggedPSD(_ document: Document) -> Bool {
+        (document.colorMode == .rgb || document.usesGrayProfile)
+            && document.colorProfile.origin == .assumed
+            && (document.exact16BitEditingUnavailableReason != nil || document.colorProfile.intentionallyUntagged)
+    }
+
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
@@ -155,12 +189,8 @@ public enum DocumentIO {
     public static func export(_ composite: any CompositeBandSource, workingProfile colorProfile: WorkingColorProfile, resolution: Double,
                               format: ExportFormat, options: ExportOptions, to url: URL) throws {
         try autoreleasepool {
-            if let flat = composite.materializedPixels {
-                try export(flat, workingProfile: colorProfile, resolution: resolution, format: format, options: options, to: url)
-            } else {
-                try RasterIO.write(composite, profile: colorProfile, resolution: resolution, format: format,
-                                   options: options, documentMode: colorProfile.graySpace == nil ? .rgb : .grayscale, to: url)
-            }
+            try RasterIO.write(composite, profile: colorProfile, resolution: resolution, format: format,
+                               options: options, documentMode: colorProfile.graySpace == nil ? .rgb : .grayscale, to: url)
         }
     }
 
@@ -174,13 +204,8 @@ public enum DocumentIO {
     /// Writes a flattened image with its exact working profile.
     public static func export(_ flattened: PixelBuffer, workingProfile colorProfile: WorkingColorProfile, resolution: Double,
                               format: ExportFormat, options: ExportOptions, to url: URL) throws {
-        if format.isHDR || format == .tiff || (format == .png && options.sixteenBit) {
-            return try RasterIO.write(BufferCompositeSource(flattened), profile: colorProfile, resolution: resolution,
-                                      format: format, options: options, to: url)
-        }
-        let data = try RasterIO.encode(flattened, profile: colorProfile, resolution: resolution,
-                                       format: format, options: options)
-        try FileIO.atomically(to: url) { try $0.write(contentsOf: data) }
+        try export(BufferCompositeSource(flattened), workingProfile: colorProfile, resolution: resolution,
+                   format: format, options: options, to: url)
     }
 
     /// Writes native inks without materializing an RGB composite or re-separating any plates.
@@ -216,11 +241,8 @@ public enum DocumentIO {
     public static func export(document: Document, composite: any CompositeBandSource, format: ExportFormat,
                               options: ExportOptions, to url: URL) throws {
         if document.colorMode == .cmyk { return try exportInks(document, format: format, options: options, to: url) }
-        if document.exact16BitEditingUnavailableReason != nil, !format.isLayered {
-            if canExportExact16Rows(document, format: format, options: options) {
-                return try exportExact16(document, format: format, options: options, to: url)
-            }
-            return try exportExact16Composite(composite, document: document, format: format, options: options, to: url)
+        if canExportExact16Rows(document, format: format, options: options) {
+            return try exportExact16(document, format: format, options: options, to: url)
         }
         switch format {
         case .chroma:

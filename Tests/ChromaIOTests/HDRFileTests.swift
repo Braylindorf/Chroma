@@ -87,6 +87,31 @@ import Testing
         #expect(throws: IOError.self) { try open(badHDR, "hdr") }
     }
 
+    @Test(arguments: [ExportFormat.exr, .hdr], [0.01, 4.0])
+    func scaledHDRRetainsExtendedSamples(format: ExportFormat, scale: Double) throws {
+        let sample = SIMD4<Float>(8.25, 2.5, 0.125, 0.75)
+        let size = IntSize(width: 5, height: 6)
+        let input = HDRTestBands(size, Array(repeating: sample, count: size.width * size.height))
+        let source = try linearProfile(Self.p3)
+        var options = ExportOptions()
+        options.scale = scale
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("scaled." + format.fileExtension)
+            try DocumentIO.export(document: document(size: size, profile: source), composite: input,
+                                  format: format, options: options, to: url)
+            let decoded = try DocumentIO.read(from: url)
+            #expect(decoded.size == (scale < 1 ? IntSize(width: 1, height: 1) : IntSize(width: 20, height: 24)))
+            let samples = try pixels(decoded)
+            try #require(samples.count == decoded.bounds.area)
+            if format == .exr {
+                #expect(samples.allSatisfy { $0 == sample })
+            } else {
+                let expected = SIMD4<Float>(8.5, 2.75, 0.375, 1)
+                #expect(samples.allSatisfy { sample in (0..<4).allSatisfy { abs(sample[$0] - expected[$0]) <= 0.0625 } })
+            }
+        }
+    }
+
     @Test(arguments: ["exr", "hdr"])
     func formatsAreAvailableForRGBButNotInks(extension ext: String) throws {
         let format = try #require(ExportFormat(rawValue: ext))

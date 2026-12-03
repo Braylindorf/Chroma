@@ -244,9 +244,8 @@ decoded in a supported TIFF layout fail the open. Padding after a full block, or
   This route stores the canvas’s decoded sample values, including color under zero alpha.
 - Recomposited flat exports use `MetalCompositeBands` with Float32 exact compositing for every
   supported format. The selected encoder and PNG depth set the destination quantization.
-  `Exact16ExportBands` applies bilinear pixel-center scaling with clamped edges to the associated
-  samples. It keeps two source rows across band boundaries and bounds the output scratch. The
-  row encoder converts once to the requested samples. Independent PNG and TIFF decoding tests
+  The [shared band scaler](#flat-formats-and-memory-use) filters associated samples before the
+  row encoder converts them to the requested depth. Independent PNG and TIFF decoding tests
   compare the resulting words to a Double reference within one code. Use Chroma or layered PSD
   to retain layer data outside the canvas.
 - [`SliceExport.write`](../../Sources/ChromaUI/App/SliceExport.swift) and [`ArtboardExport.write`](../../Sources/ChromaUI/App/ArtboardExport.swift)
@@ -321,17 +320,22 @@ An unsupported container with an ImageIO-reported ICC, a damaged ICC payload or 
 model produces an open error. `ImageTiles` copies accessible device samples for managed Gray and
 [16-bit import](#16-bit-flat-files). RGB drawing uses the source profile.
 
-[`RasterICCExport`](../../Sources/ChromaIO/RasterICCExport.swift) repairs tagged RGB and managed Gray output
-after ImageIO using `RasterExportLayout.exportProfile`, which can be a managed Gray document's RGB carrier.
-`RasterIO.write` repairs the profile inside the atomic save. PNG and JPEG can add or replace their profile
-metadata. PNG removes competing color-space tags from ICC-tagged output and omits color-space tags from untagged output.
-HEIC repairs an existing color property. TIFF writes the exact ICC field directly. WebP, GIF and BMP can omit the tag when the encoder
-leaves it out. Non-TIFF Lab uses its RGB carrier when embedding is enabled, with tagging handled by ImageIO
-on the streamed `RasterIO.write` path.
+[`RasterICCExport`](../../Sources/ChromaIO/RasterICCExport.swift) inserts or restores exact ICC bytes in ImageIO
+PNG, JPEG, HEIC, WebP, GIF and BMP inside the atomic save. WebP adds or updates its extended header and
+ICCP chunk, GIF uses the ICC application extension, and BMP uses an embedded profile in its V5 header.
+WebP, GIF and BMP receive device codes so the encoder cannot convert the RGB samples before the
+profile is attached. `RasterIO.bitmapImage` decodes tagged BMP through an untagged header and the RGB
+import path reattaches the file's exact profile. With embedding off the writer removes encoder-supplied ICC
+data. HEIC can still signal coded color.
+[`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) chooses a profile for the exported channels:
+RGB exports use the RGB working profile or carrier, and monochrome exports use the document's Gray profile
+or Generic Gray Gamma 2.2. Lab TIFF embeds Generic Lab when requested.
+Bitmap and Lab PSD use their format-defined color encodings. Export fixes their ICC setting off and keeps
+untagged PSD round trips untagged where the working profile is only an interpretation of the file.
 
 | Document mode | Flat export available through [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) |
 | --- | --- |
-| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, TIFF, WebP, GIF, BMP, OpenEXR and Radiance are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes managed Gray codes in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
+| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, TIFF, WebP, GIF, BMP, OpenEXR and Radiance are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes Grayscale channels in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
 | CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF as the flat choice. It requires actual size and the embedded working profile for TIFF, PSD and Chroma. Quick Export as PNG is gated too. |
 
 [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) requests 16-bit channels for PNG/TIFF when selected. TIFF
@@ -346,9 +350,11 @@ pixels when the document uses neither Float32 storage nor the exact 16-bit path.
 readback slots and serial borrowed access. [`RasterIO.write`](../../Sources/ChromaIO/RasterIO.swift) uses a sequential ImageIO
 provider for 8-bit PNG and JPEG and a positional provider for the other ImageIO encoders. The data consumer sends
 encoded chunks to the atomic file transaction. The 16-bit PNG writer stages converted composite rows on disk
-while it determines whether the file needs alpha. `Exact16ExportBands` scales exact flat exports in bands.
-Other scaled flat exports flatten to a full working buffer for Core Graphics resampling.
-The `PixelBuffer` export overload can also buffer encoded data in memory.
+while it determines whether the file needs alpha. Scaled exports request Float32 compositor bands and
+[`ScaledExportBands`](../../Sources/ChromaIO/ScaledExportBands.swift) resamples associated Float32 samples
+for every flat writer. It area-averages when shrinking and applies Catmull–Rom interpolation when enlarging.
+It retains one output band and up to four horizontally filtered rows. ImageIO manages its own encoder buffers.
+File exports stream encoded chunks, and in-memory PNG for previews and the clipboard uses the same row provider.
 
 [`TIFFStripWriter`](../../Sources/ChromaIO/TIFFStripWriter.swift) writes contiguous strips for RGB, Gray, Bitmap,
 CMYK and Lab. TIFF export offers None, LZW and ZIP (Deflate), with LZW as the default. Compressed 8- and

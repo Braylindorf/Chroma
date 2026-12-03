@@ -292,6 +292,8 @@ public enum DocumentActions {
                 } else {
                     composite = try Compositor.exportFloatSource(for: document)
                 }
+            } else if options.scale != 1 {
+                composite = try Compositor.exportFloatSource(for: document)
             } else {
                 composite = try Compositor.exportSource(for: document)
             }

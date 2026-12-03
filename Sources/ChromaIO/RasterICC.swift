@@ -54,7 +54,7 @@ enum RasterICC {
         case .tiff: return try TIFFRGBProfile.entry(in: data).map { data.subdata(in: $0.payload) }
         case .heif: return try HEIFProfile.profile(in: data)?.payload.map { data.subdata(in: $0) }
         case .webp:
-            return try webPProfile(in: data).map { try payload(data, $0.payload) }
+            return try webPChunks(in: data).profile.map { try payload(data, $0.payload) }
         case .bitmap:
             return try bitmapProfile(in: data).map { try payload(data, $0) }
         case .jpeg2000:
@@ -128,38 +128,86 @@ enum RasterICC {
         return (bytes, segments, components)
     }
 
-    static func webPProfile(in data: Data) throws -> (chunk: Range<Int>, payload: Range<Int>)? {
+    struct WebPChunks {
+        var extended: Range<Int>?
+        var image: Range<Int>?
+        var profile: (chunk: Range<Int>, payload: Range<Int>)?
+    }
+
+    static func webPChunks(in data: Data) throws -> WebPChunks {
+        guard data.count >= 12, tag(data, 0, "RIFF"), tag(data, 8, "WEBP"),
+              number(data, 4, 4, little: true) >= 4,
+              number(data, 4, 4, little: true) <= data.count - 8 else {
+            throw IOError.corrupt("invalid WebP RIFF header")
+        }
+        let limit = 8 + number(data, 4, 4, little: true)
+        var result = WebPChunks()
         var start = 12
-        while start <= data.count - 8 {
+        while start < limit {
+            guard start <= limit - 8 else { throw IOError.corrupt("incomplete WebP chunk header") }
             let count = number(data, start + 4, 4, little: true)
             let padded = count + count % 2
-            guard padded <= data.count - start - 8 else { throw IOError.corrupt("invalid WebP chunk") }
-            if tag(data, start, "ICCP") { return (start..<start + 8 + padded, start + 8..<start + 8 + count) }
-            start += 8 + padded
+            guard padded <= limit - start - 8 else { throw IOError.corrupt("invalid WebP chunk") }
+            let end = start + 8 + padded
+            if tag(data, start, "VP8X") {
+                guard start == 12, count == 10 else { throw IOError.corrupt("invalid WebP extended header") }
+                result.extended = start..<end
+            } else if tag(data, start, "ICCP") {
+                guard result.profile == nil else { throw IOError.corrupt("duplicate WebP ICC profiles") }
+                result.profile = (start..<end, start + 8..<start + 8 + count)
+            } else if tag(data, start, "VP8 ") || tag(data, start, "VP8L") {
+                guard result.image == nil else { throw IOError.corrupt("duplicate WebP image chunks") }
+                result.image = start..<start + 8 + count
+            }
+            start = end
         }
-        return nil
+        if result.profile != nil, result.extended == nil {
+            throw IOError.corrupt("missing WebP extended header for ICC profile")
+        }
+        return result
     }
 
     static func bitmapProfile(in data: Data) throws -> Range<Int>? {
-        guard data.count >= 14 + 124, number(data, 14, 4, little: true) >= 124 else { return nil }
+        guard tag(data, 0, "BM"), data.count >= 18 else { throw IOError.corrupt("invalid BMP header") }
+        guard number(data, 14, 4, little: true) == 124 else { return nil }
+        guard data.count >= 138 else { throw IOError.corrupt("incomplete BMP V5 header") }
         let kind = number(data, 14 + 56, 4, little: true)
         if kind == 0x4c494e4b { throw IOError.unsupportedFormat("a BMP with an external linked profile") }
         guard kind == 0x4d424544 else { return nil }
         let start = 14 + number(data, 14 + 112, 4, little: true)
-        return start..<start + number(data, 14 + 116, 4, little: true)
+        let count = number(data, 14 + 116, 4, little: true)
+        let pixels = number(data, 10, 4, little: true)
+        let pixelBytes = number(data, 34, 4, little: true)
+        guard start >= 138, count > 0, count <= maximumSize, count <= data.count - start,
+              (start > pixels && start >= pixels + pixelBytes) || start + count <= pixels else {
+            throw IOError.corrupt("invalid BMP ICC profile location")
+        }
+        return start..<start + count
+    }
+
+    private static func gifTableSize(_ flags: UInt8) -> Int {
+        flags & 0x80 == 0 ? 0 : 3 << (Int(flags & 7) + 1)
+    }
+
+    static func gifHeaderEnd(in data: Data) throws -> Int {
+        guard data.count >= 13, tag(data, 0, "GIF87a") || tag(data, 0, "GIF89a") else {
+            throw IOError.corrupt("invalid GIF header")
+        }
+        let end = 13 + gifTableSize(data[10])
+        guard end < data.count else { throw IOError.corrupt("incomplete GIF global color table") }
+        return end
     }
 
     static func gifProfile(in data: Data) throws -> (bytes: Data, extensionRange: Range<Int>)? {
-        guard data.count >= 13 else { return nil }
-        func tableSize(_ flags: UInt8) -> Int { flags & 0x80 == 0 ? 0 : 3 << (Int(flags & 7) + 1) }
-        var cursor = 13 + tableSize(data[10])
+        var cursor = try gifHeaderEnd(in: data)
+        var found: (bytes: Data, extensionRange: Range<Int>)?
         while cursor < data.count {
             let beginning = cursor
             let marker = data[cursor]
             cursor += 1
             var isICC = false
             switch marker {
-            case 0x3b: return nil
+            case 0x3b: return found
             case 0x21:
                 guard cursor < data.count else { throw IOError.corrupt("invalid GIF extension") }
                 isICC = data[cursor] == 0xff && cursor + 13 <= data.count
@@ -167,11 +215,12 @@ enum RasterICC {
                 cursor += isICC ? 13 : 1
             case 0x2c:
                 guard cursor + 9 < data.count else { throw IOError.corrupt("invalid GIF image descriptor") }
-                cursor += 10 + tableSize(data[cursor + 8])
+                cursor += 10 + gifTableSize(data[cursor + 8])
             default: throw IOError.corrupt("invalid GIF block")
             }
             var profile = Data()
-            while cursor < data.count {
+            while true {
+                guard cursor < data.count else { throw IOError.corrupt("incomplete GIF data block") }
                 let count = Int(data[cursor])
                 cursor += 1
                 if count == 0 { break }
@@ -182,9 +231,12 @@ enum RasterICC {
                 }
                 cursor += count
             }
-            if isICC { return (profile, beginning..<cursor) }
+            if isICC {
+                guard found == nil, !profile.isEmpty else { throw IOError.corrupt("invalid GIF ICC extension") }
+                found = (profile, beginning..<cursor)
+            }
         }
-        return nil
+        throw IOError.corrupt("missing GIF trailer")
     }
 
     static func payload(_ data: Data, _ range: Range<Int>) throws -> Data {

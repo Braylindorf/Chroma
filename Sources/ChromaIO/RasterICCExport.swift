@@ -3,7 +3,7 @@ import zlib
 
 /// Restores the embedded payload after ImageIO encodes and potentially normalizes the profile.
 enum RasterICCExport {
-    private struct Edit {
+    struct Edit {
         let range: Range<Int>
         let bytes: Data
     }
@@ -17,7 +17,7 @@ enum RasterICCExport {
     }
 
     static func restore(_ profile: Data?, in url: URL, container: RasterICC.Container) throws {
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let data = try Data(contentsOf: url, options: .alwaysMapped)
         let changes = try edits(profile, in: data, container: container)
         guard !changes.isEmpty else { return }
 
@@ -35,6 +35,7 @@ enum RasterICCExport {
                 var position = 0
                 func copy(until end: Int) throws {
                     while position < end {
+                        try Task.checkCancellation()
                         let limit = min(end, position + 1024 * 1024)
                         try file.write(contentsOf: data[position..<limit])
                         position = limit
@@ -52,7 +53,9 @@ enum RasterICCExport {
 
     private static func edits(_ profile: Data?, in data: Data, container: RasterICC.Container) throws -> [Edit] {
         if container == .png { return try pngEdits(profile, in: data) }
-        guard let profile else { return [] }
+        if let profile, profile.isEmpty || profile.count > RasterICC.maximumSize {
+            throw IOError.writeFailed("invalid export ICC profile size")
+        }
         switch container {
         case .jpeg, .tiff, .heif, .webp, .bitmap, .gif: break
         default: return []
@@ -63,6 +66,7 @@ enum RasterICCExport {
         switch container {
         case .jpeg:
             let original = try RasterICC.jpegProfile(in: data).segments
+            guard let profile else { return original.map { Edit(range: $0, bytes: Data()) } }
             let maximum = 65519
             let count = (profile.count + maximum - 1) / maximum
             guard let total = UInt8(exactly: count) else { throw IOError.writeFailed("JPEG ICC profile is too large") }
@@ -79,6 +83,7 @@ enum RasterICCExport {
             if original.isEmpty { return [Edit(range: 2..<2, bytes: bytes)] }
             return original.enumerated().map { Edit(range: $0.element, bytes: $0.offset == 0 ? bytes : Data()) }
         case .tiff:
+            guard let profile else { return [] } // TIFFStripWriter owns untagged TIFF output.
             guard let entry = try TIFFRGBProfile.entry(in: data) else {
                 throw IOError.writeFailed("ImageIO omitted the TIFF ICC field")
             }
@@ -103,34 +108,9 @@ enum RasterICCExport {
                     Edit(range: data.count..<data.count, bytes: payload)]
         case .heif:
             return try heifEdits(profile, in: data)
-        case .webp:
-            guard let entry = try RasterICC.webPProfile(in: data) else { return [] }
-            let padded = profile.count + profile.count % 2
-            var chunk = Data("ICCP".utf8)
-            chunk.append(try littleWord(profile.count))
-            chunk.append(profile)
-            if padded != profile.count { chunk.append(0) }
-            let riffSize = try littleWord(data.count - entry.chunk.count + chunk.count - 8)
-            return [Edit(range: 4..<8, bytes: riffSize), Edit(range: entry.chunk, bytes: chunk)]
-        case .bitmap:
-            guard let range = try RasterICC.bitmapProfile(in: data) else { return [] }
-            if range.count == profile.count { return [Edit(range: range, bytes: profile)] }
-            let offset = try littleWord(data.count - 14)
-            let size = try littleWord(profile.count)
-            return [Edit(range: 2..<6, bytes: try littleWord(data.count + profile.count)),
-                    Edit(range: 126..<134, bytes: offset + size),
-                    Edit(range: data.count..<data.count, bytes: profile)]
-        case .gif:
-            guard let entry = try RasterICC.gifProfile(in: data) else { return [] }
-            var bytes = Data([0x21, 0xff, 11])
-            bytes.append(contentsOf: "ICCRGBG1012".utf8)
-            for start in stride(from: 0, to: profile.count, by: 255) {
-                let end = min(start + 255, profile.count)
-                bytes.append(UInt8(end - start))
-                bytes.append(contentsOf: profile[start..<end])
-            }
-            bytes.append(0)
-            return [Edit(range: entry.extensionRange, bytes: bytes)]
+        case .webp: return try webPEdits(profile, in: data)
+        case .bitmap: return try bitmapEdits(profile, in: data)
+        case .gif: return try gifEdits(profile, in: data)
         default: return []
         }
     }
@@ -172,22 +152,25 @@ enum RasterICCExport {
         return changes.sorted { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }
     }
 
-    private static func littleWord(_ value: Int) throws -> Data {
+    static func littleWord(_ value: Int) throws -> Data {
         guard let word = UInt32(exactly: value) else { throw IOError.writeFailed("ICC field exceeds the container size limit") }
         return withUnsafeBytes(of: word.littleEndian) { Data($0) }
     }
 
-    private static func heifEdits(_ profile: Data, in data: Data) throws -> [Edit] {
+    private static func heifEdits(_ profile: Data?, in data: Data) throws -> [Edit] {
         guard let entry = try HEIFProfile.profile(in: data, includeCodedColor: true) else {
             throw IOError.writeFailed("ImageIO omitted the HEIC primary color property")
         }
-        if let range = entry.payload, range.count == profile.count {
+        if let profile, let range = entry.payload, range.count == profile.count {
             return [Edit(range: range, bytes: profile)]
         }
 
         // Move the modified meta box to the end. Existing absolute extents into mdat retain their
         // offsets, and idat extents move together with meta.
-        let inner = Data("prof".utf8) + profile
+        // Device RGB output may still carry an encoder-supplied ICC. Use coded sRGB
+        // primaries and transfer with the encoder's BT.601 matrix and full range.
+        let inner = profile.map { Data("prof".utf8) + $0 }
+            ?? Data("nclx".utf8) + Data([0, 1, 0, 13, 0, 6, 0x80])
         func box(_ old: ICCBoxes.Box, replacing child: Range<Int>? = nil, with replacement: Data) throws -> Data {
             let body: Data
             if let child {
@@ -209,6 +192,9 @@ enum RasterICCExport {
         let meta = try box(entry.metadata, replacing: entry.itemProperties.range, with: iprp)
         var changes = [Edit(range: entry.metadata.range.lowerBound + 4..<entry.metadata.range.lowerBound + 8,
                             bytes: Data("free".utf8))]
+        if let previous = entry.payload {
+            changes.append(Edit(range: previous, bytes: Data(count: previous.count)))
+        }
         if let final = try ICCBoxes.children(data, in: 0..<data.count).last,
            RasterICC.number(data, final.range.lowerBound, 4) == 0 {
             guard let size = UInt32(exactly: final.range.count) else { throw IOError.writeFailed("HEIC final box exceeds size limits") }

@@ -101,26 +101,13 @@ enum HDRRaster {
     static func write(_ source: any CompositeBandSource, profile: WorkingColorProfile, format: ExportFormat,
                       options: ExportOptions, bitDepth: BitDepth, to url: URL) throws {
         try checkSize(source.size)
-        let bands: any CompositeBandSource
-        if options.scale == 1 {
-            bands = source
-        } else {
-            let scale = options.scale
-            guard scale.isFinite, scale > 0,
-                  let width = Int(exactly: (Double(source.size.width) * scale).rounded()),
-                  let height = Int(exactly: (Double(source.size.height) * scale).rounded()),
-                  (try? checkSize(IntSize(width: max(1, width), height: max(1, height)))) != nil else {
-                throw IOError.writeFailed("invalid HDR export dimensions or scale")
-            }
-            bands = try Exact16ExportBands(source, scale: scale)
-        }
         let light = try LinearExport(profile)
         try FileIO.atomically(to: url) { file in
             switch format {
             case .exr:
                 let precision = options.exrPrecision ?? (bitDepth == .thirtyTwo ? .full : .half)
-                try OpenEXR.write(bands, light: light, half: precision == .half, to: file)
-            case .hdr: try Radiance.write(bands, light: light, to: file)
+                try OpenEXR.write(source, light: light, half: precision == .half, to: file)
+            case .hdr: try Radiance.write(source, light: light, to: file)
             default: throw IOError.unsupportedFormat(format.displayName)
             }
         }

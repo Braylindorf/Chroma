@@ -45,13 +45,6 @@ extension ExportFormat {
         if isLayered { return "\(displayName) saves at full size." }
         return mode == .cmyk ? "CMYK documents export at full size." : nil
     }
-
-    /// Why color metadata is fixed. Nil when Embed color profile decides.
-    func profileReason(in mode: ColorMode) -> String? {
-        if self == .chroma { return "\(displayName) always keeps the document's color profile." }
-        if isHDR { return "\(displayName) stores RGB chromaticities in its header." }
-        return mode == .cmyk ? "CMYK files embed the working profile." : nil
-    }
 }
 
 struct ExportDialog: View {
@@ -74,7 +67,8 @@ struct ExportDialog: View {
         let doc = session.snapshot
         let exact = session.menuFacts.exact16Reason != nil
         let depth = ExportDepth(format, depth: doc.bitDepth, requested: format == .exr ? (exrHalf ?? (doc.bitDepth != .thirtyTwo)) : sixteenBit)
-        let profileReason = format.profileReason(in: doc.colorMode)
+        let profileReason = format.profileReason(for: doc)
+        let profileValue = format.fixedProfileSetting(for: doc)
         let outputScale = format.scaleReason(in: doc.colorMode) == nil ? scale : 100
         let w = max(1, Int((Double(doc.size.width) * outputScale / 100).rounded()))
         let h = max(1, Int((Double(doc.size.height) * outputScale / 100).rounded()))
@@ -105,9 +99,13 @@ struct ExportDialog: View {
                     .help("Choose how TIFF pixel data is stored. LZW and ZIP preserve all sample values.")
                 }
                 Toggle(format.isHDR ? "Include RGB chromaticities" : "Embed color profile",
-                       isOn: Binding(get: { profileReason != nil || embedProfile }, set: { embedProfile = $0 }))
+                       isOn: Binding(get: { profileValue ?? embedProfile }, set: { embedProfile = $0 }))
                     .toggleStyle(.chroma)
+                    .help(profileReason ?? "Include the color profile for the exported pixels.")
                     .disabled(because: profileReason)
+                if let profileReason, profileValue == false || format.isHDR {
+                    Text(profileReason).font(Theme.textLabel).foregroundStyle(Theme.muted)
+                }
                 FactRow(label: "Output", value: format.isLayered ? "\(doc.size.width) × \(doc.size.height) px, with layers"
                                                                   : "\(w) × \(h) px")
                 if !format.supportsTransparency {
@@ -150,7 +148,7 @@ struct ExportDialog: View {
         opts.tiffCompression = session.app.preferences.tiffCompression
         opts.sixteenBit = ExportDepth(format, depth: snapshot.bitDepth, requested: sixteenBit).isSixteenBit
         if format == .exr { opts.exrPrecision = (exrHalf ?? (snapshot.bitDepth != .thirtyTwo)) ? .half : .full }
-        opts.embedColorProfile = embedProfile || format.profileReason(in: snapshot.colorMode) != nil
+        opts.embedColorProfile = format.fixedProfileSetting(for: snapshot) ?? embedProfile
         opts.labConversion = session.app.colorSettings.conversion
         let format = self.format
         let options = opts
