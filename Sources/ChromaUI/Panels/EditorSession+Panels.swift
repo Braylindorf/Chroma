@@ -79,7 +79,17 @@ extension EditorSession {
     /// Stroke with blend mode and opacity (Edit ▸ Stroke).
     func strokeSelection(width: Int, color: RGBA, location: StrokeLocation, blendMode: ChromaCore.BlendMode, opacity: Float) {
         endPendingToolEdits()
-        guard let sel = document.selection else { showMessage("Make a selection to stroke."); return }
+        if let reason = availability.stroke { showMessage(reason); return }
+        if paintTarget == .mask {
+            editActiveMask("Stroke") { mask, d in
+                guard let selection = d.selection else { return false }
+                return try MaskPixelOps.stroke(&mask, canvas: d.size, selection: selection, width: width,
+                                               color: d.constrainColor(color), location: location,
+                                               opacity: opacity, blendMode: blendMode)
+            }
+            return
+        }
+        guard let sel = document.selection else { return }
         editActivePixels("Stroke", allowsExact16: true) { r, d in
             PixelOps.stroke(&r, canvas: d.size, selection: sel, width: width, color: d.constrainColor(color),
                             location: location, opacity: opacity, blendMode: blendMode,

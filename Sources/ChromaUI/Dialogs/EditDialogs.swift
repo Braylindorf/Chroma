@@ -23,9 +23,11 @@ struct FillDialog: View {
     }
 
     var body: some View {
+        let availability = session.availability
+        let usesInks = session.menuFacts.colorMode == .cmyk && session.paintTarget == .pixels
         let problem = contents == .contentAware
             ? ContentAwareTools.fillUnavailableReason(in: session.snapshot, target: session.paintTarget)
-            : session.availability.solidFill
+            : availability.solidFill
         DialogFrame(title: "Fill", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 if let problem { InlineError(text: problem) }
@@ -33,7 +35,7 @@ struct FillDialog: View {
                     ChromaMenuPicker(label: "Contents", selection: $contents) {
                         Text("Foreground color").tag(Contents.foreground)
                         Text("Background color").tag(Contents.background)
-                        if session.menuFacts.colorMode != .cmyk { Text("Color…").tag(Contents.color) }
+                        if !usesInks { Text("Color…").tag(Contents.color) }
                         Divider()
                         Text("Black").tag(Contents.black)
                         Text("50% gray").tag(Contents.gray)
@@ -54,12 +56,16 @@ struct FillDialog: View {
                         .disabled(samplingProblem != nil)
                         .help(samplingProblem ?? "Sample the visible composite and write to the active layer.")
                 } else {
-                    if session.menuFacts.colorMode == .cmyk {
+                    if usesInks {
                         NumericSliderRow(label: "Opacity", value: $opacity, range: 0...100, unit: "%")
                     } else { BlendingFields(mode: $mode, opacity: $opacity) }
-                    Toggle("Preserve transparency", isOn: $preserve).toggleStyle(.chroma)
+                    let preserveProblem = availability.preserveFillTransparency
+                    Toggle("Preserve transparency", isOn: preserveProblem == nil ? $preserve : .constant(false))
+                        .toggleStyle(.chroma)
+                        .disabled(because: preserveProblem)
                     if session.snapshot.selection == nil {
-                        Text("No selection: fills the whole layer.").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                        Text(session.paintTarget == .mask ? "No selection. Fills across the canvas." : "No selection: fills the whole layer.")
+                            .font(Theme.textLabel).foregroundStyle(Theme.muted)
                     }
                 }
             }
@@ -90,7 +96,7 @@ struct FillDialog: View {
             return
         }
         if let reason = session.availability.solidFill { session.showMessage(reason); return }
-        if session.document.inkFormat != nil {
+        if session.document.inkFormat != nil, session.paintTarget == .pixels {
             Self.applyInkFill(contents, to: session, opacity: Float(opacity / 100), preserve: preserve)
             close()
             return
@@ -135,7 +141,7 @@ struct StrokeDialog: View {
     @State private var opacity = 100.0
 
     var body: some View {
-        let problem = session.snapshot.selection == nil ? "Make a selection to stroke." : session.pixelEditProblem
+        let problem = session.availability.stroke ?? (session.paintTarget == .pixels ? session.pixelEditProblem : nil)
         DialogFrame(title: "Stroke", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 if let problem { InlineError(text: problem) }

@@ -150,7 +150,31 @@ public enum PixelOps {
     package static func stroke(_ raster: inout RasterContent, canvas: IntSize, selection: Selection,
                               width: Int, color: RGBA, location: StrokeLocation, opacity: Float,
                               blendMode: BlendMode, preserveTransparency: Bool) {
-        guard width > 0, opacity > 0, color.a > 0, let bounds = selection.bounds else { return }
+        guard opacity > 0, color.a > 0 else { return }
+        let src = color.premultiplied
+        let opacity = min(opacity, 1)
+        withStrokeCoverage(canvas: canvas, selection: selection, width: width, location: location) { effectArea, coverage in
+            if raster.surface.format == .rgba16u {
+                let paint = Exact16Paint(source: src, mode: blendMode, preserveTransparency: preserveTransparency, gray: nil)
+                raster.editExact16(in: effectArea, allocatedOnly: preserveTransparency) { point, original in
+                    paint.pixel(over: original, coverage: opacity * coverage(point.x, point.y),
+                                noise: blendMode == .dissolve ? paintNoise(point.x, point.y) : 0)
+                }
+                return
+            }
+            modify(&raster, area: effectArea, skipMissingTiles: preserveTransparency) { x, y, dst, _ in
+                let k = coverage(x, y)
+                guard k > 0 else { return dst }
+                return paintComposite(src, over: dst, mode: blendMode, opacity: opacity * k, preserveTransparency: preserveTransparency,
+                                      noise: blendMode == .dissolve ? paintNoise(x, y) : 0)
+            }
+        }
+    }
+
+    /// Supplies the same antialiased stroke geometry for rasters and layer masks.
+    static func withStrokeCoverage(canvas: IntSize, selection: Selection, width: Int, location: StrokeLocation,
+                                   _ apply: (IntRect, (Int, Int) -> Float) throws -> Void) rethrows {
+        guard width > 0, let bounds = selection.bounds else { return }
         let canvasRect = IntRect(size: canvas)
         let width = min(width, max(canvas.width, canvas.height) * 2)
         guard width > 0 else { return }
@@ -166,26 +190,11 @@ public enum PixelOps {
         let effectArea = (outside > 0 ? fieldArea : bounds).intersection(canvasRect)
         guard !effectArea.isEmpty else { return }
         let field = StrokeDistanceField(mask: selection.mask, area: fieldArea)
-        let src = color.premultiplied
-        let opacity = min(opacity, 1)
         func coverage(_ x: Int, _ y: Int) -> Float {
             let d = field.distance(x, y)
             return max(0, min(d + 0.5, outside) - max(d - 0.5, -inside))
         }
-        if raster.surface.format == .rgba16u {
-            let paint = Exact16Paint(source: src, mode: blendMode, preserveTransparency: preserveTransparency, gray: nil)
-            raster.editExact16(in: effectArea, allocatedOnly: preserveTransparency) { point, original in
-                paint.pixel(over: original, coverage: opacity * coverage(point.x, point.y),
-                            noise: blendMode == .dissolve ? paintNoise(point.x, point.y) : 0)
-            }
-            return
-        }
-        modify(&raster, area: effectArea, skipMissingTiles: preserveTransparency) { x, y, dst, _ in
-            let k = coverage(x, y)
-            guard k > 0 else { return dst }
-            return paintComposite(src, over: dst, mode: blendMode, opacity: opacity * k, preserveTransparency: preserveTransparency,
-                                  noise: blendMode == .dissolve ? paintNoise(x, y) : 0)
-        }
+        try apply(effectArea, coverage)
     }
 
     /// Applies a layer mask to native alpha using integer rounding and keeps all color words.
@@ -199,7 +208,7 @@ public enum PixelOps {
         }
     }
 
-    private static func selectionArea(_ selection: Selection?, canvas: IntSize) -> IntRect {
+    static func selectionArea(_ selection: Selection?, canvas: IntSize) -> IntRect {
         let rect = IntRect(size: canvas)
         return selection.map { ($0.bounds ?? .zero).intersection(rect) } ?? rect
     }

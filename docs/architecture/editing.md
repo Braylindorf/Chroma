@@ -469,9 +469,17 @@ The original tile grid is preserved, and equal output words keep the original st
 
 ## Edit commands
 
-Clear and the canvas Delete key with a selection require unlocked pixel and transparency coverage at every
-depth, including native CMYK. Cut and Layer via Cut use the same locks on the source raster. Native CMYK
-plates do not support image clipboard editing or Layer via Cut.
+Clear and the canvas Delete key with a selection require unlocked pixel and transparency coverage on pixel
+targets at every depth, including native CMYK. Cut and Layer via Cut use the same locks on the source
+raster. Native CMYK plates do not support image clipboard editing or Layer via Cut.
+
+With a layer mask selected, Fill, Fill with Pattern and Stroke convert paint colors to coverage using
+the brush's luma calculation. The edits respect pixel locks, visibility, selection or stroke coverage,
+opacity and blend mode. The Preserve Transparency control applies to pixels. Clear and the canvas Delete
+key with a selection paint black into the mask, weighted by the selection. With no selection, the canvas
+Delete key deletes selected layers. An offset mask expands using its outside default. Each changed mask
+records one history step and keeps its stored depth. Unchanged coverage keeps its storage and adds no
+history step.
 
 ## Content-aware edits
 
@@ -486,7 +494,7 @@ must match the live document, active layer, paint target and selection revisions
 | Remove | `RemoveTool` marks a hole with a red brush overlay. Starting with Shift constrains the stroke to a straight line. With Remove After Each Stroke off, Return or Apply fills the marked strokes together. An existing selection restricts both the stroke and its donors. |
 | Patch | `ContentAwareDragTool` drags an existing selection or a provisional lasso. Source fills the selected area from where it is dropped. Destination fills the drop from the source. Normal translates and harmonically blends the donor. Content-Aware searches near the donor with Structure and Color controls. Transparent retains the target beneath transparent donor pixels. |
 | Content-Aware Move | The same drag places selected texture and updates the selection. Move synthesizes the vacated area, while Extend keeps the original. Transform On Drop enables resize handles and applies the drop on Return. |
-| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the pixel or mask paint target, sampling outside the selection. For pixel targets, Sample All Layers starts off and can be enabled to use the visible composite. With a mask selected, the Fill dialog's solid-color choices require switching to pixels. |
+| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the pixel or mask paint target, sampling outside the selection. For pixel targets, Sample All Layers starts off and can be enabled to use the visible composite. |
 
 RGB, Gray, Lab and Bitmap use the regular projection and history path. Native CMYK is gated. Remove, Patch and
 Fill can edit standalone layer masks. Move requires position and transparency to be unlocked. Sample All Layers

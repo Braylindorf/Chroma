@@ -2,7 +2,7 @@ import ChromaCore
 import SwiftUI
 
 /// Panel of tileable patterns (built-in procedural presets + user-defined patterns).
-/// Click selects a pattern; Fill tiles it onto the selection or active pixel layer; + defines a new pattern.
+/// Click selects a pattern; Fill tiles it onto the paint target; + defines a new pattern.
 public struct PatternsPanel: View {
     @Environment(EditorSession.self) private var session
     private let store = PatternPresetStore.shared
@@ -14,7 +14,7 @@ public struct PatternsPanel: View {
 
     public var body: some View {
         let selected = store.selectedPattern
-        let fillReason = session.inkReason(.patternFill) ?? session.availability.exactPixelEdit
+        let fillReason = session.availability.patternFill
         let fillProblem = fillReason ?? (selected == nil ? "Select a pattern first." : nil)
         let defineProblem = session.inkReason(.pattern) ?? session.availability.needsLayer
         // Pattern samples are raw numbers: show them as this document would paint them.
@@ -88,8 +88,8 @@ public struct PatternsPanel: View {
                 if let selected { session.fillSelection(with: selected) }
             }
             .buttonStyle(OptionButtonStyle())
-            .disabled(because: fillProblem)
-            .help(fillProblem ?? "Fill the selection or active layer with “\(selected?.name ?? "Pattern")”")
+            .disabled(fillProblem != nil)
+            .help(fillProblem ?? "Fill the selection or active paint target with “\(selected?.name ?? "Pattern")”")
 
             Button {
                 session.promptDefinePattern(into: store)

@@ -34,18 +34,36 @@ public extension EditorSession {
 
         var fill: String? {
             if session.paintTarget == .mask {
-                return ContentAwareTools.fillTargetUnavailableReason(in: doc, target: .mask)
+                return MaskPixelOps.unavailableReason(in: doc, layer: activeLayer, selection: doc.selection)
             }
             if let reason = exactPixelEdit { return reason }
             if let id = doc.activeLayerID, !doc.isEffectivelyVisible(id) { return "The layer is hidden." }
             return nil
         }
 
-        var solidFill: String? {
-            fill ?? (session.paintTarget == .mask ? "Choose Content-Aware to fill a layer mask." : nil)
+        var solidFill: String? { fill }
+
+        var patternFill: String? {
+            if session.paintTarget == .mask { return fill }
+            return InkOperation.patternFill.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactPixelEdit
+        }
+
+        var stroke: String? {
+            if doc.selection == nil { return "Make a selection to stroke." }
+            if session.paintTarget == .mask { return fill }
+            return InkOperation.stroke.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactPixelEdit
+        }
+
+        var preserveFillTransparency: String? {
+            session.paintTarget == .mask ? "Layer masks store coverage. Preserve transparency applies to pixels." : nil
         }
 
         var clearPixels: String? {
+            if session.paintTarget == .mask, doc.selection != nil { return fill }
+            return clearPixelRaster
+        }
+
+        var clearPixelRaster: String? {
             if let reason = exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) { return reason }
             if activeLayer?.locks.contains(.transparency) == true { return "Transparency is locked." }
             if doc.colorMode == .cmyk, let id = doc.activeLayerID, !doc.isEffectivelyVisible(id) {
@@ -232,7 +250,8 @@ public struct MenuFacts: Equatable, Sendable {
         clippingMaskReason = a.clippingMask
         reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
-                   a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels]
+                   a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels,
+                   a.patternFill, a.stroke, a.preserveFillTransparency]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
         maskEnabled = active?.mask?.isEnabled

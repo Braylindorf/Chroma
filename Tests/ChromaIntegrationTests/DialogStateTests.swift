@@ -194,13 +194,15 @@ import Testing
 
     // MARK: Fill
 
-    @Test func solidFillDialogExplainsWhyItCannotFillAMask() async throws {
+    @Test func solidFillDialogEnablesMaskFillAndDisablesPreserveTransparency() async throws {
         let session = fillSession(maskTarget: true)
         let host = HostedDialog(FillDialog().environment(session).environment(session.app))
         defer { host.close() }
-        let ok = try await host.element("OK") { !$0.isEnabled }
-        #expect(!ok.isEnabled)
-        #expect(ok.help == "Choose Content-Aware to fill a layer mask.")
+        let preserve = try await host.element("Preserve transparency") { !$0.isEnabled }
+        #expect(preserve.help == "Layer masks store coverage. Preserve transparency applies to pixels.")
+        #expect(!preserve.isOn)
+        let ok = try await host.element("OK") { $0.isEnabled }
+        #expect(ok.isEnabled)
     }
 
     @Test(arguments: [false, true])

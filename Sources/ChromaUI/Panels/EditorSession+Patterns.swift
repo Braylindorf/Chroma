@@ -4,9 +4,7 @@ import ChromaTools
 import Foundation
 
 public extension EditorSession {
-    /// Fills the selection (or the whole canvas when nil) on the active pixel layer by tiling `pattern`,
-    /// recorded as a single undo step. Routes through `editActivePixels` so standard layer/lock/mode
-    /// checks apply uniformly.
+    /// Tiles the pattern onto the paint target in one undo step, clipped to the selection when present.
     func fillSelection(
         with pattern: ChromaCore.Pattern,
         origin: IntPoint = .zero,
@@ -14,8 +12,16 @@ public extension EditorSession {
         blendMode: ChromaCore.BlendMode = .normal,
         preserveTransparency: Bool = false
     ) {
-        guard allows(.patternFill) else { return }
+        endPendingToolEdits()
+        if let reason = availability.patternFill { showMessage(reason); return }
         guard !pattern.isEmpty else { showMessage("Select a pattern first."); return }
+        if paintTarget == .mask {
+            editActiveMask("Fill with Pattern") { mask, d in
+                try MaskPixelOps.fill(&mask, canvas: d.size, selection: d.selection, pattern: pattern, origin: origin,
+                                      opacity: opacity, blendMode: blendMode)
+            }
+            return
+        }
         editActivePixels("Fill with Pattern", allowsExact16: true) { r, d in
             PatternOps.fill(
                 &r, canvas: d.size, selection: d.selection, pattern: pattern,

@@ -593,8 +593,38 @@ public extension EditorSession {
         try performImmediately(name) { d in try d.updateLayer(id) { layer in try layer.withPixels { try body(&$0, snapshot) } } }
     }
 
+    func editActiveMask(_ name: String, destination: CanvasGestureInput? = nil,
+                        _ edit: (inout LayerMask, Document) throws -> Bool) {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        var snapshot = document
+        if let destination {
+            guard destination.isValid(in: snapshot) else { return }
+            snapshot.activeLayerID = destination.layer
+            snapshot.selection = destination.selection
+        }
+        let layer = snapshot.activeLayer
+        if let reason = MaskPixelOps.unavailableReason(in: snapshot, layer: layer, selection: snapshot.selection) {
+            showMessage(reason)
+            return
+        }
+        guard let layer, var mask = layer.mask else { return }
+        do {
+            guard try edit(&mask, snapshot) else { return }
+            performImmediately(name) { $0.updateLayer(layer.id) { $0.mask = mask } }
+        } catch { showMessage(String(describing: error)) }
+    }
+
     func fillSelection(with color: RGBA, opacity: Float = 1, blendMode: BlendMode = .normal, preserveTransparency: Bool = false) {
+        endPendingToolEdits()
         if let reason = availability.solidFill { showMessage(reason); return }
+        if paintTarget == .mask {
+            editActiveMask("Fill") { mask, d in
+                try MaskPixelOps.fill(&mask, canvas: d.size, selection: d.selection, color: d.constrainColor(color),
+                                      opacity: opacity, blendMode: blendMode)
+            }
+            return
+        }
         editActivePixels("Fill", allowsExact16: true) { r, d in
             PixelOps.fill(&r, canvas: d.size, selection: d.selection, color: d.constrainColor(color), opacity: opacity,
                           blendMode: blendMode, preserveTransparency: preserveTransparency || (r.surface.format == .rgba16u
@@ -604,8 +634,23 @@ public extension EditorSession {
 
     func clearSelectedPixels() {
         endPendingToolEdits()
-        if let reason = availability.clearPixels { showMessage(reason); return }
+        if paintTarget == .mask, document.selection != nil {
+            clearSelectedMask()
+            return
+        }
+        if let reason = availability.clearPixelRaster { showMessage(reason); return }
         if document.colorMode == .cmyk { fillInks(.clear, erase: true); return }
+        clearActivePixelRaster()
+    }
+
+    func clearSelectedMask(destination: CanvasGestureInput? = nil) {
+        editActiveMask("Clear", destination: destination) { mask, d in
+            guard let selection = d.selection else { return false }
+            return try MaskPixelOps.clear(&mask, canvas: d.size, selection: selection)
+        }
+    }
+
+    private func clearActivePixelRaster() {
         editActivePixels("Clear", allowsExact16: true) { r, d in
             PixelOps.clear(&r, canvas: d.size, selection: d.selection)
         }
@@ -705,10 +750,10 @@ public extension EditorSession {
         }
         if document.activeLayer?.raster?.surface.format == .rgba32f {
             guard copyFloat32(merged: false, to: pasteboard) else { return }
-            clearSelectedPixels()
+            clearActivePixelRaster()
         } else {
             copy(to: pasteboard)
-            clearSelectedPixels()
+            clearActivePixelRaster()
         }
     }
 

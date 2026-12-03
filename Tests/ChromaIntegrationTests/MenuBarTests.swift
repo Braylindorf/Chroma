@@ -50,7 +50,7 @@ import Testing
                     "File ▸ Export ▸ Export Slices…": "Draw slices with the Slice tool first.",
                     "File ▸ Export ▸ Artboards to Files…": "Create a visible artboard first.",
                     "Edit ▸ Cut": "Make a selection first.",
-                    "Edit ▸ Stroke…": "Make a selection first.",
+                    "Edit ▸ Stroke…": "Make a selection to stroke.",
                     "Image ▸ Mode ▸ 1 Bit": "RGB Color does not support 1 bit.",
                     "Layer ▸ New ▸ Layer via Cut": "Make a selection first.",
                     "Layer ▸ Delete Layer": "A document needs at least one layer.",
@@ -70,6 +70,13 @@ import Testing
                     bar.isEnabled("Select", "Deselect") && bar.isEnabled("Image", "Crop") && bar.isEnabled("Edit", "Cut")
                         && bar.isEnabled("Select", "Modify", "Feather…")
                 }
+                s.addAdjustmentLayer(AdjustmentKind.levels.defaultValue, clipToBelow: false)
+                #expect(s.document.activeLayer?.mask != nil)
+                let paints = ["Edit ▸ Fill…", "Edit ▸ Fill with Pattern", "Edit ▸ Stroke…", "Edit ▸ Clear"]
+                s.paintTarget = .mask
+                await bar.expect("an adjustment layer's mask takes paint") { paints.allSatisfy(bar.enabled.contains) }
+                s.paintTarget = .pixels
+                await bar.expect("its pixels don't") { !paints.contains(where: bar.enabled.contains) }
             }
         }
     }

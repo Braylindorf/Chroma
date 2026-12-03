@@ -997,7 +997,11 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             guard let input else { return session.deleteSelectedPixelsIfPossible() }
             if input.selection != nil {
                 session.afterPendingToolEdits {
-                    self.session.fillInks(.clear, destination: input, opacity: 1, preserveTransparency: false, erase: true)
+                    if input.target == .mask {
+                        self.session.clearSelectedMask(destination: input)
+                    } else {
+                        self.session.fillInks(.clear, destination: input, opacity: 1, preserveTransparency: false, erase: true)
+                    }
                 }
             } else { session.deleteLayers(layers.isEmpty ? Set([input.layer].compactMap { $0 }) : layers) }
             return true
