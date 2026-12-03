@@ -1,4 +1,4 @@
-// File ▸ Export, Help ▸ Keyboard Shortcuts, and About.
+// File ▸ Export and About.
 import AppKit
 import ChromaCore
 import ChromaIO
@@ -173,100 +173,6 @@ struct ExportDialog: View {
                     error = failure.localizedDescription
                 }
             }
-        }
-    }
-}
-
-// MARK: - Keyboard Shortcuts
-
-struct ShortcutEntry: Identifiable, Hashable {
-    var id: String { section + name }
-    var section: String
-    var name: String
-    var keys: String
-}
-
-enum ShortcutCatalog {
-    static let menus: [ShortcutEntry] = [
-        ("Chroma", "Settings", "⌘,"),
-        ("File", "New", "⌘N"), ("File", "Open", "⌘O"), ("File", "Save", "⌘S"), ("File", "Save As", "⇧⌘S"),
-        ("File", "Export", "⌥⇧⌘W"), ("File", "Page Setup", "⇧⌘P"), ("File", "Print", "⌘P"), ("File", "Close", "⌘W"),
-        ("Edit", "Undo", "⌘Z"), ("Edit", "Redo", "⇧⌘Z"), ("Edit", "Cut", "⌘X"), ("Edit", "Copy", "⌘C"),
-        ("Edit", "Copy Merged", "⇧⌘C"), ("Edit", "Paste", "⌘V"), ("Edit", "Fill", "⇧F5"),
-        ("Edit", "Free Transform", "⌘T"), ("Edit", "Transform Again", "⇧⌘T"), ("Edit", "Color Settings", "⇧⌘K"),
-        ("Image", "Levels", "⌘L"), ("Image", "Curves", "⌘M"), ("Image", "Hue/Saturation", "⌘U"),
-        ("Image", "Color Balance", "⌘B"), ("Image", "Black & White", "⌥⇧⌘B"), ("Image", "Invert", "⌘I"),
-        ("Image", "Desaturate", "⇧⌘U"), ("Image", "Image Size", "⌥⌘I"), ("Image", "Canvas Size", "⌥⌘C"),
-        ("Layer", "New Layer", "⇧⌘N"), ("Layer", "Layer via Copy", "⌘J"), ("Layer", "Layer via Cut", "⇧⌘J"),
-        ("Layer", "Group Layers", "⌘G"), ("Layer", "Ungroup Layers", "⇧⌘G"), ("Layer", "Create Clipping Mask", "⌥⌘G"),
-        ("Layer", "Bring Forward", "⌘]"), ("Layer", "Send Backward", "⌘["), ("Layer", "Merge Down", "⌘E"),
-        ("Layer", "Merge Visible", "⇧⌘E"),
-        ("Select", "All", "⌘A"), ("Select", "Deselect", "⌘D"), ("Select", "Inverse", "⇧⌘I"), ("Select", "Select and Mask…", "⌥⌘R"), ("Select", "Feather", "⇧F6"),
-        ("View", "Zoom In", "⌘+"), ("View", "Zoom Out", "⌘−"), ("View", "Fit on Screen", "⌘0"), ("View", "Actual Pixels", "⌘1"),
-        ("View", "Extras", "⌘H"), ("Chroma", "Hide Chroma", "⌃⌘H"),
-        ("Colors", "Swap colors", "X"), ("Colors", "Default colors", "D"),
-        ("Brush", "Smaller / larger brush", "[ / ]"), ("Brush", "Opacity 10–100%", "1 … 0"),
-        ("Layers panel", "Move selection", "↑ / ↓"), ("Layers panel", "Move layer", "⌘↑ / ⌘↓"),
-        ("Layers panel", "Rename", "Return"), ("Layers panel", "Show or hide", "Space"),
-        ("Layers panel", "Show only this layer", "⌥-click eye"), ("Layers panel", "Select layer pixels", "⌘-click thumbnail"),
-    ].map { ShortcutEntry(section: $0.0, name: $0.1, keys: $0.2) }
-
-    /// The built tools in palette order.
-    static var tools: [ShortcutEntry] {
-        ToolPalette.clusters.joined().flatMap(\.tools).filter(\.isBuilt).map {
-            let group = $0.group.tools.filter(\.isBuilt)
-            let key = String($0.shortcut).uppercased()
-            return ShortcutEntry(section: "Tools", name: $0.displayName, keys: group.count > 1 ? "\(key) (⇧\(key) cycles)" : key)
-        }
-    }
-}
-
-struct KeyboardShortcutsDialog: View {
-    @State private var query = ""
-    var body: some View {
-        let all = ShortcutCatalog.tools + ShortcutCatalog.menus
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let shown = q.isEmpty ? all : all.filter { $0.name.lowercased().contains(q) || $0.section.lowercased().contains(q) || $0.keys.lowercased().contains(q) }
-        let sections = shown.reduce(into: [String]()) { if !$0.contains($1.section) { $0.append($1.section) } }
-        InfoDialogFrame(title: "Keyboard Shortcuts", width: 460) {
-            HStack(spacing: Theme.space2) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                TextField("Search shortcuts", text: $query).textFieldStyle(.plain).font(Theme.textBody)
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(ChromaIconButtonStyle(size: 22)).foregroundStyle(Theme.muted)
-                        .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, Theme.space3)
-            .frame(height: 32)
-            .background(Capsule().fill(Theme.stage))
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Theme.space4) {
-                    ForEach(sections, id: \.self) { s in
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(s).font(Theme.textHeading).padding(.bottom, Theme.space1)
-                            ForEach(shown.filter { $0.section == s }) { e in
-                                HStack {
-                                    Text(e.name).font(Theme.textBody).foregroundStyle(Theme.fg)
-                                    Spacer()
-                                    Text(e.keys).font(Theme.textData).foregroundStyle(Theme.muted)
-                                }
-                                .frame(height: Theme.rowHeight)
-                                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
-                                .accessibilityElement(children: .combine)
-                            }
-                        }
-                    }
-                    if shown.isEmpty {
-                        VStack(alignment: .leading, spacing: Theme.space2) {
-                            EmptyNote(text: "No shortcuts match “\(query)”.")
-                            Button("Clear search") { query = "" }.buttonStyle(ChromaButtonStyle())
-                        }
-                    }
-                }
-            }
-            .frame(height: 380)
         }
     }
 }

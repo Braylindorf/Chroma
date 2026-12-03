@@ -77,6 +77,23 @@ import Testing
         }
     }
 
+    /// With every scene, the menus have the items SwiftUI and AppKit add for them, such as Settings…
+    @Test func theShortcutsListHasTheWholeAppsMenus() async {
+        await #expect(processExitsWith: .success) {
+            await SettingsApp.run { ui in
+                MenuShortcutAudit.run("no window")
+                let s = await ui.open("Front")
+                await ui.pass(5)
+                MenuShortcutAudit.run("a document window")
+                #expect(MenuShortcutAudit.clashesNotSeen == [])
+                s.activeDialog = .keyboardShortcuts
+                await ui.pass(5)
+                MenuShortcutAudit.run("the dialog is open")
+                #expect(MenuShortcutAudit.list.contains { $0.section == "Chroma" && $0.name == "Settings" && $0.keys == "⌘," })
+            }
+        }
+    }
+
     @Test func documentsOpenInTabsOrWindowsAsChosen() async {
         await #expect(processExitsWith: .success) {
             await SettingsApp.run { ui in

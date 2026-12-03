@@ -131,6 +131,13 @@ commit writes.
   which its context menu shares.
 - SwiftUI re-evaluates `Commands` lazily, so `MenuRefresher` keeps items current for keyboard shortcuts, and
   `TextEditingKeys` lets ⌘A ⌘C ⌘X ⌘V ⌘Z ⇧⌘Z reach focused text first.
+- Help ▸ Keyboard Shortcuts lists the tools' keys from `ToolKind`, then every menu item with a shortcut, which
+  `ShortcutCatalog` reads from `NSApp.mainMenu` when the dialog opens. A new menu shortcut needs no entry. Keys that no
+  menu item has (the canvas, tools, panels, Select and Mask) are in `ShortcutCatalog.keys`: add an entry with the
+  handler, and a case that presses it to `ShortcutCatalogTests`, which fails for an entry it doesn't know.
+- Two items must never share a shortcut. Of two that do, AppKit can leave the key off either, so the menus may not show
+  the clash. `MenuShortcutAudit` finds it by comparing who holds each key with and without a document. Curves and the
+  system's Minimize share ⌘M, the one clash it allows.
 - A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
   live-preview plumbing is in `DialogChrome.swift`.
@@ -529,10 +536,11 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `CanvasPickerTests.swift`, `TonePointPickerTests.swift` | Canvas clicks with and without a sheet reaching the tool; a picker outliving what it was started for; picked colors off by more than one code in any depth or mode; history steps; Auto, Reset and their disabled reasons |
 | `ColorRangeDialogTests.swift`, `ColorRangePreviewTests.swift` | Color Range's eyedroppers and picture in every mode it allows; messages for clicks with nothing to pick; one history step; the canvas preview out of place, changing the document, or staying after the dialog |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
-| `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
+| `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, what doesn't rebuild it, and Help ▸ Keyboard Shortcuts listing exactly its shortcuts |
 | `BrushTipControlsTests.swift` | The brush button and popover changing another tool's brush, a disabled control that doesn't say why, the pointer's outline |
 | `GeneralPreferencesTests.swift`, `SettingsPaneTests.swift` | Stored preferences that can't be read or are out of range; appearance precedence; a history limit that misses an open document, loses a redo step or counts as an edit; unlabelled Settings controls; a half-typed number that applies |
-| `SettingsWindowTests.swift` | The real scenes in a child process: ⌘, with no document and over a dialog, one instance, Escape and ⌘W, each pane's size; documents opening in tabs or separate windows |
+| `SettingsWindowTests.swift` | The real scenes in a child process: ⌘, with no document and over a dialog, one instance, Escape and ⌘W, each pane's size; documents opening in tabs or separate windows; Help ▸ Keyboard Shortcuts with every scene's menu items |
+| `ShortcutCatalogTests.swift` | Help ▸ Keyboard Shortcuts: each key no menu has, pressed in the view that handles it; names, search, the empty state and what VoiceOver reads |
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
 | `ColorPanelTests.swift`, `ColorPanelHostedTests.swift` | Color panel numbers and gradients against the engine in every mode; one slider moving another; inexact inks; conversions compiled during a drag; what joins the recent colors; mode and recents persistence; the smallest dock |

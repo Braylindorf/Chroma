@@ -411,8 +411,9 @@ import Testing
                 if let setup = file.firstIndex(of: titles[0]), let export = file.firstIndex(of: "Export") {
                     #expect(file.firstIndex(of: titles[1]) == setup + 1 && export < setup, "Page Setup and Print close the File menu")
                 } else { Issue.record("File has no Page Setup or Export: \(file)") }
-                #expect(ShortcutCatalog.menus.contains { $0.section == "File" && $0.name == "Print" && $0.keys == "⌘P" })
-                #expect(ShortcutCatalog.menus.contains { $0.section == "File" && $0.name == "Page Setup" && $0.keys == "⇧⌘P" })
+                let listed = ShortcutCatalog.menuItems(in: NSApp.mainMenu)
+                #expect(listed.contains { $0.section == "File" && $0.name == "Print" && $0.keys == "⌘P" })
+                #expect(listed.contains { $0.section == "File" && $0.name == "Page Setup" && $0.keys == "⇧⌘P" })
 
                 let before = MenuState(.shared)
                 s.isConvertingMode = true
@@ -421,6 +422,68 @@ import Testing
                 #expect(bar.item("File", "Print…")?.toolTip == "Wait for the running conversion to finish.")
                 s.isConvertingMode = false
                 await bar.expect("the items come back") { titles.allSatisfy { bar.isEnabled("File", $0) } }
+            }
+        }
+    }
+
+    /// Read as a person reads it: the shortcut the menu shows has to be found in the dialog under the item's name.
+    @Test func theShortcutsDialogListsWhatTheMenusShow() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                _ = bar.openDocument()
+                await bar.expect("the document arrives") { bar.isEnabled("Image", "Image Size…") }
+                let dialog = HostedPanel(KeyboardShortcutsDialog(), size: CGSize(width: 460, height: 520), hasKeyboard: true)
+                for (path, name, keys) in [(["View", "Rulers"], "Rulers", "Command R"), (["View", "Grid"], "Grid", "Command Apostrophe"),
+                                           (["View", "Guides"], "Guides", "Command Semicolon"), (["File", "Close All"], "Close All", "Option Command W"),
+                                           (["Select", "Reselect"], "Reselect", "Shift Command D"),
+                                           (["Filter", "Last Filter"], "Last Filter", "Control Command F")] {
+                    #expect(bar.item(path.joined(separator: " ▸ "))?.keyEquivalent.isEmpty == false, "\(name) has a shortcut in its menu")
+                    #expect(dialog.type(name, into: "Search shortcuts"))
+                    #expect(dialog.wait { dialog.shows("\(name), \(keys)") }, "\(name) is listed with \(keys), not: \(dialog.elements.filter { $0.role == .staticText }.map { $0.label + $0.value })")
+                }
+                dialog.close()
+            }
+        }
+    }
+
+    @Test func theShortcutsListIsTheMenuBar() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                MenuShortcutAudit.run("no document")
+                let s = bar.openDocument()
+                await bar.expect("the document arrives") { bar.isEnabled("Image", "Image Size…") }
+                s.newLayer()
+                s.newLayer()
+                s.recordLastFilter(.solarize)
+                if let id = s.document.activeLayerID { s.toggleClippingMask(id) }
+                await bar.expect("titles say what they would do") {
+                    bar.title("Edit", key: "z")?.hasPrefix("Undo ") == true && bar.item("Layer", "Release Clipping Mask") != nil
+                        && bar.item("Filter", "Last Filter (Solarize)") != nil
+                }
+                MenuShortcutAudit.run("a document")
+                let names = MenuShortcutAudit.list.map { "\($0.section): \($0.name)" }
+                for name in ["Edit: Undo", "Edit: Redo", "Edit: Transform ▸ Again", "Filter: Last Filter", "Layer: Create or Release Clipping Mask",
+                             "Layer: New ▸ Layer", "Layer: Bring Forward", "Image: Adjustments ▸ Levels", "View: Rulers", "Chroma: Hide Chroma"] {
+                    #expect(names.filter { $0 == name }.count == 1, "\(name) in \(names)")
+                }
+            }
+        }
+    }
+
+    @Test func openingTheShortcutsDialogLeavesTheMenusAlone() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument()
+                s.newLayer()
+                await bar.expect("the document arrives") { bar.title("Edit", key: "z") == "Undo New Layer" }
+                await bar.pass(3)
+                let before = MenuShortcutAudit.everything, refreshes = MenuRefresher.refreshCount, step = s.history.currentIndex
+                let dialog = HostedPanel(KeyboardShortcutsDialog(), size: CGSize(width: 460, height: 520), hasKeyboard: true)
+                #expect(dialog.type("⌘R", into: "Search shortcuts"))
+                #expect(dialog.wait { dialog.shows("Rulers, Command R") })
+                #expect(MenuShortcutAudit.everything == before && MenuRefresher.refreshCount == refreshes)
+                #expect(s.history.currentIndex == step && s.activeDialog == nil && !s.showRulers && AppModel.shared.sessions.count == 1)
+                dialog.close()
             }
         }
     }
