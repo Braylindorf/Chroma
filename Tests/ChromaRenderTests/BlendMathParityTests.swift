@@ -31,6 +31,76 @@ import Testing
         == SIMD3(-0.125, 0, 33.0 / 2048))
 }
 
+@Test(arguments: [BlendMode.hue, .saturation, .color, .luminosity])
+func nonseparableBlendKeepsExtendedRGBInGamut(_ mode: BlendMode) throws {
+    let levels: [Float] = [-1, -4, -0.25, Float(0).nextDown, 0, Float(0).nextUp,
+                           0.25, 0.5, Float(1).nextDown, 1, Float(1).nextUp, 2, 4, 8,
+                           -Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude]
+    let colors = levels.flatMap { level in
+        [SIMD3(repeating: level), SIMD3(level, 0.25, 0.5), SIMD3(0.5, level, 0.25), SIMD3(0.25, 0.5, level)]
+    }
+    for backdrop in colors {
+        for source in colors {
+            let result = BlendMath.blendColor(backdrop, source, mode)
+            let isFinite = (0..<3).allSatisfy { result[$0].isFinite }
+            try #require(isFinite, "\(mode) produced \(result) from \(backdrop) and \(source)")
+            // The legacy formula can round a bounded input just outside the gamut.
+            if [backdrop, source].contains(where: { simd_reduce_min($0) < 0 || simd_reduce_max($0) > 1 }) {
+                try #require(simd_reduce_min(result) >= 0 && simd_reduce_max(result) <= 1,
+                             "\(mode) produced \(result) from \(backdrop) and \(source)")
+            }
+        }
+    }
+}
+
+@Test func nonseparableBlendClipsTargetLuminanceToEndpoints() {
+    let black = SIMD3<Float>.zero
+    let white = SIMD3<Float>(repeating: 1)
+    let belowBlack = SIMD3<Float>(repeating: -1)
+    let aboveWhite = SIMD3<Float>(repeating: 2)
+    for mode in [BlendMode.hue, .saturation, .color] {
+        #expect(BlendMath.blendColor(belowBlack, black, mode) == black)
+        #expect(BlendMath.blendColor(aboveWhite, black, mode) == white)
+    }
+    #expect(BlendMath.blendColor(black, belowBlack, .luminosity) == black)
+    #expect(BlendMath.blendColor(black, aboveWhite, .luminosity) == white)
+}
+
+@Test func nonseparableBlendPreservesBoundedRGBBits() {
+    let modes: [BlendMode] = [.hue, .saturation, .color, .luminosity]
+    let fixtures: [(SIMD3<Float>, SIMD3<Float>, [SIMD3<UInt32>])] = [
+        (SIMD3(0, 0.25, 0.5), SIMD3(0.25, 0.5, 0.5), [
+            SIMD3(0xb2800000, 0x3e941d41, 0x3e941d41), SIMD3(0x3dcf5c28, 0x3e67ae14, 0x3eb3d70a),
+            SIMD3(0x3ce147a0, 0x3e8e147a, 0x3e8e147a), SIMD3(0x3e63d70c, 0x3ef1eb86, 0x3f38f5c3),
+        ]),
+        (SIMD3(0.2, 0.7, 0.4), SIMD3(0.9, 0.2, 0.15), [
+            SIMD3(0x3f58ead6, 0x3ec2e6bc, 0x3eb1d5ab), SIMD3(0x3d29fbe0, 0x3f4a9fbe, 0x3eaed916),
+            SIMD3(0x3f800000, 0x3ea2a42e, 0x3e89afe9), SIMD3(0x3db3333a, 0x3f166667, 0x3e933335),
+        ]),
+        (SIMD3(0, 1, 0), SIMD3(1, 0, 1), [
+            SIMD3(0x3f800000, 0x3e9c340f, 0x3f800000), SIMD3(0, 0x3f800000, 0),
+            SIMD3(0x3f800000, 0x3e9c340f, 0x3f800000), SIMD3(0, 0x3f31e5f8, 0),
+        ]),
+        (SIMD3(0.9, 0.99, 0.95), SIMD3(0, 0.3, 1), [
+            SIMD3(0x3f7122ae, 0x3f759847, 0x3f800000), SIMD3(0x3f619f56, 0x3f800000, 0x3f727fb4),
+            SIMD3(0x3f7122af, 0x3f759847, 0x3f800000), SIMD3(0x3e69e1b0, 0x3ea30554, 0x3e8e8a72),
+        ]),
+    ]
+    for (backdrop, source, expected) in fixtures {
+        for (mode, bits) in zip(modes, expected) {
+            let result = BlendMath.blendColor(backdrop, source, mode)
+            #expect(SIMD3(result.x.bitPattern, result.y.bitPattern, result.z.bitPattern) == bits, "\(mode)")
+        }
+    }
+}
+
+@Test func divideClipsNegativeOverflow() {
+    let source = SIMD3<Float>(repeating: .leastNormalMagnitude)
+    let backdrop = SIMD3<Float>(-8, -0.25, 0.5)
+    #expect(BlendMath.blendColor(backdrop, source, .divide)
+        == SIMD3(-Float.greatestFiniteMagnitude, -0.25 / Float.leastNormalMagnitude, 1))
+}
+
 @Test(arguments: BlendMode.allCases)
 func blendModeMatchesMetal(_ mode: BlendMode) throws {
     let size = IntSize(width: 43, height: 29)

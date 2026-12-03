@@ -4,6 +4,7 @@ import simd
 /// Gamma-encoded per-pixel blending for paint tools and the Metal compositor's CPU reference.
 public enum BlendMath {
     /// Returns B(backdrop, source) for straight RGB values in 0…1.
+    /// Hue, Saturation, Color and Luminosity also accept finite extended RGB.
     @inline(__always)
     public static func blendColor(_ cb: SIMD3<Float>, _ cs: SIMD3<Float>, _ mode: BlendMode) -> SIMD3<Float> {
         switch mode {
@@ -20,10 +21,10 @@ public enum BlendMath {
         case .difference: return simd_abs(cb - cs)
         case .exclusion: return cb + cs - 2 * cb * cs
         case .subtract: return simd_max(cb - cs, .zero)
-        case .hue: return setLum(setSat(cs, sat(cb)), lum(cb))
-        case .saturation: return setLum(setSat(cb, sat(cs)), lum(cb))
-        case .color: return setLum(cs, lum(cb))
-        case .luminosity: return setLum(cb, lum(cs))
+        case .hue: return fitExtended(setLum(setSat(cs, sat(cb)), lum(cb)), cb, cs)
+        case .saturation: return fitExtended(setLum(setSat(cb, sat(cs)), lum(cb)), cb, cs)
+        case .color: return fitExtended(setLum(cs, lum(cb)), cb, cs)
+        case .luminosity: return fitExtended(setLum(cb, lum(cs)), cb, cs)
         case .colorBurn, .colorDodge, .overlay, .softLight, .hardLight, .vividLight, .pinLight, .hardMix, .divide:
             return SIMD3(channel(cb.x, cs.x, mode), channel(cb.y, cs.y, mode), channel(cb.z, cs.z, mode))
         }
@@ -76,7 +77,7 @@ public enum BlendMath {
         case .vividLight: return s <= 0.5 ? burn(b, 2 * s) : dodge(b, 2 * s - 1)
         case .pinLight: return s <= 0.5 ? min(b, 2 * s) : max(b, 2 * s - 1)
         case .hardMix: return b + s >= 1 ? 1 : 0
-        case .divide: return s <= 0 ? 1 : min(b / s, 1)
+        case .divide: return s <= 0 ? 1 : min(max(b / s, -Float.greatestFiniteMagnitude), 1)
         default: return s
         }
     }
@@ -107,21 +108,43 @@ public enum BlendMath {
     private static func lum(_ c: SIMD3<Float>) -> Float { simd_dot(c, SIMD3(0.3, 0.59, 0.11)) }
 
     @inline(__always)
-    private static func sat(_ c: SIMD3<Float>) -> Float { simd_reduce_max(c) - simd_reduce_min(c) }
+    private static func sat(_ c: SIMD3<Float>) -> Float { min(simd_reduce_max(c) - simd_reduce_min(c), 1) }
 
     @inline(__always)
     private static func setSat(_ c: SIMD3<Float>, _ value: Float) -> SIMD3<Float> {
         let lo = simd_reduce_min(c), hi = simd_reduce_max(c)
-        return hi == lo ? .zero : (c - lo) * value / (hi - lo)
+        guard hi != lo else { return .zero }
+        // Scale extreme channels before subtraction to keep the span finite.
+        if max(abs(lo), abs(hi)) > 0x1p64 {
+            let scale: Float = 0x1p-64
+            return (c * scale - lo * scale) * value / (hi * scale - lo * scale)
+        }
+        return (c - lo) * value / (hi - lo)
     }
 
     @inline(__always)
     private static func setLum(_ c: SIMD3<Float>, _ l: Float) -> SIMD3<Float> {
-        var result = c + (l - lum(c))
+        // The unit RGB cube contains only black and white at its luminance extremes.
+        if l < 0 { return .zero }
+        if l > 1 { return SIMD3(repeating: 1) }
+        // Recenter very large colors before shifting by a unit luminance. Any
+        // saturation above one has to be reduced by gamut clipping anyway.
+        let color = simd_reduce_max(simd_abs(c)) > 16 ? setSat(c, sat(c)) : c
+        var result = color + (l - lum(color))
         let lo = simd_reduce_min(result)
         if lo < 0 { result = l + (result - l) * l / (l - lo) }
         let hi = simd_reduce_max(result)
         if hi > 1 { result = l + (result - l) * (1 - l) / (hi - l) }
+        return result
+    }
+
+    @inline(__always)
+    private static func fitExtended(_ result: SIMD3<Float>, _ b: SIMD3<Float>, _ s: SIMD3<Float>) -> SIMD3<Float> {
+        // Preserve rounding at the gamut edges for bounded inputs.
+        let white = SIMD3<Float>(repeating: 1)
+        let bounded = simd_clamp(result, .zero, white)
+        if result == bounded { return result }
+        if simd_reduce_min(simd_min(b, s)) < 0 || simd_reduce_max(simd_max(b, s)) > 1 { return bounded }
         return result
     }
 }

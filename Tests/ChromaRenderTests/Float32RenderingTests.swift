@@ -60,6 +60,77 @@ import Testing
         #expect(output.pixelFormat == .rgba32Float)
     }
 
+    @Test(arguments: [BlendMode.hue, .saturation, .color, .luminosity])
+    func nonseparableBlendsCompositeExtendedFloat32(_ mode: BlendMode) throws {
+        let black = SIMD4<Float>(0, 0, 0, 1)
+        let limit = Float.greatestFiniteMagnitude
+        let large: Float = 0x1p32
+        let target: [SIMD4<Float>] = [
+            SIMD4(-1, -1, -1, 1), SIMD4(2, 2, 2, 1),
+            SIMD4(-0.25, 0.5, 1.25, 1), SIMD4(Float(1).nextUp, 1, 1, 1),
+            SIMD4(0.5, 0.25, 0.125, 1), SIMD4(limit, -limit, limit, 1),
+            SIMD4(large, -(large * 0.3) / 0.59, 0.5, 1),
+        ]
+        let other: [SIMD4<Float>] = [
+            black, black, SIMD4(0.25, 0.5, 0.75, 1), SIMD4(1, 0, 0, 1),
+            SIMD4(limit, -limit, limit, 1), SIMD4(0.5, 0.25, 0.125, 1),
+            SIMD4(0.25, 0.5, 0.75, 1),
+        ]
+        let backdrop = mode == .luminosity ? other : target
+        let source = mode == .luminosity ? target : other
+        let size = IntSize(width: backdrop.count, height: 1)
+        let bounds = IntRect(size: size)
+        var backdropRaster = RasterContent(format: .rgba32f)
+        backdropRaster.writeFloatPixels(backdrop, in: bounds, selection: nil)
+        var sourceRaster = RasterContent(format: .rgba32f)
+        sourceRaster.writeFloatPixels(source, in: bounds, selection: nil)
+        let background = Layer(name: "Backdrop", content: .pixels(backdropRaster))
+        var foreground = Layer(name: "Source", content: .pixels(sourceRaster))
+
+        let compositor = Compositor(context: try MetalContext())
+        var document = Document(size: size, pixelFormat: .rgba32f, layers: [background])
+        let backgroundColors = try compositor.samplePrecise(document, in: bounds).colors
+        try #require(backgroundColors == backdrop)
+        document.layers = [foreground]
+        let foregroundColors = try compositor.samplePrecise(document, in: bounds).colors
+        try #require(foregroundColors == source)
+
+        foreground.blendMode = mode
+        document.layers = [background, foreground]
+        let actual = try compositor.samplePrecise(document, in: bounds).colors
+        try #require(actual.count == backdrop.count)
+        let tolerance: Float = 1.0 / 255 + 0.0005
+        for i in backdrop.indices {
+            let expected = BlendMath.composite(src: source[i], dst: backdrop[i], mode: mode)
+            for channel in 0..<4 {
+                #expect(actual[i][channel].isFinite, "\(mode) produced \(actual[i]) at sample \(i)")
+                #expect(abs(actual[i][channel] - expected[channel]) <= tolerance,
+                        "\(mode) produced \(actual[i]) at sample \(i), expected \(expected)")
+            }
+        }
+    }
+
+    @Test func divideCompositesNegativeFloat32WithoutOverflow() throws {
+        let size = IntSize(width: 1, height: 1)
+        let bounds = IntRect(size: size)
+        let backdrop = SIMD4<Float>(-8, -0.25, 0.5, 1)
+        let small = Float.leastNormalMagnitude
+        let source = SIMD4<Float>(small, small, small, 1)
+        var backdropRaster = RasterContent(format: .rgba32f)
+        backdropRaster.writeFloatPixels([backdrop], in: bounds, selection: nil)
+        var sourceRaster = RasterContent(format: .rgba32f)
+        sourceRaster.writeFloatPixels([source], in: bounds, selection: nil)
+        let background = Layer(name: "Backdrop", content: .pixels(backdropRaster))
+        var foreground = Layer(name: "Source", content: .pixels(sourceRaster))
+        foreground.blendMode = .divide
+        let document = Document(size: size, pixelFormat: .rgba32f, layers: [background, foreground])
+
+        let actual = try Compositor(context: MetalContext()).samplePrecise(document, in: bounds).colors
+        let expected = BlendMath.composite(src: source, dst: backdrop, mode: .divide)
+        #expect(actual.first?.x.isFinite == true)
+        #expect(actual == [expected])
+    }
+
     @Test func preciseReadbackCrossesChunkAndBandBoundaries() throws {
         let size = IntSize(width: 2301, height: 1030)
         var raster = RasterContent(format: .rgba32f)

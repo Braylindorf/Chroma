@@ -42,26 +42,44 @@ extension ShaderSources {
             case 16: return s <= 0.5 ? chroma_burn(b, 2.0 * s) : chroma_dodge(b, 2.0 * s - 1.0);
             case 18: return s <= 0.5 ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0);
             case 19: return b + s >= 1.0 ? 1.0 : 0.0;
-            case 23: return s <= 0.0 ? 1.0 : min(b / s, 1.0);
+            case 23: return s <= 0.0 ? 1.0 : clamp(b / s, -FLT_MAX, 1.0f);
             default: return s;
         }
     }
 
-    inline float chroma_blend_lum(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
-    inline float chroma_sat(float3 c) { return max(c.x, max(c.y, c.z)) - min(c.x, min(c.y, c.z)); }
+    inline float chroma_blend_lum(float3 c) {
+        // Match the CPU dot product's rounding when large signed terms cancel.
+        #pragma clang fp contract(off) reassociate(off)
+        float3 weighted = c * float3(0.3, 0.59, 0.11);
+        return (weighted.x + weighted.y) + weighted.z;
+    }
+    inline float chroma_sat(float3 c) {
+        return min(max(c.x, max(c.y, c.z)) - min(c.x, min(c.y, c.z)), 1.0f);
+    }
 
     inline float3 chroma_set_sat(float3 c, float value) {
         float lo = min(c.x, min(c.y, c.z)), hi = max(c.x, max(c.y, c.z));
-        return hi == lo ? float3(0.0) : (c - lo) * value / (hi - lo);
+        if (hi == lo) return float3(0.0);
+        if (max(abs(lo), abs(hi)) > 0x1p64f) {
+            float scale = 0x1p-64f;
+            return (c * scale - lo * scale) * value / (hi * scale - lo * scale);
+        }
+        return (c - lo) * value / (hi - lo);
     }
 
     inline float3 chroma_set_lum(float3 c, float l) {
+        if (l < 0.0f) return float3(0.0);
+        if (l > 1.0f) return float3(1.0);
+        float3 magnitude = abs(c);
+        if (max(magnitude.x, max(magnitude.y, magnitude.z)) > 16.0f) {
+            c = chroma_set_sat(c, chroma_sat(c));
+        }
         float3 result = c + (l - chroma_blend_lum(c));
         float lo = min(result.x, min(result.y, result.z));
         if (lo < 0.0) result = l + (result - l) * l / (l - lo);
         float hi = max(result.x, max(result.y, result.z));
         if (hi > 1.0) result = l + (result - l) * (1.0 - l) / (hi - l);
-        return result;
+        return saturate(result);
     }
 
     inline float3 chroma_blend_color(float3 b, float3 s, int mode) {
