@@ -1,9 +1,78 @@
 import ChromaCore
+import Foundation
 import Metal
 import Testing
 @testable import ChromaRender
 
 @Suite struct AdjustmentGPUParityTests {
+    @Test(arguments: PixelFormat.allCases)
+    func hueRangesMatchCPUAcrossRasterFormats(format: PixelFormat) throws {
+        let adjustment = try rangedHue()
+        var pixels = PixelBuffer(width: 256, height: 2)
+        for x in 0..<pixels.width {
+            let t = Float(x) / 255
+            pixels.setPixel(x, 0, SIMD4(1, t, 0, 1))
+            pixels.setPixel(x, 1, SIMD4(0.5, 0, 0.5 * t, 0.5))
+        }
+        let before = RasterContent(buffer: pixels, format: format)
+        var after = before
+        try FilterEngine().applyAdjustment(adjustment, to: &after, canvas: pixels.size, selection: nil)
+        #expect(after.pixel(atDocument: .zero) == SIMD4(0, 1, 0, 1))
+        for y in 0..<pixels.height {
+            for x in 0..<pixels.width {
+                let point = IntPoint(x: x, y: y)
+                if format == .rgba16u {
+                    let original = try #require(before.exact16Pixel(at: point))
+                    let result = try #require(after.exact16Pixel(at: point))
+                    let expected = AdjustmentMath.apply(adjustment, to: SIMD4<Float>(original) / 65535)
+                    #expect(result.w == original.w)
+                    for i in 0..<3 { #expect(abs(Int(result[i]) - Int((expected[i] * 65535).rounded())) <= 1) }
+                } else {
+                    let original = before.pixel(atDocument: point)
+                    let result = after.pixel(atDocument: point)
+                    let alpha = original.w
+                    let straight = SIMD4(original.x / alpha, original.y / alpha, original.z / alpha, 1)
+                    let expected = AdjustmentMath.apply(adjustment, to: straight) * alpha
+                    let tolerance: Float = format == .rgba32f ? 2e-6 : 1 / 255
+                    for i in 0..<4 { #expect(abs(result[i] - expected[i]) <= tolerance) }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [Float(0), 89, 147, 274, 358])
+    func exact16NarrowOverlappingRangesAgreeWithCPU(degree: Float) throws {
+        let size = IntSize(width: 512, height: 1)
+        var params = HueSaturationParams()
+        for range in [HueSaturationRange.reds, .blues] {
+            params[range].boundaries = SIMD4(degree - 1, degree, degree + 1, degree + 2)
+            params[range].hue = 177
+            params[range].saturation = 83
+            params[range].lightness = -23
+        }
+        let adjustment = Adjustment.hueSaturation(params)
+        var before = RasterContent(format: .rgba16u)
+        before.editExact16(in: IntRect(size: size)) { point, _ in
+            let hue = degree - 1.25 + 3.5 * Float(point.x) / Float(size.width - 1)
+            let c = RGBA(h: hue, s: 0.84, b: 0.92)
+            return SIMD4(UInt16((c.r * 65535).rounded()), UInt16((c.g * 65535).rounded()),
+                         UInt16((c.b * 65535).rounded()), 38503)
+        }
+        var after = before
+        try FilterEngine().applyAdjustment(adjustment, to: &after, canvas: size, selection: nil)
+        var maxError = 0
+        for x in 0..<size.width {
+            let point = IntPoint(x: x, y: 0)
+            let original = try #require(before.exact16Pixel(at: point))
+            let result = try #require(after.exact16Pixel(at: point))
+            let expected = AdjustmentMath.apply(adjustment, to: SIMD4<Float>(original) / 65535)
+            for i in 0..<3 {
+                maxError = max(maxError, abs(Int(result[i]) - Int((expected[i] * 65535).rounded())))
+            }
+        }
+        #expect(maxError <= 1)
+    }
+
     @Test func everyAdjustmentMatchesCPU() throws {
         let context = MetalContext.shared
         let gpu = AdjustmentGPU(context: context)
@@ -17,15 +86,13 @@ import Testing
         }
         let source = try context.makeTexture(pixels)
         let out = try context.makeTexture(width: pixels.width, height: pixels.height)
-        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments()
+        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + [try rangedHue()]
         for adjustment in variants {
             var expected = pixels
             AdjustmentMath.apply(adjustment, to: &expected)
-            let command = try #require(context.queue.makeCommandBuffer())
-            try gpu.encode(adjustment, input: source, output: out, commandBuffer: command)
-            command.commit()
-            command.waitUntilCompleted()
-            try #require(command.status == .completed)
+            let command = try context.makeFrameCommand(label: "Adjustment parity")
+            try gpu.encode(adjustment, input: source, output: out, origin: .zero, frameCommand: command)
+            try command.complete()
             let result = context.readback(out)
             var maxDifference: Float = 0
             for (i, pair) in zip(result.data, expected.data).enumerated() {
@@ -36,6 +103,16 @@ import Testing
             }
             #expect(maxDifference <= 1 / 255, "\(adjustment) had max straight RGB difference \(maxDifference)")
         }
+    }
+
+    private func rangedHue() throws -> Adjustment {
+        let data = Data(#"""
+            {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{
+              "reds":{"hue":120,"saturation":0,"lightness":0,"boundaries":[310,330,25,52]},
+              "yellows":{"hue":-38,"saturation":-20,"lightness":15,"boundaries":[11,30,60,85]}
+            }}
+            """#.utf8)
+        return .hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: data))
     }
 
     /// Preserve Luminosity on extended colors: a luminance past black or white has only that color to keep.

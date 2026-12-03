@@ -61,7 +61,52 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
     public var saturation: Float = 0    // −100…100
     public var lightness: Float = 0     // −100…100
     public var colorize = false
+    private var rangeEdits: [HueSaturationRange: HueSaturationRangeEdit]?
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case hue, saturation, lightness, colorize
+        case rangeEdits = "ranges"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        hue = try values.decode(Float.self, forKey: .hue)
+        saturation = try values.decode(Float.self, forKey: .saturation)
+        lightness = try values.decode(Float.self, forKey: .lightness)
+        colorize = try values.decode(Bool.self, forKey: .colorize)
+        if let edits = try values.decodeIfPresent([HueSaturationRange: HueSaturationRangeEdit].self, forKey: .rangeEdits) {
+            for (range, edit) in edits { self[range] = edit }
+        }
+    }
+
+    /// Unedited ranges use their default boundaries and have zero shifts.
+    public subscript(range: HueSaturationRange) -> HueSaturationRangeEdit {
+        get { rangeEdits?[range] ?? HueSaturationRangeEdit(range) }
+        set {
+            if newValue == HueSaturationRangeEdit(range) {
+                rangeEdits?[range] = nil
+                if rangeEdits?.isEmpty == true { rangeEdits = nil }
+            } else {
+                if rangeEdits == nil { rangeEdits = [:] }
+                rangeEdits?[range] = newValue
+            }
+        }
+    }
+
+    /// Whether the master and all applicable ranges have zero shifts.
+    public var isIdentity: Bool {
+        !colorize && hue == 0 && saturation == 0 && lightness == 0 && activeRanges.isEmpty
+    }
+
+    /// The shared CPU and Metal inputs, ordered around the hue circle.
+    package var activeRanges: [(bounds: SIMD4<Float>, shift: SIMD3<Float>)] {
+        guard !colorize, let rangeEdits, !rangeEdits.isEmpty else { return [] }
+        return HueSaturationRange.allCases.compactMap { range in
+            guard let edit = rangeEdits[range], !edit.isIdentity, let bounds = edit.relativeBoundaries else { return nil }
+            return (bounds, SIMD3(edit.hue / 360, edit.saturation / 100, edit.lightness / 100))
+        }
+    }
 }
 
 public struct ColorBalanceParams: Codable, Sendable, Equatable {

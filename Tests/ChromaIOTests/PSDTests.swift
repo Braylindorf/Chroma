@@ -224,6 +224,101 @@ import Testing
         }
     }
 
+    @Test func hue2PreservesEditedRangesAndTheirRawAngles() throws {
+        for colorize in [false, true] {
+            var data = Data()
+            data.appendBE(UInt16(2))
+            data.append(colorize ? 1 : 0)
+            data.append(0)
+            for value: Int16 in colorize ? [90, 32, -2, 0, 0, 0] : [0, 25, 0, -21, 5, 9] {
+                data.appendBE(value)
+            }
+            let records: [[Int16]] = [
+                [310, 345, 21, 46, -75, 10, -5],
+                [16, 30, 61, 84, 15, -20, 19],
+                [75, 105, 135, 165, 0, 0, 0],
+                [135, 150, 180, 195, 60, -100, 0],
+                [194, 211, 243, 255, 0, 0, 0],
+                [254, 272, 303, 317, 1, 2, 3],
+            ]
+            for record in records { for value in record { data.appendBE(value) } }
+            var bytes = ByteReader(data)
+            guard case .adjustment(let adjustment) = try PSDAdjustments.read("hue2", from: &bytes) else {
+                Issue.record("Missing Hue/Saturation adjustment")
+                return
+            }
+            #expect(bytes.remaining == 0)
+            let block = try #require(PSDAdjustments.write(adjustment).first)
+            #expect(block.1 == data)
+
+            var truncated = ByteReader(data.dropLast())
+            #expect(throws: IOError.self) { _ = try PSDAdjustments.read("hue2", from: &truncated) }
+            var badShift = data
+            // Red hue shift at byte 24. Replace it with +512, outside the signed degree range.
+            badShift.replaceSubrange(24..<26, with: [2, 0])
+            var damaged = ByteReader(badShift)
+            #expect(try PSDAdjustments.read("hue2", from: &damaged) == nil)
+
+            let pixels = PixelBuffer(width: 1, height: 1, fill: .white)
+            let layer = Layer(name: "Hue/Saturation", content: .adjustment(adjustment))
+            let document = Document(size: pixels.size, layers: [Layer.pixels("Base", buffer: pixels), layer])
+            try withIOTestDirectory { directory in
+                let native = directory.appendingPathComponent("hue.chroma")
+                let psd = directory.appendingPathComponent("hue.psd")
+                try DocumentIO.writeNative(document, to: native)
+                try DocumentIO.writePSD(document, flattened: pixels, to: psd)
+                for url in [native, psd] {
+                    let reopened = try DocumentIO.read(from: url)
+                    guard case .adjustment(let actual) = reopened.layers.last?.content else {
+                        Issue.record("Missing Hue/Saturation layer in \(url.pathExtension)")
+                        continue
+                    }
+                    #expect(actual == adjustment)
+                }
+            }
+        }
+    }
+
+    @Test func hue2WritesStandardDefaultRangeAngles() throws {
+        let block = try #require(PSDAdjustments.write(.hueSaturation(.init())).first)
+        var bytes = ByteReader(block.1)
+        try bytes.skip(16)
+        let defaults = [
+            [315, 345, 15, 45], [15, 45, 75, 105], [75, 105, 135, 165],
+            [135, 165, 195, 225], [195, 225, 255, 285], [255, 285, 315, 345],
+        ]
+        for expected in defaults {
+            let angles = try (0..<4).map { _ in try bytes.i16() }
+            let shifts = try (0..<3).map { _ in try bytes.i16() }
+            #expect(angles == expected)
+            #expect(shifts == [0, 0, 0])
+        }
+        #expect(bytes.remaining == 0)
+    }
+
+    @Test func hue2AdoptsStandardEdgesOnlyForUneditedLegacyRanges() throws {
+        var data = Data()
+        for value: Int16 in [2, 0, 0, 25, 0, 0, 0, 0] { data.appendBE(value) }
+        let oldEdges: [[Int16]] = [
+            [315, 330, 0, 15], [15, 30, 60, 75], [75, 90, 120, 135],
+            [135, 150, 180, 195], [195, 210, 240, 255], [255, 270, 300, 315],
+        ]
+        for (i, edges) in oldEdges.enumerated() {
+            for value in edges { data.appendBE(value) }
+            for value: Int16 in [i == 1 ? 30 : 0, 0, 0] { data.appendBE(value) }
+        }
+        var bytes = ByteReader(data)
+        guard case .adjustment(.hueSaturation(let actual)) = try PSDAdjustments.read("hue2", from: &bytes) else {
+            Issue.record("Missing Hue/Saturation adjustment")
+            return
+        }
+        var expected = HueSaturationParams()
+        expected[.yellows].hue = 30
+        expected[.yellows].boundaries = SIMD4(15, 30, 60, 75)
+        #expect(actual == expected)
+        #expect(actual[.reds].boundaries == SIMD4(315, 345, 15, 45))
+    }
+
     private func makeHeader(channels: UInt16, depth: UInt16, mode: UInt16) -> Data {
         var data = Data("8BPS".utf8)
         data.appendBE(UInt16(1))

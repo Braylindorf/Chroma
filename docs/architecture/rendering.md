@@ -276,6 +276,13 @@ Only changed coverage extends storage, and equal output leaves the
 mask revision and storage intact. Byte masks upload and read back a single coverage plane through the
 half-float raster filter passes. Word masks use the Float32 bands or native sample gathers.
 
+Hue/Saturation weights each edited range by the pixel's original hue. The two outer angles define
+linear fades into and out of the inner angles, including across 0°. The CPU and Metal evaluators
+add weighted shifts to the Master shifts, skipping range weights for neutral pixels. Colorize and
+Master-only settings use a single parameter row. Other settings add two rows per active range.
+The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned
+with the CPU evaluator.
+
 [FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
 [`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the
 preview base and commits the final parameters as one history step. An equal mask result leaves history intact.

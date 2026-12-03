@@ -8,6 +8,86 @@ import Testing
 /// Every control says what it does, or why it is disabled, when the pointer rests on it and to assistive apps.
 @MainActor
 @Suite(.serialized) struct ControlHelpTests {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func hueSaturationRangePickerAndReset(scheme: ColorScheme) throws {
+        let initial = Adjustment.hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: Data(#"""
+            {"colorize":true,"hue":90,"lightness":0,"saturation":25,"ranges":{
+              "reds":{"hue":30,"saturation":0,"lightness":0,"boundaries":[315,345,15,45]}
+            }}
+            """#.utf8)))
+        let layer = Layer(name: "Hue/Saturation", content: .adjustment(initial))
+        let session = EditorSession(document: Document(size: IntSize(width: 8, height: 8), layers: [layer]),
+                                    name: "Hue/Saturation", app: AppModel())
+        let editor = Hosted(PropertiesEditors.content(for: layer).environment(session).environment(session.app)
+            .environment(\.colorScheme, scheme),
+                            size: CGSize(width: 320, height: 390))
+        defer { editor.close() }
+        func current() -> Adjustment? {
+            guard case .adjustment(let adjustment) = session.document.layer(layer.id)?.content else { return nil }
+            return adjustment
+        }
+
+        let range = try #require(editor.controls.first { $0.label == "Hue range" })
+        #expect(range.value == "Master")
+        #expect(!range.isEnabled)
+        #expect(range.help == "Turn off Colorize to edit a hue range.")
+
+        let entries = session.history.entries.count
+        try #require(editor.press("Reset"))
+        #expect(current() == AdjustmentKind.hueSaturation.defaultValue)
+        #expect(session.history.entries.count == entries + 1)
+        #expect(editor.controls.first { $0.label == "Hue range" }?.isEnabled == true)
+        session.undo()
+        #expect(current() == initial)
+        session.redo()
+        #expect(current() == AdjustmentKind.hueSaturation.defaultValue)
+    }
+
+    @Test func hueRangeSliderCommitsOneRangeEdit() async throws {
+        var p = HueSaturationParams()
+        p.hue = 18
+        p[.reds].hue = 30
+        let initial = Adjustment.hueSaturation(p)
+        let layer = Layer(name: "Hue/Saturation", content: .adjustment(initial))
+        let session = EditorSession(document: Document(size: IntSize(width: 8, height: 8), layers: [layer]),
+                                    name: "Hue/Saturation", app: AppModel())
+        let editor = Hosted(Drafting(source: initial) { value, commit in
+            session.updateAdjustment(layer.id, value, commit: commit)
+        } content: { value, commit in
+            AdjustmentEditor(adjustment: value, onCommit: commit, hueRange: .reds)
+        }, size: CGSize(width: 320, height: 390))
+        defer { editor.close() }
+
+        let picker = try #require(editor.controls.first { $0.label == "Hue range" })
+        #expect(picker.isEnabled && picker.value == "Reds (edited)")
+        #expect(editor.sliderValue("Hue") == "30")
+        let entries = session.history.entries.count
+        let first = editor.increment("Hue")
+        try #require(first)
+        let second = editor.increment("Hue")
+        try #require(second)
+        #expect(editor.sliderValue("Hue") == "32")
+        #expect(session.history.entries.count == entries)
+
+        let clock = ContinuousClock()
+        let end = clock.now + .seconds(8)
+        while session.history.entries.count == entries && clock.now < end {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(session.history.entries.count == entries + 1)
+        guard case .adjustment(.hueSaturation(let edited)) = session.document.layer(layer.id)?.content else {
+            Issue.record("Missing Hue/Saturation layer")
+            return
+        }
+        #expect(edited.hue == 18 && edited[.reds].hue == 32)
+        session.undo()
+        guard case .adjustment(let restored) = session.document.layer(layer.id)?.content else {
+            Issue.record("Missing restored Hue/Saturation layer")
+            return
+        }
+        #expect(restored == initial)
+    }
+
     /// A tool's controls explain themselves whether or not the document lets them work.
     @Test(arguments: ToolID.allCases) func everyOptionHasHelp(_ tool: ToolID) throws {
         let session = try Self.session(tool)
@@ -119,7 +199,7 @@ import Testing
 /// read. SwiftUI builds its accessibility elements only once an assistive app asks for them.
 @MainActor
 private final class Hosted {
-    struct Control { var label: String; var help: String; var isEnabled: Bool; var frame: NSRect }
+    struct Control { var label: String; var value: String; var help: String; var isEnabled: Bool; var frame: NSRect }
 
     private let window: NSWindow
     private let host: NSView
@@ -154,15 +234,51 @@ private final class Hosted {
     private static let operable: Set<NSAccessibility.Role> = [.button, .checkBox, .popUpButton, .menuButton, .textField, .slider, .radioButton]
 
     var controls: [Control] {
-        var found: [Control] = []
+        operableElements.map { node in
+            Control(label: Self.label(node), value: Self.text(node, "accessibilityValue") ?? "",
+                    help: Self.text(node, "accessibilityHelp") ?? "",
+                    isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
+                    frame: (node as AnyObject).accessibilityFrame?() ?? .zero)
+        }
+    }
+
+    func press(_ label: String) -> Bool {
+        guard let node = operableElements.first(where: { Self.label($0) == label }),
+              (node as AnyObject).accessibilityPerformPress?() == true else { return false }
+        settle()
+        return true
+    }
+
+    func sliderValue(_ label: String) -> String? {
+        slider(label).flatMap { Self.text($0, "accessibilityValue") ?? Self.text($0, "accessibilityValueDescription") }
+    }
+
+    func increment(_ label: String) -> Bool {
+        guard let slider = slider(label), (slider as AnyObject).accessibilityPerformIncrement?() == true else { return false }
+        settle()
+        return true
+    }
+
+    private func slider(_ label: String) -> NSObject? {
+        accessibilityElements.first { Self.label($0) == label && $0.responds(to: NSSelectorFromString("accessibilityPerformIncrement")) }
+    }
+
+    private static func label(_ node: NSObject) -> String {
+        ["accessibilityLabel", "accessibilityTitle"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? ""
+    }
+
+    private var operableElements: [NSObject] {
+        accessibilityElements.filter {
+            guard let role = Self.text($0, "accessibilityRole") else { return false }
+            return Self.operable.contains(NSAccessibility.Role(rawValue: role))
+        }
+    }
+
+    private var accessibilityElements: [NSObject] {
+        var found: [NSObject] = []
         func visit(_ item: Any, _ level: Int) {
             guard level < 40, let node = item as? NSObject else { return }
-            if let role = Self.text(node, "accessibilityRole"), Self.operable.contains(NSAccessibility.Role(rawValue: role)) {
-                let label = ["accessibilityLabel", "accessibilityTitle"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? ""
-                found.append(Control(label: label, help: Self.text(node, "accessibilityHelp") ?? "",
-                                     isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
-                                     frame: (node as AnyObject).accessibilityFrame?() ?? .zero))
-            }
+            found.append(node)
             (Self.attribute(node, "accessibilityChildren") as? [Any])?.forEach { visit($0, level + 1) }
         }
         visit(host, 0)

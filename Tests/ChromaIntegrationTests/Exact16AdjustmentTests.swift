@@ -7,6 +7,56 @@ import Foundation
 import Testing
 
 @MainActor @Suite struct Exact16AdjustmentTests {
+    @Test func hueRangesKeepExactGrayNeutralAndRemainAvailableInLab() throws {
+        let size = IntSize(width: 3, height: 1)
+        var params = HueSaturationParams()
+        params[.reds].hue = 120
+        params[.reds].lightness = 50
+        for mode in [ColorMode.grayscale, .lab] {
+            let sample: SIMD4<UInt16> = mode == .lab ? SIMD4(.max, 0, 0, 1) : SIMD4(31123, 31123, 31123, 1)
+            let hidden = SIMD4<UInt16>(.max, 0, 0, 0)
+            var raster = RasterContent(format: .rgba16u)
+            raster.editExact16(in: IntRect(size: size)) { p, _ in p.x == 2 ? hidden : sample }
+            let layer = Layer(name: "Exact", content: .pixels(raster))
+            var document = Document(size: size, pixelFormat: .rgba16u, layers: [layer])
+            document.colorMode = mode
+            var mask = GrayBuffer(size: size)
+            mask[0, 0] = 255
+            mask[2, 0] = 255
+            document.selection = Selection(mask: mask)
+            let session = EditorSession(document: document, name: "Hue ranges", app: AppModel())
+            #expect(session.adjustmentReason(.hueSaturation, observed: true) == nil)
+            session.applyAdjustment(.hueSaturation(params))
+            let result = try #require(session.document.activeLayer?.raster)
+            let actual = try #require(result.exact16Pixel(at: .zero))
+            if mode == .lab {
+                #expect(abs(Int(actual.x) - 32768) <= 1 && actual.y == .max && abs(Int(actual.z) - 32768) <= 1)
+                #expect(actual.w == 1)
+                session.undo()
+                #expect(session.document.activeLayer?.raster?.exact16Pixel(at: .zero) == sample)
+                session.redo()
+                #expect(session.document.activeLayer?.raster?.exact16Pixel(at: .zero) == actual)
+            } else {
+                #expect(actual == sample)
+            }
+            #expect(result.exact16Pixel(at: IntPoint(x: 1, y: 0)) == sample)
+            #expect(result.exact16Pixel(at: IntPoint(x: 2, y: 0)) == hidden)
+        }
+    }
+
+    @Test func hueRangesStayUnavailableForNativeCMYK() throws {
+        var params = HueSaturationParams()
+        params[.reds].hue = 120
+        let size = IntSize(width: 2, height: 2)
+        let document = Document(size: size, inkFormat: .cmyk16, profile: try .generic())
+        let session = EditorSession(document: document, name: "Ink hue ranges", app: AppModel())
+        let reason = try #require(session.adjustmentReason(.hueSaturation, observed: true))
+        let count = session.history.entries.count
+        session.applyAdjustment(.hueSaturation(params))
+        #expect(session.statusMessage == reason)
+        #expect(session.history.entries.count == count)
+    }
+
     @Test(arguments: AdjustmentKind.allCases)
     func comparesToDoubleAndRestoresWords(_ kind: AdjustmentKind) throws {
         let size = IntSize(width: 550, height: 540)

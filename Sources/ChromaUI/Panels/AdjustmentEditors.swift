@@ -8,6 +8,7 @@ struct AdjustmentEditor: View {
     @Binding var adjustment: Adjustment
     var histogram: Histogram?
     var onCommit: () -> Void = {}
+    @State var hueRange: HueSaturationRange?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space3) {
@@ -23,7 +24,8 @@ struct AdjustmentEditor: View {
             case .vibrance(let p):
                 VibranceEditor(p: bind(p) { if case .vibrance(let x) = $0 { x } else { nil } } wrap: { .vibrance($0) }, onCommit: onCommit)
             case .hueSaturation(let p):
-                HueSaturationEditor(p: bind(p) { if case .hueSaturation(let x) = $0 { x } else { nil } } wrap: { .hueSaturation($0) }, onCommit: onCommit)
+                HueSaturationEditor(p: bind(p) { if case .hueSaturation(let x) = $0 { x } else { nil } } wrap: { .hueSaturation($0) },
+                                    onCommit: onCommit, selectedRange: $hueRange)
             case .colorBalance(let p):
                 ColorBalanceEditor(p: bind(p) { if case .colorBalance(let x) = $0 { x } else { nil } } wrap: { .colorBalance($0) }, onCommit: onCommit)
             case .blackAndWhite(let p):
@@ -65,12 +67,14 @@ struct AdjustmentEditor: View {
 /// "Auto"-style reset footer shared by the simple editors.
 private struct ResetRow: View {
     var isDefault: Bool
+    var help = "Restore the default settings."
     var reset: () -> Void
     var body: some View {
         HStack {
             Spacer()
             Button("Reset", action: reset)
                 .buttonStyle(ChromaButtonStyle(.ghost))
+                .help(help)
                 .disabled(because: isDefault ? "Already at the default settings." : nil)
         }
     }
@@ -114,16 +118,78 @@ private struct VibranceEditor: View {
 private struct HueSaturationEditor: View {
     @Binding var p: HueSaturationParams
     var onCommit: () -> Void
+    @Binding var selectedRange: HueSaturationRange?
+    // A deferred slider commit belongs to the controls for that selection.
+    @State private var sliderRevision = 0
+
+    private var activeRange: HueSaturationRange? { p.colorize ? nil : selectedRange }
+
     var body: some View {
+        let colorizeReason = p.colorize ? "Turn off Colorize to edit a hue range." : nil
+        ChromaMenuPicker(label: "Hue range", selection: Binding(get: { activeRange }, set: {
+            guard !p.colorize, $0 != selectedRange else { return }
+            finishSliderEdits()
+            selectedRange = $0
+        })) {
+            Text("Master").tag(nil as HueSaturationRange?)
+            ForEach(HueSaturationRange.allCases, id: \.self) { range in
+                let name = range.rawValue.capitalized
+                let edited = p[range] != HueSaturationRangeEdit(range)
+                Text(edited ? "\(name) (edited)" : name).tag(Optional(range))
+            }
+        }
+        .help(colorizeReason ?? "Choose which hues to adjust.")
+        .disabled(because: colorizeReason)
+
+        let hue = value(\.hue, \.hue)
+        let rangeHue = activeRange.flatMap { p[$0].relativeBoundaries }.map { $0.x + ($0.y + $0.z) / 2 } ?? 0
         let hueTrack = stride(from: -180.0, through: 180.0, by: 30).map { HSBA(h: ($0 + 360).truncatingRemainder(dividingBy: 360), s: 1, b: 1).rgba.opaqueColor }
-        let tint = HSBA(h: Double(p.hue + 360).truncatingRemainder(dividingBy: 360), s: 1, b: 1).rgba.opaqueColor
-        NumericSliderRow(label: "Hue", float: $p.hue, range: -180...180, unit: "°", track: hueTrack, onCommit: onCommit)
-        NumericSliderRow(label: "Saturation", float: $p.saturation, range: -100...100,
-                         track: [RGBA(white: 0.5).opaqueColor, tint], onCommit: onCommit)
-        NumericSliderRow(label: "Lightness", float: $p.lightness, range: -100...100,
-                         track: [RGBA.black.opaqueColor, tint, RGBA.white.opaqueColor], onCommit: onCommit)
-        Toggle("Colorize", isOn: Binding(get: { p.colorize }, set: { p.colorize = $0; onCommit() })).toggleStyle(.chroma)
-        ResetRow(isDefault: p == HueSaturationParams()) { p = HueSaturationParams(); onCommit() }
+        let tint = HSBA(h: Double(hue.wrappedValue + rangeHue), s: 1, b: 1).rgba.opaqueColor
+        let revision = sliderRevision
+        let commitSliders = { if revision == sliderRevision { onCommit() } }
+        VStack(alignment: .leading, spacing: Theme.space3) {
+            NumericSliderRow(label: "Hue", float: hue, range: -180...180, unit: "°", track: hueTrack, onCommit: commitSliders)
+                .help("Shift the hue of the selected colors.")
+            NumericSliderRow(label: "Saturation", float: value(\.saturation, \.saturation), range: -100...100,
+                             track: [RGBA(white: 0.5).opaqueColor, tint], onCommit: commitSliders)
+                .help("Change the saturation of the selected colors.")
+            NumericSliderRow(label: "Lightness", float: value(\.lightness, \.lightness), range: -100...100,
+                             track: [RGBA.black.opaqueColor, tint, RGBA.white.opaqueColor], onCommit: commitSliders)
+                .help("Darken or lighten the selected colors.")
+        }
+        .id(revision)
+
+        Toggle("Colorize", isOn: Binding(get: { p.colorize }, set: {
+            finishSliderEdits()
+            p.colorize = $0
+            onCommit()
+        }))
+        .toggleStyle(.chroma)
+        .help("Tint the entire image with one hue.")
+        ResetRow(isDefault: p == HueSaturationParams(), help: "Reset Master and all hue ranges.") {
+            finishSliderEdits()
+            p = HueSaturationParams()
+            onCommit()
+        }
+    }
+
+    private func value(_ master: WritableKeyPath<HueSaturationParams, Float>,
+                       _ edit: WritableKeyPath<HueSaturationRangeEdit, Float>) -> Binding<Float> {
+        let range = activeRange
+        let revision = sliderRevision
+        return Binding {
+            if let range { return p[range][keyPath: edit] }
+            return p[keyPath: master]
+        } set: {
+            guard revision == sliderRevision else { return }
+            if let range { p[range][keyPath: edit] = $0 }
+            else { p[keyPath: master] = $0 }
+        }
+    }
+
+    private func finishSliderEdits() {
+        onCommit()
+        sliderRevision += 1
     }
 }
 

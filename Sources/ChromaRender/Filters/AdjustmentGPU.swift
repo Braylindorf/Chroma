@@ -131,6 +131,11 @@ public final class AdjustmentGPU: @unchecked Sendable {
         case .vibrance(let p):
             return (4, [SIMD4(p.vibrance / 100, p.saturation / 100, 0, 0)])
         case .hueSaturation(let p):
+            let ranges = p.activeRanges
+            if !ranges.isEmpty {
+                let master = SIMD4(p.hue / 360, p.saturation / 100, p.lightness / 100, Float(ranges.count))
+                return (18, [master] + ranges.flatMap { [$0.bounds, SIMD4($0.shift, 0)] })
+            }
             return (5, [SIMD4(p.hue / 360, p.saturation / 100, p.lightness / 100, p.colorize ? 1 : 0)])
         case .colorBalance(let p):
             return (6, [SIMD4(p.shadows / 100, p.preserveLuminosity ? 1 : 0), SIMD4(p.midtones / 100, 0), SIMD4(p.highlights / 100, 0)])

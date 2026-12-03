@@ -1,4 +1,5 @@
 import ChromaCore
+import Foundation
 import Testing
 
 @Suite struct AdjustmentMathTests {
@@ -76,6 +77,104 @@ import Testing
         check(.colorBalance(balance), SIMD3(repeating: 0.5), SIMD3(0.7, 0.5, 0.5))
         balance.preserveLuminosity = true
         check(.colorBalance(balance), SIMD3(repeating: 0.5), SIMD3(0.6402, 0.4402, 0.4402))
+    }
+
+    @Test func hueSaturationReadsAndWritesMasterOnlyData() throws {
+        let old = Data(#"{"colorize":false,"hue":37,"lightness":-4,"saturation":22}"#.utf8)
+        var decoded = try JSONDecoder().decode(HueSaturationParams.self, from: old)
+        #expect(decoded.hue == 37 && decoded.lightness == -4 && decoded.saturation == 22 && !decoded.colorize)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(try encoder.encode(decoded) == old)
+        decoded[.reds].hue = 10
+        #expect(try encoder.encode(decoded) != old)
+        decoded[.reds].hue = 0
+        #expect(try encoder.encode(decoded) == old)
+        #expect(HueSaturationParams().isIdentity)
+    }
+
+    @Test func hueRangesUseLinearFadesAndWrapAroundZero() throws {
+        let data = Data(#"""
+            {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{
+              "reds":{"hue":0,"saturation":0,"lightness":50,"boundaries":[315,330,30,45]}
+            }}
+            """#.utf8)
+        let adjustment = Adjustment.hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: data))
+        let samples: [(SIMD3<Float>, Float)] = [
+            (SIMD3(1, 0, 0.875), 0),  // 307.5 degrees, before the range
+            (SIMD3(1, 0, 0.75), 0),   // 315, outer start
+            (SIMD3(1, 0, 0.625), 0.5),
+            (SIMD3(1, 0, 0.5), 1),   // 330, inner start
+            (SIMD3(1, 0, 0.125), 1),
+            (SIMD3(1, 0, 0), 1),     // 0
+            (SIMD3(1, 0.125, 0), 1),
+            (SIMD3(1, 0.5, 0), 1),   // 30, inner end
+            (SIMD3(1, 0.625, 0), 0.5),
+            (SIMD3(1, 0.75, 0), 0),  // 45, outer end
+            (SIMD3(1, 0.875, 0), 0),
+        ]
+        for (sample, weight) in samples {
+            check(adjustment, sample, sample + (1 - sample) * (weight / 2))
+        }
+        for gray: Float in [0, 0.25, 0.5, 1] {
+            check(adjustment, SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
+        }
+    }
+
+    @Test func defaultHueRangesCoverTheCircleAndCenterOnTheirNamedHues() {
+        func rgb(_ degrees: Float) -> SIMD3<Float> {
+            let color = RGBA(h: degrees, s: 0.75, b: 0.8)
+            return SIMD3(color.r, color.g, color.b)
+        }
+        let ranges = HueSaturationRange.allCases
+        var master = HueSaturationParams()
+        master.hue = 35
+        master.saturation = -20
+        master.lightness = 30
+        var all = HueSaturationParams()
+        for (index, range) in ranges.enumerated() {
+            var one = HueSaturationParams()
+            one[range].hue = master.hue
+            one[range].saturation = master.saturation
+            one[range].lightness = master.lightness
+            all[range] = one[range]
+            for offset in [-60, 0, 60] {
+                let degrees = Float(60 * index + offset)
+                let sample = rgb(degrees)
+                let reference = offset == 0 ? AdjustmentMath.apply(.hueSaturation(master), to: SIMD4(sample, 1)) : SIMD4(sample, 1)
+                check(.hueSaturation(one), sample, SIMD3(reference.x, reference.y, reference.z))
+            }
+        }
+        for degrees in 0..<360 {
+            let sample = rgb(Float(degrees))
+            let reference = AdjustmentMath.apply(.hueSaturation(master), to: SIMD4(sample, 1))
+            check(.hueSaturation(all), sample, SIMD3(reference.x, reference.y, reference.z))
+        }
+    }
+
+    @Test func overlappingHueRangesAndMasterUseTheOriginalHue() throws {
+        let data = Data(#"""
+            {"colorize":false,"hue":10,"saturation":-10,"lightness":-5,"ranges":{
+              "reds":{"hue":60,"saturation":-20,"lightness":15,"boundaries":[315,330,30,45]},
+              "yellows":{"hue":40,"saturation":-20,"lightness":20,"boundaries":[15,45,75,90]}
+            }}
+            """#.utf8)
+        var ranged = try JSONDecoder().decode(HueSaturationParams.self, from: data)
+        var master = HueSaturationParams()
+        // At 30 degrees the first range is full and the second is halfway through its fade-in.
+        master.hue = 90
+        master.saturation = -40
+        master.lightness = 20
+        let pixel = SIMD4<Float>(1, 0.5, 0, 0.75)
+        let expected = AdjustmentMath.apply(.hueSaturation(master), to: pixel)
+        check(.hueSaturation(ranged), SIMD3(pixel.x, pixel.y, pixel.z), SIMD3(expected.x, expected.y, expected.z))
+
+        ranged.colorize = true
+        master.colorize = true
+        master.hue = ranged.hue
+        master.saturation = ranged.saturation
+        master.lightness = ranged.lightness
+        #expect(AdjustmentMath.apply(.hueSaturation(ranged), to: pixel) == AdjustmentMath.apply(.hueSaturation(master), to: pixel))
     }
 
     @Test func channelMixerBlackAndWhitePhotoAndSelectiveColor() {

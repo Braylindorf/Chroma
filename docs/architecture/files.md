@@ -77,6 +77,11 @@ rejects an unsupported mode/depth or a document pixel format inconsistent with t
 Each RGB raster records its own format, so a valid document can include mixed layer storage.
 [`StoredLayer.Content`](../../Sources/ChromaIO/NativeDocument.swift) stores text and shape parameters alongside their rendered rasters,
 group children and expansion, adjustment and fill content, and separate RGB and ink raster alternatives.
+Hue/Saturation stores its named range records under the optional `ranges` key. Each record holds three
+shifts and four boundary angles in degrees. Master-only settings omit the key.
+The default Reds boundaries are 315°, 345°, 15° and 45°. Each following range advances them by
+60° around the circle. PSD import maps zero-shift records with Chroma 1.0.0's placeholder angles
+to the standard defaults.
 The manifest stores selection coverage, active and selected layer IDs, guides and global light. `Manifest` omits
 `colorSamplers` and `slices` when empty. The reader drops samplers off the canvas or past
 `ColorSampler.limit` and clips slices to the canvas (`Document.validateAnnotations`).
@@ -172,7 +177,7 @@ each band's planar scratch before reading the next band. ZIP channels use the fu
 | Feature | What survives |
 | --- | --- |
 | Pixel layers, groups and masks | [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) writes positioned channels, names, group dividers, blend keys, visibility, clipping, opacity, fill opacity, supported locks, mask rectangle, default coverage and flags. PSD opacity is quantized to a byte. [`PSDReader.readLayers`](../../Sources/ChromaIO/PSDReader.swift) reconstructs the hierarchy. |
-| Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. A solid fill gets a SoCo descriptor. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
+| Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. Hue/Saturation's `hue2` block retains the shifts and boundary angles for all six ranges as signed 16-bit integers. A solid fill gets a SoCo descriptor. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
 | Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. The reader maps recognized descriptor fields into Chroma’s model. |
 | Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. On import, a vector-masked solid shape can use its cached pixels so the fill retains its original coverage. |
 | Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |

@@ -67,10 +67,25 @@ enum PSDAdjustments {
             guard try data.u16() == 2 else { return nil }
             var p = HueSaturationParams()
             p.colorize = try data.u8() != 0
-            try data.skip(p.colorize ? 1 : 7)
-            p.hue = Float(try data.i16())
-            p.saturation = Float(try data.i16())
-            p.lightness = Float(try data.i16())
+            try data.skip(1)
+            let colorize = try triple(&data)
+            let master = try triple(&data)
+            (p.hue, p.saturation, p.lightness) = p.colorize ? (colorize.x, colorize.y, colorize.z) : (master.x, master.y, master.z)
+            for range in HueSaturationRange.allCases {
+                var edit = HueSaturationRangeEdit(range)
+                let defaultStart = edit.boundaries.x
+                let start = try data.i16(), fullStart = try data.i16()
+                let fullEnd = try data.i16(), end = try data.i16()
+                edit.boundaries = SIMD4(Float(start), Float(fullStart), Float(fullEnd), Float(end))
+                (edit.hue, edit.saturation, edit.lightness) = (Float(try data.i16()), Float(try data.i16()), Float(try data.i16()))
+                // Chroma 1.0.0 writes these placeholder angles for unedited ranges.
+                if edit.isIdentity, edit.boundaries == SIMD4(defaultStart, defaultStart + 15,
+                    (defaultStart + 45).truncatingRemainder(dividingBy: 360),
+                    (defaultStart + 60).truncatingRemainder(dividingBy: 360)) { continue }
+                guard edit.relativeBoundaries != nil, (-180...180).contains(edit.hue),
+                      (-100...100).contains(edit.saturation), (-100...100).contains(edit.lightness) else { return nil }
+                p[range] = edit
+            }
             adjustment = .hueSaturation(p)
         case "blnc":
             var p = ColorBalanceParams()
@@ -193,10 +208,10 @@ enum PSDAdjustments {
             for value in (p.colorize ? values : [0, 25, 0]) + (p.colorize ? [0, 0, 0] : values) {
                 body.appendBE(value)
             }
-            for start in [315, 15, 75, 135, 195, 255] {
-                for value in [start, (start + 15) % 360, (start + 45) % 360, (start + 60) % 360, 0, 0, 0] {
-                    body.appendBE(Int16(value))
-                }
+            for range in HueSaturationRange.allCases {
+                let edit = p[range]
+                for i in edit.boundaries.indices { body.appendBE(integer(edit.boundaries[i])) }
+                for value in [edit.hue, edit.saturation, edit.lightness] { body.appendBE(integer(value)) }
             }
         case .colorBalance(let p):
             key = "blnc"

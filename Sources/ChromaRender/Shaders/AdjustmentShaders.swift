@@ -13,10 +13,19 @@ extension ShaderSources {
     inline float adj_min(float3 c) { return min(c.x, min(c.y, c.z)); }
     inline float adj_max(float3 c) { return max(c.x, max(c.y, c.z)); }
 
+    template <bool preciseHue = false>
     float3 adj_hsl(float3 c) {
         float high = adj_max(c), low = adj_min(c);
         float chroma = high - low, light = (high + low) * 0.5f;
         if (chroma <= 1e-7f) return float3(0, 0, light);
+        if constexpr (preciseHue) {
+            #pragma clang fp contract(off) reassociate(off)
+            // A narrow fade amplifies rounding in the hue computation.
+            float hue = high == c.x ? precise::divide(c.y - c.z, chroma) :
+                        high == c.y ? 2 + precise::divide(c.z - c.x, chroma) : 4 + precise::divide(c.x - c.y, chroma);
+            float turns = precise::divide(hue, 6.0f);
+            return float3(turns - floor(turns), precise::divide(chroma, max(1 - abs(2 * light - 1), 1e-7f)), light);
+        }
         float hue = high == c.x ? (c.y - c.z) / chroma :
                     high == c.y ? 2 + (c.z - c.x) / chroma : 4 + (c.x - c.y) / chroma;
         return float3(fract(hue / 6), chroma / max(1 - abs(2 * light - 1), 1e-7f), light);
@@ -26,6 +35,34 @@ extension ShaderSources {
         float h = fract(hsl.x) * 6;
         float3 raw = float3(abs(h - 3) - 1, 2 - abs(h - 2), 2 - abs(h - 4));
         return saturate(hsl.z + (saturate(raw) - 0.5f) * ((1 - abs(2 * hsl.z - 1)) * hsl.y));
+    }
+
+    float adj_hue_weight(float hue, float4 bounds) {
+        #pragma clang fp contract(off) reassociate(off)
+        float distance = hue - bounds.x;
+        if (distance < 0) distance += 360;
+        if (distance < bounds.y) return precise::divide(distance, bounds.y);
+        if (distance <= bounds.z) return 1;
+        if (distance < bounds.w) return precise::divide(bounds.w - distance, bounds.w - bounds.z);
+        return 0;
+    }
+
+    float3 adj_hue_ranges(float3 c, device const float4 *p) {
+        #pragma clang fp contract(off) reassociate(off)
+        float3 hsl = adj_hsl<true>(c);
+        float3 shift = p[0].rgb;
+        if (hsl.y > 0) {
+            float hue = hsl.x * 360;
+            for (uint i = 0; i < uint(p[0].w); ++i) {
+                shift += p[2 + 2 * i].rgb * adj_hue_weight(hue, p[1 + 2 * i]);
+            }
+        }
+        if (all(shift == 0)) return c;
+        hsl.x += shift.x;
+        hsl.y = saturate(hsl.y + hsl.y * shift.y);
+        float light = clamp(shift.z, -1.0f, 1.0f);
+        hsl.z += (light < 0 ? hsl.z : 1 - hsl.z) * light;
+        return adj_rgb(hsl);
     }
 
     float3 adj_set_luma(float3 c, float target) {
@@ -177,6 +214,7 @@ extension ShaderSources {
             return mix(float3(p[i.x].x, p[i.y].x, p[i.z].x), float3(p[i.x + 1].x, p[i.y + 1].x, p[i.z + 1].x), t - float3(i));
         }
         case 16: return float3((adj_min(c) + adj_max(c)) * 0.5f);
+        case 18: return adj_hue_ranges(c, p);
         default: return c;
         }
     }
@@ -220,6 +258,9 @@ extension ShaderSources {
             }
             case 17:
                 adjusted = float3(parameters[original.r].r, parameters[original.g].g, parameters[original.b].b);
+                break;
+            case 18:
+                adjusted = adj_hue_ranges(precise::divide(float3(original.rgb), float3(65535.0f)), parameters);
                 break;
             default:
                 adjusted = adj_apply(straight, parameters, args.x, xy + args.yz);

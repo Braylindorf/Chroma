@@ -269,6 +269,10 @@ new layer’s sibling scope after insertion. Without a usable base there, it cre
 [`EditorSession.clippingMaskUnavailableReason`](../../Sources/ChromaUI/Session/EditorSession+Availability.swift)
 supplies the guard and `MenuFacts` publishes active-layer availability.
 
+The Hue/Saturation editor in Properties and the destructive dialog selects Master or a named hue
+range above the three sliders. The picker marks edited ranges and is disabled during Colorize,
+when the sliders edit Master. Reset restores the entire adjustment.
+
 ## Panels and the dock
 
 `PanelKind` (`Panels/Panels.swift`) is the registry: add a case, a title, an SF Symbol and the view in

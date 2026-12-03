@@ -30,7 +30,8 @@ func metal4ViewportMatchesLegacyBytes(format: PixelFormat) throws {
     clip.blendMode = .screen
     var group = Layer.group("Group", children: [paint, clip])
     group.mask = LayerMask(size: IntSize(width: 723, height: 610), fill: 192, origin: IntPoint(x: 350, y: 280))
-    let adjust = Layer(name: "Hue", content: .adjustment(.hueSaturation(HueSaturationParams())))
+    var adjust = Layer(name: "Hue", content: .adjustment(.hueSaturation(HueSaturationParams())))
+    adjust.mask = LayerMask(size: size, fill: 160)
     var document = Document(size: size, pixelFormat: format, layers: [background, group, adjust])
     document.selection = Selection(rect: IntRect(x: 600, y: 350, width: 103, height: 87), canvas: size)
 
@@ -56,6 +57,9 @@ func metal4ViewportMatchesLegacyBytes(format: PixelFormat) throws {
     document.updateLayer(group.id) { $0.opacity = 0.63 }
     var hue = HueSaturationParams()
     hue.hue = 31
+    hue[.reds].hue = -53
+    hue[.reds].saturation = 15
+    hue[.reds].lightness = 10
     document.updateLayer(adjust.id) { $0.content = .adjustment(.hueSaturation(hue)) }
     try compare(zoom, dirty: nil)
     let dab = IntRect(x: 701, y: 483, width: 8, height: 12)

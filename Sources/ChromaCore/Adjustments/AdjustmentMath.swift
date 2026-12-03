@@ -93,6 +93,26 @@ public enum AdjustmentMath {
                 return fromHSL(hsl)
             }
         case .hueSaturation(let p):
+            let ranges = p.activeRanges
+            if !ranges.isEmpty {
+                let master = SIMD3(p.hue / 360, p.saturation / 100, p.lightness / 100)
+                return { c, _ in
+                    var hsl = toHSL(c)
+                    var shift = master
+                    if hsl.y > 0 {
+                        let hue = hsl.x * 360
+                        for (bounds, rangeShift) in ranges {
+                            shift += rangeShift * hueRangeWeight(hue, bounds: bounds)
+                        }
+                    }
+                    if shift == .zero { return c }
+                    hsl.x += shift.x
+                    hsl.y = saturate(hsl.y, shift.y)
+                    let lightness = clamp(shift.z, -1, 1)
+                    hsl.z += (lightness < 0 ? hsl.z : 1 - hsl.z) * lightness
+                    return fromHSL(hsl)
+                }
+            }
             return { c, _ in
                 var hsl = toHSL(c)
                 if p.colorize {
@@ -201,6 +221,15 @@ public enum AdjustmentMath {
 
     private static func saturate(_ value: Float, _ amount: Float) -> Float {
         clamp(value + value * amount, 0, 1)
+    }
+
+    private static func hueRangeWeight(_ hue: Float, bounds: SIMD4<Float>) -> Float {
+        let delta = hue - bounds.x
+        let distance = delta < 0 ? delta + 360 : delta
+        if distance < bounds.y { return distance / bounds.y }
+        if distance <= bounds.z { return 1 }
+        if distance < bounds.w { return (bounds.w - distance) / (bounds.w - bounds.z) }
+        return 0
     }
 
     private static func toHSL(_ c: SIMD3<Float>) -> SIMD3<Float> {
