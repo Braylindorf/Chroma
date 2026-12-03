@@ -1,5 +1,5 @@
 // Layer ▸ Layer Style…: effect list on the left, the selected effect's settings on the right, live on the
-// canvas. OK records one "Layer Style" history step; Cancel restores.
+// canvas. OK records one "Layer Style" history step; Cancel, or going away without a button, restores.
 import ChromaCore
 import SwiftUI
 
@@ -37,6 +37,7 @@ struct LayerStyleDialog: View {
                 .disabled(because: editor.layerExists ? nil : "That layer no longer exists.")
         }
         .onAppear { editor.start() }
+        .onDisappear { editor.cancel() }
     }
 
     private func ok() { editor.commit(); close() }

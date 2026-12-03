@@ -231,8 +231,7 @@ struct RotateCanvasDialog: View {
     }
 
     private func ok() {
-        let deg = clockwise ? angle : -angle
-        session.transformDocument("Rotate Canvas") { ImageOps.rotateCanvas($0, .arbitrary(degrees: deg)) }
+        session.rotateCanvas(.arbitrary(degrees: clockwise ? angle : -angle))
         close()
     }
 }

@@ -119,7 +119,7 @@ public final class AppModel {
     @discardableResult
     public func createDocument(_ spec: NewDocumentSpec) -> EditorSession {
         if spec.colorMode == .cmyk {
-            do { return try createInkDocument(spec, profile: .generic()) }
+            do { return try createInkDocument(spec, profile: defaultInkProfile(depth: spec.bitDepth)) }
             catch {
                 let target = activeSession ?? startSession
                 target.showMessage(error.localizedDescription)
@@ -159,6 +159,17 @@ public final class AppModel {
             s.openingFill = try? doc.colorProfile.displayColor(fill)
         }
         return present(s)
+    }
+
+    /// The profile New Document opens with in CMYK: the Color Settings default, or Generic CMYK when that one isn't
+    /// available on this Mac or can't be used.
+    private func defaultInkProfile(depth: BitDepth) throws -> CMYKProfile {
+        let depth = ColorMode.cmyk.clampedDepth(depth)
+        if let option = profileLibrary.optionNow(colorSettings.profileID(for: .cmyk)), let ink = option.ink,
+           ProfileGate.decide(option, action: .create(.cmyk, depth), subject: ProfileSubject(mode: .cmyk, depth: depth)).isAllowed {
+            return ink
+        }
+        return try .generic()
     }
 
     @discardableResult

@@ -1,5 +1,5 @@
 // The Layer Style dialog's working state: every change is pushed to the document live (no history), OK records
-// one "Layer Style" step, Cancel puts everything back.
+// one "Layer Style" step, Cancel (or the dialog going away without a button) takes the uncommitted edits back.
 import ChromaCore
 import Observation
 import SwiftUI
@@ -27,6 +27,23 @@ final class LayerStyleEditor {
         var fill: Double
     }
 
+    /// What the dialog edits, as the document holds it.
+    private struct LiveValues {
+        var style: LayerStyle?
+        var blendMode: ChromaCore.BlendMode
+        var opacity: Float
+        var fillOpacity: Float
+        var light: GlobalLight
+
+        init(_ layer: Layer?, light: GlobalLight) {
+            style = layer?.style
+            blendMode = layer?.blendMode ?? .normal
+            opacity = layer?.opacity ?? 1
+            fillOpacity = layer?.fillOpacity ?? 1
+            self.light = light
+        }
+    }
+
     let layerID: LayerID
     let layerName: String
     let layerKind: LayerKind?
@@ -35,6 +52,11 @@ final class LayerStyleEditor {
     @ObservationIgnored private weak var session: EditorSession?
     @ObservationIgnored private let defaults: LayerStyleDefaults
     @ObservationIgnored private var started = false
+    /// OK, Cancel or the dialog's removal ended the edit. A control can still report a value after that (a number
+    /// field does as it loses focus), and it must not reach the document.
+    @ObservationIgnored private var ended = false
+    /// What the last push left in the document, so cancelling can tell this dialog's edits from newer ones.
+    @ObservationIgnored private var pushed: LiveValues?
 
     var page: LayerStylePage
     var style: LayerStyle { didSet { if style != oldValue { push() } } }
@@ -97,13 +119,14 @@ final class LayerStyleEditor {
     // MARK: Live push
 
     private func push() {
-        guard let session, layerExists else { return }
+        guard !ended, let session, layerExists else { return }
         let s = preview ? style : (originalStyle ?? LayerStyle())
         let l = preview ? light : originalLight
         let b = preview ? blending : originalBlending
         session.setLayerStyle(layerID, s, commit: nil)
         session.setGlobalLight(l, commit: nil)
         session.setLayerBlendingLive(layerID, blendMode: b.mode, opacity: Float(b.opacity / 100), fillOpacity: Float(b.fill / 100))
+        pushed = LiveValues(session.document.layer(layerID), light: session.document.globalLight)
     }
 
     private var normalizedStyle: LayerStyle? { style.isEmpty ? nil : style }
@@ -114,19 +137,32 @@ final class LayerStyleEditor {
 
     /// OK: makes sure the document shows the edits and records one history step (none when nothing changed).
     func commit() {
-        guard let session, layerExists else { return }
+        guard !ended, let session, layerExists else { return }
         preview = true
         push()
+        ended = true
         if hasChanges { session.commit("Layer Style") }
     }
 
-    /// Cancel: restores the layer's style, blending and the global light without a history step.
+    /// Cancel, and the dialog going away without a button: the layer's style and blending and the global light go
+    /// back to their committed values without a history step. Does nothing after OK or an earlier cancel.
+    ///
+    /// A sheet's content disappears only when its closing animation ends, so something else may have changed these
+    /// values by now. Only the ones still as this dialog left them go back, and they go back to the last commit rather
+    /// than to the values the dialog opened with.
     func cancel() {
-        guard let session, layerExists else { return }
-        session.setLayerStyle(layerID, originalStyle, commit: nil)
-        session.setGlobalLight(originalLight, commit: nil)
-        session.setLayerBlendingLive(layerID, blendMode: originalBlending.mode, opacity: Float(originalBlending.opacity / 100),
-                                     fillOpacity: Float(originalBlending.fill / 100))
+        guard !ended else { return }
+        ended = true
+        guard let session, let pushed else { return }
+        let saved = LiveValues(session.committedDocument.layer(layerID), light: session.committedDocument.globalLight)
+        session.document.updateLayer(layerID) { layer in
+            if layer.style == pushed.style { layer.style = saved.style }
+            if layer.blendMode == pushed.blendMode { layer.blendMode = saved.blendMode }
+            if layer.opacity == pushed.opacity { layer.opacity = saved.opacity }
+            if layer.fillOpacity == pushed.fillOpacity { layer.fillOpacity = saved.fillOpacity }
+        }
+        if session.document.globalLight == pushed.light { session.document.globalLight = saved.light }
+        session.invalidate(nil)
     }
 
     // MARK: Effects

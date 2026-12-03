@@ -191,7 +191,8 @@ struct AdjustmentDialog: View {
         .onAppear {
             sampler.refresh(session, debounce: .zero)
             if adjustment == nil { adjustment = current }
-            problem = preview.begin(session)
+            // The mode can change between the request and the sheet, when a running conversion finishes.
+            problem = session.adjustmentReason(kind) ?? preview.begin(session)
             preview.update(session, delay: .zero, edit(current))
         }
         .onChange(of: adjustment) { _, a in if let a { preview.update(session, edit(a)) } }
