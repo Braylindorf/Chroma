@@ -5,6 +5,8 @@ public struct HistoryEntry: Identifiable, Sendable {
     public let name: String
     public let document: Document
     public let date = Date()
+    /// Names the recorded state. A step that restores a snapshot has the ID of the step the snapshot was taken at.
+    public internal(set) var stateID = UUID()
 }
 
 /// Linear undo history of whole-document snapshots. Snapshots share unchanged tiles, so each
@@ -26,10 +28,11 @@ public struct History: Sendable {
     public var undoName: String? { canUndo ? entries[currentIndex].name : nil }
     public var redoName: String? { canRedo ? entries[currentIndex + 1].name : nil }
 
-    /// Records a new state after `name`, discarding any redo states.
-    public mutating func record(_ name: String, _ document: Document) {
+    /// Records a new state after `name`, discarding any redo states. `stateID` is given when the state is one
+    /// recorded before.
+    public mutating func record(_ name: String, _ document: Document, stateID: UUID = UUID()) {
         if canRedo { entries.removeSubrange((currentIndex + 1)...) }
-        entries.append(HistoryEntry(name: name, document: document))
+        entries.append(HistoryEntry(name: name, document: document, stateID: stateID))
         if entries.count > limit { entries.removeFirst(entries.count - limit) }
         currentIndex = entries.count - 1
     }

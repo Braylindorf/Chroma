@@ -9,15 +9,24 @@ final class HostedPanel {
     let window: NSWindow
     private(set) var host: NSView
 
-    init(_ view: some View, size: CGSize) {
+    /// `hasKeyboard` makes the window act as the one in front, for tests that move the focus, type keys or click.
+    init(_ view: some View, size: CGSize, hasKeyboard: Bool = false) {
         _ = NSApplication.shared
         host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
-        window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window = (hasKeyboard ? FrontWindow.self : NSWindow.self).init(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
+        if hasKeyboard { window.becomeKey() }
         assistive(true)
         for _ in 0..<50 where elements.isEmpty { settle() }
+    }
+
+    /// The test process is never the active app, so its windows never become key on their own.
+    private final class FrontWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
+        override var canBecomeKey: Bool { true }
     }
 
     func close() {
@@ -102,6 +111,78 @@ final class HostedPanel {
     func step(_ label: String, up: Bool) -> Bool { step(slider(label), up: up) }
     func step(_ slider: Element?, up: Bool) -> Bool {
         perform(up ? "accessibilityPerformIncrement" : "accessibilityPerformDecrement", on: slider)
+    }
+
+    /// An action VoiceOver offers for an element beside its press.
+    func perform(_ action: String, on label: String) -> Bool {
+        guard let node = button(label)?.node,
+              let custom = (Self.attribute(node, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])?.first(where: { $0.name == action })
+        else { return false }
+        let done = custom.handler?() ?? (custom.target.map { _ = $0.perform(custom.selector, with: custom); return true } ?? false)
+        settle()
+        return done
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ element: Element, count: Int) -> NSEvent? {
+        let point = window.convertPoint(fromScreen: NSPoint(x: element.frame.midX, y: element.frame.midY))
+        return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)
+    }
+
+    /// Only for a panel that `hasKeyboard`: any other window holds its first press back for later.
+    func click(_ label: String, count: Int) {
+        guard let element = button(label) else { return }
+        for n in 1...count {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { mouse(type, element, count: n).map(window.sendEvent) }
+        }
+        settle()
+    }
+
+    /// The menu a right-click on a row opens, without showing it.
+    func menu(of label: String) -> NSMenu? {
+        guard let element = button(label), let event = mouse(.rightMouseDown, element, count: 1) else { return nil }
+        var view = host.hitTest(host.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow)
+        while let v = view {
+            if let menu = v.menu(for: event) {
+                menu.delegate?.menuNeedsUpdate?(menu)
+                menu.update()
+                return menu
+            }
+            view = v.superview
+        }
+        return nil
+    }
+    func choose(_ title: String, in menu: NSMenu) {
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
+        settle()
+    }
+
+    /// Tabs through the window until the keyboard is in the list that has a row named `label`.
+    func focusList(of label: String) -> Bool {
+        window.makeFirstResponder(nil)
+        for _ in 0..<30 {
+            window.selectNextKeyView(nil)
+            settle()
+            guard let view = window.firstResponder as? NSView, view !== host, let row = button(label)?.frame else { continue }
+            if window.convertToScreen(view.convert(view.bounds, to: nil)).contains(NSPoint(x: row.midX, y: row.midY)) { return true }
+        }
+        return false
+    }
+
+    enum Key { case upArrow, downArrow, space, `return`, delete }
+    func key(_ key: Key) {
+        let (code, characters): (UInt16, String) = switch key {
+        case .upArrow: (126, "\u{F700}")
+        case .downArrow: (125, "\u{F701}")
+        case .space: (49, " ")
+        case .return: (36, "\r")
+        case .delete: (51, "\u{7F}")
+        }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code).map(window.sendEvent)
+        }
+        settle()
     }
 
     /// Clicks into a field, types over what it holds when there is something to type, and clicks away.

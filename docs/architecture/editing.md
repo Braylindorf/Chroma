@@ -332,10 +332,10 @@ Commands and readers that require a settled document use the pending-edit bounda
   the removed layers in `removing` so tools such as Move and Content-Aware Move can discard targeted edits.
   Crop keeps a released frame across ordinary layer commands and discards an unreleased Straighten line.
   `CropTool.dropStaleFrame` resets it when the canvas size changes.
-- **Undo, redo and history jumps** call `cancelPendingToolEditsForHistory()`. This drains released paint
-  first, so Undo can revert the finished stroke. Mixer Brush cancels any stroke the worker has yet to publish.
+- **Undo, redo, history jumps and snapshot commands** call `cancelPendingToolEditsForHistory()`. This drains
+  released paint first, so Undo can revert the finished stroke. Mixer Brush cancels any stroke the worker has yet to publish.
   The boundary then cancels remaining pending state. If it cancelled the
-  active tool, Undo stops there. Redo and history jumps continue to the requested entry.
+  active tool, Undo stops there. The others continue with what was asked.
 - **Changes without a history step** (selecting a layer, expanding a group) use `modifyWithoutHistory`,
   `changeLayerFocus` or `setGroupDisclosure`. They update the committed document too, so a later `revert` does
   not undo them.
@@ -650,6 +650,15 @@ Restoring an entry keeps session choices that are not part of an edit: the curre
 a compatible CMYK document, the foreground and background inks. `isDirty` compares the current entry's
 identity and the current pixel aspect ratio with their saved values. Both must match to clear the edited dot.
 
+Snapshots (`HistorySnapshots`, `EditorSession+Snapshots.swift`) are named states kept beside the list until they are
+deleted or the document closes. They share tiles as entries do and are not written to files. Restoring one records a
+new entry, so Undo brings back what it replaced. That entry keeps the snapshot's `stateID`, and restoring a snapshot
+whose `stateID` is the current entry's does nothing.
+
+`EditorSession.newDocument(from:)` opens the current state, a step or a snapshot as an untitled document with one
+entry. The two documents share tiles until either writes to them. The new one counts as edited until it is saved,
+because no file holds it.
+
 Treat `documentRevision`, `structureRevision`, `pixelRevision` and `historyRevision` as change tokens. Compare
 them for equality; never rely on a step of exactly one.
 
@@ -695,6 +704,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/MoveTargetingTests.swift` | Layer and Group targets (nested groups, artboards, hidden, locked and empty layers), Expand Layer Group on Click, the hover outline matching the click |
 | `Tests/ChromaIntegrationTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
 | `Tests/ChromaIntegrationTests/AnnotationToolTests.swift` | Color Sampler, Ruler, Slice and Slice Select steps, commands mid-drag, every mode, geometry carrying samplers and slices, sampler readings, Straighten Layer, Export Slices |
+| `Tests/ChromaCoreTests/HistorySnapshotTests.swift`, `Tests/ChromaIntegrationTests/HistorySnapshotWorkflowTests.swift` | Snapshots and new documents from a state in every mode: unfinished edits, undo around a restore, pixels copied or kept, edits reaching the other document |
 | `Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift` | Destination ordering across sessions and quit-time review after a save or Undo |
 | `Tests/ChromaToolsTests/BrushTiltTests.swift`, `Tests/ChromaIntegrationTests/BrushTiltWorkflowTests.swift` | Strokes changing with the tilt switches off, the tip a tilt gives in every storage, preview against result, Undo and Redo |
 | `Tests/ChromaToolsTests/BrushWorkerTests.swift`, `PaintInterleavingTests.swift` | Lost or reordered brush samples, worker cancellation |

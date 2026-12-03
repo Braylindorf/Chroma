@@ -60,6 +60,9 @@ public final class EditorSession: Identifiable, ToolContext {
     public private(set) var undoRedo = UndoRedoAvailability()
     /// Bumped whenever history entries or the current position change (the History panel).
     public private(set) var historyRevision = 0
+    /// Named states kept beside the history (`EditorSession+Snapshots.swift`). Written only when a snapshot is added,
+    /// renamed or deleted, so steps don't re-render their rows.
+    public internal(set) var snapshots = HistorySnapshots()
     /// Bumped whenever the document's structure, properties, selection or history position change.
     public private(set) var structureRevision = 0
     /// Bumped whenever committed pixels change.
@@ -660,13 +663,36 @@ public final class EditorSession: Identifiable, ToolContext {
         restore(d)
     }
     public func jumpToHistory(_ index: Int) {
+        // Settling can commit a released stroke, which drops undone steps or the oldest one and shifts the rest.
+        guard let chosen = history.entries[safe: index]?.id else { return }
+        settleForHistory()
+        guard let index = history.entries.firstIndex(where: { $0.id == chosen }) else { return }
+        restore(history.jump(to: index))
+    }
+    /// What comes before a history state is read or replaced: released paint commits, and a dialog preview and
+    /// everything else unfinished is cancelled.
+    func settleForHistory() {
         endPreviewIfNeeded()
         cancelPendingToolEditsForHistory()
-        restore(history.jump(to: index))
+    }
+    /// Shows a state recorded earlier as a new step, so Undo returns to the state it replaces. Call
+    /// `settleForHistory()` first.
+    func recordRestoring(_ d: Document, stateID: UUID, name: String) {
+        history.record(name, keepingSessionChoices(in: d), stateID: stateID)
+        restore(history.current.document)
     }
     private func restore(_ d: Document) {
         let signpost = PerfSignpost.commit.beginInterval("restore", id: PerfSignpost.commit.makeSignpostID())
         defer { PerfSignpost.commit.endInterval("restore", signpost) }
+        let restored = keepingSessionChoices(in: d)
+        document = restored
+        committedDocument = restored
+        structureDidChange()
+        onInvalidate?(nil)
+        invalidateOverlay()
+    }
+    /// A recorded state as this window shows it: the pixel aspect ratio and paint inks are the current ones.
+    func keepingSessionChoices(in d: Document) -> Document {
         var restored = d
         restored.pixelAspectRatio = document.pixelAspectRatio
         if restored.colorMode == .cmyk, document.colorMode == .cmyk, restored.inkFormat == document.inkFormat,
@@ -674,11 +700,7 @@ public final class EditorSession: Identifiable, ToolContext {
             restored.foregroundInk = document.foregroundInk
             restored.backgroundInk = document.backgroundInk
         }
-        document = restored
-        committedDocument = restored
-        structureDidChange()
-        onInvalidate?(nil)
-        invalidateOverlay()
+        return restored
     }
 
     // MARK: Live preview for dialogs
@@ -725,6 +747,8 @@ public final class EditorSession: Identifiable, ToolContext {
     public func markSavedAtCurrentState() {
         setSavedEntry(history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
+    /// Marks a document that exists in no file, so closing it asks to save even before its first edit.
+    func markNeverSaved() { savedHistoryEntryID = nil }
     /// Marks a specific history entry as the saved state (saves that started before later edits).
     func setSavedEntry(_ id: UUID, pixelAspectRatio: PixelAspectRatio) {
         savedPixelAspectRatio = pixelAspectRatio

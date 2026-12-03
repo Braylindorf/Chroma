@@ -60,6 +60,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | Whether a layer can align or distribute | `session.layerAlignmentReason` | Reads the selected reference and `menuFacts.layerAlignment`, which records content presence and position locks on structural changes. The action measures exact raster bounds. |
 | The settings of type being edited on the canvas | `EditedTypeStyle.shared.style(of:in:)` | The row model follows commits, so the inline editor publishes its settings here. Typing doesn't write it. |
 | Undo / Redo enabled | `session.undoRedo` | Titles ("Undo Brush") are set on the AppKit menu items by `UndoMenuTitles`, so a commit does not rebuild the menu bar. `historySummary` has the names; `historyRevision` drives the History panel's list. |
+| The History panel's snapshots | `session.snapshots` | Written only when a snapshot is added, renamed or deleted, so a step doesn't render their rows. A row holds a snapshot's name and ID, never its document, so deleting one frees its pixels. |
 | The pointer position | `session.pointerLocation` in SwiftUI; `session.pointerFeed` in AppKit | `pointerLocation` is throttled to at most 30 Hz during movement, deduplicated by pixel, and cleared immediately on exit (`PointerPublisher`). `pointerFeed` is unobserved and gets every position; the status bar's AppKit readout draws from it. |
 | Whole-document structure (dialogs, rarely) | `session.snapshot` | Observes `structureRevision`: refreshes on commits, undo/redo and layer changes. |
 | The document's profile, where it came from, and what color controls mean | `session.layerRows.document.profile` (`DocumentProfileFacts`) | Part of the `Equatable` `DocumentSummary` (with size and resolution), written only when it changes: a new profile, mode or depth, or a familiar name once the catalog publishes. Its `interface` value previews control colors. |
@@ -321,6 +322,11 @@ last group, and `AppModel.swatches` reads and writes the colors of every group i
 store, so nothing done to a document redraws it. One drop target covers the panel: `SwatchLayout` works out which
 swatches a drag is between, so its sizes must match `SwatchGrid`. The context menu moves a swatch without dragging.
 
+The History panel (`Panels/HistoryPanel.swift`) lists the document's snapshots above its steps, in at most half the
+space. A click on a snapshot restores it and leaves the keyboard with the canvas; a double-click renames it. Tab reaches
+the snapshots and the steps separately. In the snapshots ↑ and ↓ select, Space restores, Return renames and Delete
+deletes; in the steps ↑ and ↓ go to the step above or below. [Editing](editing.md#history) describes the commands.
+
 ## Persisted user state
 
 Everything here is app-wide and outlives a document. Keys and stored raw values are permanent: keep reading
@@ -409,6 +415,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
 | `SwatchStoreTests.swift`, `SwatchesPanelTests.swift`, `SwatchDragTests.swift` | Swatches lost between launches or to damaged data; `AppModel.swatches` losing names or groups; the panel's clicks, menus, popover and drops; swatch conversion in each mode |
+| `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys |
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
