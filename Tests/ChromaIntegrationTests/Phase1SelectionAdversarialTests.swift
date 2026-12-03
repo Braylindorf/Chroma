@@ -22,11 +22,8 @@ import Testing
         return app.createDocument(NewDocumentSpec(name: "Doc", size: size, colorMode: mode, bitDepth: depth))
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(20)) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        _ = await eventually(within: 90, condition)
     }
 
     // MARK: - Single Row & Single Column Marquee

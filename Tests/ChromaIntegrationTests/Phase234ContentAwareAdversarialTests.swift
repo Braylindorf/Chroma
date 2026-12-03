@@ -31,11 +31,8 @@ import Testing
         return s
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(90)) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        _ = await eventually(within: 90, condition)
     }
 
     private func fillLayer(_ s: EditorSession, _ id: LayerID, color: SIMD4<Float>, rect: IntRect? = nil) {

@@ -708,7 +708,6 @@ struct SelectionBrushAndMarqueeTests {
 
 @MainActor
 func waitForSelectionTool(_ tool: any Tool) async throws {
-    let deadline = ContinuousClock.now + .seconds(90)
-    while tool.hasPendingState, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    try #require(!tool.hasPendingState, "Selection work did not complete")
+    let finished = await eventually(within: 90) { !tool.hasPendingState }
+    try #require(finished, "Selection work did not complete")
 }

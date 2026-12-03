@@ -57,11 +57,8 @@ import Testing
         setDonor(method, in: session)
         tool.mouseDown(event(0), session)
         for i in 1...45 { tool.mouseDragged(event(i), session) }
-        let deadline = ContinuousClock.now + .seconds(90)
-        while session.document.activeLayer?.raster?.exact16Pixel(at: probe) == defect, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        try #require(session.document.activeLayer?.raster?.exact16Pixel(at: probe) != defect)
+        let healed = await eventually(within: 90) { session.document.activeLayer?.raster?.exact16Pixel(at: probe) != defect }
+        try #require(healed)
         #expect(tool.keyDown(.escape, modifiers: [], session))
         let after = try #require(session.document.activeLayer?.raster)
         let coord = TileCoord(x: 0, y: 0)

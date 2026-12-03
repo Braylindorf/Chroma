@@ -392,11 +392,7 @@ import Testing
     }
 
     private func waitForMaskPreview(_ session: EditorSession, after revision: UInt64) async throws -> LayerMask {
-        let deadline = ContinuousClock.now + .seconds(30)
-        repeat {
-            if let mask = session.document.activeLayer?.mask, mask.revision != revision { return mask }
-            await pump(0.02)
-        } while ContinuousClock.now < deadline
+        _ = await eventually { session.document.activeLayer?.mask.map { $0.revision != revision } == true }
         return try #require((session.document.activeLayer?.mask).flatMap { $0.revision != revision ? $0 : nil },
                             "The mask previews a changed revision.")
     }
