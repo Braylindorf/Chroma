@@ -30,13 +30,16 @@ enum RasterIO {
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
             throw IOError.corrupt("ImageIO could not read the clipboard image")
         }
-        let (image, properties) = try image(from: source)
-        if let labTransfer, let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
-           let photometric = tiff[kCGImagePropertyTIFFPhotometricInterpretation] as? Int, [8, 9].contains(photometric) {
-            return try labTransfer.decodedTIFF(image, orientation: properties[kCGImagePropertyOrientation] as? Int ?? 1,
-                                               photometric: photometric)
+        if let labTransfer, RasterICC.Container(CGImageSourceGetType(source).map { $0 as String } ?? "") == .tiff {
+            let (image, properties) = try image(from: source)
+            if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+               let photometric = tiff[kCGImagePropertyTIFFPhotometricInterpretation] as? Int, [8, 9].contains(photometric) {
+                return try labTransfer.decodedTIFF(image, orientation: properties[kCGImagePropertyOrientation] as? Int ?? 1,
+                                                   photometric: photometric)
+            }
+            return try read(source, data: data, decodedImage: (image, properties), preserveClipboardPrecision: true)
         }
-        return try read(source, data: data, decodedImage: (image, properties), preserveClipboardPrecision: true)
+        return try read(source, data: data, preserveClipboardPrecision: true)
     }
 
     private static func read(_ source: CGImageSource, data: Data,
@@ -47,6 +50,12 @@ enum RasterIO {
         let container = RasterICC.Container(type)
         if container == .tiff, let lab = try TIFFLab.read(data, profile: labProfile, settings: labConversion) {
             return lab
+        }
+        let hasAlternateColorTags = container == .png || container == .heif
+        var colorTag = hasAlternateColorTags ? try RasterColorTag.read(data, container: container) : nil
+        if case .hdr(let hdr) = colorTag {
+            if let document = try? readHDR(hdr, from: source) { return document }
+            colorTag = try RasterColorTag.read(data, container: container, recognizeHDR: false)
         }
         let (image, properties) = try decodedImage ?? image(from: source)
         if image.colorSpace?.model == .cmyk || properties[kCGImagePropertyColorModel] as? String == "CMYK" {
@@ -79,14 +88,10 @@ enum RasterIO {
         let format = mode.pixelFormat(for: bitDepth)
         let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
         let profile: WorkingColorProfile
-        if mode == .rgb {
-            profile = try sourceProfile(data, container: container, properties: properties, depth: bitDepth)
-        } else if mode == .grayscale, bitDepth != .thirtyTwo {
-            let bytes = try RasterICC.read(data, container: container)
-            if bytes == nil, container == .other, properties[kCGImagePropertyProfileName] != nil {
-                throw IOError.unsupportedFormat("extracting the grayscale ICC profile from this image container")
-            }
-            profile = try .fileGray(bytes, depth: bitDepth)
+        if mode == .rgb || (mode == .grayscale && bitDepth != .thirtyTwo) {
+            let gray = mode == .grayscale
+            let bytes = hasAlternateColorTags ? try colorTag?.bytes(gray: gray) : try RasterICC.read(data, container: container)
+            profile = try fileProfile(bytes, gray: gray, container: container, properties: properties, depth: bitDepth)
         } else {
             profile = .system(workingProfile(image.colorSpace, label: properties[kCGImagePropertyProfileName] as? String))
         }
@@ -134,11 +139,9 @@ enum RasterIO {
         } else {
             surface = try ImageTiles.decode(decoded, orientation: orientation, format: format, colorSpace: space)
         }
-        let dpi = properties[kCGImagePropertyDPIWidth] as? Double
-            ?? properties[kCGImagePropertyDPIHeight] as? Double
         var background = Layer(name: "Background", content: .pixels(RasterContent(surface: surface)))
         background.locks = [.position]
-        var document = Document(size: size, resolution: dpi.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 72,
+        var document = Document(size: size, resolution: resolution(properties),
                                 workingProfile: profile, pixelFormat: surface.format, layers: [background])
         document.colorMode = mode
         document.bitDepth = bitDepth
@@ -153,23 +156,34 @@ enum RasterIO {
                 guard input.colorMode != .cmyk, let raster = input.activeLayer?.raster else { return nil }
                 return try profile.convertIncomingGray(raster.read(documentRect: input.bounds), from: input.colorProfile)
             }
+            let container = RasterICC.Container(CGImageSourceGetType(source).map { $0 as String } ?? "")
+            let hasAlternateColorTags = container == .png || container == .heif
+            var tag = hasAlternateColorTags ? try? RasterColorTag.read(data, container: container) : nil
+            if case .hdr(let hdr) = tag {
+                if let input = try? readHDR(hdr, from: source), let raster = input.activeLayer?.raster,
+                   let converted = try? raster.transferring(from: input.colorProfile, to: profile, format: .rgba32f,
+                                                            settings: .init()) {
+                    return converted.read(documentRect: input.bounds)
+                }
+                tag = nil
+            }
             let (image, properties) = try image(from: source)
             guard image.colorSpace?.model == .rgb || image.colorSpace?.model == .indexed else {
                 return try decode(image, properties: properties, profile: profile)
             }
-            let type = CGImageSourceGetType(source).map { $0 as String } ?? ""
-            let original = try sourceProfile(data, container: .init(type), properties: properties)
+            let bytes = try (tag ?? RasterColorTag.read(data, container: container, recognizeHDR: false))?.bytes(gray: false)
+            let original = try fileProfile(bytes, gray: false, container: container, properties: properties)
             return try decode(preservingTag(image, colorSpace: original.cgColorSpace), properties: properties, profile: profile)
         }()
     }
 
-    private static func sourceProfile(_ data: Data, container: RasterICC.Container,
-                                      properties: [CFString: Any], depth: BitDepth = .eight) throws -> WorkingColorProfile {
-        let bytes = try RasterICC.read(data, container: container)
+    private static func fileProfile(_ bytes: Data?, gray: Bool, container: RasterICC.Container,
+                                    properties: [CFString: Any], depth: BitDepth = .eight) throws -> WorkingColorProfile {
         if bytes == nil, container == .other, properties[kCGImagePropertyProfileName] != nil {
-            throw IOError.unsupportedFormat("extracting an exact embedded ICC profile from this image container")
+            let extraction = gray ? "the grayscale ICC profile" : "an exact embedded ICC profile"
+            throw IOError.unsupportedFormat("extracting \(extraction) from this image container")
         }
-        return try .fileRGB(bytes, depth: depth)
+        return try gray ? .fileGray(bytes, depth: depth) : .fileRGB(bytes, depth: depth)
     }
 
     /// Retags provider samples without color matching. This also covers files whose ICC was normalized by ImageIO.
@@ -196,14 +210,29 @@ enum RasterIO {
         return tagged
     }
 
-    private static func image(from source: CGImageSource) throws -> (CGImage, [CFString: Any]) {
+    private static func readHDR(_ hdr: CodedHDRRaster, from source: CGImageSource) throws -> Document? {
+        let options = [kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR,
+                       kCGImageSourceShouldAllowFloat: true,
+                       kCGImageSourceGenerateImageSpecificLumaScaling: false] as CFDictionary
+        let (image, properties) = try image(from: source, options: options)
+        guard let depth = properties[kCGImagePropertyDepth] as? Int else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return try hdr.document(from: image, depth: depth, orientation: orientation, resolution: resolution(properties))
+    }
+
+    private static func resolution(_ properties: [CFString: Any]) -> Double {
+        let dpi = properties[kCGImagePropertyDPIWidth] as? Double ?? properties[kCGImagePropertyDPIHeight] as? Double
+        return dpi.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 72
+    }
+
+    private static func image(from source: CGImageSource, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
         let index = CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         if let width = properties[kCGImagePropertyPixelWidth] as? Int,
            let height = properties[kCGImagePropertyPixelHeight] as? Int {
             _ = try FileIO.rasterByteCount(width: width, height: height, stride: PixelBuffer.bytesPerPixel)
         }
-        guard let image = CGImageSourceCreateImageAtIndex(source, index, sourceOptions),
+        guard let image = CGImageSourceCreateImageAtIndex(source, index, options ?? sourceOptions),
               CGImageSourceGetStatusAtIndex(source, index) == .statusComplete else {
             throw IOError.corrupt("ImageIO could not decode the image")
         }
@@ -297,9 +326,8 @@ enum RasterIO {
         }
 
         try finalize(destination, image: image, resolution: resolution, format: format, options: options)
-        let encoded = data as Data
-        guard options.embedColorProfile else { return encoded }
-        return try RasterICCExport.exact(layout.exportProfile.bytes, in: encoded, container: .init(type.identifier))
+        let profileBytes = options.embedColorProfile ? layout.exportProfile.bytes : nil
+        return try RasterICCExport.exact(profileBytes, in: data as Data, container: .init(type.identifier))
     }
 
     static func write(_ source: any CompositeBandSource, profile: WorkingColorProfile, resolution: Double?,
@@ -348,6 +376,8 @@ enum RasterIO {
             try encoded.get()
             if options.embedColorProfile, documentMode == .rgb || profile.graySpace != nil {
                 try RasterICCExport.restore(layout.exportProfile.bytes, in: temporary, container: .init(type.identifier))
+            } else if !options.embedColorProfile, format == .png {
+                try RasterICCExport.restore(nil, in: temporary, container: .png)
             }
         })
     }

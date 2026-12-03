@@ -215,11 +215,12 @@ loss of hidden color and possible quantization of straight samples. Lab and CMYK
 
 [`RasterIO.exactRows`](../../Sources/ChromaIO/RasterIO.swift) tries the strict PNG and classic TIFF readers.
 Either reader can use [`Exact16Rows`](../../Sources/ChromaIO/Exact16Rows.swift) to copy words into straight UInt16
-tiles, repeat Gray into RGB, fill absent alpha with 65535 and preserve the file's ICC bytes. If the row path rejects
-the file or throws, import falls through to ImageIO. `FileIO.maximumRasterBytes` bounds the decoded allocation.
+tiles, repeat Gray into RGB, fill absent alpha with 65535 and attach the file's color characterization.
+If the row path rejects the file or throws, import falls through to ImageIO. `FileIO.maximumRasterBytes` bounds the decoded allocation.
 
 - `Exact16PNG` reads static, noninterlaced PNG types 0, 2, 4 and 6 and validates chunk CRCs and
-  Deflate termination. Interlacing and metadata that require ImageIO use its decoded sample provider.
+  Deflate termination. It uses the same color chunk reader as the ImageIO path. Interlacing and metadata that
+  require ImageIO use its decoded sample provider.
 - [`Exact16TIFF`](../../Sources/ChromaIO/Exact16TIFF.swift) reads unsigned, contiguous RGB or BlackIsZero Gray strips with optional unassociated
   alpha, in either byte order. It supports raw and Deflate strips, including the horizontal predictor.
   ImageIO handles other TIFF layouts, including LZW, PackBits, tiles, planar storage and orientation.
@@ -287,17 +288,36 @@ Native CMYK flat import requires [TIFF](#cmyk-interchange).
 
 [`RasterICC`](../../Sources/ChromaIO/RasterICC.swift) extracts container ICC bytes without calling
 `CGColorSpace.copyICCData()`. It supports PNG iCCP, segmented JPEG APP2, classic and BigTIFF ICC fields,
-a HEIF primary item's ICC color property, WebP ICCP, BMP V5, JPEG 2000 color boxes and GIF ICC extensions.
-When the ICC is absent, `WorkingColorProfile.fileRGB` and `fileGray` assume system sRGB and Generic Gray Gamma 2.2,
-respectively. CMYK readers assume Generic CMYK. Open can substitute a [Color Settings default](ui.md#color-profiles)
-through `AppModel.assumingColorSettings`. An unsupported container with an ImageIO-reported ICC, a damaged payload
-or a profile for a different model produces an open error. `ImageTiles` copies accessible device samples for managed
-Gray and [16-bit import](#16-bit-flat-files). RGB drawing uses the source profile.
+a HEIF or AVIF primary item's ICC color property, WebP ICCP, BMP V5, JPEG 2000 color boxes and GIF ICC extensions.
+
+[`RasterColorTag`](../../Sources/ChromaIO/RasterColorTag.swift) resolves PNG color chunks in precedence order
+defined by [PNG Third Edition](https://www.w3.org/TR/png-3/): supported `cICP`, `iCCP`,
+`sRGB`, then `gAMA` with optional `cHRM`. A lone `gAMA` uses the sRGB primaries. Gamma 45455 with sRGB
+chromaticities selects sRGB. SDR Gray uses a one-channel profile. HEIF and AVIF use the primary item's `nclx`
+when it has no ICC. Both coded color formats share PrismColor's H.273 primaries and transfer mapping.
+ImageIO handles HEIF and AVIF matrix and range decoding to RGB. Unrecognized tags, including narrow-range
+PNG `cICP`, fall through to the next usable characterization.
+
+[`CodedHDRRaster`](../../Sources/ChromaIO/CodedHDRRaster.swift) reads PQ and HLG codes directly from
+ImageIO's integer sample provider with HDR decoding enabled. Open and Place produce premultiplied Float32
+RGB in a linear ICC with the file's primaries. Grayscale codes fill all three RGB channels. PQ uses the
+ST 2084 EOTF. HLG uses the BT.2100 inverse OETF and reference OOTF with gamma 1.2 and a 1000 cd/m² peak.
+Both use BT.2408 reference white at 203 cd/m² for 1.0 and retain values above 1. If the provider layout or
+transfer does not expose usable codes, import falls through to the remaining color sources.
+
+Supported alternatives to ICC count as embedded color characterizations. PNG and HEIC exports embed the
+matching ICC using the same path as an imported ICC. With no usable characterization, `WorkingColorProfile.fileRGB`
+and `fileGray` assume system sRGB and Generic Gray Gamma 2.2. CMYK readers assume Generic CMYK. Open can
+substitute a [Color Settings default](ui.md#color-profiles) through `AppModel.assumingColorSettings`.
+An unsupported container with an ImageIO-reported ICC, a damaged ICC payload or a profile for a different
+model produces an open error. `ImageTiles` copies accessible device samples for managed Gray and
+[16-bit import](#16-bit-flat-files). RGB drawing uses the source profile.
 
 [`RasterICCExport`](../../Sources/ChromaIO/RasterICCExport.swift) repairs tagged RGB and managed Gray output
 after ImageIO using `RasterExportLayout.exportProfile`, which can be a managed Gray document's RGB carrier.
 `RasterIO.write` repairs the profile inside the atomic save. PNG and JPEG can add or replace their profile
-metadata. TIFF and HEIC repair existing fields or properties. WebP, GIF and BMP can omit the tag when the encoder
+metadata. PNG removes competing color-space tags from ICC-tagged output and omits color-space tags from untagged output.
+TIFF and HEIC repair existing fields or properties. WebP, GIF and BMP can omit the tag when the encoder
 leaves it out. Non-TIFF Lab uses its RGB carrier when embedding is enabled, with tagging handled by ImageIO
 on the streamed `RasterIO.write` path.
 

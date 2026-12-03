@@ -133,8 +133,8 @@ import zlib
             let nonDirect = try tiff(samples, layout: .rgba, profile: profile.bytes, override: (tag, 2))
             #expect(try Exact16TIFF.read(nonDirect) == nil, "TIFF tag \(tag)")
         }
-        for marker in ["acTL", "eXIf", "sBIT", "cICP", "tRNS", "gAMA"] {
-            let invalid = try png(samples, layout: .rgba, profile: marker == "gAMA" ? nil : profile.bytes, marker: marker)
+        for marker in ["acTL", "eXIf", "sBIT", "tRNS"] {
+            let invalid = try png(samples, layout: .rgba, profile: profile.bytes, marker: marker)
             #expect(try Exact16PNG.read(invalid) == nil, "\(marker)")
         }
         let interlaced = try png(samples, layout: .rgba, profile: profile.bytes, interlaced: true)

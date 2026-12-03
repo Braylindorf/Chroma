@@ -22,9 +22,11 @@ enum Exact16PNG {
         guard data[26] == 0, data[27] == 0, data[28] == 0 else { return nil }
         let size = IntSize(width: RasterICC.number(data, 16, 4), height: RasterICC.number(data, 20, 4))
         guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else { throw IOError.corrupt("invalid PNG dimensions") }
+        let colorTag = try RasterColorTag.read(data, container: .png)
+        if case .hdr = colorTag { return nil }
         var pieces: [Range<Int>] = []
         var offset = 8
-        var ended = false, separated = false, colorHints = false, standardRGB = false
+        var ended = false, separated = false
         var resolution = 72.0
         var supported = true
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
@@ -57,12 +59,10 @@ enum Exact16PNG {
                         let ppm = RasterICC.number(data, body.lowerBound, 4)
                         if ppm > 0 { resolution = Double(ppm) * 0.0254 }
                     }
-                case "gAMA", "cHRM": colorHints = true
-                case "sRGB": standardRGB = true
-                case "iCCP":
-                    guard pieces.isEmpty else { throw IOError.corrupt("PNG ICC profile follows image data") }
+                case "cICP", "iCCP", "sRGB", "gAMA", "cHRM":
+                    guard pieces.isEmpty else { throw IOError.corrupt("PNG color chunk follows image data") }
                 case "PLTE": break // Suggested palette for RGB, not used to interpret the samples.
-                case "tRNS", "eXIf", "acTL", "cICP", "sBIT": supported = false; return
+                case "tRNS", "eXIf", "acTL", "sBIT": supported = false; return
                 default:
                     if source[tag] & 0x20 == 0 { supported = false; return } // Unrecognized critical chunk.
                 }
@@ -73,8 +73,7 @@ enum Exact16PNG {
         guard supported else { return nil }
         guard ended else { throw IOError.corrupt("PNG end chunk missing") }
         guard !pieces.isEmpty else { throw IOError.corrupt("PNG image data missing") }
-        let profile = try RasterICC.read(data, container: .png)
-        if (standardRGB && (gray || profile != nil)) || (colorHints && profile == nil && !standardRGB) { return nil }
+        let profile = try colorTag?.bytes(gray: gray)
         let bpp = 2 * ((gray ? 1 : 3) + (alpha ? 1 : 0))
         return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             let input = bytes.bindMemory(to: UInt8.self)

@@ -8,7 +8,7 @@ enum RasterICCExport {
         let bytes: Data
     }
 
-    static func exact(_ profile: Data, in data: Data, container: RasterICC.Container) throws -> Data {
+    static func exact(_ profile: Data?, in data: Data, container: RasterICC.Container) throws -> Data {
         let changes = try edits(profile, in: data, container: container)
         guard !changes.isEmpty else { return data }
         var result = data
@@ -16,7 +16,7 @@ enum RasterICCExport {
         return result
     }
 
-    static func restore(_ profile: Data, in url: URL, container: RasterICC.Container) throws {
+    static func restore(_ profile: Data?, in url: URL, container: RasterICC.Container) throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let changes = try edits(profile, in: data, container: container)
         guard !changes.isEmpty else { return }
@@ -50,45 +50,17 @@ enum RasterICCExport {
         }
     }
 
-    private static func edits(_ profile: Data, in data: Data, container: RasterICC.Container) throws -> [Edit] {
+    private static func edits(_ profile: Data?, in data: Data, container: RasterICC.Container) throws -> [Edit] {
+        if container == .png { return try pngEdits(profile, in: data) }
+        guard let profile else { return [] }
         switch container {
-        case .png, .jpeg, .tiff, .heif, .webp, .bitmap, .gif: break
+        case .jpeg, .tiff, .heif, .webp, .bitmap, .gif: break
         default: return []
         }
 
         let previous = try RasterICC.read(data, container: container)
         if previous == profile { return [] }
         switch container {
-        case .png:
-            var chunk = Data("iCCPICC Profile\0\0".utf8)
-            var compressed = Data(count: Int(compressBound(uLong(profile.count))))
-            var count = uLongf(compressed.count)
-            let status = compressed.withUnsafeMutableBytes { output in
-                profile.withUnsafeBytes { input in
-                    compress2(output.bindMemory(to: UInt8.self).baseAddress, &count,
-                              input.bindMemory(to: UInt8.self).baseAddress, uLong(input.count), Z_DEFAULT_COMPRESSION)
-                }
-            }
-            guard status == Z_OK else { throw IOError.writeFailed("could not compress the PNG ICC profile") }
-            compressed.count = Int(count)
-            chunk.append(compressed)
-            let crc = chunk.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count)) }
-            var bytes = Data()
-            bytes.appendBE(UInt32(chunk.count - 4))
-            bytes.append(chunk)
-            bytes.appendBE(UInt32(crc))
-            if let range = try RasterICC.pngProfile(in: data) { return [Edit(range: range, bytes: bytes)] }
-            // Insert at the end of IHDR. sRGB asserts a different characterization and cannot coexist with iCCP.
-            var changes = [Edit(range: 33..<33, bytes: bytes)]
-            var start = 33
-            while start <= data.count - 12, !RasterICC.tag(data, start + 4, "IDAT") {
-                let size = RasterICC.number(data, start, 4) + 12
-                if RasterICC.tag(data, start + 4, "sRGB") {
-                    changes.append(Edit(range: start..<start + size, bytes: Data()))
-                }
-                start += size
-            }
-            return changes
         case .jpeg:
             let original = try RasterICC.jpegProfile(in: data).segments
             let maximum = 65519
@@ -161,6 +133,43 @@ enum RasterICCExport {
             return [Edit(range: entry.extensionRange, bytes: bytes)]
         default: return []
         }
+    }
+
+    private static func pngEdits(_ profile: Data?, in data: Data) throws -> [Edit] {
+        // ImageIO can emit sRGB even for a DeviceRGB image. For tagged output, cICP or sRGB
+        // must not conflict with the exact ICC delivered by the exporter.
+        let removed: Set<String> = profile == nil ? ["cICP", "iCCP", "sRGB", "gAMA", "cHRM"] : ["cICP", "sRGB"]
+        var changes: [Edit] = []
+        var start = 33
+        while start <= data.count - 12 {
+            let name = String(decoding: data[start + 4..<start + 8], as: UTF8.self)
+            if name == "IDAT" || name == "IEND" { break }
+            let size = RasterICC.number(data, start, 4) + 12
+            guard size <= data.count - start else { throw IOError.writeFailed("invalid PNG chunk") }
+            if removed.contains(name) { changes.append(Edit(range: start..<start + size, bytes: Data())) }
+            start += size
+        }
+        guard let profile, try RasterICC.read(data, container: .png) != profile else { return changes }
+        var chunk = Data("iCCPICC Profile\0\0".utf8)
+        var compressed = Data(count: Int(compressBound(uLong(profile.count))))
+        var count = uLongf(compressed.count)
+        let status = compressed.withUnsafeMutableBytes { output in
+            profile.withUnsafeBytes { input in
+                compress2(output.bindMemory(to: UInt8.self).baseAddress, &count,
+                          input.bindMemory(to: UInt8.self).baseAddress, uLong(input.count), Z_DEFAULT_COMPRESSION)
+            }
+        }
+        guard status == Z_OK else { throw IOError.writeFailed("could not compress the PNG ICC profile") }
+        compressed.count = Int(count)
+        chunk.append(compressed)
+        let crc = chunk.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count)) }
+        var bytes = Data()
+        bytes.appendBE(UInt32(chunk.count - 4))
+        bytes.append(chunk)
+        bytes.appendBE(UInt32(crc))
+        let replacement = try RasterICC.pngProfile(in: data) ?? 33..<33
+        changes.append(Edit(range: replacement, bytes: bytes))
+        return changes.sorted { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }
     }
 
     private static func littleWord(_ value: Int) throws -> Data {
