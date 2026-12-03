@@ -157,7 +157,7 @@ enum ShortcutCatalog {
         ("File", "Export", "⌥⇧⌘W"), ("File", "Close", "⌘W"),
         ("Edit", "Undo", "⌘Z"), ("Edit", "Redo", "⇧⌘Z"), ("Edit", "Cut", "⌘X"), ("Edit", "Copy", "⌘C"),
         ("Edit", "Copy Merged", "⇧⌘C"), ("Edit", "Paste", "⌘V"), ("Edit", "Fill", "⇧F5"),
-        ("Edit", "Free Transform", "⌘T"), ("Edit", "Color Settings", "⇧⌘K"),
+        ("Edit", "Free Transform", "⌘T"), ("Edit", "Transform Again", "⇧⌘T"), ("Edit", "Color Settings", "⇧⌘K"),
         ("Image", "Levels", "⌘L"), ("Image", "Curves", "⌘M"), ("Image", "Hue/Saturation", "⌘U"),
         ("Image", "Color Balance", "⌘B"), ("Image", "Black & White", "⌥⇧⌘B"), ("Image", "Invert", "⌘I"),
         ("Image", "Desaturate", "⇧⌘U"), ("Image", "Image Size", "⌥⌘I"), ("Image", "Canvas Size", "⌥⌘C"),

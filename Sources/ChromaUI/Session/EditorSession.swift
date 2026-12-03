@@ -227,6 +227,18 @@ public final class EditorSession: Identifiable, ToolContext {
     public private(set) var overlayRevision = 0
     /// Whether a Free Transform is pending (the Move options bar's checkbox). Written only when it changes.
     public private(set) var isFreeTransforming = false
+    public private(set) var freeTransformMode: TransformMode?
+    @ObservationIgnored var lastLayerTransform: TransformRepeat?
+    @ObservationIgnored private var transformSelectionCoverage: (revision: UInt64, isHard: Bool)?
+
+    /// Native ink permutation needs only the hard-edge fact, cached across commits with the same selection.
+    func hardInkTransformSelection() -> Bool? {
+        guard document.colorMode == .cmyk, let selection = document.selection else { return nil }
+        if let coverage = transformSelectionCoverage, coverage.revision == selection.revision { return coverage.isHard }
+        let hard = selection.isHardEdged
+        transformSelectionCoverage = (selection.revision, hard)
+        return hard
+    }
 
     // MARK: Rendering hooks (set by the canvas view)
     @ObservationIgnored public internal(set) var transformPreview: TransformPreview?
@@ -345,6 +357,14 @@ public final class EditorSession: Identifiable, ToolContext {
         commit(actionName, constrainingEdits: true)
     }
 
+    public func commitTransform(_ actionName: String, repeating transform: TransformRepeat, exact: Bool) {
+        let previous = history.current.id
+        commit(actionName, constrainingEdits: !exact)
+        guard history.current.id != previous else { return }
+        lastLayerTransform = transform
+        refreshMenuFacts()
+    }
+
     public func commit(_ actionName: String, painting paint: UsedPaint) {
         recordingPaint(paint) { commit(actionName) }
     }
@@ -384,8 +404,9 @@ public final class EditorSession: Identifiable, ToolContext {
     }
 
     func refreshFreeTransformState() {
-        let transforming = SelectionTools.hasFreeTransform(self)
-        if transforming != isFreeTransforming { isFreeTransforming = transforming }
+        let mode = SelectionTools.freeTransformMode(self)
+        if mode != freeTransformMode { freeTransformMode = mode }
+        if (mode != nil) != isFreeTransforming { isFreeTransforming = mode != nil }
     }
 
     public func finishReleasedPaint() {

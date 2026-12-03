@@ -266,11 +266,54 @@ public extension EditorSession {
 
     // MARK: Image
 
-    func flipActiveLayer(horizontal: Bool) {
+    func layerTransformReason(_ mode: TransformMode? = nil) -> String? {
+        mode == .perspective ? menuFacts.perspectiveTransform : menuFacts.layerTransform
+    }
+
+    var transformAgainReason: String? { menuFacts.transformAgain }
+
+    func beginLayerTransform(_ mode: TransformMode? = nil) {
+        if let reason = SelectionTools.layerTransformReason(in: document, mode: mode) {
+            showMessage(reason)
+            return
+        }
+        endPreviewIfNeeded()
+        SelectionTools.beginFreeTransform(self, mode: mode)
+    }
+
+    func turnActiveLayer(_ turn: LayerTurn) {
+        let operation = TransformRepeat.turn(turn)
+        if let reason = SelectionTools.repeatTransformReason(operation, in: document,
+                                                             hardSelection: hardInkTransformSelection()) {
+            showMessage(reason)
+            return
+        }
+        if SelectionTools.turnOpenTransform(turn, in: self) { return }
+        endPreviewIfNeeded()
         endPendingToolEdits()
-        guard let id = document.activeLayerID else { showMessage("Select a layer first."); return }
-        guard document.activeLayer?.locks.contains(.pixels) != true else { showMessage("The layer is locked."); return }
-        transformDocument(horizontal ? "Flip Horizontal" : "Flip Vertical", exactPermutation: true) { ImageOps.flipLayer($0, id, horizontal: horizontal) }
+        SelectionTools.applyLayerTransform(operation, named: turn.title, in: self)
+    }
+
+    func transformAgain() {
+        guard let operation = lastLayerTransform else { showMessage("Apply a transform first."); return }
+        if let reason = SelectionTools.repeatTransformReason(operation, in: document,
+                                                             hardSelection: hardInkTransformSelection()) {
+            showMessage(reason)
+            return
+        }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        SelectionTools.applyLayerTransform(operation, named: "Transform Again", in: self)
+    }
+
+    func flipActiveLayer(horizontal: Bool) {
+        if let reason = SelectionTools.flipLayerReason(in: document) {
+            showMessage(reason)
+            return
+        }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        SelectionTools.flipActiveLayer(in: self, horizontal: horizontal)
     }
 
     func cropToSelection() {

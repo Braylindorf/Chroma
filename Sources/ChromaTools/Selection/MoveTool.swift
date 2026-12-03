@@ -21,26 +21,25 @@ final class MoveTool: Tool, SnapFeedbackProviding {
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .move }
 
-    func beginTransform(_ ctx: any ToolContext) {
-        if let reason = InkOperation.freeTransform.reason(mode: ctx.document.colorMode, depth: ctx.document.bitDepth) {
+    var transformMode: TransformMode? { transform?.mode }
+
+    func beginTransform(_ ctx: any ToolContext, mode: TransformMode? = nil) {
+        discardIfStale(ctx)
+        if move != nil || boxResize != nil { commitPending(ctx) }
+        ctx.finishReleasedPaint()
+        let target: TransformTarget = mode == .perspective ? .perspective : .interactive
+        if let reason = target.reason(in: ctx.document, id: ctx.document.activeLayerID, hardSelection: nil) {
             ctx.showMessage(reason)
             return
         }
-        guard transform == nil else { return }
-        if move != nil { commitPending(ctx) }
-        ctx.finishReleasedPaint()
-        guard let layer = ctx.document.activeLayer else {
-            ctx.showMessage("Select a layer to transform.")
+        if let transform {
+            if let mode {
+                transform.setMode(mode)
+                ctx.invalidateOverlay()
+            }
             return
         }
-        guard ctx.document.isEffectivelyVisible(layer.id) else {
-            ctx.showMessage("The target layer is hidden.")
-            return
-        }
-        guard !layer.locks.contains(.position), !layer.locks.contains(.pixels) else {
-            ctx.showMessage("The layer is locked.")
-            return
-        }
+        guard let layer = ctx.document.activeLayer else { return }
         let selection = layer.kind == .pixels ? ctx.document.selection : nil
         let format = ctx.document.pixelFormat == .rgba16u ? layer.raster?.surface.format ?? .rgba16u : ctx.document.pixelFormat
         let lifted = selection.flatMap { LiftedPixels(layer: layer, selection: $0, format: format) }
@@ -52,9 +51,21 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             ctx.showMessage("The layer has no content to transform.")
             return
         }
-        transform = FreeTransform(base: ctx.document, layer: layer, source: source, lifted: lifted)
+        transform = FreeTransform(base: ctx.document, layer: layer, source: source, lifted: lifted, mode: mode ?? .scale)
         pendingRevision = ctx.structureRevision
         ctx.invalidateOverlay()
+    }
+
+    /// Turns the pending box and consumes any mouse-up from the previous drag.
+    func turnTransform(_ turn: LayerTurn, in ctx: any ToolContext) -> Bool {
+        discardIfStale(ctx)
+        guard let transform else { return false }
+        if let reason = TransformTarget.permutation.reason(in: ctx.document, id: transform.id, hardSelection: nil) {
+            ctx.showMessage(reason)
+        } else {
+            transform.turn(turn, in: ctx)
+        }
+        return true
     }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
@@ -214,8 +225,10 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         if let transform {
             self.transform = nil
             _ = ctx.setTransformPreview(nil)
-            if transform.changed, transform.apply(ctx, interpolation: ctx.options.selection.interpolation) {
-                ctx.commit("Free Transform")
+            let interpolation = ctx.options.selection.interpolation
+            if transform.changed, let operation = transform.repeatOperation(interpolation: interpolation),
+               transform.apply(ctx, interpolation: interpolation) {
+                ctx.commitTransform("Free Transform", repeating: operation, exact: transform.appliedPermutation)
             }
         } else if let move {
             self.move = nil
@@ -352,25 +365,6 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         if layer.kind == .pixels, let selection = ctx.document.selection { return selection.bounds }
         return transformBounds(layer)
     }
-
-    private func transformBounds(_ layer: Layer) -> IntRect? {
-        if let raster = layer.raster,
-           let bounds = raster.surface.format == .rgba16u ? raster.planeBounds() : raster.contentBounds() { return bounds }
-        let rect: CGRect
-        switch layer.content {
-        case .text(let text, _):
-            let affine = CGAffineTransform(translationX: -text.origin.x, y: -text.origin.y)
-                .concatenating(text.transform)
-                .concatenating(CGAffineTransform(translationX: text.origin.x, y: text.origin.y))
-            rect = TextRenderer.bounds(of: text).applying(affine)
-        case .shape(let shape, _):
-            rect = ShapeRenderer.path(of: shape).boundingBoxOfPath
-        default:
-            return nil
-        }
-        return !rect.isNull && !rect.isInfinite && !rect.isEmpty ? IntRect(enclosing: rect) : nil
-    }
-
 
     private static func movable(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> [LayerID] {
         layers.flatMap { layer -> [LayerID] in

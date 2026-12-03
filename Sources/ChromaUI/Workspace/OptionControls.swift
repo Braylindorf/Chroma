@@ -163,6 +163,7 @@ struct OptionMenu<Value: Hashable>: View {
     let options: [Value]
     let title: (Value) -> String
     var sections: [[Value]]? = nil
+    var reason: ((Value) -> String?)? = nil
     var help: String
     var width: CGFloat = 110
 
@@ -173,10 +174,10 @@ struct OptionMenu<Value: Hashable>: View {
                 if let sections {
                     ForEach(Array(sections.enumerated()), id: \.offset) { i, section in
                         if i > 0 { Divider() }
-                        ForEach(section, id: \.self) { Text(title($0)).tag($0) }
+                        ForEach(section, id: \.self) { optionLabel($0).tag($0) }
                     }
                 } else {
-                    ForEach(options, id: \.self) { Text(title($0)).tag($0) }
+                    ForEach(options, id: \.self) { optionLabel($0).tag($0) }
                 }
             }
             .labelsHidden()
@@ -185,6 +186,14 @@ struct OptionMenu<Value: Hashable>: View {
             .frame(width: width)
         }
         .help(help)
+    }
+
+    @ViewBuilder private func optionLabel(_ value: Value) -> some View {
+        if let reason = reason?(value) {
+            Text(title(value)).disabledMenuItem(because: reason)
+        } else {
+            Text(title(value))
+        }
     }
 }
 

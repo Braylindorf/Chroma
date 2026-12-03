@@ -491,10 +491,26 @@ and mask revisions use `PaintDestination` for these paint tools.
 
 Free Transform sends display-only samples with `ctx.setTransformPreview(_:)` and applies the edit once,
 on commit. `EditorSession.isFreeTransforming` (refreshed on overlay invalidation and when the preview clears) drives
-the Move options bar's Free Transform checkbox: turning it off applies the transform as Return does, and the
-Interpolation menu shows only while a transform is pending. Affine text and shape samples include the mapping for the canvas worker to redraw geometry
-when commit redraws the layer. The shared drawing code lives in `ChromaCore/Vector`. A context without a
+the Move options bar's Free Transform checkbox. Turning it off applies the transform as Return does.
+Mode and Interpolation appear while the box is open. Edit ▸ Transform opens that same box in Scale,
+Rotate, Skew, Distort or Perspective mode. Switching modes keeps the current quad and ends the current
+drag. Modifier chords still override the handle behavior. Affine text and shape samples include the
+mapping for the canvas worker to redraw the geometry. The shared drawing code lives in `ChromaCore/Vector`. A context without a
 preview renderer returns `false` and the tool falls back to updating the live document.
+
+Edit ▸ Transform acts on the active layer when several layers are selected. The canvas-centered flips
+also act on descendants of an active group. The 90° and 180° commands turn the open quad or apply one
+undoable turn to the active layer. `LayerTurn` anchors mixed-parity bounds on the same integer center;
+`PixelPermutation` reindexes native RGBA and CMYK samples, selected coverage, and linked masks.
+Hard selections lift their selected samples and advance the selection, leaving the linked mask in place.
+The floating samples composite over uncovered pixels in RGBA8, RGBA16F and RGBA32F. Hard selections
+replace native word and ink samples in RGBA16U and CMYK. Feathered RGB, Gray and Lab selections use
+the floating selection's coverage. Native CMYK supports discrete turns with whole-layer or hard selection targets. Text and shapes retain their editable geometry.
+
+Again (⇧⌘T) applies the session's last committed transform around the current bounds. `TransformRepeat`
+keeps affine scale and rotation and the document-pixel center offset, or normalizes a projective quad to
+the source bounds. Discrete turns and flips repeat around the new bounds. The session holds no saved
+transform state.
 For raster transforms, [`ImageResampler.raster`](../../Sources/ChromaTools/Selection/ImageResampler.swift) checks
 source density and extent before using [`MetalImageResampler.renderRaster`](../../Sources/ChromaTools/Selection/MetalImageResampler.swift).
 The GPU writes large outputs in bands to bound scratch memory. Float32 rasters use premultiplied

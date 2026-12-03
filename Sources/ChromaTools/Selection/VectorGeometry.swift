@@ -37,12 +37,14 @@ enum VectorGeometry {
     }
 
     static func apply(_ layer: inout Layer, affine: CGAffineTransform, colorSpace: CGColorSpace, format: PixelFormat,
-                      interpolation: Interpolation = .bicubic, renderCache: Bool = true) {
+                      interpolation: Interpolation = .bicubic, renderCache: Bool = true, preserveCache: Bool = false) {
         switch layer.content {
         case .text(var text, var rendered):
             text.transform = text.transform.concatenating(relative(affine, about: text.origin))
             if renderCache {
-                if rendered.surface.format == .rgba16u {
+                if preserveCache, let mapped = rendered.permuting(ImageMapping(affine)) {
+                    rendered = mapped
+                } else if rendered.surface.format == .rgba16u {
                     rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
                 } else {
                     rendered = TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
@@ -52,7 +54,9 @@ enum VectorGeometry {
         case .shape(var shape, var rendered):
             shape.transform = shape.transform.concatenating(affine)
             if renderCache {
-                if rendered.surface.format == .rgba16u {
+                if preserveCache, let mapped = rendered.permuting(ImageMapping(affine)) {
+                    rendered = mapped
+                } else if rendered.surface.format == .rgba16u {
                     rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
                 } else {
                     rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)

@@ -1,0 +1,329 @@
+import AppKit
+import ChromaCore
+@testable import ChromaTools
+@testable import ChromaUI
+import CoreGraphics
+import SwiftUI
+import Testing
+
+@MainActor @Suite struct TransformCommandsTests {
+    private let size = IntSize(width: 120, height: 100)
+    private let origin = IntPoint(x: 22, y: 18)
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba16f, .rgba32f], [4, 5])
+    func turnsRestoreNativeBytes(format: PixelFormat, height: Int) throws {
+        for selected in [false, true] {
+            let rect = IntRect(origin: origin, size: IntSize(width: 7, height: height))
+            let layer = rasterLayer(format: format, rect: rect)
+            var doc = Document(size: size, pixelFormat: format, layers: [layer])
+            if selected { doc.selection = Selection(rect: rect, canvas: size) }
+            let s = session(doc)
+            let before = try #require(s.document.activeLayer?.raster)
+            let originalMask = try #require(s.document.activeLayer?.mask)
+            for (turn, count) in [(LayerTurn.clockwise90, 4), (.counterClockwise90, 4), (.half, 2)] {
+                let entry = s.history.entries.count
+                for _ in 0..<count { s.turnActiveLayer(turn) }
+                #expect(s.history.entries.count == entry + count)
+                let after = try #require(s.document.activeLayer?.raster)
+                #expect(after.offset == before.offset)
+                #expect(after.planeBounds() == before.planeBounds())
+                for (coordinate, tile) in before.surface.tiles {
+                    let moved = try #require(after.surface.tiles[coordinate])
+                    let equal = tile.withUnsafeBytes { original in moved.withUnsafeBytes { $0.elementsEqual(original) } }
+                    #expect(equal)
+                }
+                let mask = try #require(s.document.activeLayer?.mask)
+                #expect(mask.origin == originalMask.origin)
+                #expect(mask.wordBuffer == originalMask.wordBuffer)
+                #expect(s.document.selection?.mask == doc.selection?.mask)
+                s.undo()
+                #expect(s.history.current.name == turn.title)
+                s.redo()
+                #expect(s.document.activeLayer?.raster?.offset == before.offset)
+            }
+        }
+    }
+
+    @Test func aTurnCompositesLiftedFloatPixelsOverUnselectedPixels() throws {
+        let source = IntRect(x: 22, y: 18, width: 7, height: 4)
+        let destination = IntPoint(x: 26, y: 17)
+        let foreground = SIMD4<Float>(0.170012, 0, 0, 0.5)
+        let backdrop = SIMD4<Float>(0, 0, 0.25002, 0.75)
+        var raster = RasterContent(format: .rgba32f, at: source.origin)
+        let single = IntSize(width: 1, height: 1)
+        raster.writeFloatPixels([foreground], in: IntRect(origin: source.origin, size: single), selection: nil)
+        raster.writeFloatPixels([backdrop], in: IntRect(origin: destination, size: single), selection: nil)
+        let layer = Layer(name: "Floating pixels", content: .pixels(raster))
+        var doc = Document(size: size, pixelFormat: .rgba32f, layers: [layer])
+        doc.selection = Selection(rect: source, canvas: size)
+        let s = session(doc)
+        s.turnActiveLayer(.clockwise90)
+        let moved = try #require(s.document.activeLayer?.raster)
+        #expect(moved.pixel(atDocument: destination) == foreground + backdrop * (1 - foreground.w))
+        #expect(moved.pixel(atDocument: source.origin) == .zero)
+        s.undo()
+        #expect(s.document.activeLayer?.raster?.pixel(atDocument: destination) == backdrop)
+    }
+
+    @Test(arguments: CMYKFormat.allCases)
+    func turnsPreserveHiddenInks(format: CMYKFormat) throws {
+        let rect = IntRect(x: 24, y: 20, width: 7, height: 4)
+        let sample = CMYKSample(ink: SIMD4(11, 23, format.maximum, 31), alpha: 0)
+        for selected in [false, true] {
+            var doc = Document(size: size, inkFormat: format, profile: try .generic())
+            let id = try #require(doc.activeLayerID)
+            doc.updateLayer(id) { $0.withInks { $0.edit(rect) { p, _ in
+                p == rect.origin ? sample : .black(format)
+            } } }
+            if selected { doc.selection = Selection(rect: rect, canvas: size) }
+            let s = session(doc)
+            let original = try #require(s.document.activeLayer?.inkRaster)
+            for mode in TransformMode.allCases {
+                #expect(s.layerTransformReason(mode) == "Resampling and transforms are unavailable for native CMYK plates.")
+            }
+            for (turn, count) in [(LayerTurn.clockwise90, 4), (.half, 2)] {
+                for _ in 0..<count { s.turnActiveLayer(turn) }
+                let result = try #require(s.document.activeLayer?.inkRaster)
+                #expect(result.offset == original.offset)
+                #expect(result.losslessBounds() == rect)
+                let tile = try #require(result.tiles[TileCoord(x: 0, y: 0)])
+                let baseline = try #require(original.tiles[TileCoord(x: 0, y: 0)])
+                let equal = tile.storage.withBytes { bytes in baseline.storage.withBytes { $0.elementsEqual(bytes) } }
+                #expect(equal)
+                #expect(s.document.selection?.mask == doc.selection?.mask)
+            }
+        }
+    }
+
+    @Test(arguments: TransformMode.allCases)
+    func modeMatchesTheCorrespondingFreeTransformGesture(_ mode: TransformMode) throws {
+        let rect = IntRect(origin: origin, size: IntSize(width: 40, height: 28))
+        let first = rasterLayer(format: .rgba8, rect: rect)
+        let shift = IntPoint(x: 56, y: 23)
+        let second = rasterLayer(format: .rgba8, rect: rect.offset(by: shift))
+        var doc = Document(size: size, layers: [first, second])
+        doc.setActiveLayer(first.id)
+        let plain = session(doc), legacy = session(doc)
+        let corner = CGPoint(x: rect.maxX, y: rect.maxY)
+        let edge = CGPoint(x: rect.x + rect.width / 2, y: rect.maxY)
+        let rotation = TransformPreview.rotationHandle(for: rect.cgRect.corners, zoom: 1)
+        let start = mode == .skew ? edge : mode == .rotate ? rotation : corner
+        let end = CGPoint(x: start.x + 8, y: start.y + 3)
+        let oldModifiers: ToolModifiers = switch mode {
+        case .scale, .rotate: []
+        case .skew, .distort: .command
+        case .perspective: [.command, .option, .shift]
+        }
+        plain.beginLayerTransform(mode)
+        SelectionTools.beginFreeTransform(legacy)
+        drag(plain, from: start, to: end)
+        drag(legacy, from: start, to: end, modifiers: oldModifiers)
+        let sample = try #require(plain.transformPreview)
+        #expect(sample.quad == legacy.transformPreview?.quad)
+        plain.beginLayerTransform(.rotate)
+        #expect(plain.freeTransformMode == .rotate)
+        #expect(plain.transformPreview?.quad == sample.quad)
+        plain.activeTool.commitPending(plain)
+        let committed = try #require(plain.document.activeLayer?.raster?.planeBounds())
+        plain.selectLayer(second.id)
+        plain.transformAgain()
+        #expect(plain.history.current.name == "Transform Again")
+        #expect(plain.document.activeLayer?.raster?.planeBounds() == committed.offset(by: shift))
+        #expect(session(plain.document).transformAgainReason != nil)
+    }
+
+    @Test func turnDuringADragAndRepeatAfterChangingLayers() throws {
+        let rect = IntRect(origin: origin, size: IntSize(width: 23, height: 22))
+        let first = rasterLayer(format: .rgba8, rect: rect)
+        let second = rasterLayer(format: .rgba8, rect: rect.offset(by: IntPoint(x: 44, y: 30)))
+        var doc = Document(size: size, layers: [first, second])
+        doc.setActiveLayer(first.id)
+        doc.selectedLayerIDs = [first.id, second.id]
+        let s = session(doc)
+        #expect(s.transformAgainReason != nil)
+        s.beginLayerTransform(.scale)
+        let tool = s.activeTool
+        let start = CGPoint(x: rect.x + 11, y: rect.y + 11)
+        tool.mouseDown(ToolEvent(location: start), s)
+        tool.mouseDragged(ToolEvent(location: CGPoint(x: start.x + 3, y: start.y + 2)), s)
+        s.turnActiveLayer(.clockwise90)
+        let turned = try #require(s.transformPreview?.quad)
+        tool.mouseUp(ToolEvent(location: start), s)
+        #expect(s.transformPreview?.quad == turned)
+        #expect(s.history.entries.count == 1)
+        tool.commitPending(s)
+        #expect(s.history.entries.count == 2)
+        #expect(s.document.layer(second.id)?.raster?.planeBounds() == second.raster?.planeBounds())
+        s.selectLayer(second.id)
+        s.transformAgain()
+        #expect(s.history.current.name == "Transform Again")
+        #expect(s.history.entries.count == 3)
+        #expect(s.document.activeLayer?.raster?.planeBounds()?.width == rect.height)
+    }
+
+    @Test(arguments: [LayerLocks.position, .pixels, []])
+    func unavailableLayersRefuseAllNewCommands(locks: LayerLocks) {
+        var layer = rasterLayer(format: .rgba8, rect: IntRect(origin: origin, size: IntSize(width: 12, height: 10)))
+        layer.locks = locks
+        layer.isVisible = !locks.isEmpty
+        let s = session(Document(size: size, layers: [layer]))
+        for mode in TransformMode.allCases {
+            #expect(s.layerTransformReason(mode) != nil)
+            SelectionTools.beginFreeTransform(s, mode: mode)
+            #expect(!s.isFreeTransforming)
+        }
+        s.turnActiveLayer(.half)
+        #expect(s.history.entries.count == 1)
+    }
+
+    @Test(arguments: [ColorMode.grayscale, .lab])
+    func managedModesKeepNativeWords(_ mode: ColorMode) throws {
+        let rect = IntRect(origin: origin, size: IntSize(width: 7, height: 4))
+        var layer = rasterLayer(format: .rgba16u, rect: rect)
+        let sample = SIMD4<UInt16>(531, 531, 531, 63_249)
+        layer.withPixels { $0.editExact16(in: IntRect(origin: origin, size: IntSize(width: 1, height: 1))) { _, _ in sample } }
+        var doc = Document(size: size, pixelFormat: .rgba16u, layers: [layer])
+        doc.colorMode = mode
+        let s = session(doc)
+        s.turnActiveLayer(.half)
+        let opposite = IntPoint(x: rect.maxX - 1, y: rect.maxY - 1)
+        #expect(s.document.activeLayer?.raster?.exact16Pixel(at: opposite) == sample)
+        s.transformAgain()
+        #expect(s.document.activeLayer?.raster?.exact16Pixel(at: origin) == sample)
+        #expect(s.document.colorMode == mode)
+    }
+
+    @Test(arguments: [false, true])
+    func rightAngleTurnsKeepEditableVectorContent(isText: Bool) throws {
+        let space = ColorProfile.sRGB.cgColorSpace
+        let text = TextContent(string: "Rotate", fontSize: 17, origin: CGPoint(x: 20, y: 40))
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 12), fill: .black)
+        var layer = isText
+            ? Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: space)))
+            : Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space)))
+        var style = LayerStyle()
+        style.isEnabled = false
+        layer.style = style
+        let s = session(Document(size: size, layers: [layer]))
+        #expect(s.layerTransformReason(.perspective) == "Perspective requires a pixel layer.")
+        SelectionTools.beginFreeTransform(s, mode: .perspective)
+        #expect(!s.isFreeTransforming)
+        s.turnActiveLayer(.clockwise90)
+        #expect(s.history.current.name == "Rotate 90° Clockwise")
+        #expect(s.document.activeLayer?.kind == layer.kind)
+        #expect(s.document.activeLayer?.style?.isEnabled == false)
+        for _ in 0..<3 { s.turnActiveLayer(.clockwise90) }
+        let after = try #require(s.document.activeLayer)
+        switch after.content {
+        case .text(let actual, _): #expect(actual == text)
+        case .shape(let actual, _): #expect(actual == shape)
+        default: Issue.record("The transform rasterized an editable layer")
+        }
+    }
+
+    @Test func targetReasonsAndNoOpApply() {
+        let rect = IntRect(origin: origin, size: IntSize(width: 16, height: 13))
+        let pixels = rasterLayer(format: .rgba8, rect: rect)
+        let group = Layer.group("Group")
+        let adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        let s = session(Document(size: size, layers: [pixels, group, adjustment]))
+        for (id, reason) in [(nil as LayerID?, "Select a layer to transform."),
+                             (group.id, "Select a layer inside the group to transform."),
+                             (adjustment.id, "Adjustment layers have no content to transform.")] {
+            s.modifyWithoutHistory { $0.setActiveLayer(id) }
+            #expect(s.layerTransformReason() == reason)
+            #expect(s.menuFacts.layerTurn == reason)
+            s.turnActiveLayer(.half)
+            #expect(s.history.entries.count == 1)
+        }
+        s.selectLayer(pixels.id)
+        s.beginLayerTransform()
+        for _ in 0..<4 { s.turnActiveLayer(.clockwise90) }
+        s.activeTool.commitPending(s)
+        #expect(s.history.entries.count == 1)
+        #expect(s.transformAgainReason != nil)
+    }
+
+    /// Adding a mask selects it. The layer still transforms, and its linked mask goes with it.
+    @Test func aSelectedMaskLeavesTheLayerTransformable() throws {
+        let rect = IntRect(origin: origin, size: IntSize(width: 16, height: 12))
+        let s = session(Document(size: size, layers: [rasterLayer(format: .rgba8, rect: rect)]))
+        let id = try #require(s.document.activeLayerID)
+        s.modifyWithoutHistory { $0.selection = Selection(rect: rect, canvas: $0.size) }
+        s.addMask(id, .revealSelection)
+        s.modifyWithoutHistory { $0.selection = nil }
+        s.paintTarget = .mask
+        #expect(s.layerTransformReason() == nil && s.menuFacts.layerTurn == nil && s.menuFacts.layerFlip == nil)
+        let steps = s.history.entries.count
+        s.turnActiveLayer(.clockwise90)
+        let layer = try #require(s.document.layer(id)), bounds = try #require(layer.raster?.contentBounds())
+        #expect(bounds.size == IntSize(width: 12, height: 16) && s.history.entries.count == steps + 1)
+        #expect(layer.mask?.coverage(atDocument: bounds.origin) == 1)
+        #expect(layer.mask?.coverage(atDocument: IntPoint(x: bounds.maxX, y: bounds.y)) == 0)
+        s.flipActiveLayer(horizontal: true)
+        #expect(s.history.entries.count == steps + 2)
+        s.beginLayerTransform()
+        #expect(s.isFreeTransforming)
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    func moveOptionsShowThePendingTransformMode(_ scheme: ColorScheme) {
+        _ = NSApplication.shared
+        let rect = IntRect(origin: origin, size: IntSize(width: 40, height: 32))
+        let s = session(Document(size: size, layers: [rasterLayer(format: .rgba8, rect: rect)]))
+        let panel = HostedPanel(
+            HStack { MoveTransformControls() }.environment(s).environment(\.colorScheme, scheme),
+            size: CGSize(width: 630, height: 42)
+        )
+        defer { panel.close() }
+        panel.window.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+        let mode = { panel.elements.first { $0.label == "Mode" && $0.role != .staticText } }
+        #expect(mode() == nil)
+        s.beginLayerTransform(.skew)
+        #expect(panel.wait { mode()?.isEnabled == true && mode()?.value == "Skew" })
+        s.beginLayerTransform(.rotate)
+        #expect(panel.wait { mode()?.value == "Rotate" })
+        s.activeTool.cancelPending(s)
+        #expect(panel.wait { mode() == nil })
+    }
+
+    private func rasterLayer(format: PixelFormat, rect: IntRect) -> Layer {
+        var buf = PixelBuffer(width: rect.width, height: rect.height, fill: .black)
+        buf.setPixel(0, 0, SIMD4(0.01, 0.16, 0.24, 0.48))
+        var layer = Layer.pixels("Pixels", buffer: buf, at: rect.origin, format: format)
+        layer.withPixels { raster in
+            _ = raster.surface.editTileBytes(at: TileCoord(x: 0, y: 0)) { bytes in
+                let index = (Tile.size + 1) * format.bytesPerPixel
+                switch format {
+                case .rgba8: bytes.storeBytes(of: UInt32(0x00_DA_17_BB), toByteOffset: index, as: UInt32.self)
+                case .rgba16u: bytes.storeBytes(of: SIMD4<UInt16>(65_533, 9, 491, 0), toByteOffset: index, as: SIMD4<UInt16>.self)
+                case .rgba16f: bytes.storeBytes(of: SIMD4<UInt16>(0x2452, 0x3132, 0x0007, 0x3791), toByteOffset: index, as: SIMD4<UInt16>.self)
+                case .rgba32f:
+                    bytes.storeBytes(of: SIMD4<Float>(-0.0000137, 1.211203, 0.012341, 0.771092),
+                                     toByteOffset: index, as: SIMD4<Float>.self)
+                }
+                return true
+            }
+        }
+        var mask = LayerMask(size: .zero, origin: rect.origin)
+        mask.setWordBuffer(GrayMask16(size: IntSize(width: 2, height: 3), data: [3, 47, 42_984, 16, 39, 7]))
+        layer.mask = mask
+        return layer
+    }
+
+    private func session(_ document: ChromaCore.Document) -> EditorSession {
+        let app = AppModel()
+        app.openWindow = nil
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("transform-commands")), files: [])
+        let session = EditorSession(document: document, name: "Transform Commands", app: app)
+        session.viewport = Viewport(zoom: 1)
+        return session
+    }
+
+    private func drag(_ session: EditorSession, from: CGPoint, to: CGPoint, modifiers: ToolModifiers = []) {
+        let tool = session.activeTool
+        tool.mouseDown(ToolEvent(location: from, modifiers: modifiers), session)
+        tool.mouseDragged(ToolEvent(location: to, modifiers: modifiers), session)
+        tool.mouseUp(ToolEvent(location: to, modifiers: modifiers), session)
+    }
+}

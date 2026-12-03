@@ -21,6 +21,10 @@ final class FreeTransform {
     let lifted: LiftedPixels?
     let isVector: Bool
     var quad: [CGPoint]
+    private(set) var mode: TransformMode
+    private var preferPermutation = false
+    private var quarterTurns: Int? = 0
+    private(set) var appliedPermutation = false
     var drag: Drag?
     private var lastValidPreview = false
     private let previewSource: TransformPreview.Source?
@@ -30,11 +34,12 @@ final class FreeTransform {
     private var snapper: Snapper?
     private(set) var snapFeedback: SnapFeedback?
 
-    init(base: Document, layer: Layer, source: IntRect, lifted: LiftedPixels?) {
+    init(base: Document, layer: Layer, source: IntRect, lifted: LiftedPixels?, mode: TransformMode = .scale) {
         self.base = base
         self.id = layer.id
         self.source = source
         self.lifted = lifted
+        self.mode = mode
         let vectorLayer = layer.kind == .text || layer.kind == .shape
         isVector = vectorLayer
         quad = source.cgRect.corners
@@ -49,6 +54,38 @@ final class FreeTransform {
     }
 
     var changed: Bool { !matches(quad, source.cgRect.corners) }
+
+    func setMode(_ mode: TransformMode) {
+        guard mode != self.mode else { return }
+        endDrag()
+        self.mode = mode
+    }
+
+    func turn(_ turn: LayerTurn, in ctx: any ToolContext) {
+        endDrag()
+        let affine = turn.affine(for: quad)
+        let proposed = quad.map { $0.applying(affine) }
+        let previousPreference = preferPermutation
+        preferPermutation = true
+        if !present(proposed, in: ctx) {
+            preferPermutation = previousPreference
+        } else if let count = quarterTurns {
+            let steps = turn == .half ? 2 : turn == .clockwise90 ? 1 : 3
+            quarterTurns = (count + steps) % 4
+        }
+        ctx.invalidateOverlay()
+    }
+
+    func repeatOperation(interpolation: Interpolation) -> TransformRepeat? {
+        switch quarterTurns {
+        case 1: return .turn(.clockwise90)
+        case 2: return .turn(.half)
+        case 3: return .turn(.counterClockwise90)
+        default:
+            guard let mapping = ImageMapping(source: source, quad: quad) else { return nil }
+            return TransformRepeat(source: source, mapping: mapping, interpolation: interpolation)
+        }
+    }
 
     func mouseDown(_ point: CGPoint, zoom: Double, snapper: Snapper? = nil) {
         self.snapper = snapper
@@ -79,7 +116,15 @@ final class FreeTransform {
         var delta = event.location - drag.from
         let zoom = ctx.viewport.zoom
         var feedback: SnapFeedback?
-        switch drag.mode {
+        var manipulation = drag.mode
+        if mode == .rotate {
+            if case .handle = manipulation, event.modifiers.contains(.command) || event.modifiers.contains(.option) {
+                // Command deforms a handle and Option scales about the center.
+            } else {
+                manipulation = .rotate
+            }
+        }
+        switch manipulation {
         case .move:
             if let snapper {
                 if !event.modifiers.disablesSnapping {
@@ -91,7 +136,7 @@ final class FreeTransform {
         case .rotate:
             let center = drag.quad.reduce(.zero, +) * 0.25
             let from = drag.from - center, to = event.location - center
-            guard from.length > 0.001, to.length > 0.001 else { return }
+            guard (from.length > 0.001 || mode == .rotate), to.length > 0.001 else { return }
             var angle = atan2(to.y, to.x) - atan2(from.y, from.x)
             if event.modifiers.contains(.shift) {
                 let snap = Double.pi / 12
@@ -102,6 +147,8 @@ final class FreeTransform {
             proposed = drag.quad.map { center + ($0 - center).applying(rotation) }
         case .handle(let index):
             let handleOnQuad = BoxHandles.points(drag.quad)[index]
+            let legacyScale = event.modifiers.contains(.shift) || event.modifiers.contains(.option)
+            let deformation = event.modifiers.contains(.command) || (!legacyScale && mode != .scale)
             if let snapper, !event.modifiers.disablesSnappingControlOnly {
                 // Corners snap on both axes; edge handles only along the axis they move (unrotated boxes).
                 let aligned = abs(sin(edgeAngle(drag.quad))) < 1e-6
@@ -111,31 +158,40 @@ final class FreeTransform {
                                           x: corner || (aligned && !horizontalEdge), y: corner || (aligned && horizontalEdge))
                 delta = target - handleOnQuad
             }
-            if event.modifiers.contains(.command) {
-                let perspective = event.modifiers.contains([.command, .option, .shift]) && index.isMultiple(of: 2)
+            if deformation {
+                let command = event.modifiers.contains(.command)
+                let perspective = index.isMultiple(of: 2)
+                    && (command ? event.modifiers.contains([.option, .shift]) : mode == .perspective)
                 if isVector && perspective {
                     ctx.showMessage("Perspective requires a pixel layer.")
                     return
                 }
-                proposed = distort(drag.quad, index: index, delta: delta, perspective: perspective)
+                let handle = !command && mode == .skew && index.isMultiple(of: 2)
+                    ? skewEdge(of: index, on: drag.quad, delta: delta) : index
+                proposed = distort(drag.quad, index: handle, delta: delta, perspective: perspective)
             } else {
                 proposed = scale(drag, index: index, delta: delta, modifiers: event.modifiers)
             }
         }
-        if case .handle(let index) = drag.mode, let snapper {
+        if case .handle(let index) = manipulation, let snapper {
             feedback = snapper.feedback(forPoint: BoxHandles.points(proposed)[index])
         }
         if feedback != snapFeedback {
             snapFeedback = feedback
             ctx.invalidateOverlay()
         }
+        if present(proposed, in: ctx) { quarterTurns = nil }
+    }
+
+    @discardableResult
+    private func present(_ proposed: [CGPoint], in ctx: any ToolContext) -> Bool {
         guard !matches(proposed, quad),
               let mapping = ImageMapping(source: source, quad: proposed),
               let bounds = mapping.bounds(of: source),
-              Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4) else { return }
+              Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4) else { return false }
         guard ImageOps.canMapExactMask(linkedMask, mapping: mapping) else {
             ctx.showMessage("The transform exceeds the supported layer-mask dimensions.")
-            return
+            return false
         }
         quad = proposed
         let interpolation = ctx.options.selection.interpolation
@@ -148,14 +204,14 @@ final class FreeTransform {
                 return mapped
             }
             let sample = TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse, bounds: bounds,
-                                          linkedMaskBounds: maskBounds, nearest: interpolation == .nearestNeighbor,
+                                          linkedMaskBounds: maskBounds, nearest: interpolation == .nearestNeighbor || (preferPermutation && mapping.isPixelPermutation),
                                           isIdentity: !changed,
                                           vectorAffine: previewSource.vectorContent == nil ? nil : mapping.affine)
             if displayedQuad == nil { displayedQuad = source.cgRect.corners }
-            if ctx.setTransformPreview(sample) { return }
+            if ctx.setTransformPreview(sample) { return true }
             displayedQuad = nil
         }
-        apply(ctx, interpolation: interpolation == .bicubic ? .bilinear : interpolation)
+        return apply(ctx, interpolation: interpolation == .bicubic ? .bilinear : interpolation)
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
@@ -168,8 +224,21 @@ final class FreeTransform {
         zip(a, b).allSatisfy { $0.distance(to: $1) < 1e-8 }
     }
 
+    func apply(_ quad: [CGPoint], in ctx: any ToolContext, interpolation: Interpolation) -> Bool {
+        guard let mapping = ImageMapping(source: source, quad: quad),
+              let bounds = mapping.bounds(of: source),
+              Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4),
+              ImageOps.canMapExactMask(linkedMask, mapping: mapping) else {
+            ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
+            return false
+        }
+        self.quad = quad
+        return apply(ctx, interpolation: interpolation)
+    }
+
     @discardableResult
     func apply(_ ctx: any ToolContext, interpolation: Interpolation) -> Bool {
+        appliedPermutation = false
         if !changed {
             if lastValidPreview {
                 ctx.document = base
@@ -179,6 +248,15 @@ final class FreeTransform {
             return false
         }
         guard let mapping = ImageMapping(source: source, quad: quad) else { return false }
+        if preferPermutation, let permutation = PixelPermutation(mapping), lifted?.selection.isHardEdged != false {
+            guard let doc = ImageOps.permuteLayer(base, id: id, with: permutation, selection: lifted?.selection) else {
+                ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
+                return false
+            }
+            appliedPermutation = true
+            publish(doc, in: ctx)
+            return true
+        }
         var doc = base
         var valid = true
         if let lifted {
@@ -209,11 +287,15 @@ final class FreeTransform {
             ctx.showMessage("The transform exceeds the supported raster dimensions.")
             return false
         }
+        publish(doc, in: ctx)
+        return true
+    }
+
+    private func publish(_ doc: Document, in ctx: any ToolContext) {
         lastValidPreview = true
         ctx.document = doc
         ctx.invalidate(nil)
         ctx.invalidateOverlay()
-        return true
     }
 
     func didPresent(_ preview: TransformPreview) -> Bool {
@@ -272,6 +354,15 @@ final class FreeTransform {
         if abs(sx) < 0.001 || abs(sy) < 0.001 { return drag.quad }
         return corners.map { map.point(CGPoint(x: anchor.x + ($0.x - anchor.x) * sx,
                                               y: anchor.y + ($0.y - anchor.y) * sy)) }
+    }
+
+    private func skewEdge(of index: Int, on quad: [CGPoint], delta: CGPoint) -> Int {
+        let corner = index / 2
+        let forward = quad[(corner + 1) % 4] - quad[corner]
+        let backward = quad[(corner + 3) % 4] - quad[corner]
+        let alongForward = abs(delta.x * forward.x + delta.y * forward.y) / forward.length
+        let alongBackward = abs(delta.x * backward.x + delta.y * backward.y) / backward.length
+        return alongForward >= alongBackward ? (index + 1) % 8 : (index + 7) % 8
     }
 
     private func distort(_ original: [CGPoint], index: Int, delta: CGPoint, perspective: Bool) -> [CGPoint] {

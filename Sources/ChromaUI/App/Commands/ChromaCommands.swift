@@ -239,16 +239,29 @@ struct EditCommands: Commands {
                 Button("Stroke…") { s?.activeDialog = .stroke }
                     .disabledMenuItem(because: a?.stroke)
                 Divider()
-                Button("Free Transform") { if let s { SelectionTools.beginFreeTransform(s) } }
+                Button("Free Transform") { s?.beginLayerTransform() }
                     .keyboardShortcut("t")
-                    .disabled(a?.needsLayer != nil)
-                    .disabledMenuItem(because: s?.inkReason(.freeTransform))
+                    .disabledMenuItem(because: s == nil ? "Open a document first." : s?.layerTransformReason())
                 Menu("Transform") {
+                    Button("Again") { s?.transformAgain() }
+                        .keyboardShortcut("t", modifiers: [.command, .shift])
+                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.transformAgainReason)
+                    Divider()
+                    ForEach(TransformMode.allCases, id: \.self) { mode in
+                        Button(mode.title) { s?.beginLayerTransform(mode) }
+                            .disabledMenuItem(because: s == nil ? "Open a document first." : s?.layerTransformReason(mode))
+                    }
+                    Divider()
+                    ForEach(LayerTurn.allCases, id: \.self) { turn in
+                        Button(turn.title) { s?.turnActiveLayer(turn) }
+                            .disabledMenuItem(because: s == nil ? "Open a document first." : s?.menuFacts.layerTurn)
+                    }
+                    Divider()
                     Button("Flip Horizontal") { s?.flipActiveLayer(horizontal: true) }
+                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.menuFacts.layerFlip)
                     Button("Flip Vertical") { s?.flipActiveLayer(horizontal: false) }
+                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.menuFacts.layerFlip)
                 }
-                .disabled(a?.needsLayer != nil)
-                .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
             }
         }
         CommandGroup(replacing: .textEditing) {

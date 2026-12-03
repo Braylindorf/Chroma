@@ -126,6 +126,8 @@ public protocol ToolContext: AnyObject {
 
     /// Records a history step named `actionName` from the current document.
     func commit(_ actionName: String)
+    /// Records a transform and makes its geometry available to Transform Again.
+    func commitTransform(_ actionName: String, repeating transform: TransformRepeat, exact: Bool)
     /// Records a step that put `paint` on the document, so the interface can offer that color again. Tools pass the
     /// color they captured when the gesture started: the swatch can change before a released stroke commits.
     func commit(_ actionName: String, painting paint: UsedPaint)
@@ -198,6 +200,8 @@ public enum UsedPaint: Sendable, Equatable {
 }
 
 public extension ToolContext {
+    func commitTransform(_ actionName: String, repeating transform: TransformRepeat, exact: Bool) { commit(actionName) }
+
     func commit(_ actionName: String, painting paint: UsedPaint) { commit(actionName) }
     var canvasBackingScale: Double { 1 }
     var supportsDeferredBrushCommit: Bool { false }

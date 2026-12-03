@@ -304,12 +304,16 @@ public enum ImageOps {
 
     /// Flips one layer's pixels about the canvas center, including a linked mask.
     public static func flipLayer(_ doc: Document, _ id: LayerID, horizontal: Bool) -> Document {
+        flippingLayer(doc, id, horizontal: horizontal) ?? doc
+    }
+
+    static func flippingLayer(_ doc: Document, _ id: LayerID, horizontal: Bool) -> Document? {
+        guard TransformTarget.canvasFlip.reason(in: doc, id: id, hardSelection: nil) == nil else { return nil }
         let affine = flip(doc.size, horizontal: horizontal)
         let mapping = ImageMapping(affine)
         var out = doc
         var mappedAll = true
         out.updateLayer(id) { layer in
-            guard !layer.locks.contains(.position) else { return }
             mappedAll = mapLayer(&layer, mapping: mapping, interpolation: .nearestNeighbor, area: false,
                                  colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
             layer.withChildren { children in
@@ -321,7 +325,7 @@ public enum ImageOps {
                 }
             }
         }
-        return mappedAll ? out : doc
+        return mappedAll ? out : nil
     }
 
     /// Rotates one layer (and a group's children) by `degrees` clockwise on screen about the center of its

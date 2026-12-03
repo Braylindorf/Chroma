@@ -72,13 +72,15 @@ import Testing
                 let s = bar.openDocument()
                 let applies = [
                     "File ▸ Save", "File ▸ Export ▸ Export As…", "Edit ▸ Copy", "Edit ▸ Paste", "Edit ▸ Clear", "Edit ▸ Fill…",
-                    "Edit ▸ Free Transform", "Edit ▸ Transform ▸ Flip Horizontal", "Image ▸ Mode ▸ Grayscale",
+                    "Image ▸ Mode ▸ Grayscale",
                     "Image ▸ Adjustments ▸ Levels…", "Image ▸ Duplicate", "Layer ▸ New ▸ Group", "Layer ▸ Duplicate Layer",
                     "Layer ▸ Layer Style ▸ Stroke…", "Layer ▸ Layer Mask ▸ Reveal All", "Layer ▸ Group Layers", "Select ▸ All",
                     "Select ▸ Subject", "Select ▸ Load Selection from Layer", "Filter ▸ Blur ▸ Gaussian Blur…", "View ▸ Zoom In",
                     "View ▸ Pixel Aspect Ratio ▸ Square Pixels", "View ▸ Rulers", "Window ▸ Hide Panels",
                 ]
                 let reasons = [
+                    "Edit ▸ Free Transform": "The layer is locked.",
+                    "Edit ▸ Transform ▸ Flip Horizontal": "The layer is locked.",
                     "File ▸ Export ▸ Export Slices…": "Draw slices with the Slice tool first.",
                     "File ▸ Export ▸ Artboards to Files…": "Create a visible artboard first.",
                     "Edit ▸ Cut": "Make a selection first.",
@@ -389,6 +391,37 @@ import Testing
     }
 
     // MARK: Shortcuts, colors and cost
+
+    @Test func transformCommandsAppearInTheEditMenu() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let session = bar.openDocument()
+                await bar.expect("a locked background cannot be transformed") {
+                    bar.item("Edit", "Free Transform")?.isEnabled == false
+                }
+                session.performImmediately("Unlock Background") { doc in
+                    if let id = doc.activeLayerID { doc.updateLayer(id) { $0.locks = [] } }
+                }
+                await bar.expect("the unlocked layer can be transformed") { bar.isEnabled("Edit", "Free Transform") }
+                for title in ["Scale", "Rotate", "Skew", "Distort", "Perspective",
+                              "Rotate 180°", "Rotate 90° Clockwise", "Rotate 90° Counter Clockwise"] {
+                    #expect(bar.isEnabled("Edit", "Transform", title), "\(title) can act on the active layer")
+                }
+                let again = bar.item("Edit", "Transform", "Again")
+                #expect(again != nil)
+                #expect(again?.isEnabled == false)
+                #expect(again?.keyEquivalent.lowercased() == "t")
+                #expect(again?.keyEquivalentModifierMask.contains([.shift, .command]) == true)
+                #expect(again?.toolTip == "Apply a transform first.")
+                bar.choose("Edit", "Transform", "Rotate 90° Clockwise")
+                await bar.expect("Again is enabled after a committed turn") {
+                    bar.isEnabled("Edit", "Transform", "Again")
+                }
+                #expect(bar.press(17, [.maskCommand, .maskShift]))
+                #expect(session.history.current.name == "Transform Again")
+            }
+        }
+    }
 
     @Test func shortcutsFollowTheDocumentAndItsDialogs() async {
         await #expect(processExitsWith: .success) {

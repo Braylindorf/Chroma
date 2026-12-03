@@ -323,6 +323,11 @@ public struct MenuFacts: Equatable, Sendable {
     var exact16Reason: String?
     var quickPNGReason: String?
     var layerAlignment: LayerAlignment.Availability?
+    var layerTransform: String?
+    var perspectiveTransform: String?
+    var layerTurn: String?
+    var layerFlip: String?
+    var transformAgain: String?
 
     /// What the layer-style menu items show for the active layer and the layer selection.
     public struct StyleFacts: Equatable, Sendable {
@@ -352,6 +357,18 @@ public struct MenuFacts: Equatable, Sendable {
         paragraphText = session.convertibleTextLayer?.isParagraph
         convertTextReason = session.convertTextUnavailableReason
         let doc = session.document
+        let hardSelection = session.hardInkTransformSelection()
+        layerTransform = SelectionTools.layerTransformReason(in: doc)
+        perspectiveTransform = SelectionTools.layerTransformReason(in: doc, mode: .perspective)
+        layerTurn = SelectionTools.repeatTransformReason(.turn(.half), in: doc,
+                                                         hardSelection: hardSelection)
+        layerFlip = SelectionTools.flipLayerReason(in: doc)
+        if let repeatOperation = session.lastLayerTransform {
+            transformAgain = SelectionTools.repeatTransformReason(repeatOperation, in: doc,
+                                                                   hardSelection: hardSelection)
+        } else {
+            transformAgain = "Apply a transform first."
+        }
         layerAlignment = LayerAlignment.Availability(in: doc)
         artboardExportReason = ArtboardExport.unavailableReason(in: doc)
         pixelFormat = doc.pixelFormat
