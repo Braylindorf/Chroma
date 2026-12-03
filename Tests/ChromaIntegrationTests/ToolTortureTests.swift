@@ -237,10 +237,8 @@ final class Interleaving {
         let gesture = tool.gesture(s)
         var opSteps = 0
         var verify: () -> Void = {}
-        var textEditorOpen = false
         var toolCommitted = false
         let apply = {
-            textEditorOpen = self.run.canvas.textEditor != nil
             // Click tools (Magic Wand, Paint Bucket) commit on mouse-down: undo/redo/Escape then act on that step.
             // A paint gesture past mouse-up whose result is still publishing in the background (Gradient, Spot
             // Healing…), and Paint Bucket's click, are finished actions too: Escape doesn't undo
@@ -269,7 +267,7 @@ final class Interleaving {
         let total = s.history.entries.count - count
         switch op {
         case .undo, .redo, .historyJump: break
-        case .escape where !textEditorOpen && !toolCommitted:
+        case .escape where !toolCommitted:
             if total != 0 { run.fail("Escape left \(total) history step(s); it should cancel the gesture") }
         default:
             if total - opSteps > 1 { run.fail("\(total - opSteps) tool history steps for one gesture") }

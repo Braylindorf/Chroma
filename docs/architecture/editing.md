@@ -274,13 +274,28 @@ remain multiples of 1/255.
 5. **Cancel.** Escape reaches the tool's `keyDown` or `cancelPending`. `ctx.revert()` restores the whole
    committed document, so a tool calls it only for its own live edit, never from a late callback after
    something else may have committed.
-6. **Inline type editing ends on a press outside the text.** On the canvas the Type tool commits it. Elsewhere
-   in the window, the canvas's mouse-down monitor commits it before the press reaches its view
-   (`CanvasNSView.pressInWindow`, `TextEditingClicks`), so a press in the dock, the tool palette or the
-   status bar acts on the committed document. Presses in a region marked `keepsTextEditing()` (the options
-   bar) keep the editor open; the options bar's Type settings and the foreground color changed while editing
-   apply to the edited text (`InlineTextEditorController.typeStyleChanged`) and commit with it as one step. The
-   Layers panel lists the edited layer from the start of editing, so committing it never moves the rows.
+6. **Inline type editing.** `InlineTextEditorController` re-renders the uncommitted layer as the person types, and
+   ends in one of two ways:
+   - **Commit:** ⌘Return, keypad Enter or a press outside the text, as one history step. Return adds a line. On the
+     canvas the Type tool commits on the press. Elsewhere in the window, the canvas's mouse-down monitor commits before
+     the press reaches its view (`CanvasNSView.pressInWindow`, `TextEditingClicks`), so a press in the dock, the tool
+     palette or the status bar acts on the committed document.
+   - **Cancel:** Escape puts the layer back as it is in `committedDocument`, so a command committed meanwhile
+     stays, and removes a layer that was never committed, without a history step. During an input-method composition
+     Escape ends the composition only.
+
+   **Settings changed while editing** belong to the edit: they show at once and commit or cancel with the typing.
+   Presses in a region marked `keepsTextEditing()` keep the editor open, and a control there that takes the keyboard
+   when clicked gives it back on mouse-up. The regions are the options bar, whose Type settings and the foreground color
+   arrive through `typeStyleChanged`, and the Type section of Properties, which shows `EditedTypeStyle` and writes
+   through `EditorSession.restyleEditedText`. Return in one of its number fields goes back to the text.
+
+   **Undo inside the editor** has its own steps, which never touch the document's history. `recordStep` runs before
+   each change to the text and keeps its words, settings, box and caret. Typing joins one step, as do a box
+   drag, a panel control's gesture and a run of changes to one options-bar setting. Undoing past the first step does
+   nothing. A change to the layer from outside the editor drops the steps, so undo can't take that change back.
+
+   The Layers panel lists the edited layer from the start of editing, so committing it never moves the rows.
    `TypeTool.overlay` draws the resizable frame for paragraph text. Point text uses the inline caret and
    selection alone. The inline view includes point-text caret positions beyond the visible glyphs.
 

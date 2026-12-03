@@ -31,7 +31,7 @@ enum UndoMenuTitles {
         apply()
     }
 
-    /// The titles the Undo and Redo items should show now. In a focused text field they undo typing, not the document's step.
+    /// The titles the Undo and Redo items should show now. In focused text they undo typing, not the document's step.
     static func titles() -> (undo: String, redo: String) {
         if MenuWindowState.shared.isEditingText { return ("Undo", "Redo") }
         let h = commandTarget(AppModel.shared.activeSession)?.historySummary

@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaTools
 @testable import ChromaUI
 import Observation
 import SwiftUI
@@ -131,6 +132,166 @@ import Testing
 
     enum TextScene: String, CaseIterable, Codable, Sendable { case noDocument, document, dialog }
 
+    /// The inline type editor is the app's own view, not an AppKit text view, and the menus treat it as text all the same.
+    @Test func textEditingItemsActOnTheInlineTypeEditor() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument()
+                s.newLayer()
+                s.selectAll()
+                await bar.expect("Undo names the step") { bar.title("Edit", key: "z") == "Undo Select All" }
+                let selection = s.document.selection?.revision, history = s.history.currentIndex
+                let editor = bar.openTypeEditor(s)
+                let string = { editor.text.string }
+                let state = { ["Undo", "Redo", "Cut", "Copy", "Paste"].filter { bar.isEnabled("Edit", $0) } }
+
+                Clipboard.current.clearContents()
+                await bar.expect("with nothing typed, selected or copied, only Select ▸ All is left") {
+                    state() == [] && bar.isEnabled("Select", "All")
+                }
+                #expect(bar.item("Edit", "Cut")?.toolTip == "Select some text first.")
+                #expect(bar.item("Edit", "Copy")?.toolTip == "Select some text first.")
+                #expect(bar.item("Edit", "Paste")?.toolTip == "The clipboard has no text.")
+                Clipboard.current.setData(Data([1]), forType: .png)
+                await bar.pass(2)
+                #expect(state() == [], "an image on the clipboard is not for the text")
+
+                editor.insert("Hi")
+                await bar.expect("typing can be undone") { state() == ["Undo"] }
+                #expect(bar.title("Edit", key: "z") == "Undo")
+                bar.choose("Select", "All")
+                #expect(editor.selection == NSRange(location: 0, length: 2), "All selects the text")
+                await bar.expect("selected text can be cut and copied") { state() == ["Undo", "Cut", "Copy"] }
+                bar.choose("Edit", "Copy")
+                #expect(Clipboard.current.string(forType: .string) == "Hi")
+                await bar.expect("copied text can be pasted") { state() == ["Undo", "Cut", "Copy", "Paste"] }
+                bar.choose("Edit", "Cut")
+                #expect(string() == "")
+                await bar.expect("the selection is gone") { state() == ["Undo", "Paste"] }
+                bar.choose("Edit", "Paste")
+                #expect(string() == "Hi")
+                await bar.pass(2)
+
+                for expected in ["", "Hi", ""] {
+                    await bar.expect("there is an edit to undo") { bar.isEnabled("Edit", "Undo") }
+                    bar.choose("Edit", "Undo")
+                    #expect(string() == expected)
+                }
+                await bar.expect("only redo is left, under its own name") { state() == ["Redo", "Paste"] && bar.item("Edit", "Redo") != nil }
+                bar.choose("Edit", "Redo")
+                #expect(string() == "Hi")
+                editor.view.undo(nil)
+                editor.view.undo(nil)   // one past the first edit
+
+                #expect(s.textEditingLayerID == editor.layerID, "still editing")
+                #expect(s.history.currentIndex == history && s.document.selection?.revision == selection, "the document is untouched")
+                s.endTextEditing(commit: false)
+                bar.focus(nil)
+                await bar.expect("the items go back to the document") { bar.title("Edit", key: "z") == "Undo Select All" && bar.isEnabled("Edit", "Cut") }
+            }
+        }
+    }
+
+    @Test func textShortcutsReachTheInlineTypeEditor() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                TextEditingKeys.install()
+                let s = bar.openDocument()
+                s.newLayer()
+                let history = s.history.currentIndex, editor = bar.openTypeEditor(s)
+                editor.insert("Hi")
+                await bar.pass(2)
+                let a: CGKeyCode = 0, z: CGKeyCode = 6, x: CGKeyCode = 7, c: CGKeyCode = 8, v: CGKeyCode = 9
+                bar.send(a, .maskCommand)
+                #expect(editor.selection.length == 2 && s.document.selection == nil, "⌘A")
+                bar.send(c, .maskCommand)
+                #expect(Clipboard.current.string(forType: .string) == "Hi", "⌘C")
+                bar.send(x, .maskCommand)
+                #expect(editor.text.string == "", "⌘X")
+                bar.send(v, .maskCommand)
+                bar.send(v, .maskCommand)
+                #expect(editor.text.string == "HiHi", "⌘V")
+                bar.send(z, .maskCommand)
+                #expect(editor.text.string == "Hi", "⌘Z")
+                bar.send(z, [.maskCommand, .maskShift])
+                #expect(editor.text.string == "HiHi", "⇧⌘Z")
+                for _ in 0..<6 { bar.send(z, .maskCommand) }
+                #expect(editor.text.string == "" && s.textEditingLayerID == editor.layerID, "⌘Z stops at the first edit")
+                #expect(s.history.currentIndex == history)
+            }
+        }
+    }
+
+    @Test func inlineTypeEditorHasAContextMenu() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument(), editor = bar.openTypeEditor(s), view = editor.view
+                editor.insert("Hello there")
+                Clipboard.current.clearContents()
+                var open: NSMenu?
+                /// The menu a right-click at the caret position `index` opens.
+                @MainActor func menu(at index: Int, nudge: CGFloat = 0) -> [String: NSMenuItem] {
+                    let (top, bottom) = editor.layout.caret(at: index)
+                    let p = CGPoint(x: (top.x + bottom.x) / 2 + nudge, y: (top.y + bottom.y) / 2).applying(view.localToView)
+                    guard let e = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                                     windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                          let menu = view.menu(for: e) else { return [:] }
+                    open = menu
+                    menu.update()
+                    let items = menu.items.filter { !$0.isSeparatorItem }
+                    #expect(items.map(\.title) == ["Cut", "Copy", "Paste", "Select All"])
+                    #expect(!menu.allowsContextMenuPlugIns)
+                    return Dictionary(uniqueKeysWithValues: items.map { ($0.title, $0) })
+                }
+                @MainActor func enabled(_ items: [String: NSMenuItem]) -> [String] { items.values.filter(\.isEnabled).map(\.title).sorted() }
+                @MainActor func choose(_ item: NSMenuItem?) {
+                    guard let item, let menu = item.menu else { Issue.record("no item"); return }
+                    menu.performActionForItem(at: menu.index(of: item))
+                }
+
+                defer { withExtendedLifetime(open) {} }
+                var items = menu(at: 3)
+                #expect(editor.selection == NSRange(location: 3, length: 0), "the caret goes where the click was")
+                #expect(enabled(items) == ["Select All"])
+                #expect(items["Copy"]?.toolTip == "Select some text first." && items["Paste"]?.toolTip == "The clipboard has no text.")
+                editor.select(NSRange(location: 0, length: 5))
+                items = menu(at: 2)
+                #expect(editor.selection == NSRange(location: 0, length: 5), "a click on the selection keeps it")
+                #expect(enabled(items) == ["Copy", "Cut", "Select All"])
+                choose(items["Cut"])
+                #expect(editor.text.string == " there" && Clipboard.current.string(forType: .string) == "Hello")
+                items = menu(at: 6)
+                #expect(enabled(items) == ["Paste", "Select All"])
+                choose(items["Paste"])
+                #expect(editor.text.string == " thereHello")
+                choose(items["Select All"])
+                #expect(editor.selection.length == 11)
+                items = menu(at: 11, nudge: 3)
+                #expect(editor.selection == NSRange(location: 11, length: 0), "a click beside the selection moves the caret")
+            }
+        }
+    }
+
+    /// Bug: SwiftUI can't see a tool's pending state, so ⌘Z stayed disabled for an unfinished edit in a new document.
+    @Test func undoCancelsAnUnfinishedEditInADocumentWithNoHistory() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                AppModel.shared.activeToolID = .polygonalLasso
+                let s = bar.openDocument()
+                await bar.expect("the document arrives") { bar.isEnabled("Image", "Image Size…") }
+                await bar.pass(3)
+                #expect(!bar.isEnabled("Edit", "Undo"), "nothing to undo yet")
+                let p = CGPoint(x: 4, y: 4), tool = s.activeTool
+                tool.mouseDown(ToolEvent(location: p, viewLocation: p), s)
+                tool.mouseUp(ToolEvent(location: p, viewLocation: p), s)
+                #expect(tool.hasPendingState)
+                await bar.expect("Undo can cancel the lasso") { bar.isEnabled("Edit", "Undo") }
+                #expect(bar.press(6, .maskCommand) && !tool.hasPendingState, "⌘Z cancels it")
+                await bar.expect("and then there is nothing to undo") { !bar.isEnabled("Edit", "Undo") }
+            }
+        }
+    }
+
     // MARK: Titles
 
     @Test func tabBarAndFullScreenTitlesSayWhatTheyWillDo() async {
@@ -249,6 +410,32 @@ import Testing
         }
     }
 
+    /// Keystrokes change none of the menus' answers once the first one can be undone, so they refresh and rebuild nothing.
+    @Test func typingInTheInlineEditorLeavesTheMenusAlone() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument(), editor = bar.openTypeEditor(s)
+                editor.insert("a")
+                await bar.expect("the first keystroke enables Undo") { bar.isEnabled("Edit", "Undo") && bar.title("Edit", key: "z") == "Undo" }
+                await bar.pass(3)
+                let refreshes = MenuRefresher.refreshCount, state = MenuState(.shared), rebuilt = Flag(), rows = s.structureRevision
+                withObservationTracking {
+                    _ = EditCommands(app: .shared).body; _ = SelectCommands().body; _ = TypeCommands().body; _ = LayerCommands().body
+                    _ = s.layerRows.properties
+                } onChange: { rebuilt.value = true }
+                for ch in "typing" {
+                    editor.insert(String(ch))
+                    await bar.pass()
+                }
+                #expect(editor.text.string == "atyping")
+                #expect(MenuRefresher.refreshCount == refreshes)
+                #expect(MenuState(.shared) == state)
+                #expect(!rebuilt.value, "no menu or panel reads anything a keystroke changes")
+                #expect(s.structureRevision == rows)
+            }
+        }
+    }
+
     @Test @MainActor func panningZoomingAndSelectingALayerLeaveTheMenusAlone() {
         _ = NSApplication.shared
         let app = AppModel.shared, active = app.activeSession
@@ -312,6 +499,7 @@ private struct MenuBarApp: App {
             await bar.expect("the menu bar is built") { bar.item("Help", "Keyboard Shortcuts") != nil }
             UndoMenuTitles.install()
             await Self.script?(bar)
+            Clipboard.current.releaseGlobally()
             exit(EXIT_SUCCESS)
         }
     }
@@ -349,6 +537,13 @@ private struct MenuBarApp: App {
            let ours = class_getInstanceMethod(KeyWindow.self, #selector(getter: KeyWindow.keyWindow)) {
             method_setImplementation(method, method_getImplementation(ours))
         }
+        // This process has its own clipboard, so no test reads or replaces the person's.
+        let general = NSSelectorFromString("generalPasteboard")
+        if let method = class_getClassMethod(NSPasteboard.self, general),
+           let ours = class_getClassMethod(Clipboard.self, #selector(Clipboard.generalPasteboard)) {
+            method_setImplementation(method, method_getImplementation(ours))
+        }
+        precondition(NSPasteboard.general === Clipboard.current)
     }
 
     /// Lets the app handle `events` events, as it does when a person moves the pointer or types, then brings the
@@ -394,6 +589,19 @@ private struct MenuBarApp: App {
     func focus(_ text: NSTextView?) {
         if let text, text.window == nil { window.contentView?.addSubview(text) }
         #expect(window.makeFirstResponder(text))
+    }
+
+    /// Starts a new text layer, as a click with the Type tool does, with the keyboard in its inline editor.
+    func openTypeEditor(_ s: EditorSession) -> InlineTextEditorController {
+        let tool = s.tool(for: .text), p = CGPoint(x: 4, y: 20)
+        tool.mouseDown(ToolEvent(location: p, viewLocation: p), s)
+        tool.mouseUp(ToolEvent(location: p, viewLocation: p), s)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        window.contentView?.addSubview(host)
+        s.viewSize = host.bounds.size
+        let editor = InlineTextEditorController(session: s, layerID: s.textEditingLayerID ?? LayerID(), hostView: host)
+        #expect(window.firstResponder === editor.view)
+        return editor
     }
 
     // MARK: Reading
@@ -442,18 +650,32 @@ private struct MenuBarApp: App {
 
     /// Presses a key the way `MenuRefresher` and AppKit handle one. Returns whether an item took it.
     func press(_ key: CGKeyCode, _ modifiers: CGEventFlags) -> Bool {
-        // From a `CGEvent`, so the characters come from the keyboard layout as they do for a person. It is never posted.
-        guard let cg = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: key, keyDown: true) else { return false }
-        cg.flags = modifiers
-        guard let event = NSEvent(cgEvent: cg) else { return false }
+        guard let event = event(key, modifiers) else { return false }
         MenuRefresher.refreshIfNeeded()
         return NSApp.mainMenu?.performKeyEquivalent(with: event) ?? false
+    }
+
+    /// Presses a key through the app's event dispatch, so its event monitors see it first.
+    func send(_ key: CGKeyCode, _ modifiers: CGEventFlags) {
+        if let event = event(key, modifiers) { NSApp.sendEvent(event) }
+    }
+
+    /// From a `CGEvent`, so the characters come from the keyboard layout as they do for a person. It is never posted.
+    private func event(_ key: CGKeyCode, _ modifiers: CGEventFlags) -> NSEvent? {
+        let cg = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: key, keyDown: true)
+        cg?.flags = modifiers
+        return cg.flatMap(NSEvent.init(cgEvent:))
     }
 }
 
 @MainActor private final class KeyWindow: NSObject {
     static var current: NSWindow?
     @objc dynamic var keyWindow: NSWindow? { KeyWindow.current }
+}
+
+@MainActor private final class Clipboard: NSObject {
+    static let current = NSPasteboard.withUniqueName()
+    @objc dynamic class func generalPasteboard() -> NSPasteboard { current }
 }
 
 /// Records the editing commands it receives. Nothing reaches the pasteboard.

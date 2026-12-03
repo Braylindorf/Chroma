@@ -11,7 +11,7 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | Folder in `Sources/ChromaUI` | Holds |
 | --- | --- |
 | `App/` | Scenes (`ChromaScenes.swift`), the app delegate, File-menu flows (`DocumentActions.swift`), the Start window (`StartView.swift`, `StartProjects.swift`, `ProjectLibrary.swift`, `RecentDocuments.swift`), the debug self-test |
-| `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`, `ExportSlicesItem.swift`), the rules its items share (`MenuItems.swift`) and what it shows about windows (`MenuWindowState.swift`) |
+| `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`, `ExportSlicesItem.swift`), the rules its items share (`MenuItems.swift`) and what it shows that isn't observable (`MenuWindowState.swift`) |
 | `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
 | `Session/` | `AppModel`, `EditorSession` and its core extensions, `DialogRequest`, the profile library, gate and Color Settings (see [Color profiles](#color-profiles)) |
 | `Canvas/` | `CanvasNSView` (input and the Metal view), the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
@@ -19,7 +19,7 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | `Panels/` | Every dock panel, the AppKit Layers list and Properties host, preset stores, and the session extensions panels need |
 | `Dialogs/` | Sheets for New Document, image and canvas size, filters and adjustments, Layer Style, Assign and Convert to Profile, ink colors and export. Also document templates and the Grid & Guides and Color Settings windows |
 | `Components/` | Shared controls (numeric fields, sliders, color pickers, the profile picker, curves, levels, gradient editor), `InterfaceColors`, `Units`, image sampling for thumbnails |
-| `TextEditing/` | The inline text editor the Type tool opens |
+| `TextEditing/` | The inline text editor the Type tool opens, and the type settings it publishes to Properties (`EditedTypeStyle.swift`) |
 | `Theme/` | Aurora tokens and button styles |
 
 The Type options and the Character panel share `FontFamilyPicker`. The picker prefetches a shared Core Text
@@ -57,6 +57,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | Whether a View-menu item or zoom button is enabled | `session.viewLimits` | Changes only at the zoom limits or when rotation starts or ends. |
 | Whether a command is available, and why not | `session.availability` | Answers from the live document but observes only `menuFacts`, which is written when an answer changes. The reason string is the disabled control's help tag. |
 | Whether a layer can align or distribute | `session.layerAlignmentReason` | Reads the selected reference and `menuFacts.layerAlignment`, which records content presence and position locks on structural changes. The action measures exact raster bounds. |
+| The settings of type being edited on the canvas | `EditedTypeStyle.shared.style(of:in:)` | The row model follows commits, so the inline editor publishes its settings here. Typing doesn't write it. |
 | Undo / Redo enabled | `session.undoRedo` | Titles ("Undo Brush") are set on the AppKit menu items by `UndoMenuTitles`, so a commit does not rebuild the menu bar. `historySummary` has the names; `historyRevision` drives the History panel's list. |
 | The pointer position | `session.pointerLocation` in SwiftUI; `session.pointerFeed` in AppKit | `pointerLocation` is throttled to at most 30 Hz during movement, deduplicated by pixel, and cleared immediately on exit (`PointerPublisher`). `pointerFeed` is unobserved and gets every position; the status bar's AppKit readout draws from it. |
 | Whole-document structure (dialogs, rarely) | `session.snapshot` | Observes `structureRevision`: refreshes on commits, undo/redo and layer changes. |
@@ -101,10 +102,15 @@ commit writes.
   (`textEditingMenuItem`, Undo, Redo). `MenuBarTests` lists the app-wide items and fails for any other item that is
   enabled without a document.
 - A title ends in "…" only when the item asks for something before it acts.
-- Text focus, full screen and the tab bar are AppKit state that SwiftUI can't observe. Menus read them from
-  `MenuWindowState`, which copies them after each event and writes only when an answer changes.
+- Text focus and what the text can do, full screen, the tab bar and a tool's unfinished edit are state that SwiftUI
+  can't observe. Menus read them from `MenuWindowState`, which copies them after each event and writes only when an
+  answer changes.
+- `TextResponder` is the one rule for when typing goes to text: an AppKit text view or the inline type editor has the
+  keyboard. Undo, Redo, Cut, Copy, Paste and Select ▸ All then act on that text and never on the document. For
+  the inline editor they follow its own undo steps, its selection and whether the clipboard has text (`TextActions`),
+  which its context menu shares.
 - SwiftUI re-evaluates `Commands` lazily, so `MenuRefresher` keeps items current for keyboard shortcuts, and
-  `TextEditingKeys` lets ⌘A ⌘C ⌘X ⌘V ⌘Z reach a focused text field first.
+  `TextEditingKeys` lets ⌘A ⌘C ⌘X ⌘V ⌘Z ⇧⌘Z reach focused text first.
 - A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
   live-preview plumbing is in `DialogChrome.swift`.
@@ -351,10 +357,10 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
-| `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; presses outside a layer rename committing it |
+| `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
-| `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog or a focused text field, titles, shortcuts, and what doesn't rebuild it |
+| `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
 | `LabReadoutTests.swift` | Sampler and pointer Lab readouts drifting from the native samples |

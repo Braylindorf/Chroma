@@ -49,10 +49,16 @@ public final class InlineTextEditorController {
 
     // MARK: Undo (inside the editing session)
 
-    private struct Snapshot { var string: String; var anchor: Int; var head: Int }
+    /// The text as it was before a step: its words, settings and box, with the caret.
+    private struct Snapshot { var text: TextContent; var anchor: Int; var head: Int }
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
-    private var coalescingTyping = false
+    /// The kind of edit the last step was made of, while more of the same still joins it.
+    private enum OpenStep: Equatable { case typing, boxDrag, panelSetting, optionsBarSetting([PartialKeyPath<TypeStyle>]) }
+    private var openStep: OpenStep?
+    /// When the options bar last changed the text. It has no end of a gesture to tell, so a pause ends its step.
+    private var lastOptionsBarChange = -TimeInterval.infinity
+    private static let optionsBarPause: TimeInterval = 0.5
 
     // MARK: Paragraph box resizing
 
@@ -93,6 +99,7 @@ public final class InlineTextEditorController {
             return
         }
         Self.register(self, for: session)
+        EditedTypeStyle.shared.publish(text, of: layerID, in: session)
         hostView.addSubview(view)
         updateLayout()
         view.window?.makeFirstResponder(view)
@@ -136,7 +143,12 @@ public final class InlineTextEditorController {
     public func end(commit: Bool) {
         guard !isEnded else { return }
         isEnded = true
-        if let session { Self.unregister(self, for: session) }
+        boxResize = nil   // Escape with a handle held: its size label goes with the edit
+        snapFeedback = nil
+        if let session {
+            Self.unregister(self, for: session)
+            EditedTypeStyle.shared.clear(layerID, in: session)
+        }
         view.stopBlink()
         let wasFirstResponder = view.window?.firstResponder === view
         let window = view.window
@@ -184,10 +196,13 @@ public final class InlineTextEditorController {
         }
     }
 
-    /// Commit from inside the editor (Escape, ⌘Return, Enter).
+    /// Commit from inside the editor (⌘Return, keypad Enter).
     func finish() { end(commit: true) }
 
-    // MARK: Options bar
+    /// Escape: the layer goes back to how it was committed, and a new one goes away.
+    func cancel() { end(commit: false) }
+
+    // MARK: Settings from the options bar and the Properties panel
 
     /// The Type tool's settings in the options bar, with the size new text would get and the text color
     /// (the foreground color).
@@ -197,6 +212,16 @@ public final class InlineTextEditorController {
         var alignment: TextAlignment
         var antialiased: Bool
         var color: RGBA
+
+        func changes(from old: Self) -> [PartialKeyPath<Self>] {
+            var paths: [PartialKeyPath<Self>] = []
+            if fontName != old.fontName { paths.append(\.fontName) }
+            if fontSize != old.fontSize { paths.append(\.fontSize) }
+            if alignment != old.alignment { paths.append(\.alignment) }
+            if antialiased != old.antialiased { paths.append(\.antialiased) }
+            if color != old.color { paths.append(\.color) }
+            return paths
+        }
 
         init(_ session: EditorSession) {
             let o = session.options.vector
@@ -223,15 +248,26 @@ public final class InlineTextEditorController {
         if new.antialiased != old.antialiased { t.antialiased = new.antialiased }
         if new.color != old.color { t.color = new.color }
         guard t != text else { return }
-        text = t
-        layout = TextLayout(t)
-        anchor = clamp(anchor, 0, layout.length)
-        head = clamp(head, 0, layout.length)
-        goalX = nil
-        coalescingTyping = false
-        session.updateTextLive(layerID, text)
-        updateLayout()
-        session.invalidateOverlay()
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastOptionsBarChange > Self.optionsBarPause, case .optionsBarSetting = openStep { openStep = nil }
+        lastOptionsBarChange = now
+        recordStep(.optionsBarSetting(new.changes(from: old)))
+        show(t, anchor: anchor, head: head)
+    }
+
+    /// A Type setting changed in the Properties panel: it applies to the text at once. Everything up to
+    /// `finishRestyling` (a slider's drag, a number being typed) is one step.
+    func restyle(_ style: TextContent) {
+        guard syncWithDocument(), let session else { return }
+        var t = text.styled(as: style)
+        t.color = session.document.constrainColor(t.color)
+        guard t != text else { return }
+        recordStep(.panelSetting)
+        show(t, anchor: anchor, head: head)
+    }
+
+    func finishRestyling() {
+        if openStep == .panelSetting { openStep = nil }
     }
 
     // MARK: Keeping up with the document
@@ -255,14 +291,13 @@ public final class InlineTextEditorController {
             return false
         }
         guard current != text else { return true }
-        if current.string != text.string {
-            // The editor's own undo steps describe a string that no longer exists.
-            undoStack.removeAll()
-            redoStack.removeAll()
-            markedRange = nil
-            coalescingTyping = false
-        }
+        // The editor's own steps describe a text that no longer exists, and undoing one would undo that change too.
+        undoStack.removeAll()
+        redoStack.removeAll()
+        openStep = nil
+        if current.string != text.string { markedRange = nil }
         text = current
+        EditedTypeStyle.shared.publish(current, of: layerID, in: session)
         layout = TextLayout(current)
         anchor = clamp(anchor, 0, layout.length)
         head = clamp(head, 0, layout.length)
@@ -294,6 +329,11 @@ public final class InlineTextEditorController {
     static func open(for session: EditorSession) -> InlineTextEditorController? {
         guard let editor = editors[ObjectIdentifier(session)]?.editor, !editor.isEnded, editor.session === session else { return nil }
         return editor
+    }
+
+    /// The editor with its view in `window`, if any.
+    static func open(in window: NSWindow) -> InlineTextEditorController? {
+        editors.values.lazy.compactMap(\.editor).first { !$0.isEnded && $0.view.window === window }
     }
 
     static func autoName(for string: String) -> String {
@@ -340,7 +380,7 @@ public final class InlineTextEditorController {
     func beginBoxResize(_ handle: Int) {
         guard syncWithDocument(), let session, text.boxSize != nil else { return }
         boxResize = BoxResize(handle: handle, start: text, snapper: session.makeSnapper(excluding: [layerID]))
-        coalescingTyping = false
+        openStep = nil
     }
 
     /// Drags the active box handle to a point in window coordinates; the text reflows live.
@@ -351,22 +391,18 @@ public final class InlineTextEditorController {
         var p = session.viewport.viewToDocument(hostPoint, viewSize: host.bounds.size)
         let mods = CanvasNSView.modifiers(modifiers)
         if let snapper = r.snapper, !mods.disablesSnapping { p = snapper.snap(p, zoom: session.viewport.zoom) }
-        var resized = TextBoxGeometry.resize(r.start, handle: r.handle, to: p)
+        var resized = TextBoxGeometry.resize(r.start, handle: r.handle, to: p).styled(as: text)
         resized.string = text.string
         snapFeedback = r.snapper?.feedback(forPoint: TextBoxGeometry.handles(of: resized)[r.handle])
         guard resized != text else { session.invalidateOverlay(); return }
-        text = resized
-        layout = TextLayout(text)
-        anchor = clamp(anchor, 0, layout.length)
-        head = clamp(head, 0, layout.length)
-        session.updateTextLive(layerID, text)
-        updateLayout()
-        session.invalidateOverlay()
+        recordStep(.boxDrag)
+        show(resized, anchor: anchor, head: head)
     }
 
     func endBoxResize() {
         boxResize = nil
         snapFeedback = nil
+        openStep = nil
         session?.invalidateOverlay()
         view.window?.invalidateCursorRects(for: view)
     }
@@ -374,6 +410,12 @@ public final class InlineTextEditorController {
     /// Nearest caret index to a point in the editor view's coordinates.
     func index(atView p: CGPoint) -> Int {
         layout.index(atLocal: p.applying(view.localToView.inverted()))
+    }
+
+    /// Whether a point in the editor view's coordinates is on the selected text.
+    func isSelected(atView p: CGPoint) -> Bool {
+        let local = p.applying(view.localToView.inverted())
+        return selection.length > 0 && layout.selectionRects(for: selection).contains { $0.contains(local) }
     }
 
     var string: NSString { text.string as NSString }
@@ -385,40 +427,54 @@ public final class InlineTextEditorController {
         guard syncWithDocument() else { return }
         let r = clampRange(range)
         let normalized = replacement.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        if !(typing && coalescingTyping) { pushUndo() }
-        coalescingTyping = typing
-        redoStack.removeAll()
+        recordStep(typing ? .typing : nil)
         let ns = NSMutableString(string: text.string)
         ns.replaceCharacters(in: r, with: normalized)
         let after = selectAfter ?? NSRange(location: r.location + (normalized as NSString).length, length: 0)
-        apply(string: ns as String, anchor: after.location, head: after.location + after.length)
-    }
-
-    private func apply(string newString: String, anchor newAnchor: Int, head newHead: Int) {
-        guard let session else { return }
-        guard session.document.layer(layerID) != nil else { end(commit: false); return }
-        let oldWidth = layout.size.width
-        text.string = newString
-        var newLayout = TextLayout(text)
+        var t = text
+        t.string = ns as String
         // Point text keeps its alignment anchor fixed (center/right text grows both ways / leftward).
-        if text.boxSize == nil {
-            let flush: CGFloat = switch text.alignment { case .center: 0.5; case .right: 1; default: 0 }
-            let dx = (oldWidth - newLayout.size.width) * flush
+        if t.boxSize == nil {
+            let flush: CGFloat = switch t.alignment { case .center: 0.5; case .right: 1; default: 0 }
+            let dx = flush == 0 ? 0 : (layout.size.width - TextLayout(t).size.width) * flush
             if dx != 0 {
-                let linear = CGAffineTransform(a: text.transform.a, b: text.transform.b, c: text.transform.c, d: text.transform.d, tx: 0, ty: 0)
-                let shift = CGPoint(x: dx, y: 0).applying(linear)
-                text.origin = text.origin + shift
-                newLayout = TextLayout(text)
+                let linear = CGAffineTransform(a: t.transform.a, b: t.transform.b, c: t.transform.c, d: t.transform.d, tx: 0, ty: 0)
+                t.origin = t.origin + CGPoint(x: dx, y: 0).applying(linear)
             }
         }
-        layout = newLayout
+        show(t, anchor: after.location, head: after.location + after.length)
+        view.restartBlink()
+    }
+
+    /// Makes `newText` the edited text, in the layer and on the canvas.
+    private func show(_ newText: TextContent, anchor newAnchor: Int, head newHead: Int) {
+        guard let session else { return }
+        text = newText
+        layout = TextLayout(newText)
         anchor = clamp(newAnchor, 0, layout.length)
         head = clamp(newHead, 0, layout.length)
         goalX = nil
-        session.updateTextLive(layerID, text)
+        session.updateTextLive(layerID, newText)
+        EditedTypeStyle.shared.publish(newText, of: layerID, in: session)
         updateLayout()
-        view.restartBlink()
         session.invalidateOverlay()
+    }
+
+    // MARK: Input-method composition
+
+    /// Ends the composition and keeps its text, as a click does.
+    func keepComposition() {
+        guard markedRange != nil else { return }
+        view.inputContext?.discardMarkedText()
+        markedRange = nil
+        view.needsDisplay = true
+    }
+
+    /// Ends the composition and takes its text out.
+    func discardComposition() {
+        guard let m = markedRange else { return }
+        keepComposition()
+        replace(m, with: "", typing: true)
     }
 
     func insert(_ s: String) {
@@ -457,7 +513,7 @@ public final class InlineTextEditorController {
         anchor = clamp(a, 0, string.length)
         head = clamp(h, 0, string.length)
         if !keepGoalX { goalX = nil }
-        coalescingTyping = false
+        openStep = nil
         view.restartBlink()
         view.needsDisplay = true
     }
@@ -509,33 +565,59 @@ public final class InlineTextEditorController {
 
     // MARK: Undo
 
-    private func pushUndo() {
-        undoStack.append(Snapshot(string: text.string, anchor: anchor, head: head))
-        if undoStack.count > 200 { undoStack.removeFirst() }
+    private var snapshot: Snapshot { Snapshot(text: text, anchor: anchor, head: head) }
+
+    /// Call before changing the text. An edit of the kind still open joins the last step; any other, and every edit
+    /// with no kind, starts one.
+    private func recordStep(_ kind: OpenStep?) {
+        if kind == nil || kind != openStep {
+            undoStack.append(snapshot)
+            if undoStack.count > 200 { undoStack.removeFirst() }
+        }
+        openStep = kind
+        redoStack.removeAll()
     }
 
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    /// A step that came to nothing (a slider or box handle dragged back to where it was) isn't one to undo.
+    var canUndo: Bool { undoStack.contains { $0.text != text } }
+    var canRedo: Bool { redoStack.contains { $0.text != text } }
 
-    func undo() {
+    func undo() { restore(from: \.undoStack, to: \.redoStack) }
+    func redo() { restore(from: \.redoStack, to: \.undoStack) }
+
+    private func restore(from source: ReferenceWritableKeyPath<InlineTextEditorController, [Snapshot]>,
+                         to other: ReferenceWritableKeyPath<InlineTextEditorController, [Snapshot]>) {
         guard syncWithDocument() else { return }
-        guard let s = undoStack.popLast() else { NSSound.beep(); return }
-        redoStack.append(Snapshot(string: text.string, anchor: anchor, head: head))
-        coalescingTyping = false
-        markedRange = nil
-        apply(string: s.string, anchor: s.anchor, head: s.head)
+        keepComposition()
+        // A handle still held doesn't resize on from before the undo.
+        boxResize = nil
+        snapFeedback = nil
+        openStep = nil
+        while let s = self[keyPath: source].popLast() {
+            guard s.text != text else { continue }
+            self[keyPath: other].append(snapshot)
+            show(s.text, anchor: s.anchor, head: s.head)
+            view.restartBlink()
+            return
+        }
+        NSSound.beep()
     }
 
-    func redo() {
-        guard syncWithDocument() else { return }
-        guard let s = redoStack.popLast() else { NSSound.beep(); return }
-        undoStack.append(Snapshot(string: text.string, anchor: anchor, head: head))
-        coalescingTyping = false
-        markedRange = nil
-        apply(string: s.string, anchor: s.anchor, head: s.head)
+    /// What the menus offer while the editor has focus.
+    var actions: TextActions {
+        TextActions(canUndo: canUndo, canRedo: canRedo, copyReason: selection.length > 0 ? nil : "Select some text first.",
+                    pasteReason: Self.clipboardHasText ? nil : "The clipboard has no text.")
     }
 
     // MARK: Clipboard
+
+    /// Asked after every event, so the types are read once per change of the clipboard.
+    private static var clipboardHasText: Bool {
+        let pb = NSPasteboard.general
+        if clipboardText.change != pb.changeCount { clipboardText = (pb.changeCount, pb.availableType(from: [.string]) != nil) }
+        return clipboardText.hasText
+    }
+    private static var clipboardText = (change: -1, hasText: false)
 
     func copySelection() {
         guard selection.length > 0 else { return }
@@ -553,7 +635,7 @@ public final class InlineTextEditorController {
     /// Pastes plain text only.
     func paste() {
         guard let s = NSPasteboard.general.string(forType: .string), !s.isEmpty else { NSSound.beep(); return }
-        markedRange = nil
+        keepComposition()
         replace(selection, with: s, typing: false)
     }
 

@@ -275,13 +275,13 @@ final class TortureCanvas {
         }
     }
 
-    /// Return / Escape as the canvas routes them (the inline text editor has focus while it is open:
-    /// both keys finish editing there).
+    /// Return / Escape as the canvas routes them. The inline text editor has focus while it is open: Escape cancels
+    /// the edit there and this stands for ⌘Return, which commits it.
     @discardableResult
     func key(_ key: ToolKey) -> Bool {
         if let editor = textEditor, key == .return || key == .escape {
             textEditor = nil
-            editor.end(commit: true)
+            editor.end(commit: key == .return)
             return true
         }
         let tool = session.activeTool

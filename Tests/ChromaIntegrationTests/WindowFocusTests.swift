@@ -14,9 +14,12 @@ import Testing
 @Suite(.serialized) struct WindowFocusTests {
     private func spin() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002)) }
 
+    /// At least twenty turns of the run loop: beside the other suites one turn can outlast `seconds`.
     private func pump(_ seconds: Double) async {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+        var turns = 0
+        while Date() < end || turns < 20 {
+            turns += 1
             spin()
             try? await Task.sleep(for: .milliseconds(2))
         }
@@ -374,6 +377,219 @@ import Testing
             #expect(text(s.document, id)?.fontName != "Courier")
             s.endTextEditing(commit: true)
             #expect(s.history.entries.map(\.name) == ["Open", "Type Layer", "Edit Type Layer"])
+        }
+    }
+
+    // MARK: The Properties panel while editing type
+
+    /// The panel's Size field (its text is the size), scrolled into view. The panel replaces its fields when an edit
+    /// opens, so only one that is still there after a wait counts.
+    private func sizeField(_ ws: Workspace, showing size: String) async throws -> NSTextField {
+        let panel = try #require(Self.find(PropertiesContentView.self, in: ws.window.contentView!).first)
+        @MainActor func current() -> NSTextField? {
+            Self.find(NSTextField.self, in: panel).first { $0.isEditable && $0.stringValue == size }
+        }
+        var settled: NSTextField?
+        for _ in 0..<20 where settled == nil {
+            await pump(until: { current() != nil })
+            guard let field = current() else { break }
+            field.scrollToVisible(field.bounds.insetBy(dx: 0, dy: -60))
+            await pump(0.1)
+            if current() === field { settled = field }
+        }
+        return try #require(settled, "no Type field reads \(size)")
+    }
+
+    private func center(_ v: NSView) -> CGPoint { v.convert(CGPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil) }
+
+    /// Presses the panel's Size field, which takes the keyboard, and types a size.
+    private func type(_ size: String, into field: NSTextField, _ ws: Workspace) async throws -> NSTextView {
+        NSApp.sendEvent(press(.leftMouseDown, at: center(field), in: ws.window))
+        await pump(0.1)
+        // An inactive test app's window keeps the press for itself, and the field would wait for a real mouse-up.
+        ws.window.makeFirstResponder(field)
+        await pump(0.1)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        for digit in size { editor.insertText(String(digit), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        await pump(0.1)
+        return editor
+    }
+
+    private func key(_ code: UInt16, _ characters: String, in w: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: w.windowNumber, context: nil, characters: characters,
+                                      charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    enum Ending: CaseIterable { case commit, escape, undo }
+
+    /// Bug: pressing a Type control in Properties committed and closed the edit, so its change was a step of its own.
+    @Test(arguments: Ending.allCases) func propertiesNumberFieldChangesTheTextBeingEdited(_ ending: Ending) async throws {
+        try await openWorkspace { ws in
+            let s = ws.session
+            WorkspaceLayout.shared.show(.properties)
+            let id = try await startTyping(ws, "Type")
+            let field = try await sizeField(ws, showing: "40")
+            let editor = try await type("72", into: field, ws)
+            #expect(s.textEditingLayerID == id, "the press kept the editor open")
+            #expect(text(s.document, id)?.fontSize == 72, "the change shows at once")
+            #expect(text(s.document, id)?.string == "Type", "and keeps what was typed")
+            #expect(s.history.entries.map(\.name) == ["Open"])
+            editor.keyDown(with: try key(36, "\r", in: ws.window))
+            await pump(0.1)
+            #expect(s.history.entries.map(\.name) == ["Open"], "Return finishes the number, not the edit")
+            let view = try #require(ws.canvas.textEditor?.view, "the edit ended")
+            #expect(ws.window.firstResponder === view, "and gives the keyboard back to the text")
+
+            switch ending {
+            case .commit:
+                ws.canvas.textEditor?.insert("!")
+                s.endTextEditing(commit: true)
+                await pump(0.1)
+                #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+                #expect(text(s.committedDocument, id)?.string == "Type!" && text(s.committedDocument, id)?.fontSize == 72)
+            case .escape:
+                view.keyDown(with: try key(53, "\u{1b}", in: ws.window))
+                await pump(0.1)
+                #expect(s.document.layer(id) == nil && s.committedDocument.layer(id) == nil)
+                #expect(s.history.entries.map(\.name) == ["Open"])
+            case .undo:
+                view.undo(nil)
+                #expect(text(s.document, id)?.fontSize == 40 && text(s.document, id)?.string == "Type")
+                await pump(0.1)
+                #expect(field.stringValue == "40", "the panel shows the size undo brought back")
+                view.undo(nil)
+                #expect(text(s.document, id)?.string == "")
+            }
+        }
+    }
+
+    /// The Type controls' area in the panel, with its bottom (or its top) scrolled into view.
+    private func typeArea(_ ws: Workspace, top: Bool) async throws -> CGRect {
+        let panel = try #require(Self.find(PropertiesContentView.self, in: ws.window.contentView!).first)
+        await pump(until: { Self.find(KeepsTextEditingView.self, in: panel).first?.bounds.height ?? 0 > 100 })
+        let area = try #require(Self.find(KeepsTextEditingView.self, in: panel).first, "the panel has no area that keeps editing open")
+        area.scrollToVisible(CGRect(x: 0, y: top == area.isFlipped ? 0 : area.bounds.maxY - 120, width: 10, height: 120))
+        await pump(0.1)
+        return area.convert(area.bounds, to: nil)
+    }
+
+    /// Clicked controls take the keyboard, and the text gets it back.
+    @Test func propertiesControlsLeaveTheKeyboardWithTheText() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session, w = ws.window
+            WorkspaceLayout.shared.show(.properties)
+            let id = try await startTyping(ws, "Type")
+            s.endTextEditing(commit: true)
+            await pump(0.1)
+            s.beginTextEditing(layerID: id)
+            await pump(until: { ws.canvas.textEditor != nil })
+            let editor = try #require(ws.canvas.textEditor)
+            editor.insert("!")
+            /// `click(at:)`, with the release seen by the event monitors as well.
+            @MainActor func click(_ p: CGPoint) async throws {
+                let down = press(.leftMouseDown, at: p, in: w), up = press(.leftMouseUp, at: p, in: w)
+                NSApp.sendEvent(down)
+                let hit = try #require(w.contentView?.superview?.hitTest(p))
+                hit.mouseDown(with: down)
+                #expect(w.firstResponder !== editor.view, "the control took the keyboard")
+                NSApp.sendEvent(up)
+                hit.mouseUp(with: up)
+                await pump(0.1)
+            }
+
+            // Underline is the first checkbox, in the row above Smooth edges.
+            let area = try await typeArea(ws, top: false)
+            try await click(CGPoint(x: area.minX + 8, y: area.minY + 46))
+            #expect(s.textEditingLayerID == id)
+            #expect(text(s.document, id)?.isUnderlined == true && text(s.document, id)?.string == "Type!")
+            #expect(w.firstResponder === editor.view)
+
+            // A click on the Size slider, whose track is under the field's row.
+            let row = try await sizeField(ws, showing: "40")
+            let r = row.convert(row.bounds, to: nil)
+            try await click(CGPoint(x: r.minX - 40, y: r.midY - 23))
+            #expect(s.textEditingLayerID == id && w.firstResponder === editor.view)
+
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+            s.endTextEditing(commit: true)
+            #expect(text(s.committedDocument, id)?.isUnderlined == true)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer", "Edit Type Layer"])
+        }
+    }
+
+    @Test func propertiesFontPickerChangesTheTextBeingEdited() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session
+            WorkspaceLayout.shared.show(.properties)
+            let id = try await startTyping(ws, "Type")
+            let area = try await typeArea(ws, top: true)
+            // The Font row is the first under the Character title.
+            await click(at: CGPoint(x: area.maxX - 60, y: area.maxY - 36), in: ws.window)
+            await pump(until: { ws.window.childWindows?.first != nil })
+            let picker = try #require(ws.window.childWindows?.first, "the font picker didn't open")
+            await pump(until: { FontCatalog.shared.isReady })
+            let search = try #require(picker.firstResponder as? NSTextView)
+            search.insertText("Baskerville", replacementRange: NSRange(location: NSNotFound, length: 0))
+            await pump(0.1)
+            search.keyDown(with: try key(36, "\r", in: picker))
+            await pump(until: { ws.window.childWindows?.isEmpty != false })
+            #expect(s.textEditingLayerID == id)
+            #expect(text(s.document, id)?.fontName == "Baskerville" && text(s.document, id)?.string == "Type")
+            #expect(ws.window.firstResponder === ws.canvas.textEditor?.view)
+            ws.canvas.textEditor?.view.undo(nil)
+            #expect(text(s.document, id)?.fontName != "Baskerville" && text(s.document, id)?.string == "Type")
+            #expect(s.history.entries.map(\.name) == ["Open"])
+        }
+    }
+
+    /// The options bar and Properties show and change the same text: a change in one isn't lost to the other.
+    @Test func propertiesKeepsWhatTheOptionsBarChanged() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session
+            WorkspaceLayout.shared.show(.properties)
+            let id = try await startTyping(ws, "Type")
+            s.options.vector.textAlignment = .right
+            s.options.vector.fontSize = 60
+            await pump(until: { text(s.document, id)?.fontSize == 60 })
+            let field = try await sizeField(ws, showing: "60")
+            _ = try await type("72", into: field, ws)
+            #expect(text(s.document, id)?.alignment == ChromaCore.TextAlignment.right)
+            #expect(text(s.document, id)?.fontSize == 72)
+            #expect(s.textEditingLayerID == id)
+        }
+    }
+
+    /// Only the Type controls keep the editor open, and only where they show.
+    @Test func restOfThePropertiesPanelStillCommits() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session, w = ws.window
+            WorkspaceLayout.shared.show(.properties)
+            let id = try await startTyping(ws, "Type")
+            let field = try await sizeField(ws, showing: "40")
+            let panel = try #require(Self.find(PropertiesContentView.self, in: w.contentView!).first)
+            let clip = try #require(panel.enclosingScrollView?.contentView)
+            let area = try #require(ws.canvas.container)
+            @MainActor func ends(_ p: CGPoint) -> Bool { TextEditingClicks.endsEditing(at: p, in: w, canvasArea: area) }
+            #expect(!ends(center(field)), "a Type control")
+
+            // Scrolled away, the Type controls lie behind the panel above or below; presses there are for that panel.
+            let shown = clip.convert(clip.bounds, to: nil)
+            for end in [0, panel.bounds.maxY - clip.bounds.height] {
+                clip.scroll(to: CGPoint(x: 0, y: max(end, 0)))
+                await pump(0.05)
+                #expect(ends(CGPoint(x: shown.midX, y: shown.maxY + 20)), "above the panel")
+                #expect(ends(CGPoint(x: shown.midX, y: shown.minY - 20)), "below the panel")
+            }
+
+            panel.widthField.scrollToVisible(panel.widthField.bounds)
+            await pump(0.1)
+            #expect(s.textEditingLayerID == id)
+            NSApp.sendEvent(press(.leftMouseDown, at: center(panel.widthField), in: w))
+            await pump(0.1)
+            #expect(s.textEditingLayerID == nil, "the Canvas section isn't part of the Type editor")
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
         }
     }
 }

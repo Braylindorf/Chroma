@@ -1,4 +1,4 @@
-// The rules menu items share: which need a document, which a focused text field takes first, and how a disabled
+// The rules menu items share: which need a document, which focused text takes first, and how a disabled
 // item says why.
 import SwiftUI
 
@@ -20,11 +20,12 @@ extension View {
         disabled(reason != nil).help(reason ?? "")
     }
 
-    /// An item a focused text field takes before the document does (Cut, Copy, Paste, Select All). It acts on the
-    /// text with or without a document, and `reason` is why the document can't take it.
-    func textEditingMenuItem(for session: EditorSession?, because reason: String? = nil) -> some View {
-        let editingText = MenuWindowState.shared.isEditingText
+    /// An item focused text takes before the document does (Cut, Copy, Paste, Select All). It acts on the text with
+    /// or without a document. `reason` is why the document can't take it, and `textReason` why the text can't.
+    func textEditingMenuItem(for session: EditorSession?, because reason: String? = nil,
+                             inText textReason: KeyPath<TextActions, String?>? = nil) -> some View {
+        let window = MenuWindowState.shared, editingText = window.isEditingText
         return disabled(session == nil && !editingText)
-            .disabledMenuItem(because: editingText ? nil : reason)
+            .disabledMenuItem(because: editingText ? textReason.flatMap { window.textActions[keyPath: $0] } : reason)
     }
 }

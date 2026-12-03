@@ -91,11 +91,22 @@ private struct TextProperties: View {
     @Environment(EditorSession.self) private var session
 
     var body: some View {
-        Drafting(source: text) { v, commit in
-            session.updateText(layerID, v, commit: commit ? "Edit Type" : nil)
-        } content: { b, commit in
-            TextEditorFields(text: b, onCommit: commit)
+        VStack(alignment: .leading, spacing: Theme.space4) {
+            if let style = EditedTypeStyle.shared.style(of: layerID, in: session) {
+                // Being edited on the canvas: the changes belong to that edit.
+                TextEditorFields(text: Binding(get: { EditedTypeStyle.shared.style(of: layerID, in: session) ?? style },
+                                               set: { session.restyleEditedText($0) }),
+                                 onCommit: { session.finishRestylingEditedText() })
+                    .onSubmit { session.focusEditedText() }
+            } else {
+                Drafting(source: text) { v, commit in
+                    session.updateText(layerID, v, commit: commit ? "Edit Type" : nil)
+                } content: { b, commit in
+                    TextEditorFields(text: b, onCommit: commit)
+                }
+            }
         }
+        .keepsTextEditing()
         .id(layerID)
     }
 }

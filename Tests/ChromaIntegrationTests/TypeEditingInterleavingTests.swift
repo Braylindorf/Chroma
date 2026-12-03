@@ -313,4 +313,256 @@ import Testing
         #expect(text(s, id, committed: true)?.string == "Tool")
         #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
     }
+
+    // MARK: Keys and mouse on the real view
+
+    /// `TypeHarness` with its canvas stand-in in a window, so the editor's view gets events and focus as in the app.
+    private func openWindow(_ body: (EditorSession, TypeHarness, NSWindow) throws -> Void) throws {
+        _ = NSApplication.shared
+        let s = makeSession()
+        let h = TypeHarness(s)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(h.host)
+        defer { window.close() }
+        try body(s, h, window)
+    }
+
+    private func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                      characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+    private func escape() throws -> NSEvent { try key(53, "\u{1b}") }
+
+    /// Drags a box handle by a distance in view points, with the events the view gets from a person.
+    private func dragBox(_ editor: InlineTextEditorController, handle: Int, by d: CGSize, steps: Int = 4, releasing: Bool = true) throws {
+        let view = editor.view, window = try #require(view.window)
+        let start = view.convert(editor.boxHandlesInView[handle], to: nil)
+        func send(_ type: NSEvent.EventType, _ t: CGFloat) throws {
+            let e = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: start.x + d.width * t, y: start.y + d.height * t),
+                                                    modifierFlags: [], timestamp: 0,
+                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: view.mouseDown(with: e)
+            case .leftMouseDragged: view.mouseDragged(with: e)
+            default: view.mouseUp(with: e)
+            }
+        }
+        try send(.leftMouseDown, 0)
+        for i in 1...steps { try send(.leftMouseDragged, CGFloat(i) / CGFloat(steps)) }
+        if releasing { try send(.leftMouseUp, 1) }
+    }
+
+    /// A paragraph text layer being edited.
+    private func openParagraph(_ s: EditorSession, _ h: TypeHarness) throws -> LayerID {
+        let tool = s.tool(for: .text)
+        func event(_ p: CGPoint) -> ToolEvent { ToolEvent(location: p, viewLocation: p) }
+        tool.mouseDown(event(CGPoint(x: 40, y: 40)), s)
+        tool.mouseDragged(event(CGPoint(x: 240, y: 200)), s)
+        tool.mouseUp(event(CGPoint(x: 240, y: 200)), s)
+        h.sync()
+        let id = try #require(s.textEditingLayerID)
+        #expect(text(s, id)?.boxSize != nil)
+        return id
+    }
+
+    @Test func escapeDropsANewLayerWithoutAHistoryStep() throws {
+        try openWindow { s, h, _ in
+            let active = s.document.activeLayerID
+            h.click(CGPoint(x: 40, y: 100))
+            let id = try #require(s.textEditingLayerID)
+            h.type("Oops")
+            h.editor?.view.keyDown(with: try escape())
+            h.sync()
+            #expect(s.textEditingLayerID == nil)
+            #expect(s.document.layer(id) == nil && s.committedDocument.layer(id) == nil)
+            #expect(s.document.activeLayerID == active)
+            #expect(s.history.entries.map(\.name) == ["Open"])
+        }
+    }
+
+    @Test func escapeReturnsAnExistingLayerToHowItWasCommitted() throws {
+        try openWindow { s, h, _ in
+            let id = try committedText(s, h, "One")
+            let before = text(s, id), name = s.document.layer(id)?.name
+            h.click(CGPoint(x: 45, y: 90))
+            h.type(" two")
+            h.editor?.view.cancelOperation(nil)   // ⌘. lands here
+            h.sync()
+            #expect(s.textEditingLayerID == nil)
+            #expect(text(s, id) == before && text(s, id, committed: true) == before)
+            #expect(s.document.layer(id)?.name == name)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+        }
+    }
+
+    @Test func escapeKeepsACommandCommittedWhileTyping() throws {
+        try openWindow { s, h, _ in
+            let id = try committedText(s, h, "One")
+            h.click(CGPoint(x: 45, y: 90))
+            s.document.updateLayer(id) { $0.opacity = 0.5 }
+            s.commit("Opacity")
+            #expect(s.textEditingLayerID == id)
+            h.type(" two")
+            h.editor?.view.keyDown(with: try escape())
+            h.sync()
+            #expect(s.textEditingLayerID == nil)
+            #expect(text(s, id)?.string == "One")
+            #expect(s.document.layer(id)?.opacity == 0.5 && s.committedDocument.layer(id)?.opacity == 0.5)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer", "Opacity"])
+        }
+    }
+
+    @Test func escapeWithABoxHandleHeldCancelsTheEdit() throws {
+        try openWindow { s, h, _ in
+            let id = try openParagraph(s, h)
+            h.type("Box")
+            s.endTextEditing(commit: true)
+            h.sync()
+            let before = text(s, id)
+            h.click(CGPoint(x: 50, y: 50))
+            let editor = try #require(h.editor)
+            try dragBox(editor, handle: 4, by: CGSize(width: 60, height: -40), releasing: false)
+            #expect(text(s, id)?.boxSize != before?.boxSize && !editor.overlayItems.isEmpty)
+            editor.view.keyDown(with: try escape())
+            h.sync()
+            #expect(text(s, id) == before && s.textEditingLayerID == nil)
+            #expect(editor.overlayItems.isEmpty && editor.snapFeedback == nil)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+        }
+    }
+
+    /// The first Escape belongs to the input method; only the next one cancels the edit.
+    @Test func escapeDuringCompositionEndsTheCompositionOnly() throws {
+        try openWindow { s, h, _ in
+            let id = try committedText(s, h, "One")
+            h.click(CGPoint(x: 45, y: 90))
+            h.type(" ")
+            let view = try #require(h.editor?.view)
+            view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(view.hasMarkedText() && text(s, id)?.string == "One か")
+            view.keyDown(with: try escape())
+            #expect(s.textEditingLayerID == id, "the edit goes on")
+            #expect(!view.hasMarkedText())
+            #expect(text(s, id)?.string == "One ")
+            h.type("more")
+            #expect(text(s, id)?.string == "One more")
+            view.keyDown(with: try escape())
+            h.sync()
+            #expect(s.textEditingLayerID == nil)
+            #expect(text(s, id)?.string == "One")
+        }
+    }
+
+    @Test func returnAddsALineAndCommandReturnAndEnterCommit() throws {
+        try openWindow { s, h, _ in
+            for (paragraph, commandReturn) in [(false, true), (true, false)] {
+                let steps = s.history.entries.count
+                if paragraph { _ = try openParagraph(s, h) } else { h.click(CGPoint(x: 40, y: 240)) }
+                let id = try #require(s.textEditingLayerID)
+                h.type("a")
+                let view = try #require(h.editor?.view)
+                view.keyDown(with: try key(36, "\r"))
+                h.type("b")
+                #expect(text(s, id)?.string == "a\nb")
+                if commandReturn {
+                    #expect(view.performKeyEquivalent(with: try key(36, "\r", .command)))
+                } else {
+                    view.keyDown(with: try key(76, "\u{3}"))
+                }
+                h.sync()
+                #expect(s.textEditingLayerID == nil)
+                #expect(text(s, id, committed: true)?.string == "a\nb")
+                #expect(s.history.entries.count == steps + 1)
+            }
+        }
+    }
+
+    // MARK: Undo inside the editor
+
+    @Test func inlineUndoTakesBackTypingThenTheBoxDrag() throws {
+        try openWindow { s, h, _ in
+            let id = try openParagraph(s, h)
+            h.type("Words that wrap in the box")
+            let editor = try #require(h.editor), view = editor.view
+            editor.setSelection(anchor: 5, head: 5)
+            let typed = try #require(text(s, id))
+
+            try dragBox(editor, handle: 4, by: CGSize(width: 60, height: -40))
+            let resized = try #require(text(s, id))
+            #expect(resized.boxSize != typed.boxSize && resized.string == typed.string)
+            h.type("!?")
+            #expect(text(s, id)?.string == typed.string + "!?")
+
+            view.undo(nil)
+            #expect(text(s, id) == resized, "the typing is one step")
+            view.undo(nil)
+            #expect(text(s, id) == typed, "the whole drag is one step")
+            #expect(editor.selection == NSRange(location: 5, length: 0), "the caret is back where it was")
+            view.redo(nil)
+            #expect(text(s, id) == resized)
+            view.redo(nil)
+            #expect(text(s, id)?.string == typed.string + "!?")
+
+            // A drag is a new edit: nothing is left to redo.
+            view.undo(nil)
+            #expect(editor.canRedo)
+            try dragBox(editor, handle: 4, by: CGSize(width: -30, height: 0))
+            #expect(!editor.canRedo)
+            try dragBox(editor, handle: 4, by: CGSize(width: -30, height: 0))
+            view.undo(nil); view.undo(nil)
+            #expect(text(s, id) == resized, "two drags are two steps")
+
+            view.undo(nil); view.undo(nil)
+            #expect(text(s, id)?.string == "" && !editor.canUndo)
+            #expect(s.history.entries.map(\.name) == ["Open"])
+        }
+    }
+
+    /// The options bar's settings reach the editor through `typeStyleChanged`, as the canvas calls it.
+    @Test func inlineUndoTakesBackSettingsFromTheOptionsBar() throws {
+        try openWindow { s, h, _ in
+            h.click(CGPoint(x: 40, y: 100))
+            let id = try #require(s.textEditingLayerID)
+            h.type("Type")
+            let editor = try #require(h.editor)
+            let typed = try #require(text(s, id))
+            // One scrub of the size: several values, one step.
+            for size in [50.0, 60, 72] { s.options.vector.fontSize = size; editor.typeStyleChanged() }
+            let sized = try #require(text(s, id))
+            #expect(sized.fontSize == 72)
+            s.options.vector.textAlignment = .right
+            editor.typeStyleChanged()
+            #expect(text(s, id)?.alignment == .right)
+            editor.view.undo(nil)
+            #expect(text(s, id) == sized)
+            editor.view.undo(nil)
+            #expect(text(s, id) == typed)
+            editor.view.redo(nil)
+            #expect(text(s, id) == sized)
+            h.type("!")
+            #expect(text(s, id)?.string == "Type!" && text(s, id)?.fontSize == 72 && !editor.canRedo)
+            s.endTextEditing(commit: true)
+            h.sync()
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+        }
+    }
+
+    /// A change made outside the editor isn't one of its steps: inline undo never takes it back.
+    @Test func inlineUndoLeavesAChangeFromElsewhereAlone() throws {
+        try openWindow { s, h, _ in
+            let id = try committedText(s, h, "One")
+            h.click(CGPoint(x: 45, y: 90))
+            h.type(" two")
+            guard var moved = text(s, id) else { Issue.record("no text"); return }
+            moved.origin.x += 50
+            s.updateText(id, moved, commit: "Move")
+            h.type("!")
+            h.editor?.view.undo(nil)
+            h.editor?.view.undo(nil)
+            #expect(text(s, id)?.origin == moved.origin)
+            #expect(text(s, id)?.string == "One two")
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer", "Move"])
+        }
+    }
 }

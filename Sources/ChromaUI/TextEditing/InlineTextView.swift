@@ -7,7 +7,7 @@ import ChromaTools
 import SwiftUI
 
 @MainActor
-final class InlineTextView: NSView, NSTextInputClient {
+final class InlineTextView: NSView, NSTextInputClient, NSMenuItemValidation {
     weak var controller: InlineTextEditorController?
     /// Text-local → this view's coordinates.
     var localToView: CGAffineTransform = .identity
@@ -117,12 +117,17 @@ final class InlineTextView: NSView, NSTextInputClient {
 
     // MARK: Keyboard
 
+    /// The key being handled was pressed during an input-method composition, which takes it first.
+    private var composingKey = false
+
     override func keyDown(with event: NSEvent) {
         guard let c = controller else { return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if !hasMarkedText() {
-            // Escape, ⌘Return and keypad Enter commit (Return alone types a newline).
-            if event.keyCode == 53 { c.finish(); return }
+        composingKey = hasMarkedText()
+        defer { composingKey = false }
+        if !composingKey {
+            // Escape cancels. ⌘Return and keypad Enter commit (Return alone types a newline).
+            if event.keyCode == 53 { c.cancel(); return }
             if event.keyCode == 76 || (event.keyCode == 36 && flags.contains(.command)) { c.finish(); return }
         }
         if inputContext?.handleEvent(event) != true { interpretKeyEvents([event]) }
@@ -132,17 +137,9 @@ final class InlineTextView: NSView, NSTextInputClient {
         guard let c = controller, event.type == .keyDown, window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
         }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard flags.contains(.command) else { return false }
-        if event.keyCode == 36 || event.keyCode == 76 { c.finish(); return true }
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case "a": c.selectAll(); return true
-        case "c": c.copySelection(); return true
-        case "x": c.cutSelection(); return true
-        case "v": c.paste(); return true
-        case "z": if flags.contains(.shift) { c.redo() } else { c.undo() }; return true
-        default: return false
-        }
+        if event.modifierFlags.contains(.command), event.keyCode == 36 || event.keyCode == 76 { c.finish(); return true }
+        guard let action = TextEditingKeys.action(for: event) else { return false }
+        return NSApp.sendAction(action, to: self, from: nil)
     }
 
     /// Standard key bindings land here; unknown commands are swallowed so they never reach canvas tools.
@@ -155,7 +152,10 @@ final class InlineTextView: NSView, NSTextInputClient {
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { controller?.insert("\n") }
     override func insertTab(_ sender: Any?) { controller?.insert("\t") }
     override func insertTabIgnoringFieldEditor(_ sender: Any?) { controller?.insert("\t") }
-    override func cancelOperation(_ sender: Any?) { controller?.finish() }
+    /// Escape that the input method passed on, or ⌘.
+    override func cancelOperation(_ sender: Any?) {
+        if composingKey || hasMarkedText() { controller?.discardComposition() } else { controller?.cancel() }
+    }
 
     override func deleteBackward(_ sender: Any?) { controller?.deleteBackward() }
     override func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) { controller?.deleteBackward() }
@@ -210,6 +210,45 @@ final class InlineTextView: NSView, NSTextInputClient {
     @objc func undo(_ sender: Any?) { controller?.undo() }
     @objc func redo(_ sender: Any?) { controller?.redo() }
 
+    // MARK: Context menu
+
+    /// A right-click on the selection acts on it; anywhere else it moves the caret there first.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let c = controller else { return nil }
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        c.keepComposition()
+        let p = convert(event.locationInWindow, from: nil)
+        if !c.isSelected(atView: p) {
+            let i = c.index(atView: p)
+            c.setSelection(anchor: i, head: i)
+        }
+        let menu = NSMenu()
+        // Only these items: macOS would add Services and Writing Tools.
+        menu.allowsContextMenuPlugIns = false
+        menu.automaticallyInsertsWritingToolsItems = false
+        func add(_ title: String, _ action: Selector) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        add("Cut", #selector(cut(_:)))
+        add("Copy", #selector(copy(_:)))
+        add("Paste", #selector(paste(_:)))
+        menu.addItem(.separator())
+        add("Select All", #selector(selectAll(_:)))
+        return menu
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let actions = controller?.actions else { return false }
+        switch item.action {
+        case #selector(undo(_:)): return actions.canUndo
+        case #selector(redo(_:)): return actions.canRedo
+        case #selector(cut(_:)), #selector(copy(_:)): item.toolTip = actions.copyReason
+        case #selector(paste(_:)), #selector(pasteAsPlainText(_:)): item.toolTip = actions.pasteReason
+        default: return true
+        }
+        return item.toolTip == nil
+    }
+
     // MARK: Mouse
 
     private var dragAnchorRange = NSRange(location: 0, length: 0)
@@ -217,13 +256,13 @@ final class InlineTextView: NSView, NSTextInputClient {
 
     override func mouseDown(with event: NSEvent) {
         guard let c = controller else { return }
+        if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
         if let handle = c.boxHandle(atView: convert(event.locationInWindow, from: nil)) {
             c.beginBoxResize(handle)
             return
         }
-        inputContext?.discardMarkedText()
-        c.markedRange = nil
+        c.keepComposition()
         let i = c.index(atView: convert(event.locationInWindow, from: nil))
         dragGranularity = min(event.clickCount, 3)
         switch dragGranularity {

@@ -39,6 +39,8 @@ struct MenuState: Equatable {
     /// Type menu: whether the target text layer is paragraph text (nil: no text layer).
     var paragraphText: Bool?
     var isEditingText = false
+    var textActions = TextActions()
+    var hasEditToCancel = false
     var documentWindow = MenuWindowState.DocumentWindow()
 
     @MainActor init(_ app: AppModel) {
@@ -49,6 +51,8 @@ struct MenuState: Equatable {
         performanceHUD = PerformanceHUDSettings.shared.isVisible
         rulerUnit = CanvasPreferences.shared.rulerUnit
         isEditingText = MenuWindowState.shared.isEditingText
+        textActions = MenuWindowState.shared.textActions
+        hasEditToCancel = MenuWindowState.shared.hasEditToCancel
         documentWindow = MenuWindowState.shared.documentWindow
         guard let s = app.activeSession else { return }
         session = s.id
@@ -98,21 +102,6 @@ enum FunctionKey {
     }
     static let f5 = key(NSF5FunctionKey)
     static let f6 = key(NSF6FunctionKey)
-}
-
-/// Standard text editing actions win while a text field has focus (⌘C in a field copies text).
-@MainActor
-enum TextResponder {
-    static var isActive: Bool {
-        guard let r = NSApp.keyWindow?.firstResponder else { return false }
-        return r is NSText
-    }
-    /// Sends `selector` to the focused text field. Returns false when no text field is focused.
-    @discardableResult
-    static func send(_ selector: Selector) -> Bool {
-        guard isActive else { return false }
-        return NSApp.sendAction(selector, to: nil, from: nil)
-    }
 }
 
 /// The session the menus act on: the main window's document, unless a dialog is up on it.
@@ -190,26 +179,27 @@ struct EditCommands: Commands {
         let a = s?.availability
         // Titles: `UndoMenuTitles` names the action on the AppKit items ("Undo Opacity") without a rebuild.
         let h = s?.undoRedo
-        let editingText = MenuWindowState.shared.isEditingText
+        let window = MenuWindowState.shared
+        let text = window.isEditingText ? window.textActions : nil
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") {
                 if !TextResponder.send(Selector(("undo:"))) { s?.undo() }
             }
             .keyboardShortcut("z")
-            .disabled(!editingText && (!(h?.canUndo ?? false) && !(s?.activeTool.hasPendingState ?? false)))
+            .disabled(!(text?.canUndo ?? (h?.canUndo == true || window.hasEditToCancel)))
             Button("Redo") {
                 if !TextResponder.send(Selector(("redo:"))) { s?.redo() }
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
-            .disabled(!editingText && (!(h?.canRedo ?? false)))
+            .disabled(!(text?.canRedo ?? h?.canRedo ?? false))
         }
         CommandGroup(replacing: .pasteboard) {
             Button("Cut") { if !TextResponder.send(#selector(NSText.cut(_:))) { s?.cut() } }
                 .keyboardShortcut("x")
-                .textEditingMenuItem(for: s, because: a?.cutPixels)
+                .textEditingMenuItem(for: s, because: a?.cutPixels, inText: \.copyReason)
             Button("Copy") { if !TextResponder.send(#selector(NSText.copy(_:))) { s?.copy() } }
                 .keyboardShortcut("c")
-                .textEditingMenuItem(for: s, because: a?.copyPixels ?? a?.copy)
+                .textEditingMenuItem(for: s, because: a?.copyPixels ?? a?.copy, inText: \.copyReason)
             DocumentItems(session: s) {
                 Button("Copy Merged") { s?.copy(merged: true) }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -217,7 +207,7 @@ struct EditCommands: Commands {
             }
             Button("Paste") { if !TextResponder.send(#selector(NSText.paste(_:))) { s?.paste() } }
                 .keyboardShortcut("v")
-                .textEditingMenuItem(for: s, because: s?.clipboardPasteReason)
+                .textEditingMenuItem(for: s, because: s?.clipboardPasteReason, inText: \.pasteReason)
             DocumentItems(session: s) {
                 Button("Clear") { s?.clearSelectedPixels() }
                     .disabledMenuItem(because: a?.clearPixels)

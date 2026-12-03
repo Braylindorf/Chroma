@@ -70,6 +70,22 @@ extension EditorSession {
     }
 }
 
+// MARK: Type settings from the Properties panel while editing
+
+extension EditorSession {
+    /// Sets the text being edited like `style`, in the open edit: it commits, cancels and undoes with the typing.
+    func restyleEditedText(_ style: TextContent) { InlineTextEditorController.open(for: self)?.restyle(style) }
+
+    /// A control finished its change: the next one is a new step.
+    func finishRestylingEditedText() { InlineTextEditorController.open(for: self)?.finishRestyling() }
+
+    /// Return in a field of the panel.
+    func focusEditedText() {
+        guard let view = InlineTextEditorController.open(for: self)?.view else { return }
+        view.window?.makeFirstResponder(view)
+    }
+}
+
 // MARK: Point ↔ paragraph text
 
 extension EditorSession {
