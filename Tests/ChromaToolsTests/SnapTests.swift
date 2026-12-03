@@ -102,6 +102,40 @@ private func drag(_ tool: any Tool, _ ctx: any ToolContext, from a: CGPoint, to 
         #expect(!hiddenLayer.xs.contains { $0.source == .layer && $0.value == 275 }, "hidden layers don't attract")
     }
 
+    @Test func layersThatAreNotDrawnAreNotTargets() {
+        func targets(_ change: (inout Layer) -> Void, group: ((inout Layer) -> Void)? = nil, clippedTo: ((inout Layer) -> Void)? = nil) -> Bool {
+            var doc = Document(size: IntSize(width: 200, height: 200), background: nil)
+            var layer = box("Target", IntRect(x: 60, y: 60, width: 20, height: 20))
+            change(&layer)
+            if let clippedTo {
+                var base = box("Base", IntRect(x: 100, y: 100, width: 20, height: 20))
+                clippedTo(&base)
+                layer.isClippingMask = true
+                doc.layers = [base, layer]
+            } else if let group {
+                var parent = Layer.group("Group", children: [layer])
+                group(&parent)
+                doc.layers = [parent]
+            } else {
+                doc.layers = [layer]
+            }
+            let snapper = Snapper(document: doc, settings: SnapSettings(), excluding: [], guidesVisible: false)
+            return snapper.offset(for: CGRect(x: 62, y: 150, width: 1, height: 1), zoom: 1).x == -2
+        }
+        var stroke = LayerStyle()
+        stroke.stroke = StrokeEffect()
+        stroke.stroke?.isEnabled = true
+        #expect(targets { _ in })
+        #expect(!targets { $0.opacity = 0 })
+        #expect(!targets { $0.fillOpacity = 0 })
+        #expect(targets { $0.fillOpacity = 0; $0.style = stroke }, "its effect is drawn")
+        #expect(targets({ _ in }, group: { _ in }))
+        #expect(!targets({ _ in }, group: { $0.opacity = 0 }))
+        #expect(!targets({ _ in }, group: { $0.fillOpacity = 0 }))
+        #expect(targets({ _ in }, clippedTo: { _ in }))
+        #expect(!targets({ _ in }, clippedTo: { $0.isVisible = false }))
+    }
+
     @Test func snapOffSnapsNothingButSmartGuidesStillMarkExactAlignment() {
         let (doc, a, _) = twoBoxes()
         var settings = SnapSettings(); settings.isEnabled = false

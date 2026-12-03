@@ -128,6 +128,65 @@ import Testing
         #expect(MoveTargeting.contentBounds(of: empty, documentBounds: d.bounds) == nil)
     }
 
+    // MARK: Clipping masks
+
+    enum ClippingBase: CaseIterable {
+        case normal, hidden, clear, zeroFill, zeroFillWithEffect, masked, group, hiddenGroupChild, adjustment, flagged
+    }
+
+    /// A blue layer over the whole canvas and a second, smaller one, both clipped to an 8×8 square. Wherever the
+    /// compositor shows the clipped color, the click picks the clipped layer, and nowhere else.
+    @Test(arguments: ClippingBase.allCases)
+    func aClippedLayerIsPickedOnlyWhereItsBaseShowsIt(_ kind: ClippingBase) throws {
+        var base = Self.square("Base", at: IntPoint(x: 2, y: 2))
+        switch kind {
+        case .normal: break
+        case .hidden: base.isVisible = false
+        case .clear: base.opacity = 0
+        case .zeroFill: base.fillOpacity = 0
+        case .zeroFillWithEffect: base = Self.zeroFill(base)
+        case .masked: base.mask = LayerMask(size: IntSize(width: 64, height: 64), fill: 0)
+        case .group: base = Layer.group("Base", children: [base])
+        case .hiddenGroupChild:
+            base.isVisible = false
+            base = Layer.group("Base", children: [base])
+        case .adjustment: base = Layer(name: "Base", content: .adjustment(.invert))
+        case .flagged: base.isClippingMask = true
+        }
+        let blue = RGBA(r: 0, g: 0, b: 1), green = RGBA(r: 0, g: 1, b: 1)
+        var wide = Layer.pixels("Wide", buffer: PixelBuffer(width: 64, height: 64, fill: blue), at: .zero)
+        var small = Layer.pixels("Small", buffer: PixelBuffer(width: 4, height: 64, fill: green), at: IntPoint(x: 8, y: 0))
+        wide.isClippingMask = true
+        small.isClippingMask = true
+        var d = Document(size: IntSize(width: 64, height: 64), background: .white)
+        // The bottom sibling is a base whatever its flag says.
+        if kind == .flagged { d.layers = [base, wide, small] } else { d.layers += [base, wide, small] }
+        let image = Compositor().flatten(d)
+        for p in [IntPoint(x: 4, y: 4), IntPoint(x: 9, y: 4), IntPoint(x: 11, y: 4), IntPoint(x: 30, y: 30)] {
+            let color = image.pixel(p.x, p.y)
+            let shown = color == blue.premultiplied ? wide.id : color == green.premultiplied ? small.id : nil
+            let picked = pick(d, at: p)
+            if let shown { #expect(picked == shown, "\(p)") }
+            else { #expect(picked != wide.id && picked != small.id, "\(p) shows \(color)") }
+        }
+        let expected = [.normal, .group, .flagged].contains(kind)
+        #expect((image.pixel(4, 4) == blue.premultiplied) == expected, "the fixture draws what its name says")
+    }
+
+    @Test func aGroupsOutlineLeavesOutChildrenThatAreNotDrawn() {
+        let shown = Self.square("Shown", at: IntPoint(x: 20, y: 20))
+        var clear = Self.square("Clear", at: .zero), empty = Self.square("Empty", at: IntPoint(x: 50, y: 50))
+        clear.opacity = 0
+        empty.fillOpacity = 0
+        var clipped = Layer.pixels("Clipped", buffer: PixelBuffer(width: 64, height: 64, fill: .black), at: .zero)
+        clipped.isClippingMask = true
+        let bounds = IntRect(x: 0, y: 0, width: 64, height: 64)
+        let group = Layer.group("Group", children: [clear, shown, clipped, empty])
+        #expect(MoveTargeting.contentBounds(of: group, documentBounds: bounds) == CGRect(x: 20, y: 20, width: 8, height: 8))
+        let effect = Layer.group("Group", children: [shown, Self.zeroFill(Self.square("Effect", at: .zero))])
+        #expect(MoveTargeting.contentBounds(of: effect, documentBounds: bounds) == CGRect(x: 0, y: 0, width: 28, height: 28))
+    }
+
     // MARK: Fill 0%
 
     /// A layer's effects at Fill 0%, and whether the compositor still draws them.

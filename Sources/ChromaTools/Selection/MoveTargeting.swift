@@ -50,7 +50,19 @@ public enum MoveTargeting {
     /// Depth-first from the top of the stack; on a hit, `path` holds the hit layer and its ancestors, outermost
     /// first. Reads one pixel (and one mask code) per layer whose subtree it enters: a dictionary lookup each.
     private static func hit(in layers: [Layer], at point: IntPoint, path: inout [Layer]) -> Bool {
-        for layer in layers.reversed() where isDrawn(layer) {
+        var clipShows: Bool?   // whether the base of the clipping chain being walked shows its clipped layers here
+        for (i, layer) in layers.enumerated().reversed() {
+            let isClipped = i > 0 && layer.isClippingMask
+            if !isClipped { clipShows = nil }
+            guard isDrawn(layer) else { continue }
+            if isClipped {
+                let shows = clipShows ?? base(below: i, in: layers).map { base in
+                    var covered: [Layer] = []
+                    return showsClippedLayers(base) && hit(in: [base], at: point, path: &covered)
+                } ?? false
+                clipShows = shows
+                guard shows else { continue }
+            }
             if let mask = layer.mask, mask.isEnabled, mask.code(atDocument: point) == 0 { continue }
             if let board = layer.artboard, !board.rect.contains(point) { continue }
             path.append(layer)
@@ -65,8 +77,21 @@ public enum MoveTargeting {
 
     /// Whether the layer's own settings let the compositor draw it. At Fill 0% only its visible effects are drawn; a
     /// group's take the shape of its children, so a click on them still picks the child.
-    private static func isDrawn(_ layer: Layer) -> Bool {
+    nonisolated static func isDrawn(_ layer: Layer) -> Bool {
         layer.isVisible && layer.opacity > 0 && (layer.fillOpacity > 0 || layer.style?.hasVisibleEffects == true)
+    }
+
+    /// The sibling that the clipped layer at `index` is clipped to. The bottom sibling is a base even when it
+    /// keeps a clipping flag.
+    nonisolated static func base(below index: Int, in layers: [Layer]) -> Layer? {
+        guard index > 0 else { return nil }
+        return layers[layers[..<index].lastIndex { !$0.isClippingMask } ?? 0]
+    }
+
+    /// Whether layers clipped to `base` are drawn where it has pixels. Its Fill fades them with its own content,
+    /// and an adjustment has no pixels to clip to.
+    nonisolated static func showsClippedLayers(_ base: Layer) -> Bool {
+        isDrawn(base) && base.fillOpacity > 0 && base.kind != .adjustment
     }
 
     /// Document-space bounds of a layer's visible content: an artboard's rectangle, a fill layer's canvas,
@@ -78,8 +103,11 @@ public enum MoveTargeting {
     public nonisolated static func contentBounds(of layer: Layer, documentBounds: IntRect) -> CGRect? {
         if let board = layer.artboard { return board.rect.cgRect }
         if let children = layer.children {
-            return children.reduce(nil as CGRect?) { r, child in
-                guard child.isVisible, let b = contentBounds(of: child, documentBounds: documentBounds) else { return r }
+            return children.enumerated().reduce(nil as CGRect?) { r, entry in
+                // A clipped child draws only inside its base, whose bounds are already counted.
+                let (i, child) = entry
+                guard isDrawn(child), i == 0 || !child.isClippingMask,
+                      let b = contentBounds(of: child, documentBounds: documentBounds) else { return r }
                 return r?.union(b) ?? b
             }
         }

@@ -90,14 +90,15 @@ public struct Snapper: Sendable {
         if settings.toLayers {
             let docInt = document.bounds
             func walk(_ layers: [Layer], parentHidden: Bool, parentExcluded: Bool) {
-                for layer in layers {
-                    let hidden = parentHidden || !layer.isVisible
+                for (i, layer) in layers.enumerated() {
+                    let hidden = parentHidden || !MoveTargeting.isDrawn(layer)
+                        || (layer.isClippingMask && MoveTargeting.base(below: i, in: layers).map { !MoveTargeting.showsClippedLayers($0) } == true)
                     let excluded = parentExcluded || excluding.contains(layer.id)
                     if let children = layer.children {
                         walk(children, parentHidden: hidden, parentExcluded: excluded)
                         continue
                     }
-                    guard !hidden, !excluded, layer.opacity > 0,
+                    guard !hidden, !excluded,
                           let r = SnapBoundsCache.bounds(of: layer, documentBounds: docInt), !r.isEmpty else { continue }
                     // A layer that only fills the canvas adds nothing the document bounds don't.
                     if settings.toDocumentBounds, r == doc { continue }
