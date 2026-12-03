@@ -10,7 +10,7 @@ struct ContentAwareEdit: Sendable {
     let mode: ColorMode
 
     enum Kind: Sendable {
-        case fill(donorSelection: GrayBuffer?)
+        case fill(donorSelection: GrayBuffer?, opacity: Float = 1, blendMode: BlendMode = .normal)
         case patch(source: IntPoint, selected: Selection?)
         case move(source: ContentAwareMask, drop: IntRect)
     }
@@ -30,11 +30,12 @@ struct ContentAwareEdit: Sendable {
         var output = destination.original
         var resultingSelection: Selection?
         switch kind {
-        case .fill(let donorSelection):
+        case .fill(let donorSelection, let opacity, let blendMode):
             let target = try read(targetRect)
             let fill = try synthesize(hole, target: target, shift: nil, exclude: hole,
                                       donorSelection: donorSelection, cancellation: cancellation)
-            try write(fill, through: hole, into: &output, cancellation: cancellation)
+            try write(fill, through: hole, into: &output, opacity: opacity, blendMode: blendMode,
+                      cancellation: cancellation)
         case .patch(let shift, let selected):
             let target = try read(targetRect)
             let sourceRect = targetRect.offset(by: shift).intersection(canvas)
@@ -216,11 +217,15 @@ struct ContentAwareEdit: Sendable {
 
     private func write(_ pixels: ContentAwarePixels, through mask: ContentAwareMask,
                        into image: inout PaintImage, includeClear: Bool = false,
+                       opacity: Float = 1, blendMode: BlendMode = .normal,
                        cancellation: RetouchCancellation) throws {
+        func replacement(_ original: SIMD4<Float>, _ x: Int, _ y: Int) -> SIMD4<Float> {
+            let coverage = Float(mask[x, y]) / 255 * opacity
+            return mix(original, with: pixels[x, y], strength: coverage, includeClear: includeClear,
+                       blendMode: blendMode, noise: blendMode == .dissolve ? paintNoise(x, y) : 0)
+        }
         if image.usesExact16Storage {
-            try writeExact(in: mask.rect, into: &image, cancellation: cancellation) { original, x, y in
-                mix(original, with: pixels[x, y], coverage: mask[x, y], includeClear: includeClear)
-            }
+            try writeExact(in: mask.rect, into: &image, cancellation: cancellation, result: replacement)
             return
         }
         switch image {
@@ -240,7 +245,7 @@ struct ContentAwareEdit: Sendable {
                         for x in region.minX..<region.maxX {
                             let before = PixelConversion.read(bytes, at: row + x, format: storageFormat)
                             let u = x + offset.x, v = y + offset.y
-                            let after = mix(before, with: pixels[u, v], coverage: mask[u, v], includeClear: includeClear)
+                            let after = replacement(before, u, v)
                             guard before != after else { continue }
                             PixelConversion.write(after, to: bytes, at: row + x, format: storageFormat)
                             changed = true
@@ -251,9 +256,7 @@ struct ContentAwareEdit: Sendable {
             }
             image = .raster(raster)
         case .mask(let target):
-            let edited = try writeMask(target, in: mask.rect, cancellation: cancellation) { original, x, y in
-                mix(original, with: pixels[x, y], coverage: mask[x, y], includeClear: includeClear)
-            }
+            let edited = try writeMask(target, in: mask.rect, cancellation: cancellation, result: replacement)
             image = .mask(edited)
         default:
             throw ContentAwareError.unavailable
@@ -261,16 +264,29 @@ struct ContentAwareEdit: Sendable {
     }
 
     @inline(__always)
-    private func mix(_ original: SIMD4<Float>, with pixel: SIMD4<Float>, coverage: UInt8,
-                     includeClear: Bool = false) -> SIMD4<Float> {
-        let strength = Float(coverage) / 255
+    private func mix(_ original: SIMD4<Float>, with pixel: SIMD4<Float>, coverage: UInt8) -> SIMD4<Float> {
+        mix(original, with: pixel, strength: Float(coverage) / 255)
+    }
+
+    @inline(__always)
+    private func mix(_ original: SIMD4<Float>, with pixel: SIMD4<Float>, strength: Float,
+                     includeClear: Bool = false, blendMode: BlendMode = .normal, noise: Float = 0) -> SIMD4<Float> {
         guard strength > 0, includeClear || pixel.w > 0 else { return original }
         var replacement = pixel
+        if blendMode != .normal, blendMode != .dissolve, original.w > 0, pixel.w > 0 {
+            let source = SIMD3(pixel.x, pixel.y, pixel.z)
+            let backdrop = SIMD3(original.x, original.y, original.z)
+            let blend = BlendMath.blendColor(backdrop / original.w, source / pixel.w, blendMode)
+            // Only the part that overlaps the backdrop takes its blend color.
+            let rgb = source * (1 - original.w) + blend * (pixel.w * original.w)
+            replacement = SIMD4(rgb, pixel.w)
+        }
         if destination.preserveTransparency {
             guard replacement.w > 0 else { return original }
             replacement *= original.w / replacement.w
             replacement.w = original.w
         }
+        if blendMode == .dissolve { return noise < strength ? replacement : original }
         if strength == 1 { return replacement }
         return original + (replacement - original) * strength
     }

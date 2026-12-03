@@ -13,9 +13,10 @@ extension EditorSession {
         }
     }
 
-    func fillSelectionContentAware(sampleAllLayers: Bool = false) {
+    func fillSelectionContentAware(sampleAllLayers: Bool = false, opacity: Float = 1, blendMode: BlendMode = .normal) {
+        guard opacity > 0 else { return }
         endPreviewIfNeeded()
         endPendingToolEdits()
-        ContentAwareTools.fillSelection(in: self, sampleAllLayers: sampleAllLayers)
+        ContentAwareTools.fillSelection(in: self, sampleAllLayers: sampleAllLayers, opacity: opacity, blendMode: blendMode)
     }
 }

@@ -540,6 +540,11 @@ Delete key deletes selected layers. An offset mask expands using its outside def
 records one history step and keeps its stored depth. Unchanged coverage keeps its storage and adds no
 history step.
 
+Pattern fills write into destination tiles, with repeats anchored at the canvas origin. `ScaledPattern`
+interpolates associated color across the wrap when enlarging and uses a periodic integral of the source
+pattern to average each pixel's footprint when reducing. At 100% `PatternOps` and `MaskPixelOps` read
+the original samples directly.
+
 ## Content-aware edits
 
 `ContentAwareTool` uses `AreaPaintWorker` and publishes a single native-format layer edit after mouse-up.
@@ -553,7 +558,7 @@ must match the live document, active layer, paint target and selection revisions
 | Remove | `RemoveTool` marks a hole with a red brush overlay. Starting with Shift constrains the stroke to a straight line. With Remove After Each Stroke off, Return or Apply fills the marked strokes together. An existing selection restricts both the stroke and its donors. |
 | Patch | `ContentAwareDragTool` drags an existing selection or a provisional lasso. Source fills the selected area from where it is dropped. Destination fills the drop from the source. Normal translates and harmonically blends the donor. Content-Aware searches near the donor with Structure and Color controls. Transparent retains the target beneath transparent donor pixels. |
 | Content-Aware Move | The same drag places selected texture and updates the selection. Move synthesizes the vacated area, while Extend keeps the original. Transform On Drop enables resize handles and applies the drop on Return. |
-| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the pixel or mask paint target, sampling outside the selection. For pixel targets, Sample All Layers starts off and can be enabled to use the visible composite. |
+| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the pixel or mask paint target, sampling outside the selection. For pixel targets, Sample All Layers starts off and can be enabled to use the visible composite. Mode blends the reconstructed color with the active target at writeback. Opacity scales the selection's coverage. |
 
 RGB, Gray, Lab and Bitmap use the regular projection and history path. Native CMYK is gated. Remove, Patch and
 Fill can edit standalone layer masks. Move requires position and transparency to be unlocked. Sample All Layers

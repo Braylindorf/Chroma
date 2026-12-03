@@ -51,7 +51,7 @@ public extension EditorSession {
 
         var patternFill: String? {
             if session.paintTarget == .mask { return fill }
-            return InkOperation.patternFill.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactPixelEdit
+            return InkOperation.patternFill.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? fill
         }
 
         var stroke: String? {

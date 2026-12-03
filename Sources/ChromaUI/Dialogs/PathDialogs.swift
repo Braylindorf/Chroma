@@ -131,7 +131,7 @@ struct FillPathDialog: View {
         case .black: .black
         case .gray: RGBA(white: 0.5)
         case .white: .white
-        case .contentAware: .clear
+        case .pattern, .contentAware: .clear
         }
         session.endPendingToolEdits()
         if let problem = session.pathAvailability.fill { session.showMessage(problem) }

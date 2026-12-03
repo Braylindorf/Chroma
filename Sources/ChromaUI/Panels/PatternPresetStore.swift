@@ -10,6 +10,11 @@ public final class PatternPresetStore {
     public static let shared = PatternPresetStore()
 
     public private(set) var patterns: [ChromaCore.Pattern] = []
+    // Shared by the Patterns panel across windows for the duration of the app run.
+    var fillScale = 100.0
+    var fillOpacity = 100.0
+    var fillMode: BlendMode = .normal
+
     public var selectedPatternID: UUID? {
         didSet {
             if let id = selectedPatternID {

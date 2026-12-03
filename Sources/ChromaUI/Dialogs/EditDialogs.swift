@@ -1,4 +1,5 @@
 // Edit ▸ Fill / Stroke, Select ▸ Modify / Color Range, and the Color Picker.
+import AppKit
 import ChromaCore
 import ChromaTools
 import SwiftUI
@@ -15,19 +16,37 @@ struct FillDialog: View {
     @State private var opacity = 100.0
     @State private var preserve = false
     @State private var sampleAllLayers = false
+    @State private var patternID: UUID?
+    @State private var scale = 100.0
+    private let store: PatternPresetStore
 
-    enum Contents: String, CaseIterable { case foreground, background, color, black, gray, white, contentAware }
+    enum Contents: String, CaseIterable { case foreground, background, color, black, gray, white, pattern, contentAware }
 
-    init(contents: Contents = .foreground) {
+    init(contents: Contents = .foreground, store: PatternPresetStore = .shared) {
         _contents = State(wrappedValue: contents)
+        _patternID = State(wrappedValue: store.selectedPattern?.id)
+        self.store = store
+    }
+
+    private var chosenPattern: ChromaCore.Pattern? {
+        store.patterns.first { $0.id == patternID && !$0.isEmpty }
+            ?? store.patterns.first { !$0.isEmpty }
+    }
+
+    private func patternProblem(_ pattern: ChromaCore.Pattern?) -> String? {
+        session.availability.patternFill ?? (pattern == nil ? "No pattern is available." : nil)
     }
 
     var body: some View {
         let availability = session.availability
         let usesInks = session.menuFacts.colorMode == .cmyk && session.paintTarget == .pixels
-        let problem = contents == .contentAware
-            ? ContentAwareTools.fillUnavailableReason(in: session.snapshot, target: session.paintTarget)
-            : availability.solidFill
+        let pattern = chosenPattern
+        let patternProblem = patternProblem(pattern)
+        let problem = switch contents {
+        case .contentAware: ContentAwareTools.fillUnavailableReason(in: session.snapshot, target: session.paintTarget)
+        case .pattern: patternProblem
+        default: availability.solidFill
+        }
         DialogFrame(title: "Fill", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 if let problem { InlineError(text: problem) }
@@ -41,6 +60,8 @@ struct FillDialog: View {
                         Text("50% gray").tag(Contents.gray)
                         Text("White").tag(Contents.white)
                         Divider()
+                        Text("Pattern").tag(Contents.pattern)
+                            .disabledMenuItem(because: patternProblem)
                         Text("Content-Aware").tag(Contents.contentAware)
                     }
                     // A paint color, like the foreground (gray documents turn it into a gray code when filling).
@@ -49,19 +70,32 @@ struct FillDialog: View {
                             .environment(\.documentColors, session.layerRows.document.profile.interface)
                     }
                 }
+                if contents == .pattern {
+                    patternPicker(pattern)
+                        .disabled(because: patternProblem)
+                    NumericSliderRow(label: "Scale", value: $scale, range: 1...1000, unit: "%")
+                        .help("Set the pattern's size as a percentage of its original size.")
+                        .disabled(because: patternProblem)
+                }
                 if contents == .contentAware {
+                    BlendingFields(mode: $mode, opacity: $opacity)
+                        .disabled(because: problem)
                     let samplingProblem = problem ?? (session.paintTarget == .mask ? "Layer masks sample their own coverage." : nil)
                     Toggle("Sample All Layers", isOn: samplingProblem == nil ? $sampleAllLayers : .constant(false))
                         .toggleStyle(.chroma)
-                        .disabled(samplingProblem != nil)
-                        .help(samplingProblem ?? "Sample the visible composite and write to the active layer.")
+                        .help("Sample the visible composite and write to the active layer.")
+                        .disabled(because: samplingProblem)
                 } else {
                     if usesInks {
                         NumericSliderRow(label: "Opacity", value: $opacity, range: 0...100, unit: "%")
-                    } else { BlendingFields(mode: $mode, opacity: $opacity) }
-                    let preserveProblem = availability.preserveFillTransparency
+                    } else {
+                        BlendingFields(mode: $mode, opacity: $opacity)
+                            .disabled(because: problem)
+                    }
+                    let preserveProblem = problem ?? availability.preserveFillTransparency
                     Toggle("Preserve transparency", isOn: preserveProblem == nil ? $preserve : .constant(false))
                         .toggleStyle(.chroma)
+                        .help("Keep the layer's existing pixel transparency.")
                         .disabled(because: preserveProblem)
                     if session.snapshot.selection == nil {
                         Text(session.paintTarget == .mask ? "No selection. Fills across the canvas." : "No selection: fills the whole layer.")
@@ -69,6 +103,43 @@ struct FillDialog: View {
                     }
                 }
             }
+        }
+    }
+
+    private func patternPicker(_ pattern: ChromaCore.Pattern?) -> some View {
+        let colors = session.layerRows.document.profile.interface.stored
+        return LabeledContent {
+            Menu {
+                ForEach(store.patterns) { preset in
+                    if !preset.isEmpty {
+                        Button {
+                            patternID = preset.id
+                        } label: {
+                            Label {
+                                Text(preset.name)
+                            } icon: {
+                                if let thumbnail = store.thumbnail(for: preset, colors: colors) {
+                                    Image(nsImage: NSImage(cgImage: thumbnail, size: NSSize(width: 18, height: 18)))
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: Theme.space2) {
+                    if let pattern, let thumbnail = store.thumbnail(for: pattern, colors: colors) {
+                        Image(decorative: thumbnail, scale: 1)
+                            .resizable()
+                            .frame(width: 24, height: 24)
+                    }
+                    Text(pattern?.name ?? "No pattern").lineLimit(1)
+                }
+            }
+            .accessibilityLabel("Pattern")
+            .accessibilityValue(pattern?.name ?? "No pattern")
+            .help("Choose a pattern to fill with.")
+        } label: {
+            Text("Pattern").font(Theme.textLabel).foregroundStyle(Theme.muted)
         }
     }
 
@@ -83,7 +154,7 @@ struct FillDialog: View {
             case .black: sample = .black(format)
             case .white: sample = .paper(format)
             case .gray: sample = CMYKSample(ink: SIMD4(0, 0, 0, format.maximum / 2 + 1), alpha: format.maximum)
-            case .color, .contentAware: return
+            case .color, .pattern, .contentAware: return
             }
             session.fillInks(sample, destination: target, opacity: opacity, preserveTransparency: preserve)
         }
@@ -91,8 +162,21 @@ struct FillDialog: View {
 
     private func ok() {
         if contents == .contentAware {
+            if let reason = ContentAwareTools.fillUnavailableReason(in: session.document, target: session.paintTarget) {
+                session.showMessage(reason)
+                return
+            }
             close()
-            session.fillSelectionContentAware(sampleAllLayers: sampleAllLayers)
+            session.fillSelectionContentAware(sampleAllLayers: sampleAllLayers, opacity: Float(opacity / 100), blendMode: mode)
+            return
+        }
+        if contents == .pattern {
+            let pattern = chosenPattern
+            if let reason = patternProblem(pattern) { session.showMessage(reason); return }
+            guard let pattern else { return }
+            session.fillSelection(with: pattern, scale: scale, opacity: Float(opacity / 100), blendMode: mode,
+                                  preserveTransparency: preserve)
+            close()
             return
         }
         if let reason = session.availability.solidFill { session.showMessage(reason); return }
@@ -108,7 +192,7 @@ struct FillDialog: View {
         case .black: .black
         case .gray: RGBA(white: 0.5)
         case .white: .white
-        case .contentAware: .clear
+        case .pattern, .contentAware: .clear
         }
         session.fillSelection(with: session.document.grayCodeFromInterface(color), opacity: Float(opacity / 100), blendMode: mode, preserveTransparency: preserve)
         close()
@@ -125,6 +209,7 @@ private struct BlendingFields: View {
             BlendModePicker(mode: $mode)
         }
         NumericSliderRow(label: "Opacity", value: $opacity, range: 0...100, unit: "%")
+            .help("Set how strongly the fill or stroke affects the target.")
     }
 }
 

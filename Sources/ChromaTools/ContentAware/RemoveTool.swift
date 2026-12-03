@@ -156,13 +156,13 @@ final class RemoveTool: ContentAwareTool {
         if !queued.isEmpty { startStrokes(queued.removeFirst(), ctx) }
     }
 
-    func fillSelection(_ ctx: any ToolContext, sampleAllLayers: Bool) {
+    func fillSelection(_ ctx: any ToolContext, sampleAllLayers: Bool, opacity: Float, blendMode: BlendMode) {
         guard let selection = ctx.document.selection, let edit = edit(ctx, sampleAllLayers: sampleAllLayers) else { return }
         start(edit, named: "Content-Aware Fill", ctx) { _ in
             guard let area = try ContentAwareMask(selection, canvas: edit.destination.bounds) else {
                 throw ContentAwareError.empty
             }
-            return (.fill(donorSelection: nil), area)
+            return (.fill(donorSelection: nil, opacity: opacity, blendMode: blendMode), area)
         }
     }
 

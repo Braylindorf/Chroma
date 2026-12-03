@@ -29,12 +29,15 @@ public enum ContentAwareTools {
     }
 
     /// Applies Edit ▸ Fill ▸ Content-Aware to the current paint target without changing the active tool.
-    public static func fillSelection(in ctx: any ToolContext, sampleAllLayers: Bool = false) {
+    public static func fillSelection(in ctx: any ToolContext, sampleAllLayers: Bool = false,
+                                     opacity: Float = 1, blendMode: BlendMode = .normal) {
+        guard opacity > 0 else { return }
         if let reason = fillUnavailableReason(in: ctx.document, target: ctx.paintTarget) {
             ctx.showMessage(reason)
             return
         }
-        (ctx.tool(for: .remove) as? RemoveTool)?.fillSelection(ctx, sampleAllLayers: sampleAllLayers)
+        (ctx.tool(for: .remove) as? RemoveTool)?.fillSelection(ctx, sampleAllLayers: sampleAllLayers,
+                                                              opacity: min(opacity, 1), blendMode: blendMode)
     }
 
     /// Interrupts active synthesis, including Edit ▸ Fill while another tool is selected.

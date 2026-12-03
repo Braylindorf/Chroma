@@ -4,23 +4,26 @@ import simd
 /// Pattern creation and tiling fill operations (Edit ▸ Define Pattern, Edit ▸ Fill with Pattern).
 public enum PatternOps {
     /// Fills the selection (or the whole canvas when `selection == nil`) on `raster` by seamlessly
-    /// tiling `pattern`. `origin` shifts where pattern pixel `(0, 0)` lands in document coordinates.
+    /// tiling `pattern` at a percentage of its native size. `origin` sets the repeat's document-space origin.
     public static func fill(
         _ raster: inout RasterContent,
         canvas: IntSize,
         selection: Selection?,
         pattern: Pattern,
         origin: IntPoint = .zero,
+        scale: Double = 100,
         opacity: Float = 1,
         blendMode: BlendMode = .normal,
         preserveTransparency: Bool = false
     ) {
-        fill(&raster, canvas: canvas, selection: selection, pattern: pattern, origin: origin, opacity: opacity,
+        fill(&raster, canvas: canvas, selection: selection, pattern: pattern, origin: origin, scale: scale,
+             opacity: opacity,
              blendMode: blendMode, preserveTransparency: preserveTransparency, gray: nil)
     }
 
     package static func fill(_ raster: inout RasterContent, canvas: IntSize, selection: Selection?, pattern: Pattern,
-                             origin: IntPoint, opacity: Float, blendMode: BlendMode, preserveTransparency: Bool,
+                             origin: IntPoint, scale: Double, opacity: Float, blendMode: BlendMode,
+                             preserveTransparency: Bool,
                              gray: GrayWorkingSpace?) {
         let opacity = clamp(opacity, 0, 1)
         guard opacity > 0, !pattern.isEmpty else { return }
@@ -30,11 +33,14 @@ public enum PatternOps {
 
         let pw = pattern.width
         let ph = pattern.height
-        if raster.surface.format == .rgba16u {
+        let exact = raster.surface.format == .rgba16u
+        let scaled = ScaledPattern(pattern: pattern, percent: scale, origin: origin, exact: exact)
+        if exact {
             raster.editExact16(in: area, allocatedOnly: preserveTransparency) { point, original in
                 let weight = selection?.coverage(point.x, point.y) ?? 1
                 guard weight > 0 else { return original }
-                let source = pattern.exactPremultipliedPixel(atX: point.x - origin.x, y: point.y - origin.y)
+                let source = scaled?.pixel(point.x, point.y)
+                    ?? pattern.exactPremultipliedPixel(atX: point.x - origin.x, y: point.y - origin.y)
                 let paint = Exact16Paint(source: source, mode: blendMode,
                                          preserveTransparency: preserveTransparency, gray: gray)
                 return paint.pixel(over: original, coverage: weight * opacity,
@@ -43,7 +49,7 @@ public enum PatternOps {
             return
         }
 
-        let table = pattern.premultipliedTable()
+        let table = scaled == nil ? pattern.premultipliedTable() : []
         let offset = raster.offset
         let maskData = selection?.mask.data
         let maskStride = selection?.mask.width ?? 0
@@ -66,7 +72,7 @@ public enum PatternOps {
                                 let k = mask.isEmpty ? 1 : Float(mask[s]) * (1 / 255)
                                 if k == 0 { continue }
                                 let px = Pattern.wrap(x - origin.x, pw)
-                                let src = srcPixels[rowBase + px]
+                                let src = scaled?.pixel(x, y) ?? srcPixels[rowBase + px]
                                 if src.w == 0 && blendMode == .normal { continue }
                                 let dst = pixels.read(i)
                                 let result = paintComposite(

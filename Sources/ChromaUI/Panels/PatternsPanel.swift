@@ -2,15 +2,17 @@ import ChromaCore
 import SwiftUI
 
 /// Panel of tileable patterns (built-in procedural presets + user-defined patterns).
-/// Click selects a pattern; Fill tiles it onto the paint target; + defines a new pattern.
+/// Click selects a pattern. Double-click or Fill tiles it onto the paint target.
 public struct PatternsPanel: View {
     @Environment(EditorSession.self) private var session
-    private let store = PatternPresetStore.shared
+    private let store: PatternPresetStore
 
     @State private var renamingPattern: ChromaCore.Pattern?
     @State private var renameText = ""
 
-    public init() {}
+    public init() { self.init(store: .shared) }
+
+    init(store: PatternPresetStore) { self.store = store }
 
     public var body: some View {
         let selected = store.selectedPattern
@@ -36,12 +38,9 @@ public struct PatternsPanel: View {
                                 pattern: pattern,
                                 thumbnail: store.thumbnail(for: pattern, colors: colors),
                                 isSelected: selected?.id == pattern.id,
-                                canFill: fillReason == nil,
+                                fillReason: fillReason,
                                 onSelect: { store.selectedPatternID = pattern.id },
-                                onFill: {
-                                    store.selectedPatternID = pattern.id
-                                    session.fillSelection(with: pattern)
-                                },
+                                onFill: { fill(pattern) },
                                 onRename: { beginRename(pattern) },
                                 onDelete: { store.delete(id: pattern.id) }
                             )
@@ -51,6 +50,7 @@ public struct PatternsPanel: View {
                 }
             }
             Rectangle().fill(Theme.line).frame(height: 1)
+            fillControls(problem: fillProblem)
             footer(selected: selected, fillProblem: fillProblem, defineProblem: defineProblem)
         }
         .background(Theme.surface)
@@ -66,6 +66,38 @@ public struct PatternsPanel: View {
                 onCancel: { renamingPattern = nil }
             )
         }
+    }
+
+    private func fillControls(problem: String?) -> some View {
+        @Bindable var store = store
+        return HStack(alignment: .top, spacing: Theme.space2) {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text("Scale").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                NumericField(value: $store.fillScale, range: 1...1000, unit: "%", width: 52, accessibilityName: "Scale")
+                    .help("Set the pattern's size as a percentage of its original size.")
+            }
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text("Opacity").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                NumericField(value: $store.fillOpacity, range: 0...100, unit: "%", width: 46, accessibilityName: "Opacity")
+                    .help("Set how strongly the pattern affects the target.")
+            }
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text("Mode").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                BlendModePicker(mode: $store.fillMode)
+            }
+        }
+        .padding(.horizontal, Theme.space2)
+        .padding(.vertical, Theme.space1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.bg)
+        .disabled(because: problem)
+    }
+
+    private func fill(_ pattern: ChromaCore.Pattern) {
+        if let reason = session.availability.patternFill { session.showMessage(reason); return }
+        store.selectedPatternID = pattern.id
+        session.fillSelection(with: pattern, scale: store.fillScale, opacity: Float(store.fillOpacity / 100),
+                              blendMode: store.fillMode)
     }
 
     private func footer(selected: ChromaCore.Pattern?, fillProblem: String?, defineProblem: String?) -> some View {
@@ -85,11 +117,11 @@ public struct PatternsPanel: View {
             Spacer(minLength: Theme.space1)
 
             Button("Fill") {
-                if let selected { session.fillSelection(with: selected) }
+                if let selected { fill(selected) }
             }
             .buttonStyle(OptionButtonStyle())
-            .disabled(fillProblem != nil)
-            .help(fillProblem ?? "Fill the selection or active paint target with “\(selected?.name ?? "Pattern")”")
+            .help("Fill the selection or active paint target with “\(selected?.name ?? "Pattern")”")
+            .disabled(because: fillProblem)
 
             Button {
                 session.promptDefinePattern(into: store)
@@ -97,8 +129,8 @@ public struct PatternsPanel: View {
                 Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
             }
             .buttonStyle(ChromaIconButtonStyle(size: 22))
+            .help("Define a pattern from the selection or active layer")
             .disabled(because: defineProblem)
-            .help(defineProblem ?? "Define a pattern from the selection or active layer")
             .accessibilityLabel("Define pattern")
 
             Button {
@@ -107,19 +139,20 @@ public struct PatternsPanel: View {
                 Image(systemName: "trash").font(.system(size: 11))
             }
             .buttonStyle(ChromaIconButtonStyle(size: 22))
+            .help("Delete the selected pattern.")
             .disabled(because: selected == nil ? "Select a pattern to delete." : nil)
             .accessibilityLabel("Delete selected pattern")
 
             Menu {
                 if let selected {
-                    Button("Fill with “\(selected.name)”") { session.fillSelection(with: selected) }
-                        .disabled(fillProblem != nil)
+                    Button("Fill with “\(selected.name)”") { fill(selected) }
+                        .disabledMenuItem(because: fillProblem)
                     Button("Rename “\(selected.name)”…") { beginRename(selected) }
                     Button("Delete “\(selected.name)”", role: .destructive) { store.delete(id: selected.id) }
                     Divider()
                 }
                 Button("Define Pattern…") { session.promptDefinePattern(into: store) }
-                    .disabled(defineProblem != nil)
+                    .disabledMenuItem(because: defineProblem)
                 Button("Restore Default Patterns") { store.restoreDefaults() }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -147,7 +180,7 @@ private struct PatternPresetTile: View {
     let pattern: ChromaCore.Pattern
     let thumbnail: CGImage?
     let isSelected: Bool
-    let canFill: Bool
+    let fillReason: String?
     let onSelect: () -> Void
     let onFill: () -> Void
     let onRename: () -> Void
@@ -174,12 +207,14 @@ private struct PatternPresetTile: View {
             )
         }
         .buttonStyle(TileButtonStyle())
+        .simultaneousGesture(TapGesture(count: 2).onEnded { onFill() })
         .onHover { hovering = $0 }
         .help("\(pattern.name) (\(pattern.width) × \(pattern.height) px)")
         .accessibilityLabel("\(pattern.name), \(pattern.width) by \(pattern.height) pixels")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
-            Button("Fill Selection / Layer", action: onFill).disabled(!canFill)
+            Button("Fill selection or layer", action: onFill)
+                .disabledMenuItem(because: fillReason)
             Divider()
             Button("Rename…", action: onRename)
             Button("Delete", role: .destructive, action: onDelete)

@@ -8,16 +8,19 @@ public extension EditorSession {
     func fillSelection(
         with pattern: ChromaCore.Pattern,
         origin: IntPoint = .zero,
+        scale: Double = 100,
         opacity: Float = 1,
         blendMode: ChromaCore.BlendMode = .normal,
         preserveTransparency: Bool = false
     ) {
+        guard opacity > 0 else { return }
         endPendingToolEdits()
         if let reason = availability.patternFill { showMessage(reason); return }
         guard !pattern.isEmpty else { showMessage("Select a pattern first."); return }
         if paintTarget == .mask {
             editActiveMask("Fill with Pattern") { mask, d in
-                try MaskPixelOps.fill(&mask, canvas: d.size, selection: d.selection, pattern: pattern, origin: origin,
+                try MaskPixelOps.fill(&mask, canvas: d.size, selection: d.selection, pattern: pattern,
+                                      origin: origin, scale: scale,
                                       opacity: opacity, blendMode: blendMode)
             }
             return
@@ -25,9 +28,8 @@ public extension EditorSession {
         editActivePixels("Fill with Pattern", allowsExact16: true) { r, d in
             PatternOps.fill(
                 &r, canvas: d.size, selection: d.selection, pattern: pattern,
-                origin: origin, opacity: opacity, blendMode: blendMode,
-                preserveTransparency: preserveTransparency || r.surface.format == .rgba16u
-                    && d.activeLayer?.locks.contains(.transparency) == true,
+                origin: origin, scale: scale, opacity: opacity, blendMode: blendMode,
+                preserveTransparency: preserveTransparency || d.activeLayer?.locks.contains(.transparency) == true,
                 gray: d.colorProfile.graySpace
             )
         }

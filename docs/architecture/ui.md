@@ -359,6 +359,11 @@ every window and persisted. Adding a panel must reconcile layouts already saved 
 migration in `WorkspaceLayout.swift` and `DockWorkspaceTests`): a missing panel joins its default group, Gradients
 and Patterns go beside Swatches, and Paths goes beside Layers wherever the user keeps Layers.
 
+The Patterns panel keeps Scale, Opacity and Mode in `PatternPresetStore` for the app run. Fill,
+double-click and the panel menus use those settings. Edit ▸ Fill with Pattern uses the selected
+preset at 100%, full opacity and Normal. Edit ▸ Fill ▸ Pattern initially selects the panel's preset
+and has its own scale, blend and transparency controls. Native CMYK pixel targets disable pattern fills.
+
 The Paths panel (`Panels/PathsPanel*.swift`) lists saved paths, then the Work Path in italics; the selected row is
 `Document.activePathID`. Click selects, a click on empty space deselects, ⌘-click on a thumbnail loads the path
 as a selection (⇧ adds, ⌥ subtracts, ⇧⌥ intersects), double-click renames (on the Work Path it saves it, as
