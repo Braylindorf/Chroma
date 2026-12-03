@@ -605,7 +605,9 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if let g = guideDrag ?? hoveredGuide.map({ ($0.id, $0.orientation) }) {
             return g.orientation == .horizontal ? .resizeUpDown : .resizeLeftRight
         }
-        switch effectiveTool.cursor(session) {
+        let tool = effectiveTool
+        let point = pointer.map { session.viewport.viewToDocument($0, viewSize: bounds.size) }
+        switch point.map({ tool.cursor(at: $0, session) }) ?? tool.cursor(session) {
         case .arrow, .move: return .arrow
         case .crosshair: return .crosshair
         case .hand: return .openHand
@@ -615,6 +617,11 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         case .zoomIn: return CanvasCursors.zoomIn
         case .zoomOut: return CanvasCursors.zoomOut
         case .notAllowed: return .operationNotAllowed
+        case .rotate: return CanvasCursors.rotate
+        case .resizeHorizontal: return CanvasCursors.resizeHorizontal
+        case .resizeVertical: return CanvasCursors.resizeVertical
+        case .resizeDownRight: return CanvasCursors.resizeDownRight
+        case .resizeUpRight: return CanvasCursors.resizeUpRight
         case .pen: return CanvasCursors.pen
         case .penAdd: return CanvasCursors.penAdd
         case .penDelete: return CanvasCursors.penDelete
@@ -720,6 +727,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         event.input = gestureInput
         tool.mouseDown(event, session)
         afterToolEvent()
+        if tool.id == .contentAwareMove { updateCursor() }
     }
 
     override public func mouseDragged(with e: NSEvent) {
@@ -784,6 +792,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         // ⌥ may have been released during the gesture.
         updateTemporaryTool(NSEvent.modifierFlags)
         updateHoverBounds()
+        if tool.id == .contentAwareMove { updateCursor() }
     }
 
     override public func mouseMoved(with e: NSEvent) {
@@ -1062,7 +1071,11 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if let input {
             guard input.isValid(in: session.document) else { return false }
         }
-        if tool.keyDown(key, modifiers: modifiers, input: input, session) { refreshOverlay(); return true }
+        if tool.keyDown(key, modifiers: modifiers, input: input, session) {
+            refreshOverlay()
+            updateCursor()
+            return true
+        }
         switch key {
         case .escape where tool.hasPendingState: tool.cancelPending(session); return true
         case .return where tool.hasPendingState: session.endPendingToolEdits(); return true
@@ -1219,6 +1232,12 @@ enum CanvasCursors {
     static let eyedropper = symbolCursor("eyedropper", hotSpot: CGPoint(x: 2, y: 18))
     static let zoomIn = symbolCursor("plus.magnifyingglass", hotSpot: CGPoint(x: 8, y: 8))
     static let zoomOut = symbolCursor("minus.magnifyingglass", hotSpot: CGPoint(x: 8, y: 8))
+
+    static let rotate = symbolCursor("rotate.right", hotSpot: CGPoint(x: 10, y: 10))
+    static let resizeHorizontal = NSCursor.frameResize(position: .right, directions: .all)
+    static let resizeVertical = NSCursor.frameResize(position: .bottom, directions: .all)
+    static let resizeDownRight = NSCursor.frameResize(position: .bottomRight, directions: .all)
+    static let resizeUpRight = NSCursor.frameResize(position: .topRight, directions: .all)
 
     static let pen = symbolCursor("pencil.tip", hotSpot: CGPoint(x: 5, y: 15))
     static let penAdd = symbolCursor("pencil.tip.crop.circle.badge.plus", hotSpot: CGPoint(x: 5, y: 15))

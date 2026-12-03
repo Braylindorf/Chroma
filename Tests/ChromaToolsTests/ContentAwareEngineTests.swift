@@ -1,4 +1,5 @@
 import ChromaCore
+import CoreGraphics
 @testable import ChromaTools
 import Testing
 
@@ -132,5 +133,144 @@ struct ContentAwareEngineTests {
         #expect(after.origin == before.origin)
         #expect(after.buffer == before.buffer)
         #expect(after.wordBuffer == before.wordBuffer)
+    }
+
+    nonisolated private static let moveFormats = [ColorMode.rgb, .grayscale, .lab, .bitmap]
+        .flatMap { mode in mode.supportedDepths.map { (mode, $0) } }
+
+    @MainActor
+    private func moveFixture(mode: ColorMode, depth: BitDepth, region: IntRect,
+                             sample: (Int, Int) -> (RGBA, UInt8)) throws -> (ContentAwareEdit, ContentAwareMask) {
+        var document = Document(size: rect.size, pixelFormat: depth.pixelFormat, background: nil)
+        document.colorMode = mode
+        document.bitDepth = depth
+        let format = document.pixelFormat
+        var layer = Layer.pixels("Lift", format: format)
+        var coverage = GrayBuffer(size: region.size)
+        layer.withPixels { raster in
+            _ = raster.surface.editTileBytes(at: TileCoord(x: 0, y: 0)) { bytes in
+                for y in 0..<region.height {
+                    for x in 0..<region.width {
+                        let (color, code) = sample(x, y)
+                        coverage[x, y] = code
+                        PixelConversion.write(document.constrainColor(color).premultiplied, to: bytes,
+                                              at: (y + region.y) * Tile.size + x + region.x, format: format)
+                    }
+                }
+                return true
+            }
+        }
+        document.insert(layer, above: nil)
+        document.setActiveLayer(layer.id)
+        let ctx = MockToolContext(document)
+        let destination = try #require(PaintDestination(ctx, allowsExact16: true))
+        var options = ContentAwareOptions()
+        options.moveMode = .extend
+        options.color = 0
+        options.structure = 7
+        return (ContentAwareEdit(destination: destination, sample: nil, options: options, mode: mode),
+                ContentAwareMask(rect: region, coverage: coverage))
+    }
+
+    @MainActor @Test(arguments: moveFormats)
+    func affineMoveMatchesIndependentBilinearAndPermutationReference(_ mode: ColorMode, _ depth: BitDepth) throws {
+        let source = IntRect(x: 5, y: 6, width: 9, height: 8)
+        let (edit, hole) = try moveFixture(mode: mode, depth: depth, region: source) { x, y in
+            (RGBA(r: Float((x + 3 * y) % 7) / 6, g: Float((2 * x + y) % 9) / 8,
+                  b: Float((x + y) % 5) / 4, a: Float((x + 2 * y) % 5) / 4),
+             UInt8(48 + (31 * x + 17 * y) % 208))
+        }
+        let tolerance: Float = switch depth {
+        case .one, .eight: 2 / 255
+        case .sixteen: 3 / 65_535
+        case .thirtyTwo: 3e-6
+        }
+        // Local source positions map into a clear, disjoint part of the canvas.
+        let placement = CGAffineTransform(translationX: 48, y: 20)
+        let transforms: [(CGAffineTransform, Bool)] = [
+            (placement.scaledBy(x: 2, y: 2), false),
+            (placement.scaledBy(x: 1.5, y: 2.25), false),
+            (placement.rotated(by: .pi / 6), false),
+            (placement.translatedBy(x: 4, y: 7).scaledBy(x: 2, y: 1.5), false),
+            (placement.scaledBy(x: -1, y: 1), true),
+            (placement.rotated(by: .pi / 2), true)
+        ]
+        for (localToDrop, permutation) in transforms {
+            let map = ImageMapping(localToDrop.translatedBy(x: -CGFloat(source.x), y: -CGFloat(source.y)))
+            let result = try edit.apply(.move(source: hole, mapping: map), hole: hole, cancellation: RetouchCancellation())
+            let mask = try #require(result.selection?.mask)
+            let inverse = localToDrop.inverted()
+            var tested = 0
+            for y in 17..<45 {
+                for x in 32..<74 {
+                    let p = CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5).applying(inverse)
+                    // Interior pixels exercise the interpolator independently of boundary coverage and fringe.
+                    let margin = permutation ? 1.0 : 1.5
+                    guard p.x >= margin, p.x <= CGFloat(source.width) - margin,
+                          p.y >= margin, p.y <= CGFloat(source.height) - margin else { continue }
+                    let left = Int((p.x - 0.5).rounded(.down)), top = Int((p.y - 0.5).rounded(.down))
+                    var expected = SIMD4<Float>.zero
+                    var weight = 0.0
+                    for sy in top...top + 1 {
+                        for sx in left...left + 1 where sx < source.width && sy < source.height {
+                            let dx = abs(p.x - (Double(sx) + 0.5)), dy = abs(p.y - (Double(sy) + 0.5))
+                            let coefficient = (1 - dx) * (1 - dy)
+                            let u = sx + source.x, v = sy + source.y
+                            let covered = coefficient * Double(hole[u, v]) / 255
+                            expected += edit.destination.original.pixel(u, v) * Float(covered)
+                            weight += covered
+                        }
+                    }
+                    let maskCode = UInt8((255 * weight).rounded())
+                    if permutation { #expect(mask[x, y] == maskCode) }
+                    else { #expect(abs(Int(mask[x, y]) - Int(maskCode)) <= 1) }
+                    let pixel = result.image.pixel(x, y)
+                    // Use the measured byte when comparing color so byte rounding near half codes is independent.
+                    expected *= Float(Double(mask[x, y]) / (255 * weight))
+                    #expect((0..<4).allSatisfy { abs(expected[$0] - pixel[$0]) <= tolerance })
+                    if permutation {
+                        let original = edit.destination.original.pixel(source.x + Int(p.x), source.y + Int(p.y))
+                        if depth == .thirtyTwo { #expect(pixel == original * (Float(maskCode) / 255)) }
+                    }
+                    tested += 1
+                }
+            }
+            #expect(tested > 20)
+        }
+    }
+
+    @MainActor @Test func rotatedMinificationAveragesCheckerboardAndPreservesAssociatedColor() throws {
+        let source = IntRect(x: 2, y: 2, width: 32, height: 32)
+        for clear in [false, true] {
+            let (edit, hole) = try moveFixture(mode: .rgb, depth: .thirtyTwo, region: source) { x, y in
+                let bright = (x + y).isMultiple(of: 2)
+                return (RGBA(r: bright ? 1 : 0, g: 0, b: 0, a: bright || !clear ? 1 : 0),
+                        bright ? 255 : 127)
+            }
+            for angle in [0.0, Double.pi / 7] {
+                let transform = CGAffineTransform(translationX: 57, y: 40).rotated(by: angle)
+                    .scaledBy(x: 0.25, y: 0.25).translatedBy(x: -18, y: -18)
+                let result = try edit.apply(.move(source: hole, mapping: ImageMapping(transform)),
+                                            hole: hole, cancellation: RetouchCancellation())
+                for y in 38...41 {
+                    for x in 55...58 {
+                        let pixel = result.image.pixel(x, y)
+                        #expect(result.selection?.mask[x, y] == 191)
+                        #expect(abs(pixel.x - 0.5) < 1e-6)
+                        #expect(abs(pixel.w - (clear ? 0.5 : 191 / 255)) < 1e-6)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor @Test func affineMoveEngineRefusesNativeCMYK() throws {
+        let source = IntRect(x: 2, y: 2, width: 4, height: 4)
+        let (fixture, hole) = try moveFixture(mode: .rgb, depth: .eight, region: source) { _, _ in (.white, 255) }
+        let edit = ContentAwareEdit(destination: fixture.destination, sample: nil, options: fixture.options, mode: .cmyk)
+        let map = ImageMapping(CGAffineTransform(translationX: 35, y: 30).scaledBy(x: 2, y: 2))
+        #expect(throws: ContentAwareError.unavailable) {
+            try edit.apply(.move(source: hole, mapping: map), hole: hole, cancellation: RetouchCancellation())
+        }
     }
 }

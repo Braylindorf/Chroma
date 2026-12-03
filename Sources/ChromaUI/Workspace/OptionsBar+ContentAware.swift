@@ -35,7 +35,7 @@ struct ContentAwareFamilyControls: View {
             adaptation
             sampleAllLayers(\.moveSampleAllLayers)
             OptionToggle(title: "Transform On Drop", isOn: bind(\.transformOnDrop),
-                         help: "Resize the drop before applying the move")
+                         help: "Move, resize, or rotate the drop before applying (Return)")
         default:
             EmptyView()
         }

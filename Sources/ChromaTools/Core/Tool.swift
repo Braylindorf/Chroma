@@ -58,6 +58,7 @@ public enum ToolKey: Sendable, Equatable {
 
 public enum ToolCursor: Sendable, Equatable {
     case arrow, crosshair, hand, closedHand, move, text, eyedropper, zoomIn, zoomOut, notAllowed
+    case rotate, resizeHorizontal, resizeVertical, resizeDownRight, resizeUpRight
     case pen, penAdd, penDelete, penClose, convertPoint, directSelection
     /// Circle outline of `diameter` document pixels (the canvas scales it by zoom), plus a crosshair when tiny.
     case brush(diameter: Double)
@@ -313,6 +314,8 @@ public protocol Tool: AnyObject {
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, input: CanvasGestureInput?, _ ctx: any ToolContext) -> Bool
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext)
     func cursor(_ ctx: any ToolContext) -> ToolCursor
+    /// The cursor at a document point, using the current viewport for handle hit testing.
+    func cursor(at point: CGPoint, _ ctx: any ToolContext) -> ToolCursor
     func overlay(_ ctx: any ToolContext) -> [OverlayItem]
     /// The shape of the outlines in `cursor` and `overlay`, under the pointer's last sample.
     func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape
@@ -346,6 +349,7 @@ public extension Tool {
     }
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {}
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .arrow }
+    func cursor(at point: CGPoint, _ ctx: any ToolContext) -> ToolCursor { cursor(ctx) }
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] { [] }
     func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape { .circle }
     var hasPendingState: Bool { false }

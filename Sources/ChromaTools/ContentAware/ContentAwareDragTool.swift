@@ -51,8 +51,9 @@ final class ContentAwareDragTool: ContentAwareTool {
 
     private struct Transform {
         let drag: Drag
-        var rect: IntRect
-        var resize: (handle: Int, original: IntRect)?
+        let source: IntRect
+        var quad: [CGPoint]
+        var gesture: AffineBoxDrag?
     }
 
     private var lasso: Lasso?
@@ -65,7 +66,23 @@ final class ContentAwareDragTool: ContentAwareTool {
     override var hasPendingState: Bool { super.hasPendingState || lasso != nil || draft != nil || drag != nil || transform != nil }
 
     override func cursor(_ ctx: any ToolContext) -> ToolCursor {
-        drag == nil && transform == nil ? .crosshair : .move
+        drag == nil ? .crosshair : .move
+    }
+
+    override func cursor(at point: CGPoint, _ ctx: any ToolContext) -> ToolCursor {
+        guard let transform, revision == ctx.documentRevision else { return cursor(ctx) }
+        let handle = transform.gesture?.handle ?? AffineBoxDrag.hit(point, quad: transform.quad, in: ctx.viewport)
+        switch handle {
+        case .move: return transform.gesture == nil ? .hand : .closedHand
+        case .rotate: return .rotate
+        case .scale(let index):
+            switch AffineBoxDrag.resizeDirection(index, quad: transform.quad, in: ctx.viewport) {
+            case 0: return .resizeHorizontal
+            case 1: return .resizeDownRight
+            case 2: return .resizeVertical
+            default: return .resizeUpRight
+            }
+        }
     }
 
     override func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
@@ -74,10 +91,8 @@ final class ContentAwareDragTool: ContentAwareTool {
         if revision != ctx.documentRevision { clearGeometry(ctx) }
         revision = ctx.documentRevision
         if var transform {
-            let tolerance = max(1, 8 / ctx.viewport.zoom)
-            let handles = transform.rect.cgRect.corners
-            guard let handle = handles.firstIndex(where: { $0.distance(to: p) <= tolerance }) else { return }
-            transform.resize = (handle, transform.rect)
+            let handle = AffineBoxDrag.hit(p, quad: transform.quad, in: ctx.viewport)
+            transform.gesture = AffineBoxDrag(start: p, quad: transform.quad, handle: handle)
             self.transform = transform
             return
         }
@@ -112,19 +127,9 @@ final class ContentAwareDragTool: ContentAwareTool {
 
     override func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
         guard revision == ctx.documentRevision, let p = point(e, ctx) else { return }
-        if let resize = transform?.resize {
-            let rect = resize.original.cgRect
-            let corners = rect.corners
-            let fixed = corners[(resize.handle + 2) % 4]
-            var corner = p
-            if e.modifiers.contains(.shift) {
-                let scale = max(abs(p.x - fixed.x) / rect.width, abs(p.y - fixed.y) / rect.height)
-                corner = fixed + (corners[resize.handle] - fixed) * scale
-            }
-            let x = max(1, abs(corner.x - fixed.x)), y = max(1, abs(corner.y - fixed.y))
-            transform?.rect = IntRect(enclosing: CGRect(x: corner.x < fixed.x ? fixed.x - x : fixed.x,
-                                                       y: corner.y < fixed.y ? fixed.y - y : fixed.y,
-                                                       width: x, height: y))
+        if let transform, let gesture = transform.gesture {
+            self.transform?.gesture?.lastPoint = p
+            self.transform?.quad = gesture.update(to: p, source: transform.source, modifiers: e.modifiers)
         } else if let start = drag?.from {
             var delta = p.intPoint - start
             if e.modifiers.contains(.shift) {
@@ -139,21 +144,32 @@ final class ContentAwareDragTool: ContentAwareTool {
         ctx.invalidateOverlay()
     }
 
+    override func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        guard let point = transform?.gesture?.lastPoint else { return }
+        mouseDragged(ToolEvent(location: point, modifiers: modifiers), ctx)
+    }
+
     override func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
         guard revision == ctx.documentRevision else { clearGeometry(ctx); return }
         mouseDragged(e, ctx)
         if transform != nil {
-            transform?.resize = nil
+            transform?.gesture = nil
         } else if let lasso {
             if lasso.points.count >= 3, !lasso.bounds.isEmpty { draft = lasso }
             self.lasso = nil
         } else if let drag {
             self.drag = nil
             if drag.delta != .zero {
-                let rect = drag.area.bounds.offset(by: drag.delta)
                 if id == .contentAwareMove, options.transformOnDrop {
-                    transform = Transform(drag: drag, rect: rect)
-                    ctx.showMessage("Resize the drop with its handles. Press Return to apply or Escape to cancel.")
+                    let source = drag.area.bounds.intersection(ctx.document.bounds)
+                    guard !source.isEmpty else {
+                        clearGeometry(ctx)
+                        ctx.showMessage(ContentAwareError.empty.localizedDescription)
+                        return
+                    }
+                    let quad = source.offset(by: drag.delta).cgRect.corners
+                    transform = Transform(drag: drag, source: source, quad: quad)
+                    ctx.showMessage("Move, resize, or rotate the drop. Press Return to apply or Escape to cancel.")
                 } else {
                     apply(drag, transformsTo: nil, ctx)
                 }
@@ -163,7 +179,15 @@ final class ContentAwareDragTool: ContentAwareTool {
     }
 
     override func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        if let transform { return [.rect(transform.rect.cgRect, .dashed), .handles(transform.rect.cgRect.corners)] }
+        guard revision == ctx.documentRevision else { return [] }
+        if let transform {
+            let handles = AffineBoxDrag.handles(for: transform.quad, in: ctx.viewport)
+            return [
+                .path(closedPath(transform.quad), .solid),
+                .line(from: handles.scale[1], to: handles.rotate, .solid),
+                .handles(handles.scale + [handles.rotate])
+            ]
+        }
         if let drag { return [.rect(drag.area.bounds.offset(by: drag.delta).cgRect, .dashed)] }
         if let lasso = lasso ?? draft, lasso.points.count > 1 {
             let path = CGMutablePath()
@@ -178,12 +202,30 @@ final class ContentAwareDragTool: ContentAwareTool {
     }
 
     override func commitPending(_ ctx: any ToolContext) {
-        if let transform {
-            clearGeometry(ctx)
-            apply(transform.drag, transformsTo: transform.rect, ctx)
+        if transform != nil {
+            applyTransform(ctx)
         } else {
             clearGeometry(ctx)
             super.commitPending(ctx)
+        }
+    }
+
+    private func applyTransform(_ ctx: any ToolContext) {
+        guard let transform else { return }
+        guard revision == ctx.documentRevision, transform.drag.layerID == ctx.document.activeLayerID else {
+            clearGeometry(ctx)
+            return
+        }
+        do {
+            guard let mapping = ImageMapping(source: transform.source, quad: transform.quad) else {
+                throw ContentAwareError.dropTooSmall
+            }
+            try ContentAwareMask.checkSize(transform.source)
+            _ = try ContentAwarePlacement.bounds(of: transform.source, mapping: mapping, canvas: ctx.document.bounds)
+            clearGeometry(ctx)
+            if mapping.integerTranslation != .zero { apply(transform.drag, transformsTo: mapping, ctx) }
+        } catch {
+            ctx.showMessage(error.localizedDescription)
         }
     }
 
@@ -196,10 +238,10 @@ final class ContentAwareDragTool: ContentAwareTool {
     }
 
     override func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
-        if let transform, !layers.contains(transform.drag.layerID) {
-            clearGeometry(ctx)
-            apply(transform.drag, transformsTo: transform.rect, ctx)
-        } else {
+        if let transform {
+            if layers.contains(transform.drag.layerID) { clearGeometry(ctx) }
+            else { applyTransform(ctx) }
+            // A command must see either the settled drop or the unchanged document.
             clearGeometry(ctx)
         }
         super.resolvePendingBeforeCommand(removing: layers, ctx)
@@ -219,7 +261,7 @@ final class ContentAwareDragTool: ContentAwareTool {
         if needed { ctx.invalidateOverlay() }
     }
 
-    private func apply(_ drag: Drag, transformsTo drop: IntRect?, _ ctx: any ToolContext) {
+    private func apply(_ drag: Drag, transformsTo mapping: ImageMapping?, _ ctx: any ToolContext) {
         guard revision == ctx.documentRevision, drag.layerID == ctx.document.activeLayerID else { return }
         let tool = id
         let sampleAll = tool == .patch ? options.patchSampleAllLayers : options.moveSampleAllLayers
@@ -236,7 +278,9 @@ final class ContentAwareDragTool: ContentAwareTool {
             try cancellation.check()
             let moved = source.rect.offset(by: drag.delta)
             if tool == .contentAwareMove {
-                return (.move(source: source, drop: drop ?? moved), source)
+                let placement = mapping ?? ImageMapping(CGAffineTransform(translationX: CGFloat(drag.delta.x),
+                                                                          y: CGFloat(drag.delta.y)))
+                return (.move(source: source, mapping: placement), source)
             } else if edit.options.patchDirection == .source {
                 return (.patch(source: drag.delta, selected: selection), source)
             } else {
@@ -251,6 +295,10 @@ final class ContentAwareDragTool: ContentAwareTool {
     private func point(_ e: ToolEvent, _ ctx: any ToolContext) -> CGPoint? {
         let p = e.location
         guard p.x.isFinite, p.y.isFinite else { return nil }
+        if transform != nil {
+            guard abs(p.x) < 1e9, abs(p.y) < 1e9 else { return nil }
+            return p
+        }
         let size = ctx.document.size.cgSize
         return CGPoint(x: clamp(p.x, -size.width, 2 * size.width), y: clamp(p.y, -size.height, 2 * size.height))
     }

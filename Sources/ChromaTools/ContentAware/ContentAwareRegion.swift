@@ -76,7 +76,7 @@ struct ContentAwareMask: Sendable {
     }
 
     static func checkSize(_ rect: IntRect) throws {
-        guard rect.area <= 2_250_000, max(rect.width, rect.height) <= 4096 else {
+        guard max(rect.width, rect.height) <= 4096, rect.area <= 2_250_000 else {
             throw ContentAwareError.areaTooLarge
         }
     }
@@ -94,8 +94,12 @@ struct ContentAwareMask: Sendable {
 enum ContentAwareError: LocalizedError, Equatable {
     case areaTooLarge, maskExpansionTooLarge, noDonor, empty, unavailable, samplingFailed
 
+    case dropTooSmall, dropOutsideCanvas
+
     var errorDescription: String? {
         switch self {
+        case .dropTooSmall: "The drop must be at least one pixel wide and high."
+        case .dropOutsideCanvas: "Move some of the drop inside the canvas."
         case .areaTooLarge: "This area is too large. Work on smaller regions."
         case .maskExpansionTooLarge: "Move the layer mask closer to the canvas before painting."
         case .noDonor: "There isn't enough opaque source texture near the area."

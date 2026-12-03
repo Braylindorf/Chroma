@@ -35,7 +35,9 @@ class ContentAwareTool: Tool {
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {}
     func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {}
     func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {}
+    func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {}
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
+    func cursor(at point: CGPoint, _ ctx: any ToolContext) -> ToolCursor { cursor(ctx) }
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] { [] }
 
     func edit(_ ctx: any ToolContext, sampleAllLayers: Bool) -> ContentAwareEdit? {

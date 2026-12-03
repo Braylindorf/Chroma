@@ -12,7 +12,7 @@ struct ContentAwareEdit: Sendable {
     enum Kind: Sendable {
         case fill(donorSelection: GrayBuffer?, opacity: Float = 1, blendMode: BlendMode = .normal)
         case patch(source: IntPoint, selected: Selection?)
-        case move(source: ContentAwareMask, drop: IntRect)
+        case move(source: ContentAwareMask, mapping: ImageMapping)
     }
 
     struct Result: Sendable {
@@ -65,7 +65,16 @@ struct ContentAwareEdit: Sendable {
             try write(patch, through: hole, into: &output, includeClear: options.patchTransparent == false,
                       cancellation: cancellation)
             resultingSelection = selected
-        case .move(let source, let drop):
+        case .move(let source, let mapping):
+            let hit: IntRect
+            let translation = mapping.integerTranslation
+            if let translation {
+                hit = source.rect.offset(by: translation).intersection(canvas)
+                guard !hit.isEmpty else { throw ContentAwareError.empty }
+                try ContentAwareMask.checkSize(hit)
+            } else {
+                hit = try ContentAwarePlacement.bounds(of: source.rect, mapping: mapping, canvas: canvas)
+            }
             let liftRect = source.rect
             let lifted = try read(liftRect)
             guard lifted.values.contains(where: { $0.w > 0.015 }) else { throw ContentAwareError.empty }
@@ -80,10 +89,18 @@ struct ContentAwareEdit: Sendable {
                     try write(fill, through: hole, into: &output, cancellation: cancellation)
                 }
             }
-            let hit = drop.intersection(canvas)
-            guard !hit.isEmpty else { throw ContentAwareError.empty }
-            try ContentAwareMask.checkSize(hit)
-            let placement = try remap(source, from: drop, into: hit, cancellation: cancellation)
+            let placement: ContentAwareMask
+            let texture: (Int, Int) -> SIMD4<Float>
+            if let translation {
+                let local = hit.offset(by: .zero - translation - liftRect.origin)
+                placement = ContentAwareMask(rect: hit, coverage: source.coverage.coverage(in: local))
+                texture = { lifted[$0 - translation.x, $1 - translation.y] }
+            } else {
+                let (mask, pixels) = try ContentAwarePlacement.resample(lifted, source: source, mapping: mapping,
+                                                                       into: hit, cancellation: cancellation)
+                placement = mask
+                texture = { pixels[$0, $1] }
+            }
             let backdropRect = hit.insetBy(dx: -halo, dy: -halo).intersection(canvas)
             var backdrop = ContentAwarePixels(rect: backdropRect, image: output)
             if let fill = pendingFill {
@@ -96,10 +113,6 @@ struct ContentAwareEdit: Sendable {
                         backdrop.values[index] = mix(backdrop.values[index], with: fill[x, y], coverage: hole[x, y])
                     }
                 }
-            }
-            let texture: (Int, Int) -> SIMD4<Float> = { x, y in
-                let p = Self.map(x, y, from: drop, to: liftRect)
-                return lifted[p.x, p.y]
             }
             let blend = ContentAwareBlend(mask: placement, backdrop: backdrop, strength: colorStrength * 0.5,
                                           donor: texture)
@@ -181,24 +194,6 @@ struct ContentAwareEdit: Sendable {
         let pixels = try sample(rect)
         guard pixels.count == rect.area else { throw ContentAwareError.samplingFailed }
         return ContentAwarePixels(rect: rect, values: pixels)
-    }
-
-    private static func map(_ x: Int, _ y: Int, from drop: IntRect, to source: IntRect) -> IntPoint {
-        IntPoint(x: source.x + (x - drop.x) * source.width / drop.width,
-                 y: source.y + (y - drop.y) * source.height / drop.height)
-    }
-
-    private func remap(_ source: ContentAwareMask, from drop: IntRect, into rect: IntRect,
-                       cancellation: RetouchCancellation) throws -> ContentAwareMask {
-        var coverage = GrayBuffer(size: rect.size)
-        for y in rect.minY..<rect.maxY {
-            try cancellation.check()
-            for x in rect.minX..<rect.maxX {
-                let p = Self.map(x, y, from: drop, to: source.rect)
-                coverage[x - rect.x, y - rect.y] = source[p.x, p.y]
-            }
-        }
-        return ContentAwareMask(rect: rect, coverage: coverage)
     }
 
     private func materialize(_ rect: IntRect, cancellation: RetouchCancellation,
