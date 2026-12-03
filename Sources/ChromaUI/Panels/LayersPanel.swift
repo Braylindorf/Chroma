@@ -91,6 +91,7 @@ private struct LayersBottomBarContent: View, Equatable {
         let model = model
         let activeID: () -> LayerID? = { model.active?.id }
         let hasLayer = state.hasLayer
+        let deleteReason = session.availability.deleteLayer
         HStack(spacing: Theme.space1) {
             Button { session.newLayer() } label: { Image(systemName: "plus.square") }
                 .buttonStyle(ChromaIconButtonStyle())
@@ -146,8 +147,8 @@ private struct LayersBottomBarContent: View, Equatable {
             Button { session.deleteSelectedLayers() } label: { Image(systemName: "trash") }
                 .buttonStyle(ChromaIconButtonStyle())
                 .accessibilityLabel("Delete layer")
-                .disabled(because: !hasLayer ? "Select a layer to delete." : nil)
-                .help(!hasLayer ? "Select a layer to delete." : "Delete layer")
+                .disabled(deleteReason != nil)
+                .help(deleteReason ?? "Delete layer")
         }
     }
 }

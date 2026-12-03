@@ -114,7 +114,7 @@ import Testing
     @Test func pendingDragIsDiscardedBeforeCommandsAndHistory() async throws {
         let child = Layer.pixels("Child", buffer: PixelBuffer(width: 12, height: 13, fill: .black), at: rect.origin)
         let board = Layer.artboard("Board", Artboard(rect: rect), children: [child])
-        let s = session(Document(size: size, layers: [board]))
+        let s = session(Document(size: size, layers: [.pixels("Background"), board]))
         s.setActiveTool(.artboard)
         s.viewport = Viewport(zoom: 1, center: .zero)
         let tool = s.activeTool

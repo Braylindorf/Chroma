@@ -122,15 +122,35 @@ public extension EditorSession {
 
     // MARK: Delete / reorder
 
-    func deleteSelectedLayers() {
-        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
-        deleteLayers(ids)
+    @discardableResult
+    func deleteSelectedLayers() -> Bool {
+        deleteLayers(Self.layerIDsForDeletion(in: document), selecting: nil)
     }
 
     func deleteLayers(_ ids: Set<LayerID>) {
-        guard !ids.isEmpty else { return }
+        deleteLayers(ids, selecting: nil)
+    }
+
+    /// Context-menu deletion focuses its target after pending edits on that target have been discarded.
+    @discardableResult
+    internal func deleteLayers(_ requested: Set<LayerID>, selecting target: LayerID?) -> Bool {
+        let source = isPreviewing ? committedDocument : document
+        let ids = requested.filter { source.layer($0) != nil }
+        guard !ids.isEmpty else { return false }
+        if let reason = Self.lastLayerDeletionReason(in: source, removing: ids) {
+            showMessage(reason)
+            return false
+        }
         // A pending transform or move of a layer being deleted is dropped, not applied first.
         endPendingToolEdits(removing: ids)
+        endPreviewIfNeeded()
+        // Settling an inline text edit can remove an empty text layer.
+        guard ids.contains(where: { document.layer($0) != nil }) else { return false }
+        if let reason = Self.lastLayerDeletionReason(in: document, removing: ids) {
+            showMessage(reason)
+            return false
+        }
+        if let target, document.layer(target) != nil { selectLayer(target) }
         perform(ids.count > 1 ? "Delete Layers" : "Delete Layer") { d in
             var below: LayerID?
             if let first = ids.first, let sib = d.siblings(of: first) {
@@ -141,6 +161,7 @@ public extension EditorSession {
             let next = below.flatMap { d.layer($0) != nil ? $0 : nil } ?? d.layers.last?.id
             d.setActiveLayer(next)
         }
+        return true
     }
 
     func moveLayer(_ id: LayerID, by delta: Int) {

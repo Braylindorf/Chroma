@@ -55,16 +55,15 @@ enum LayerMenus {
     static func layer(_ row: LayerRowModel, session: EditorSession, rename: @escaping @MainActor () -> Void) -> NSMenu {
         let layer = row.layer
         let id = layer.id
+        let deleteReason = session.availability.deleteLayerReason(for: [id])
+        let delete = ActionMenuItem("Delete Layer", enabled: deleteReason == nil) {
+            session.deleteLayers([id], selecting: id)
+        }
+        delete.toolTip = deleteReason
         var items: [NSMenuItem] = [
             ActionMenuItem("Rename…", rename),
             ActionMenuItem("Duplicate Layer") { session.selectLayer(id); session.duplicateActiveLayer() },
-            ActionMenuItem("Delete Layer") {
-                // Drop a pending transform of this layer before selecting it would apply it.
-                session.afterPendingToolEdits(removing: [id]) {
-                    session.selectLayer(id)
-                    session.deleteSelectedLayers()
-                }
-            },
+            delete,
             .separator(),
         ]
         if layer.kind == .pixels || layer.raster != nil {

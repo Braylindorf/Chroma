@@ -7,14 +7,16 @@ import Testing
 @MainActor @Suite(.serialized) struct CMYKDocumentFileTests {
     @Test(arguments: [ColorMode.rgb, .cmyk], [BitDepth.eight, .sixteen])
     func layerlessDocumentsReopen(mode: ColorMode, depth: BitDepth) throws {
-        let session = AppModel().createDocument(.init(size: IntSize(width: 4, height: 3), background: .transparent,
-                                                      colorMode: mode, bitDepth: depth))
-        session.deleteSelectedLayers()
-        try #require(session.document.layers.isEmpty)
+        let size = IntSize(width: 4, height: 3)
+        var document = mode == .cmyk
+            ? Document(size: size, inkFormat: depth == .eight ? .cmyk8 : .cmyk16, profile: try .generic())
+            : Document(size: size, pixelFormat: mode.pixelFormat(for: depth), background: nil)
+        document.layers = []
+        document.setActiveLayer(nil)
         for fileType in [ExportFormat.chroma, .psd] {
             let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + "." + fileType.fileExtension)
             defer { try? FileManager.default.removeItem(at: url) }
-            try DocumentActions.exportDocument(session.document, format: fileType, options: .init(), to: url)
+            try DocumentActions.exportDocument(document, format: fileType, options: .init(), to: url)
             if fileType == .psd {
                 let data = try Data(contentsOf: url)
                 func length(at i: Int) -> Int {
@@ -31,7 +33,7 @@ import Testing
             #expect(restored.layers.isEmpty)
             #expect(restored.activeLayerID == nil && restored.selectedLayerIDs.isEmpty)
             #expect(restored.colorMode == mode && restored.bitDepth == depth)
-            #expect(restored.cmykProfile?.bytes == session.document.cmykProfile?.bytes)
+            #expect(restored.cmykProfile?.bytes == document.cmykProfile?.bytes)
         }
     }
 }

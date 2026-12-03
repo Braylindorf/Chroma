@@ -152,6 +152,10 @@ public extension EditorSession {
     /// The Delete key on the canvas: clears the selected pixels when there is a selection on a pixel layer,
     /// otherwise deletes the selected layers.
     func deleteSelectedPixelsIfPossible() -> Bool {
+        // A refused delete leaves a pending transform or move as it is.
+        if document.selection == nil, pendingTool(for: .move) != nil, availability.deleteLayer != nil {
+            return deleteSelectedLayers()
+        }
         // A selection still being built (a released Selection Brush stroke) decides which of the two this is.
         endPendingToolEdits()
         if document.selection != nil {
@@ -159,9 +163,7 @@ public extension EditorSession {
             clearSelectedPixels()
             return true
         }
-        guard availability.deleteLayer == nil else { return false }
-        deleteSelectedLayers()
-        return true
+        return deleteSelectedLayers()
     }
 
     // MARK: Filters

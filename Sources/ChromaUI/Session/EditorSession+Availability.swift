@@ -109,9 +109,12 @@ public extension EditorSession {
         }
 
         public var deleteLayer: String? {
-            guard activeLayer != nil else { return "Select a layer first." }
-            // More than one layer anywhere in the tree (without copying it).
-            return doc.layers.count > 1 || doc.layers.first?.children?.isEmpty == false ? nil : "A document needs at least one layer."
+            deleteLayerReason(for: EditorSession.layerIDsForDeletion(in: doc))
+        }
+
+        func deleteLayerReason(for ids: Set<LayerID>) -> String? {
+            guard ids.contains(where: { doc.layer($0) != nil }) else { return "Select a layer first." }
+            return EditorSession.lastLayerDeletionReason(in: doc, removing: ids)
         }
 
         public var reselect: String? { session.lastSelection == nil ? "There's no earlier selection." : nil }
@@ -126,6 +129,19 @@ public extension EditorSession {
 
 extension EditorSession {
     var quickPNGReason: String? { menuFacts.quickPNGReason }
+
+    static func layerIDsForDeletion(in document: Document) -> Set<LayerID> {
+        if !document.selectedLayerIDs.isEmpty { return document.selectedLayerIDs }
+        if let id = document.activeLayerID { return [id] }
+        return []
+    }
+
+    static func lastLayerDeletionReason(in document: Document, removing ids: Set<LayerID>) -> String? {
+        // A descendant can disappear with its parent, but it can never remove a root.
+        guard document.layers.count <= ids.count,
+              document.layers.allSatisfy({ ids.contains($0.id) }) else { return nil }
+        return "A document needs at least one layer."
+    }
 
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
         if layer.raster?.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {

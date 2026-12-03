@@ -375,7 +375,7 @@ struct LayerCommands: Commands {
             }
             .disabled(s == nil)
             Button("Duplicate Layer") { s?.duplicateActiveLayer() }.disabled(a?.needsLayer != nil)
-            Button("Delete Layer") { s?.deleteSelectedLayers() }.disabled(a?.deleteLayer != nil)
+            Button("Delete Layer") { s?.deleteSelectedLayers() }.disabled(because: a?.deleteLayer)
             Divider()
             LayerStyleMenu(session: s)
                 .disabled(because: s?.inkReason(.layerEffects))
