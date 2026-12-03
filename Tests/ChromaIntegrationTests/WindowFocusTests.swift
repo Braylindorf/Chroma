@@ -104,6 +104,17 @@ import Testing
         await pump(0.1)
     }
 
+    /// The text view of an open picker, which asks for the keyboard as it appears. Another suite's window can become
+    /// the key one of this inactive process at that moment, and SwiftUI then leaves the focus where it was. The picker
+    /// gets it here only in that case.
+    private func searchField(of picker: NSWindow) async -> NSTextView? {
+        await pump(until: { picker.firstResponder is NSTextView }, timeout: 1)
+        if !(picker.firstResponder is NSTextView), !picker.isKeyWindow, let content = picker.contentView {
+            picker.makeFirstResponder(Self.find(NSTextField.self, in: content).first(where: \.isEditable))
+        }
+        return picker.firstResponder as? NSTextView
+    }
+
     /// Opens a new point-text layer with the Type tool, as a click on the canvas does, and types `string`.
     private func startTyping(_ ws: Workspace, _ string: String) async throws -> LayerID {
         ws.session.selectTool(.text)
@@ -175,7 +186,7 @@ import Testing
             #expect(picker.alphaValue == 1)
             #expect(ws.session.textEditingLayerID == id)
 
-            let search = try #require(picker.firstResponder as? NSTextView)
+            let search = try #require(await searchField(of: picker))
             search.insertText("Baskerville", replacementRange: NSRange(location: NSNotFound, length: 0))
             await pump(until: { FontCatalog.shared.isReady })
             try #require(FontCatalog.shared.isReady)
@@ -529,7 +540,7 @@ import Testing
             await pump(until: { ws.window.childWindows?.first != nil })
             let picker = try #require(ws.window.childWindows?.first, "the font picker didn't open")
             await pump(until: { FontCatalog.shared.isReady })
-            let search = try #require(picker.firstResponder as? NSTextView)
+            let search = try #require(await searchField(of: picker))
             search.insertText("Baskerville", replacementRange: NSRange(location: NSNotFound, length: 0))
             await pump(0.1)
             search.keyDown(with: try key(36, "\r", in: picker))
