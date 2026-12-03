@@ -936,6 +936,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] e in
             // Local monitors run on the main thread.
             guard let self, e.window === self.window else { return e }
+            if DockTabDrag.takesEscape, e.keyCode == KeyCode.escape { return e }
             return self.handleKey(e) ? nil : e
         }
     }

@@ -365,6 +365,14 @@ double-click and the panel menus use those settings. Edit ▸ Fill with Pattern 
 preset at 100%, full opacity and Normal. Edit ▸ Fill ▸ Pattern initially selects the panel's preset
 and has its own scale, blend and transparency controls. Native CMYK pixel targets disable pattern fills.
 
+A tab drags within its group, into another, or to the line between two groups to start a new one
+(`Workspace/DockTabDrag.swift`). Its context menu and accessibility actions make the same moves. `DockArrangement`
+works out every move as a value: each panel stays in exactly one group, a group goes with its last panel, and hidden
+panels keep their place. The layout is written once, on the drop. Only `DockDragOverlay` observes a drag, so no panel
+redraws during one. `DockDropLayout` finds where a drop lands, so its sizes must match `PanelDock`. The tabs use a
+`DragGesture` because `onDrag` lifts a tab after one point of movement, which loses the click of an unsteady hand.
+Window ▸ Reset Workspace restores the default arrangement.
+
 The Paths panel (`Panels/PathsPanel*.swift`) lists saved paths, then the Work Path in italics; the selected row is
 `Document.activePathID`. Click selects, a click on empty space deselects, ⌘-click on a thumbnail loads the path
 as a selection (⇧ adds, ⌥ subtracts, ⇧⌥ intersects), double-click renames (on the Work Path it saves it, as
@@ -475,6 +483,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
 | `ShapePropertiesTests.swift` | A shape's fields disagreeing with its drawn outline, in every kind, mode and depth; lines turning around; a locked shape moving; a linked mask left behind |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
+| `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
 | `SwatchStoreTests.swift`, `SwatchesPanelTests.swift`, `SwatchDragTests.swift` | Swatches lost between launches or to damaged data; `AppModel.swatches` losing names or groups; the panel's clicks, menus, popover and drops; swatch conversion in each mode |
 | `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys |

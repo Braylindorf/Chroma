@@ -139,6 +139,19 @@ public final class WorkspaceLayout {
         }
     }
 
+    var arrangement: DockArrangement { DockArrangement(groups: groups, hidden: hiddenPanels) }
+
+    /// Puts a panel's tab somewhere else in the dock. False, with nothing saved, when that changes nothing.
+    @discardableResult func move(_ p: PanelKind, to place: DockPlace) -> Bool {
+        guard let dock = arrangement.moving(p, to: place) else { return false }
+        groups = dock.groups
+        return true
+    }
+
+    @discardableResult func move(_ p: PanelKind, _ move: DockMove) -> Bool {
+        arrangement.place(for: move, moving: p).map { self.move(p, to: $0) } ?? false
+    }
+
     public func toggleCollapsed(_ groupID: String) {
         guard let i = groups.firstIndex(where: { $0.id == groupID }) else { return }
         groups[i].collapsed.toggle()
@@ -150,6 +163,6 @@ public final class WorkspaceLayout {
 
     /// Visible panels of a group, in tab order.
     public func visiblePanels(_ g: DockGroup) -> [PanelKind] {
-        g.panels.compactMap(PanelKind.init(rawValue:)).filter(isVisible)
+        g.tabs(hiding: hiddenPanels)
     }
 }
