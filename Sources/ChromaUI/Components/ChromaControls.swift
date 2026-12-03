@@ -280,9 +280,10 @@ struct Drafting<Value: Equatable, Content: View>: View {
                 apply(v, false)
             })
         content(binding) {
-            guard let d = draft, let c = committed, d != c else { return }
-            apply(d, true)
+            guard let d = draft, let c = committed else { return }
             committed = nil
+            // Back where it started: nothing to record, and nothing to hold against a later change from elsewhere.
+            if d == c { draft = nil } else { apply(d, true) }
         }
         .onChange(of: source) { _, new in
             // External change (undo, another panel, commit landed): adopt it.

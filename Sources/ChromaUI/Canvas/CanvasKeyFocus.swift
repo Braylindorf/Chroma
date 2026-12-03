@@ -61,7 +61,7 @@ final class CanvasKeyFocus {
     /// Nothing the user chose can hold focus yet in a window that has just opened; only a text field being
     /// typed into keeps it.
     private func takeOpeningFocus(_ w: NSWindow) {
-        guard w === window, !Self.isTyping(w.firstResponder) else { return }
+        guard w === window, !TextResponder.isText(w.firstResponder) else { return }
         focus(in: w)
     }
 
@@ -69,7 +69,4 @@ final class CanvasKeyFocus {
         guard w === window, w.firstResponder === w || w.firstResponder == nil else { return }
         focus(in: w)
     }
-
-    /// A text field's field editor, or the inline type editor.
-    private static func isTyping(_ r: NSResponder?) -> Bool { r is NSText || r is InlineTextView }
 }
