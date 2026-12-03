@@ -436,7 +436,7 @@ private struct ShapeControls: View {
             IntScrubField(label: "Sides", value: bind(\.vector.polygonSides), range: 3...100, help: "Number of sides")
             ScrubField(label: "Star", value: bind(\.vector.starInset), range: 0...1, scale: 100, unit: "%", help: "Indent sides to make a star (0% = polygon)")
         case .line:
-            ScrubField(label: "Weight", value: bind(\.vector.lineWeight), range: 0.1...1000, unit: "px", precision: 1, help: "Line thickness")
+            ScrubField(label: "Weight", value: bind(\.vector.lineWeight), range: 0.5...1000, unit: "px", precision: 1, help: "Line thickness")
         default:
             EmptyView()
         }
