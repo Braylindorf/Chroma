@@ -16,8 +16,16 @@ final class PathEditingTool: Tool {
         case marquee(Set<PathAnchorIndex>, CGAffineTransform)
     }
 
+    /// What a gesture writes.
+    private enum Destination {
+        case path
+        case shape(LayerID)
+        case newShape
+    }
+
     private struct Gesture {
         let revision: Int
+        let destination: Destination
         let original: VectorPath
         let start: CGPoint
         let edit: Edit
@@ -33,12 +41,19 @@ final class PathEditingTool: Tool {
     let id: ToolID
     private var gesture: Gesture?
     private var trackedPath: VectorPath?
+    /// The shape layer `trackedPath` belongs to (nil: the document).
+    private var trackedLayer: LayerID?
     private var selected: Set<PathAnchorIndex> = []
     private var selectedSubpaths: Set<Int> = []
     private var drawing: Int?
     private var pointer: CGPoint?
     private var modifiers: ToolModifiers = []
     private var hover: PathHit?
+    private let shapes = ShapeOutlineEditor()
+    /// The shape layer being drawn. It outlives closing and undo, which can leave the contour open again.
+    private var contourLayer: LayerID?
+    /// Shape layers this tool began. One with a single anchor draws nothing and goes when drawing ends.
+    private var begun: Set<LayerID> = []
 
     init(_ id: ToolID) { self.id = id }
     var hasPendingState: Bool { gesture != nil }
@@ -50,13 +65,67 @@ final class PathEditingTool: Tool {
         return .pen
     }
 
+    private static func draws(_ id: ToolID) -> Bool { id == .pen || id == .curvaturePen || id == .freeformPen }
+
+    /// The selected document path, or the outline of the active curved shape layer.
+    private func target(_ ctx: any ToolContext) -> VectorPath? {
+        ctx.document.activePath ?? shapes.outline(in: ctx.document)?.path
+    }
+
+    private func track(_ path: VectorPath?, _ ctx: any ToolContext) {
+        trackedPath = path
+        trackedLayer = path != nil && ctx.document.activePath == nil ? ctx.document.activeLayerID : nil
+    }
+
     private func sync(_ ctx: any ToolContext) {
-        guard trackedPath != ctx.document.activePath else { return }
-        trackedPath = ctx.document.activePath
+        let path = target(ctx)
+        if trackedPath != path {
+            track(path, ctx)
+            drawing = nil
+            selected = []
+            selectedSubpaths = []
+            hover = nil
+            resumeContour(ctx)
+        }
+        guard drawing != nil, contour(ctx) == nil else { return }
+        // Path | Shape changed while a contour was open.
+        endContour()
+        discardUnfinishedLayer(ctx)
+        track(target(ctx), ctx)
+    }
+
+    /// Undo and redo step through a shape's anchors, so drawing goes on from the state they show.
+    private func resumeContour(_ ctx: any ToolContext) {
+        guard let layer = trackedLayer, let subpaths = trackedPath?.subpaths else { return }
+        if isUnfinished(layer, ctx) { contourLayer = layer }
+        guard contourLayer == layer else { contourLayer = nil; return }
+        if subpaths.count == 1, !subpaths[0].isClosed { drawing = 0 }
+    }
+
+    private func isUnfinished(_ id: LayerID, _ ctx: any ToolContext) -> Bool {
+        guard begun.contains(id), case .cubicPath(let outline)? = ctx.document.layer(id)?.shapeContent?.kind else { return false }
+        return outline.subpaths.count == 1 && outline.subpaths[0].anchors.count == 1
+    }
+
+    /// The open contour the next click continues. Path and Shape each continue only their own.
+    private func contour(_ ctx: any ToolContext) -> Int? {
+        (trackedLayer != nil) == (ctx.options.vector.penOutput == .shape) ? drawing : nil
+    }
+
+    private func endContour() {
         drawing = nil
+        contourLayer = nil
         selected = []
         selectedSubpaths = []
-        hover = nil
+    }
+
+    func discardUnfinishedLayer(_ ctx: any ToolContext) {
+        guard let layer = ctx.document.activeLayerID, isUnfinished(layer, ctx) else { return }
+        endContour()
+        trackedPath = nil
+        trackedLayer = nil
+        if !ctx.takeBackStep(adding: layer), shapes.remove(layer, ctx) { ctx.commit("Delete Path Components") }
+        ctx.invalidateOverlay()
     }
 
     private func transform(_ ctx: any ToolContext) -> CGAffineTransform {
@@ -77,7 +146,8 @@ final class PathEditingTool: Tool {
         modifiers = e.modifiers
         pointer = e.location
         let tool = effectiveID
-        var path = ctx.document.activePath
+        var path = self.target(ctx)
+        var destination = trackedLayer.map(Destination.shape) ?? .path
         var target = path.flatMap { hit($0, at: e.location, ctx) }
         if target == nil, tool == .pathSelection || tool == .directSelection {
             var candidates = ctx.document.paths
@@ -85,21 +155,25 @@ final class PathEditingTool: Tool {
             for candidate in candidates.reversed() where candidate.id != path?.id {
                 if let found = hit(candidate, at: e.location, ctx) {
                     path = candidate
+                    destination = .path
                     target = found
                     break
                 }
             }
         }
 
-        if tool == .pen || tool == .curvaturePen || tool == .freeformPen {
-            if path == nil { path = VectorPath(name: "Work Path") }
+        if Self.draws(tool), path == nil { path = VectorPath(name: "Work Path") }
+        guard var path else {
+            let curved = ctx.document.activeLayer?.shapeContent?.kind.isCubicPath == true
+            let reason = curved ? ctx.document.activeLayerID.flatMap { ShapeOutlineEditor.reason(editing: $0, in: ctx.document) } : nil
+            ctx.showMessage(reason ?? "Draw or select a path first.")
+            return
         }
-        guard let path else { return }
-        let extending = path == trackedPath ? drawing : nil
+        let extending = path == trackedPath ? contour(ctx) : nil
         let prior = path == trackedPath ? selected : []
         let priorSubpaths = path == trackedPath ? selectedSubpaths : []
         var marks = prior, subpaths = priorSubpaths
-        let edit: Edit
+        var edit: Edit
         switch (tool, target) {
         case (.pen, .anchor(let index)) where index.subpath == extending && index.anchor == 0
             && path.subpaths[index.subpath].anchors.count > 1:
@@ -158,11 +232,37 @@ final class PathEditingTool: Tool {
             return
         }
 
-        gesture = Gesture(revision: ctx.structureRevision, original: path, start: e.location, edit: edit,
+        if extending == nil, startsContour(edit) {
+            // A new contour goes where Path | Shape says, whatever outline is showing.
+            if ctx.options.vector.penOutput == .shape {
+                if let reason = ShapeOutlineEditor.reasonToDraw(ctx) { ctx.showMessage(reason); return }
+                destination = .newShape
+                path = VectorPath(name: "Shape")
+            } else if case .shape = destination {
+                destination = .path
+                path = VectorPath(name: "Work Path")
+            }
+            if path.isEmpty, case .append(_, let closing, let curvature) = edit {
+                edit = .append(PathAnchorIndex(subpath: path.subpaths.count, anchor: 0), closing: closing, curvature: curvature)
+            }
+        } else if case .shape(let layer) = destination {
+            if let reason = ShapeOutlineEditor.reason(editing: layer, in: ctx.document) { ctx.showMessage(reason); return }
+            if let outline = shapes.outline(in: ctx.document) { shapes.begin(outline, ctx) }
+        }
+
+        gesture = Gesture(revision: ctx.structureRevision, destination: destination, original: path, start: e.location, edit: edit,
                           draft: path, selected: marks, selectedSubpaths: subpaths, drawing: extending,
                           trace: tool == .freeformPen ? [e.location] : [])
         update(e, ctx)
         ctx.invalidateOverlay()
+    }
+
+    private func startsContour(_ edit: Edit) -> Bool {
+        switch edit {
+        case .append(_, let closing, _): !closing
+        case .freeform: true
+        default: false
+        }
     }
 
     func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
@@ -170,10 +270,10 @@ final class PathEditingTool: Tool {
         ctx.invalidateOverlay()
     }
 
-    // All feedback belongs to the gesture. The document is written once on release.
+    // All feedback belongs to the gesture. The document is written once on release; a shape's pixels follow the drag.
     private func update(_ e: ToolEvent, _ ctx: any ToolContext) {
         guard let revision = gesture?.revision else { return }
-        guard revision == ctx.structureRevision else { gesture = nil; return }
+        guard revision == ctx.structureRevision else { cancelPending(ctx); return }
         let map = transform(ctx)
         if let last = gesture?.trace.last {
             if pathLength(e.location.applying(map) - last.applying(map)) >= 1 {
@@ -290,6 +390,7 @@ final class PathEditingTool: Tool {
         case .freeform: break
         }
         gesture = g
+        if case .shape = g.destination { shapes.show(g.draft, ctx) }
     }
 
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {
@@ -303,7 +404,7 @@ final class PathEditingTool: Tool {
     func commitPending(_ ctx: any ToolContext) {
         guard var g = gesture else { return }
         gesture = nil
-        guard g.revision == ctx.structureRevision else { ctx.invalidateOverlay(); return }
+        guard g.revision == ctx.structureRevision else { shapes.cancel(ctx); ctx.invalidateOverlay(); return }
         if case .freeform = g.edit {
             guard g.trace.count > 1, let first = g.trace.first, let last = g.trace.last else {
                 ctx.invalidateOverlay()
@@ -323,29 +424,58 @@ final class PathEditingTool: Tool {
             g.drawing = nil
         }
         let changed = g.draft != g.original
-        if changed { ctx.document.editPath(g.draft) }
-        else if ctx.document.activePathID != g.draft.id, ctx.document.path(g.draft.id) != nil {
-            let id = g.draft.id
-            ctx.modifyWithoutHistory { $0.activePathID = id }
+        switch g.destination {
+        case .path:
+            if changed { ctx.document.editPath(g.draft) }
+            else if ctx.document.activePathID != g.draft.id, ctx.document.path(g.draft.id) != nil {
+                let id = g.draft.id
+                ctx.modifyWithoutHistory { $0.activePathID = id }
+            }
+        case .newShape:
+            guard let layer = shapes.create(g.draft, ctx) else { ctx.invalidateOverlay(); return }
+            contourLayer = g.drawing == nil ? nil : layer
+            begun.insert(layer)
+        case .shape(let layer):
+            if !changed { shapes.cancel(ctx) }
+            else if !writeShape(g.draft, to: layer, drawing: g.drawing != nil, ctx) { ctx.invalidateOverlay(); return }
         }
-        trackedPath = ctx.document.activePath
-        selected = g.selected
-        selectedSubpaths = g.selectedSubpaths
-        drawing = g.drawing
+        track(target(ctx), ctx)
+        let kept = trackedPath != nil
+        selected = kept ? g.selected : []
+        selectedSubpaths = kept ? g.selectedSubpaths : []
+        drawing = kept ? g.drawing : nil
         hover = nil
-        if changed { ctx.commit(id.displayName) }
+        if changed { commit(g, ctx) }
         ctx.invalidateOverlay()
+    }
+
+    /// Writes an edited outline, or deletes its layer when no contour has a segment left and none is being drawn.
+    private func writeShape(_ draft: VectorPath, to layer: LayerID, drawing: Bool, _ ctx: any ToolContext) -> Bool {
+        drawing || draft.hasSegments ? shapes.write(draft, ctx) : shapes.remove(layer, ctx)
+    }
+
+    private func commit(_ g: Gesture, _ ctx: any ToolContext) {
+        // Drawing uses the shape's color. Editing an outline doesn't.
+        if startsContour(g.edit), g.draft.hasSegments, let shape = trackedLayer.flatMap(ctx.document.layer)?.shapeContent,
+           let color = [shape.fill, shape.stroke].compactMap({ $0 }).first(where: { $0.a > 0 }) {
+            ctx.commit(id.displayName, painting: .color(color))
+        } else {
+            ctx.commit(id.displayName)
+        }
     }
 
     func cancelPending(_ ctx: any ToolContext) {
         guard gesture != nil else { return }
         gesture = nil
+        shapes.cancel(ctx)
         ctx.invalidateOverlay()
     }
 
     func deactivate(_ ctx: any ToolContext) {
         cancelPending(ctx)
+        discardUnfinishedLayer(ctx)
         drawing = nil
+        contourLayer = nil
         pointer = nil
         hover = nil
         modifiers = []
@@ -372,7 +502,8 @@ final class PathEditingTool: Tool {
     }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
-        switch (effectiveID, hover) {
+        let drawing = contour(ctx)
+        return switch (effectiveID, hover) {
         case (.pen, .anchor(let index)) where index.subpath == drawing && index.anchor == 0
             && (trackedPath?.subpaths[index.subpath].anchors.count ?? 0) > 1:
             .penClose
@@ -401,12 +532,12 @@ final class PathEditingTool: Tool {
             }
             return items
         }
-        guard let path = ctx.document.activePath else { return [] }
+        guard let path = target(ctx) else { return [] }
         let matches = path == trackedPath
         var marks = matches ? selected : []
         if matches, effectiveID == .convertPoint, let anchor = hover?.anchor { marks.insert(anchor) }
         var items: [OverlayItem] = [.pathGeometry(path, selected: marks)]
-        if matches, let s = drawing, let last = path.subpaths[s].anchors.last,
+        if matches, let s = contour(ctx), let last = path.subpaths[s].anchors.last,
            let pointer, effectiveID == id, id == .pen || id == .curvaturePen {
             let end = pathConstrained(pointer, from: last.point, modifiers: modifiers)
             let preview = CGMutablePath()
@@ -421,7 +552,13 @@ final class PathEditingTool: Tool {
         sync(ctx)
         if key == .return || key == .escape {
             if hasPendingState { cancelPending(ctx); return true }
-            guard ctx.document.activePathID != nil else { return false }
+            guard ctx.document.activePathID != nil else {
+                guard drawing != nil || !selected.isEmpty else { return false }
+                endContour()
+                discardUnfinishedLayer(ctx)
+                ctx.invalidateOverlay()
+                return true
+            }
             trackedPath = nil
             drawing = nil
             selected = []
@@ -437,8 +574,7 @@ final class PathEditingTool: Tool {
             guard !selected.isEmpty else { return false }
             for index in selected { path.subpaths[index.subpath].anchors[index.anchor].translate(by: delta) }
             guard path != trackedPath else { return true }
-            ctx.document.editPath(path)
-            trackedPath = path
+            guard write(path, ctx) else { return true }
             hover = nil
             ctx.commit(id.displayName)
             ctx.invalidateOverlay()
@@ -453,14 +589,27 @@ final class PathEditingTool: Tool {
             }
             path.subpaths.removeAll { $0.anchors.isEmpty }
         } else { return false }
-        ctx.document.editPath(path)
-        trackedPath = path
-        drawing = nil
-        selected = []
-        selectedSubpaths = []
+        if let layer = trackedLayer, isUnfinished(layer, ctx) { discardUnfinishedLayer(ctx); return true }
+        guard write(path, ctx) else { return true }
+        endContour()
         hover = nil
         ctx.commit("Delete Path Components")
         ctx.invalidateOverlay()
+        return true
+    }
+
+    /// Writes a key's edit to the tracked path or shape. Returns false after saying why it can't.
+    private func write(_ path: VectorPath, _ ctx: any ToolContext) -> Bool {
+        if let layer = trackedLayer {
+            if let reason = ShapeOutlineEditor.reason(editing: layer, in: ctx.document) { ctx.showMessage(reason); return false }
+            guard let outline = shapes.outline(in: ctx.document) else { return false }
+            shapes.begin(outline, ctx)
+            guard writeShape(path, to: layer, drawing: false, ctx) else { return false }
+            track(target(ctx), ctx)
+        } else {
+            ctx.document.editPath(path)
+            trackedPath = path
+        }
         return true
     }
 }

@@ -254,10 +254,39 @@ struct OptionSegments<Value: Hashable>: View {
                     .accessibilityAddTraits(selection == v ? .isSelected : [])
             }
         }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.stage))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(help)
+        .optionSegmentTrack(help)
+    }
+}
+
+/// A row of worded choices. A choice that can't be made says why.
+struct OptionTextSegments<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [Value]
+    let title: (Value) -> String
+    let choiceHelp: (Value) -> String
+    var reason: (Value) -> String? = { _ in nil }
+    var help: String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { v in
+                Button(title(v)) { selection = v }
+                    .buttonStyle(OptionButtonStyle(isSelected: selection == v))
+                    .accessibilityAddTraits(selection == v ? .isSelected : [])
+                    .help(choiceHelp(v))
+                    .disabled(because: reason(v))
+            }
+        }
+        .optionSegmentTrack(help)
+    }
+}
+
+private extension View {
+    func optionSegmentTrack(_ name: String) -> some View {
+        padding(2)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.stage))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(name)
     }
 }
 

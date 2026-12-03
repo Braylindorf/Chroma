@@ -273,10 +273,7 @@ extension EditorSession {
     }
 
     static func lastLayerDeletionReason(in document: Document, removing ids: Set<LayerID>) -> String? {
-        // A descendant can disappear with its parent, but it can never remove a root.
-        guard document.layers.count <= ids.count,
-              document.layers.allSatisfy({ ids.contains($0.id) }) else { return nil }
-        return "A document needs at least one layer."
+        document.lastLayerDeletionReason(removing: ids)
     }
 
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {

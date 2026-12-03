@@ -347,6 +347,8 @@ Commands and readers that require a settled document use the pending-edit bounda
   destination. See [Files](files.md#save-ordering-identity-and-quit).
 - **Switching tools** ends pending edits in the other open sessions, then calls the old tool's `deactivate`.
   The default implementation commits pending state.
+- **Work that only a later click completes** but is already a step, such as a shape with one anchor, goes when
+  `endPendingToolEdits()` calls `Tool.discardUnfinishedLayer`.
 
 Rules that follow:
 
@@ -445,7 +447,7 @@ one worker's rules onto another kind of work.
 | --- | --- | --- |
 | Brush rasterization | `Paint/BrushRasterWorker.swift`, `BrushWorker.swift`, `CMYKBrushStroke.swift` | One serial `.userInteractive` queue. **Every input sample is processed, in order.** Only finished display updates are merged before the main actor applies them. Published tiles are copy-on-write snapshots. `drain()` waits for work submitted by that worker. |
 | Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
-| Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest request is rendered and older results are dropped. |
+| Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. Results a newer request has overtaken are dropped, except while the path tools drag an outline. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The tool discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
@@ -710,7 +712,7 @@ Commands, tool switches and Undo discard a path drag while the pointer is down. 
 pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
-The Pen draws document paths. Vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
+Vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 `PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's
@@ -732,6 +734,29 @@ document path stays active. The new shape sits above the active layer in the sam
 An active artboard receives the shape as its top child. With no active layer the shape goes on top
 at the root. The operation creates new content independently of the previous layer's locks, visibility,
 mask and pixel selection. Native CMYK cannot hold editable shape layers.
+
+### Shape layers and the path tools
+
+`VectorOptions.penOutput`, the Path | Shape control of the three pen tools, says where a new contour goes. Path draws
+the Work Path or the selected document path. With Shape, each new contour makes its own shape layer with the shape
+tools' fill, stroke, alignment and antialiasing, and deselects the document path in the same step. Native CMYK
+refuses Shape at the control, in `EditorSession.setPenOutput` and in the tool.
+
+Every anchor of a shape is a history step, from the first, which makes the layer. Return, Escape, another tool and the
+other output end the contour and keep the layer. One anchor draws nothing, so when drawing ends
+`Tool.discardUnfinishedLayer` removes its layer. `EditorSession.endPendingToolEdits` calls it too, so no command, save
+or export sees that layer. `ToolContext.takeBackStep(adding:)` undoes the step when it is the current one, which leaves
+it in Redo; otherwise a step deletes the layer. Undo and Redo between anchors go on drawing from the contour they show.
+
+With no document path selected, the path tools edit the outline of the active curved shape layer, whichever of Path
+and Shape is chosen. `ShapeOutline` maps the outline through `ShapeContent.transform` to document pixels and back, and
+points an edit leaves alone keep their stored coordinates. A pixel or position lock and a hidden layer or group refuse.
+Deleting the last segment deletes the layer. A linked mask stays where it is.
+
+During a drag, pointer events only submit the outline to `ShapePreviewRenderer`, and `ShapeOutlineEditor` puts each
+finished result into the live document, so the pixels follow a pointer that outruns the renderer. Release renders the
+shape unless the preview already has it, and moving the whole outline by whole pixels moves the drawn pixels.
+Cancelling puts the original pixels back.
 
 ## Crop
 

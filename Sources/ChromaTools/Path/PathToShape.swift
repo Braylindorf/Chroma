@@ -53,16 +53,32 @@ extension PathOps {
             return length > 0 && offsets.contains { abs($0.x * far.y - $0.y * far.x) / length > 1e-6 }
         }
 
+        static let paintReason = "Choose a visible fill or stroke that draws on this path."
+
+        /// Why a document can't hold shape layers (nil: it can).
+        package static func modeReason(mode: ColorMode, depth: BitDepth) -> String? {
+            if mode == .cmyk { return "Shape layers are unavailable in native CMYK." }
+            return mode.supportedDepths.contains(depth) ? nil : "Shape layers are unavailable at this channel depth."
+        }
+
+        private static func fills(_ options: VectorOptions, foreground: RGBA) -> Bool {
+            options.fillEnabled && (options.fillColor ?? foreground).a > 0
+        }
+
+        private static func strokes(_ options: VectorOptions) -> Bool {
+            options.strokeEnabled && options.strokeColor.a > 0 && options.strokeWidth.isFinite && options.strokeWidth > 0
+        }
+
+        /// Whether a new shape would have a visible fill or stroke.
+        static func paints(_ options: VectorOptions, foreground: RGBA) -> Bool {
+            fills(options, foreground: foreground) || strokes(options)
+        }
+
         package func reason(mode: ColorMode, depth: BitDepth, options: VectorOptions, foreground: RGBA) -> String? {
-            if let pathReason { return pathReason }
-            guard mode != .cmyk else { return "Shape layers are unavailable in native CMYK." }
-            guard mode.supportedDepths.contains(depth) else {
-                return "Shape layers are unavailable at this channel depth."
-            }
-            let fills = canFill && options.fillEnabled && (options.fillColor ?? foreground).a > 0
-            let strokes = (options.strokeAlignment == .inside ? canStrokeInside : canStroke)
-                && options.strokeEnabled && options.strokeColor.a > 0 && options.strokeWidth.isFinite && options.strokeWidth > 0
-            return fills || strokes ? nil : "Choose a visible fill or stroke that draws on this path."
+            if let reason = pathReason ?? Self.modeReason(mode: mode, depth: depth) { return reason }
+            let fills = canFill && Self.fills(options, foreground: foreground)
+            let strokes = (options.strokeAlignment == .inside ? canStrokeInside : canStroke) && Self.strokes(options)
+            return fills || strokes ? nil : Self.paintReason
         }
     }
 
@@ -86,14 +102,21 @@ extension PathOps {
             ctx.showMessage("The path produces no drawable shape at these settings.")
             return
         }
-        let layer = Layer(name: ctx.document.nextLayerName(prefix: "Shape"), content: .shape(shape, rendered: raster))
-        ctx.document.insertNewContent(layer, above: ctx.document.activeLayerID)
-        ctx.document.setActiveLayer(layer.id)
+        insertShape(shape, raster, in: &ctx.document)
         if let color = [shape.fill, shape.stroke].compactMap({ $0 }).first(where: { $0.a > 0 }) {
             ctx.commit("Make Shape", painting: .color(color))
         } else {
             ctx.commit("Make Shape")
         }
         ctx.invalidate(bounds)
+    }
+
+    /// Adds a shape layer beside the active layer, or inside an active artboard, and selects it.
+    @discardableResult
+    static func insertShape(_ shape: ShapeContent, _ raster: RasterContent, in document: inout Document) -> Layer {
+        let layer = Layer(name: document.nextLayerName(prefix: "Shape"), content: .shape(shape, rendered: raster))
+        document.insertNewContent(layer, above: document.activeLayerID)
+        document.setActiveLayer(layer.id)
+        return layer
     }
 }

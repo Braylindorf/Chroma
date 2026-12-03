@@ -11,15 +11,17 @@ struct PathFamilyControls: View {
     var body: some View {
         switch tool {
         case .pen, .freeformPen, .curvaturePen:
-            Text("Path")
-                .font(Theme.textLabel)
-                .foregroundStyle(Theme.fg)
-                .help("Draw an editable document path")
-            Button("Shape") {}
-                .buttonStyle(OptionButtonStyle())
-                .disabled(because: "The Pen tools currently draw paths.")
+            let session = session
+            let output = session.options.vector.penOutput
+            OptionTextSegments(selection: Binding(get: { session.options.vector.penOutput }, set: { session.setPenOutput($0) }),
+                               options: PenOutput.allCases,
+                               title: { $0 == .path ? "Path" : "Shape" },
+                               choiceHelp: { $0 == .path ? "Draw an editable document path"
+                                                         : "Draw shape layers. Each new contour makes its own layer." },
+                               reason: { $0 == .shape ? session.penShapeReason : nil },
+                               help: "What the Pen draws")
             OptionDivider()
-            makeControls
+            if output == .path { makeControls } else { ShapePaintControls() }
             if tool == .pen {
                 OptionToggle(title: "Auto Add/Delete", isOn: bind(\.path.autoAddDelete),
                              help: "Click an existing segment to add an anchor or an existing anchor to delete it")

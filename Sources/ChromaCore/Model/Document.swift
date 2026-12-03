@@ -243,6 +243,27 @@ public struct Document: Sendable {
         return removed
     }
 
+    /// The layer to make active once `id` is gone: the one below it, else the one above, else its group.
+    package func neighbor(of id: LayerID, removing ids: Set<LayerID>) -> LayerID? {
+        guard let sib = siblings(of: id) else { return nil }
+        let stays = { (layer: Layer) in !ids.contains(layer.id) }
+        return (sib.layers[..<sib.index].last(where: stays) ?? sib.layers[(sib.index + 1)...].first(where: stays))?.id
+            ?? parentID(of: id)
+    }
+
+    /// Why these layers can't all be deleted (nil: they can).
+    package func lastLayerDeletionReason(removing ids: Set<LayerID>) -> String? {
+        // A descendant can disappear with its parent, but it can never remove a root.
+        guard layers.count <= ids.count, layers.allSatisfy({ ids.contains($0.id) }) else { return nil }
+        return "A document needs at least one layer."
+    }
+
+    /// The format a text or shape layer's pixels are drawn in.
+    package func vectorRasterFormat(_ id: LayerID) -> PixelFormat {
+        if let format = layer(id)?.raster?.surface.format, format == .rgba16u || pixelFormat == .rgba16u { return format }
+        return pixelFormat
+    }
+
     /// Moves a layer up (+1) or down (−1) among its siblings. Returns false at the ends.
     @discardableResult
     public mutating func moveLayer(_ id: LayerID, by delta: Int) -> Bool {

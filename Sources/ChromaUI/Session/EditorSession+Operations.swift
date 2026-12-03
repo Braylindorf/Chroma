@@ -154,20 +154,12 @@ public extension EditorSession {
         if let target, document.layer(target) != nil { selectLayer(target) }
         perform(ids.count > 1 ? "Delete Layers" : "Delete Layer") { d in
             let lowest = ids.compactMap { d.indexPath(of: $0) }.min { $0.lexicographicallyPrecedes($1) }
-            let next = lowest.flatMap { d.layer(at: $0)?.id }.flatMap { Self.neighbor(of: $0, in: d, removing: ids) }
+            let next = lowest.flatMap { d.layer(at: $0)?.id }.flatMap { d.neighbor(of: $0, removing: ids) }
             for id in ids { d.removeLayer(id) }
             guard d.activeLayerID == nil else { return }
             d.setActiveLayer(next ?? d.layers.last?.id)
         }
         return true
-    }
-
-    /// The layer to make active once `id` is gone: the one below it, else the one above, else its group.
-    private static func neighbor(of id: LayerID, in document: Document, removing ids: Set<LayerID>) -> LayerID? {
-        guard let sib = document.siblings(of: id) else { return nil }
-        let stays = { (layer: Layer) in !ids.contains(layer.id) }
-        return (sib.layers[..<sib.index].last(where: stays) ?? sib.layers[(sib.index + 1)...].first(where: stays))?.id
-            ?? document.parentID(of: id)
     }
 
     func moveLayer(_ id: LayerID, by delta: Int) {
@@ -285,6 +277,8 @@ public extension EditorSession {
     func updateShape(_ id: LayerID, _ shape: ShapeContent, commit name: String?) {
         if let reason = toolUnavailableReason(.rectangle) ?? document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         endPendingToolEdits()
+        // Ending the Pen's drawing can remove a shape that has only its first anchor.
+        guard document.layer(id) != nil else { return }
         var shape = shape
         shape.fill = shape.fill.map(document.constrainColor)
         shape.stroke = shape.stroke.map(document.constrainColor)
@@ -302,7 +296,7 @@ public extension EditorSession {
 
     /// Why the settings of an adjustment, a fill, type or a shape can't change (nil: they can).
     static func contentLockReason(_ layer: Layer) -> String? {
-        layer.locks.contains(.pixels) ? "“\(layer.name)” is locked." : nil
+        layer.contentLockReason
     }
 
     /// Finishes a transform or a drag still open on the canvas before a Properties edit of the layer starts.
@@ -320,14 +314,10 @@ public extension EditorSession {
 
     /// Why a shape can't be moved or resized (nil: it can).
     static func shapeLockReason(_ layer: Layer) -> String? {
-        layer.locks.contains(.position) ? "“\(layer.name)” is locked. Unlock its position to move or resize it." : nil
+        layer.shapeLockReason
     }
 
-    func vectorRasterFormat(_ id: LayerID) -> PixelFormat {
-        if let format = document.layer(id)?.raster?.surface.format,
-           format == .rgba16u || document.pixelFormat == .rgba16u { return format }
-        return document.pixelFormat
-    }
+    func vectorRasterFormat(_ id: LayerID) -> PixelFormat { document.vectorRasterFormat(id) }
 
     /// Converts a text/shape/fill layer to plain pixels.
     func rasterizeLayer(_ id: LayerID) {
@@ -607,7 +597,7 @@ public extension EditorSession {
         if let reason = availability.ungroup(for: id) { showMessage(reason); return }
         guard let g = document.layer(id), let kids = g.children else { return }
         perform("Ungroup Layers") { d in
-            let next = kids.last?.id ?? Self.neighbor(of: id, in: d, removing: [id])
+            let next = kids.last?.id ?? d.neighbor(of: id, removing: [id])
             var anchor = id
             for k in kids { d.insert(k, above: anchor); anchor = k.id }
             d.removeLayer(id)

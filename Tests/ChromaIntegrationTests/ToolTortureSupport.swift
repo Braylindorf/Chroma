@@ -14,8 +14,8 @@ import Testing
 
 // MARK: - Tool table
 
-/// One row of the tool table: a `ToolID` (Free Transform is its own row on the Move tool) with the
-/// gesture a user makes with it and what it is allowed to change.
+/// One row of the tool table: a `ToolID` (Free Transform is its own row on the Move tool, and each pen has one for
+/// drawing shapes) with the gesture a user makes with it and what it is allowed to change.
 struct TortureTool: Sendable, Hashable, CustomTestStringConvertible {
     enum Category: Sendable, Hashable {
         /// Changes only the selection.
@@ -48,6 +48,8 @@ struct TortureTool: Sendable, Hashable, CustomTestStringConvertible {
     /// History steps one gesture adds on a plain unlocked pixel layer, once finished.
     let steps: Int
     var freeTransform: Bool { name == "freeTransform" }
+    /// A pen with Shape chosen.
+    var penShape: Bool { category == .create && Self.pens.contains(id) }
     var testDescription: String { name }
 
     /// Whether the tool may change pixels of the active layer.
@@ -56,8 +58,11 @@ struct TortureTool: Sendable, Hashable, CustomTestStringConvertible {
     /// Every built tool. Unbuilt tools can't be chosen; `ToolCatalogTests` checks that they never touch a document.
     static let all: [TortureTool] = ToolID.built.flatMap { id -> [TortureTool] in
         let row = TortureTool(name: id.rawValue, id: id, category: category(id), steps: steps(id))
-        return id == .move ? [row, TortureTool(name: "freeTransform", id: .move, category: .transform, steps: 1)] : [row]
+        if id == .move { return [row, TortureTool(name: "freeTransform", id: .move, category: .transform, steps: 1)] }
+        return pens.contains(id) ? [row, TortureTool(name: "\(id.rawValue)Shape", id: id, category: .create, steps: 1)] : [row]
     }
+
+    private static let pens: Set<ToolID> = [.pen, .freeformPen, .curvaturePen]
 
     static func named(_ name: String) -> TortureTool? { all.first { $0.name == name } }
 
@@ -648,6 +653,7 @@ final class TortureRun {
         app.toolOptions.contentAware.removeDiameter = 10
         app.foregroundColor = RGBA(r: 0.1, g: 0.7, b: 0.3)
         self.tool = tool
+        if tool.penShape, let options = try? app.toolOptions.vector.drawingPenShapes() { app.toolOptions.vector = options }
         var doc = doc
         TortureTool.seedPath(for: tool.id, in: &doc, scale: CGFloat(doc.size.width) / CGFloat(TortureFixture.size.width))
         session = EditorSession(document: doc, name: "Torture", app: app)

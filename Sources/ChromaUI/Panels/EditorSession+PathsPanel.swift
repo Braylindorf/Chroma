@@ -70,6 +70,21 @@ extension EditorSession {
                                                  options: options.vector, foreground: app.foregroundColor)
     }
 
+    /// Why the Pen tools can't draw shapes here (nil: they can).
+    var penShapeReason: String? {
+        PathOps.ShapeAvailability.modeReason(mode: menuFacts.colorMode, depth: menuFacts.bitDepth)
+    }
+
+    /// Chooses what the Pen tools draw. A contour being drawn ends as it does when the tool changes.
+    func setPenOutput(_ output: PenOutput) {
+        guard output != options.vector.penOutput else { return }
+        if output == .shape, let reason = penShapeReason { showMessage(reason); return }
+        endPendingToolEdits()
+        activeTool.deactivate(self)
+        options.vector.penOutput = output
+        invalidateOverlay()
+    }
+
     func makeShapeFromActivePath() {
         endPreviewIfNeeded()
         endPendingToolEdits()

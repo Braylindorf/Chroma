@@ -427,8 +427,10 @@ Save Path does), and saved paths drag to reorder. The footer and the panel menu 
 pixels or a layer mask and are refused in native CMYK. Load as Selection, Make Work Path and the list
 commands work in every mode. ⌥-click on Fill, Stroke, Load
 as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`, `DialogRequest.path`).
-The Pen and path selection options bars offer Make ▸ Shape. `PathsSummary` keeps the active path's fill and
-stroke availability for the control, which also reads the current shape options and document mode.
+The path tools' options bars offer Make ▸ Shape. The three pens begin with Path | Shape, and Shape replaces Make with
+the Fill, Stroke, Width and alignment controls the shape tools use (`ShapePaintControls`). `PathsSummary` keeps the
+active path's fill and stroke availability for Make ▸ Shape, which also reads the current shape options and document
+mode.
 
 The Swatches panel (`Panels/SwatchesPanel.swift`) shows the groups of `AppModel.swatchStore`. A new swatch joins the
 last group, and `AppModel.swatches` reads and writes the colors of every group in order. The panel observes only the

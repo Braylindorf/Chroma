@@ -379,6 +379,7 @@ public final class EditorSession: Identifiable, ToolContext {
             initial.paint.eraser.airbrush = false
             initial.selection.showTransformControls = false
             initial.selection.autoSelectLayer = false
+            initial.vector.penOutput = .path
             return initial
         }
         set {
@@ -421,6 +422,14 @@ public final class EditorSession: Identifiable, ToolContext {
         pixelRevision += 1
         compositeCache = nil
         if constrained { onInvalidate?(nil) }
+    }
+
+    public func takeBackStep(adding layer: LayerID) -> Bool {
+        guard history.canUndo, history.current.document.layer(layer) != nil,
+              history.entries[history.currentIndex - 1].document.layer(layer) == nil,
+              let previous = history.undo() else { return false }
+        restore(previous)
+        return true
     }
 
     public func revert() {
@@ -601,6 +610,7 @@ public final class EditorSession: Identifiable, ToolContext {
             tool.resolvePendingPaint(self, includeInProgress: true)
             if tool.hasPendingState { tool.resolvePendingBeforeCommand(removing: removed, self) }
         }
+        for (id, tool) in toolCache where id != spared { tool.discardUnfinishedLayer(self) }
     }
 
     /// Before undo, redo and history jumps: paint that finished on mouse-up commits (so the same undo

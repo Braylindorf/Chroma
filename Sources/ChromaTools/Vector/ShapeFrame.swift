@@ -124,6 +124,16 @@ extension ShapeContent {
     }
 }
 
+package extension Layer {
+    /// Why the settings of an adjustment, a fill, type or a shape can't change (nil: they can).
+    var contentLockReason: String? { locks.contains(.pixels) ? "“\(name)” is locked." : nil }
+
+    /// Why a shape's geometry can't change (nil: it can).
+    var shapeLockReason: String? {
+        locks.contains(.position) ? "“\(name)” is locked. Unlock its position to move or resize it." : nil
+    }
+}
+
 public extension Layer {
     /// Puts an edited shape in its layer. `committed` is the layer before the edit: a linked mask goes where the shape
     /// goes from there, and a shape moved by whole pixels keeps the pixels it has.

@@ -6,7 +6,7 @@ import Foundation
 import SwiftUI
 import Testing
 
-/// The options bars for Move (idle and transforming), Artboard, the marquees, Lasso, Selection Brush, Line and the Eraser's modes, and the Select and Mask dialog,
+/// The options bars for Move (idle and transforming), Artboard, the marquees, Lasso, Selection Brush, Line, the pens drawing paths and shapes and the Eraser's modes, and the Select and Mask dialog,
 /// in light and dark. Dialog previews computed in `.task` don't run in this offscreen host; check those in the app. Opt-in: `CHROMA_PANEL_SNAPSHOTS=<dir> swift test --filter OptionsBarSnapshots`.
 @MainActor
 @Suite(.serialized) struct OptionsBarSnapshots {
@@ -53,6 +53,15 @@ import Testing
             app.activeToolID = .line
             app.toolOptions.vector.strokeEnabled = stroke
             try capture(OptionsBar(), s, size: bar, dir: dir, name: stroke ? "line-stroke" : "line")
+        }
+        app.toolOptions.vector.strokeEnabled = false
+        for tool in [ToolID.pen, .freeformPen, .curvaturePen] {
+            let paths = app.toolOptions.vector
+            app.activeToolID = tool
+            try capture(OptionsBar(), s, size: bar, dir: dir, name: tool.rawValue)
+            app.toolOptions.vector = try paths.drawingPenShapes()
+            try capture(OptionsBar(), s, size: bar, dir: dir, name: "\(tool.rawValue)-shape")
+            app.toolOptions.vector = paths
         }
         for mode in EraserMode.allCases {
             app.activeToolID = .eraser

@@ -144,6 +144,9 @@ public protocol ToolContext: AnyObject {
     /// Records a step that put `paint` on the document, so the interface can offer that color again. Tools pass the
     /// color they captured when the gesture started: the swatch can change before a released stroke commits.
     func commit(_ actionName: String, painting paint: UsedPaint)
+    /// Takes back the current history step when that is the one that added `layer`, leaving it to Redo. Returns
+    /// false, changing nothing, when the layer came with an earlier step or the context keeps no history.
+    func takeBackStep(adding layer: LayerID) -> Bool
     /// Restores `document` to `committedDocument` (Escape mid-gesture).
     func revert()
     /// Pixels changed in this document rect (nil = all). Schedules a redraw.
@@ -216,6 +219,7 @@ public extension ToolContext {
     func commitTransform(_ actionName: String, repeating transform: TransformRepeat, exact: Bool) { commit(actionName) }
 
     func commit(_ actionName: String, painting paint: UsedPaint) { commit(actionName) }
+    func takeBackStep(adding layer: LayerID) -> Bool { false }
     var canvasBackingScale: Double { 1 }
     var supportsDeferredBrushCommit: Bool { false }
     func finishReleasedPaint() {}
@@ -333,6 +337,9 @@ public protocol Tool: AnyObject {
     /// never be written back over the command's change. `removing` lists every layer the command deletes,
     /// including descendants. Pending edits of those layers are discarded. Default: commit, as switching tools does.
     func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext)
+    /// The same command also ends drawing that has put a layer in the document with nothing to show yet. Remove
+    /// such a layer here. Undo and redo don't call this, so they can step through it. Default: nothing to remove.
+    func discardUnfinishedLayer(_ ctx: any ToolContext)
 }
 
 public extension Tool {
@@ -359,4 +366,5 @@ public extension Tool {
     func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
         if hasPendingState { commitPending(ctx) }
     }
+    func discardUnfinishedLayer(_ ctx: any ToolContext) {}
 }

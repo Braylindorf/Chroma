@@ -400,6 +400,36 @@ private struct ConvertTextButton: View {
 private struct ShapeControls: View {
     let tool: ToolID
     @Environment(EditorSession.self) private var session
+
+    private func bind<T>(_ kp: WritableKeyPath<ToolOptions, T>) -> Binding<T> {
+        let session = session
+        return Binding(get: { session.options[keyPath: kp] }, set: { session.options[keyPath: kp] = $0 })
+    }
+
+    var body: some View {
+        ShapePaintControls(isLine: tool == .line)
+        OptionDivider()
+        switch tool {
+        case .rectangle:
+            ScrubField(label: "Radius", value: bind(\.vector.cornerRadius), range: 0...5000, unit: "px", help: "Corner radius")
+        case .polygon:
+            IntScrubField(label: "Sides", value: bind(\.vector.polygonSides), range: 3...100, help: "Number of sides")
+            ScrubField(label: "Star", value: bind(\.vector.starInset), range: 0...1, scale: 100, unit: "%", help: "Indent sides to make a star (0% = polygon)")
+        case .line:
+            ScrubField(label: "Weight", value: bind(\.vector.lineWeight), range: 0.5...1000, unit: "px", precision: 1, help: "Line thickness")
+            OptionToggle(title: "Arrow at start", isOn: bind(\.vector.arrowStart), help: "Put an arrowhead where the line starts")
+            OptionToggle(title: "Arrow at end", isOn: bind(\.vector.arrowEnd), help: "Put an arrowhead where the line ends")
+        default:
+            EmptyView()
+        }
+        OptionToggle(title: "Smooth edges", isOn: bind(\.vector.shapeAntialiased), help: "Soften the shape's edges (off gives hard pixels)")
+    }
+}
+
+/// Fill, stroke, stroke width and alignment for new shapes (the shape tools, and the Pen tools drawing shapes).
+struct ShapePaintControls: View {
+    var isLine = false
+    @Environment(EditorSession.self) private var session
     @Environment(AppModel.self) private var app
 
     private func bind<T>(_ kp: WritableKeyPath<ToolOptions, T>) -> Binding<T> {
@@ -414,7 +444,6 @@ private struct ShapeControls: View {
         // Grayscale), picked and shown through the document's profile.
         let colors = session.layerRows.document.profile.interface
         // A line is one stroke: Weight wide, in the stroke color with Stroke on and the fill color with it off.
-        let isLine = tool == .line
         let strokeOn = session.options.vector.strokeEnabled
         if !isLine { OptionToggle(title: "Fill", isOn: bind(\.vector.fillEnabled), help: "Fill the shape") }
         ColorWell(label: isLine ? "Line color" : "Fill color", color: Binding(
@@ -437,21 +466,6 @@ private struct ShapeControls: View {
                        title: { $0.rawValue.capitalized }, help: strokeOn ? "Where the stroke sits on the outline" : "Turn on Stroke to align it", width: 80)
                 .disabled(!strokeOn)
         }
-        OptionDivider()
-        switch tool {
-        case .rectangle:
-            ScrubField(label: "Radius", value: bind(\.vector.cornerRadius), range: 0...5000, unit: "px", help: "Corner radius")
-        case .polygon:
-            IntScrubField(label: "Sides", value: bind(\.vector.polygonSides), range: 3...100, help: "Number of sides")
-            ScrubField(label: "Star", value: bind(\.vector.starInset), range: 0...1, scale: 100, unit: "%", help: "Indent sides to make a star (0% = polygon)")
-        case .line:
-            ScrubField(label: "Weight", value: bind(\.vector.lineWeight), range: 0.5...1000, unit: "px", precision: 1, help: "Line thickness")
-            OptionToggle(title: "Arrow at start", isOn: bind(\.vector.arrowStart), help: "Put an arrowhead where the line starts")
-            OptionToggle(title: "Arrow at end", isOn: bind(\.vector.arrowEnd), help: "Put an arrowhead where the line ends")
-        default:
-            EmptyView()
-        }
-        OptionToggle(title: "Smooth edges", isOn: bind(\.vector.shapeAntialiased), help: "Soften the shape's edges (off gives hard pixels)")
     }
 }
 

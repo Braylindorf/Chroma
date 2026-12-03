@@ -2,6 +2,9 @@
 import ChromaCore
 import CoreGraphics
 
+/// What the Pen, Freeform Pen and Curvature Pen draw.
+public enum PenOutput: String, Codable, Sendable, CaseIterable { case path, shape }
+
 public struct VectorOptions: Codable, Sendable, Equatable {
     // Type
     public var fontName = "HelveticaNeue"
@@ -29,12 +32,13 @@ public struct VectorOptions: Codable, Sendable, Equatable {
     public var arrowEnd = false
     /// Antialiasing for new shape layers.
     public var shapeAntialiased = true
+    public var penOutput = PenOutput.path
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
         case fontName, fontSize, autoFontSize, textAlignment, textAntialiased, cornerRadius, polygonSides, starInset, lineWeight
         case fillEnabled, fillColor, strokeEnabled, strokeColor, strokeWidth, strokeAlignment
-        case arrowStart, arrowEnd, shapeAntialiased
+        case arrowStart, arrowEnd, shapeAntialiased, penOutput
     }
 
     /// Tolerant decoding: missing keys (older saved options) keep their defaults.
@@ -60,6 +64,7 @@ public struct VectorOptions: Codable, Sendable, Equatable {
         arrowStart = v(.arrowStart, d.arrowStart)
         arrowEnd = v(.arrowEnd, d.arrowEnd)
         shapeAntialiased = v(.shapeAntialiased, d.shapeAntialiased)
+        penOutput = v(.penOutput, d.penOutput)
     }
 }
 
