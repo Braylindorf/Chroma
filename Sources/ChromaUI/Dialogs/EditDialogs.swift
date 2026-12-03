@@ -93,7 +93,7 @@ struct FillDialog: View {
                             .disabled(because: problem)
                     }
                     let preserveProblem = problem ?? availability.preserveFillTransparency
-                    Toggle("Preserve transparency", isOn: preserveProblem == nil ? $preserve : .constant(false))
+                    Toggle("Preserve transparency", isOn: preserveProblem == nil ? $preserve : .constant(availability.locksTransparency))
                         .toggleStyle(.chroma)
                         .help("Keep the layer's existing pixel transparency.")
                         .disabled(because: preserveProblem)

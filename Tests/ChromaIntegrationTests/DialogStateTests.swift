@@ -250,7 +250,7 @@ import Testing
         let host = HostedDialog(FillDialog().environment(session).environment(session.app))
         defer { host.close() }
         let preserve = try await host.element("Preserve transparency") { !$0.isEnabled }
-        #expect(preserve.help == "Layer masks store coverage. Preserve transparency applies to pixels.")
+        #expect(preserve.help == "Layer masks have no transparency to preserve.")
         #expect(!preserve.isOn)
         let ok = try await host.element("OK") { $0.isEnabled }
         #expect(ok.isEnabled)

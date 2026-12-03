@@ -96,7 +96,7 @@ extension EditorSession {
             editActivePixels("Stroke", allowsExact16: true) { r, d in
                 PixelOps.stroke(&r, canvas: d.size, selection: sel, width: width, color: d.constrainColor(color),
                                 location: location, opacity: opacity, blendMode: blendMode,
-                                preserveTransparency: r.surface.format == .rgba16u && d.activeLayer?.locks.contains(.transparency) == true)
+                                preserveTransparency: d.activeLayer?.locks.contains(.transparency) == true)
             }
         }
     }

@@ -61,7 +61,12 @@ public extension EditorSession {
         }
 
         var preserveFillTransparency: String? {
-            session.paintTarget == .mask ? "Layer masks store coverage. Preserve transparency applies to pixels." : nil
+            if session.paintTarget == .mask { return "Layer masks have no transparency to preserve." }
+            return locksTransparency ? "The layer's transparency is locked." : nil
+        }
+
+        var locksTransparency: Bool {
+            session.paintTarget == .pixels && activeLayer?.locks.contains(.transparency) == true
         }
 
         var clearPixels: String? {

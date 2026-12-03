@@ -656,8 +656,8 @@ public extension EditorSession {
         recordingPaint(.color(document.constrainColor(color))) {
             editActivePixels("Fill", allowsExact16: true) { r, d in
                 PixelOps.fill(&r, canvas: d.size, selection: d.selection, color: d.constrainColor(color), opacity: opacity,
-                              blendMode: blendMode, preserveTransparency: preserveTransparency || (r.surface.format == .rgba16u
-                                   && d.activeLayer?.locks.contains(.transparency) == true))
+                              blendMode: blendMode,
+                              preserveTransparency: preserveTransparency || d.activeLayer?.locks.contains(.transparency) == true)
             }
         }
     }

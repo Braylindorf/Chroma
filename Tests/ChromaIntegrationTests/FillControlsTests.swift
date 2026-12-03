@@ -68,6 +68,19 @@ import Testing
         #expect(session.history.entries.count == 2)
     }
 
+    @Test func aTransparencyLockTurnsPreserveTransparencyOn() throws {
+        let session = makeSession()
+        let id = try #require(session.document.activeLayerID)
+        session.document.updateLayer(id) { $0.locks = .transparency }
+        let host = HostedPanel(FillDialog(store: PatternPresetStore(defaults: TestDefaults.make("locked-fill"))).environment(session)
+            .environment(session.app), size: CGSize(width: 400, height: 405))
+        defer { host.close() }
+        func toggle() -> HostedPanel.Element? { host.elements.first { $0.label == "Preserve transparency" } }
+        #expect(host.wait { toggle()?.isEnabled == false })
+        #expect(toggle()?.isChecked == true)
+        #expect(toggle()?.help.contains("locked") == true)
+    }
+
     @Test func patternDialogDisablesFillWithNoPresets() {
         let session = makeSession()
         let store = PatternPresetStore(defaults: TestDefaults.make("empty-patterns"))
