@@ -1,0 +1,98 @@
+import AppKit
+import ChromaCore
+@testable import ChromaUI
+import Testing
+
+@MainActor
+@Suite struct PixelCommandLockTests {
+    enum Command: CaseIterable {
+        case clear, deleteKey, cut, layerViaCut
+
+        @MainActor func run(in session: EditorSession, pasteboard: NSPasteboard) {
+            switch self {
+            case .clear: session.clearSelectedPixels()
+            case .deleteKey: #expect(session.deleteSelectedPixelsIfPossible())
+            case .cut: session.cut(to: pasteboard)
+            case .layerViaCut: session.layerVia(cut: true)
+            }
+        }
+
+        @MainActor func reason(in session: EditorSession) -> String? {
+            switch self {
+            case .clear, .deleteKey: session.availability.clearPixels
+            case .cut, .layerViaCut: session.availability.cutPixels
+            }
+        }
+    }
+
+    private let size = IntSize(width: 4, height: 4)
+    private let point = IntPoint(x: 1, y: 1)
+    private let outside = IntPoint(x: 2, y: 1)
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], Command.allCases)
+    func rgb(format: PixelFormat, command: Command) throws {
+        _ = NSApplication.shared
+        for locks: LayerLocks in [[], .transparency, .pixels] {
+            var document = Document(size: size, pixelFormat: format)
+            var layer = Layer.pixels("Source", buffer: PixelBuffer(width: size.width, height: size.height, fill: .white), format: format)
+            layer.locks = locks
+            document.insert(layer, above: document.activeLayerID)
+            document.setActiveLayer(layer.id)
+            document.selection = Selection(rect: IntRect(origin: point, size: .init(width: 1, height: 1)), canvas: size)
+            let session = makeSession(document)
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            pasteboard.setString("Before Cut", forType: .string)
+
+            #expect((command.reason(in: session) == nil) == locks.isEmpty, "Locks: \(locks)")
+            command.run(in: session, pasteboard: pasteboard)
+            let raster = try #require(session.document.layer(layer.id)?.raster)
+            #expect(raster.pixel(atDocument: point).w == (locks.isEmpty ? 0 : 1), "Locks: \(locks)")
+            #expect(raster.pixel(atDocument: outside).w == 1)
+            #expect(session.history.entries.count == (locks.isEmpty ? 2 : 1))
+            #expect((session.statusMessage == nil) == locks.isEmpty)
+            #expect(session.document.layers.count == (command == .layerViaCut && locks.isEmpty ? 3 : 2))
+            if command == .cut, locks.isEmpty {
+                #expect(pasteboard.data(forType: .png) != nil)
+            } else {
+                #expect(pasteboard.string(forType: .string) == "Before Cut")
+            }
+        }
+    }
+
+    @Test(arguments: [CMYKFormat.cmyk8, .cmyk16], Command.allCases)
+    func nativeCMYK(format: CMYKFormat, command: Command) throws {
+        _ = NSApplication.shared
+        for locks: LayerLocks in [[], .transparency, .pixels] {
+            var document = Document(size: size, inkFormat: format, profile: try .generic())
+            let layer = try #require(document.activeLayerID)
+            document.updateLayer(layer) {
+                $0.locks = locks
+                $0.withInks { $0.fill(documentBounds, with: .black(format)) }
+            }
+            document.selection = Selection(rect: IntRect(origin: point, size: .init(width: 1, height: 1)), canvas: size)
+            let session = makeSession(document)
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            pasteboard.setString("Before Cut", forType: .string)
+
+            let canErase = locks.isEmpty && (command == .clear || command == .deleteKey)
+            #expect((command.reason(in: session) == nil) == canErase, "Locks: \(locks)")
+            command.run(in: session, pasteboard: pasteboard)
+            let raster = try #require(session.document.layer(layer)?.inkRaster)
+            #expect(raster.sample(at: point).alpha == (canErase ? 0 : format.maximum))
+            #expect(raster.sample(at: outside) == .black(format))
+            #expect(session.history.entries.count == (canErase ? 2 : 1))
+            #expect((session.statusMessage == nil) == canErase)
+            #expect(pasteboard.string(forType: .string) == "Before Cut")
+        }
+    }
+
+    private var documentBounds: IntRect { IntRect(size: size) }
+
+    private func makeSession(_ document: Document) -> EditorSession {
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("pixel-command-locks")), files: [])
+        return EditorSession(document: document, name: "Pixel Command Locks", app: app)
+    }
+}

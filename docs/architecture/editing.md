@@ -467,6 +467,12 @@ GPU can compute the next band during writeback. The synchronous transform drains
 temporaries before returning the result.
 The original tile grid is preserved, and equal output words keep the original storage and version.
 
+## Edit commands
+
+Clear and the canvas Delete key with a selection require unlocked pixel and transparency coverage at every
+depth, including native CMYK. Cut and Layer via Cut use the same locks on the source raster. Native CMYK
+plates do not support image clipboard editing or Layer via Cut.
+
 ## Content-aware edits
 
 `ContentAwareTool` uses `AreaPaintWorker` and publishes a single native-format layer edit after mouse-up.

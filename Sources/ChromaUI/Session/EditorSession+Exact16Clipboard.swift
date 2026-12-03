@@ -11,10 +11,10 @@ extension EditorSession {
         "\(mode.rawValue):\(digest)"
     }
 
-    /// UI and dispatch share the cut locking checks.
-    static func exact16CopyReason(_ document: Document, cut: Bool) -> String? {
-        guard let layer = document.activeLayer, layer.raster?.surface.format == .rgba16u else { return nil }
-        if cut, layer.kind != .pixels || layer.locks.contains(.pixels) || layer.locks.contains(.transparency) {
+    /// Cut and Layer via Cut both remove coverage from the source raster.
+    static func pixelCutReason(_ document: Document) -> String? {
+        guard let layer = document.activeLayer, layer.kind == .pixels, layer.raster != nil,
+              !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
             return "Choose a pixel layer with pixels and transparency unlocked."
         }
         return nil
@@ -22,7 +22,7 @@ extension EditorSession {
 
     func copyExact16(cut: Bool, to pasteboard: NSPasteboard) {
         let source = document
-        if let reason = Self.exact16CopyReason(source, cut: cut) { showMessage(reason); return }
+        if cut, let reason = Self.pixelCutReason(source) { showMessage(reason); return }
         guard let layer = source.activeLayer, let raster = layer.raster,
               let copy = PixelOps.copyExact16(raster, selection: source.selection) else { return }
         do {

@@ -603,9 +603,9 @@ public extension EditorSession {
     }
 
     func clearSelectedPixels() {
-        if document.colorMode == .cmyk { fillInks(.clear, erase: true); return }
         endPendingToolEdits()
-        if let reason = Self.exactAlphaLockReason(document.activeLayer) { showMessage(reason); return }
+        if let reason = availability.clearPixels { showMessage(reason); return }
+        if document.colorMode == .cmyk { fillInks(.clear, erase: true); return }
         editActivePixels("Clear", allowsExact16: true) { r, d in
             PixelOps.clear(&r, canvas: d.size, selection: d.selection)
         }
@@ -697,11 +697,12 @@ public extension EditorSession {
 
     func cut(to pasteboard: NSPasteboard) {
         endPendingToolEdits()
+        guard allows(.clipboard) else { return }
+        if let reason = Self.pixelCutReason(document) { showMessage(reason); return }
         if document.activeLayer?.raster?.surface.format == .rgba16u {
             copyExact16(cut: true, to: pasteboard)
             return
         }
-        guard allows(.clipboard) else { return }
         if document.activeLayer?.raster?.surface.format == .rgba32f {
             guard copyFloat32(merged: false, to: pasteboard) else { return }
             clearSelectedPixels()
@@ -714,8 +715,9 @@ public extension EditorSession {
     /// Layer via Copy (⌘J) / Layer via Cut (⇧⌘J).
     func layerVia(cut: Bool) {
         endPendingToolEdits()
-        guard allows(.clipboard), let source = document.activeLayer, let raster = source.raster else { return }
-        if let reason = Self.exact16CopyReason(document, cut: cut) { showMessage(reason); return }
+        guard allows(.clipboard) else { return }
+        if cut, let reason = Self.pixelCutReason(document) { showMessage(reason); return }
+        guard let source = document.activeLayer, let raster = source.raster else { return }
         let exact = raster.surface.format == .rgba16u
         let size = document.size
         let selection = document.selection

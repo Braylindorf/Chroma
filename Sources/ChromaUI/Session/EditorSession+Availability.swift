@@ -45,24 +45,28 @@ public extension EditorSession {
             fill ?? (session.paintTarget == .mask ? "Choose Content-Aware to fill a layer mask." : nil)
         }
 
-        var clearPixels: String? { exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) }
+        var clearPixels: String? {
+            if let reason = exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) { return reason }
+            if activeLayer?.locks.contains(.transparency) == true { return "Transparency is locked." }
+            if doc.colorMode == .cmyk, let id = doc.activeLayerID, !doc.isEffectivelyVisible(id) {
+                return "The layer is hidden."
+            }
+            return nil
+        }
 
         public var needsSelection: String? { doc.selection == nil ? "Make a selection first." : nil }
 
         public var needsSelectionAndPixels: String? { needsSelection ?? needsPixelLayer }
 
         var copyPixels: String? {
-            if activeLayer?.raster?.surface.format == .rgba16u {
-                return EditorSession.exact16CopyReason(doc, cut: false)
-            }
+            if activeLayer?.raster?.surface.format == .rgba16u { return nil }
             return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
         }
 
         var cutPixels: String? {
-            if activeLayer?.raster?.surface.format == .rgba16u {
-                return EditorSession.exact16CopyReason(doc, cut: true)
-            }
-            return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? needsSelectionAndPixels
+            if let reason = InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
+                ?? EditorSession.pixelCutReason(doc) { return reason }
+            return activeLayer?.raster?.surface.format == .rgba16u ? nil : needsSelection
         }
 
         public var copy: String? {
