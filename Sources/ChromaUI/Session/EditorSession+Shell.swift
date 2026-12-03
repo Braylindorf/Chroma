@@ -145,7 +145,6 @@ public extension EditorSession {
     /// Select ▸ Load Selection: from the active layer's transparency.
     func loadSelectionFromActiveLayer() {
         guard let id = document.activeLayerID else { showMessage("Select a layer first."); return }
-        guard document.layer(id)?.raster != nil else { showMessage("This layer has no pixels to load."); return }
         selectLayerPixels(id)
     }
 

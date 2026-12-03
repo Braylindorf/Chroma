@@ -89,6 +89,14 @@ import Testing
         #expect(s.availability.deleteLayer == reason)
         expectRefusal(s) { s.deleteSelectedLayers() }
 
+        // A right-click on a selected row speaks for the whole selection.
+        let row = try #require(s.layerRows.row(second))
+        let both = LayerMenus.layer(row, session: s, rename: {})
+        let refused = try #require(both.item(withTitle: "Delete 2 Layers"))
+        #expect(!refused.isEnabled)
+        #expect(refused.toolTip == reason)
+
+        s.selectLayer(first)
         let (menu, item) = try deleteItem(second, in: s)
         #expect(item.isEnabled)
         #expect(item.toolTip == nil)

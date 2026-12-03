@@ -100,7 +100,7 @@ public extension EditorSession {
         duplicateLayer(id)
     }
 
-    private func duplicateLayer(_ id: LayerID) {
+    func duplicateLayer(_ id: LayerID) {
         endPendingToolEdits()
         guard let l = document.layer(id) else { return }
         var copy = Self.reidentified(l)
@@ -165,6 +165,8 @@ public extension EditorSession {
     }
 
     func moveLayer(_ id: LayerID, by delta: Int) {
+        endPendingToolEdits()
+        if let reason = availability.arrange(up: delta > 0, for: id) { showMessage(reason); return }
         perform(delta > 0 ? "Bring Forward" : "Send Backward") { d in d.moveLayer(id, by: delta) }
     }
 
@@ -354,14 +356,18 @@ public extension EditorSession {
         if let name { self.commit(name) }
     }
 
-    /// Layer ▸ Layer Style ▸ Copy / Paste / Clear.
-    func copyLayerStyle() {
-        app.copiedLayerStyle = document.activeLayer?.style
+    /// Layer ▸ Layer Style ▸ Copy / Paste / Clear. The menu bar copies from the active layer and pastes to the selected
+    /// ones; the Layers panel's context menu names its layers.
+    func copyLayerStyle(from id: LayerID? = nil) {
+        let id = id ?? document.activeLayerID
+        if let reason = availability.copyStyle(from: id) { showMessage(reason); return }
+        app.copiedLayerStyle = id.flatMap { document.layer($0) }?.style
         app.copiedLayerStyleGrayProfile = document.usesGrayProfile ? document.colorProfile : nil
     }
-    func pasteLayerStyle() {
-        guard allows(.layerEffects) else { return }
+    func pasteLayerStyle(to layers: Set<LayerID>? = nil) {
         endPendingToolEdits()
+        let layers = layers ?? Self.layerIDsForDeletion(in: document)
+        if let reason = availability.pasteStyle(to: layers) { showMessage(reason); return }
         guard var style = app.copiedLayerStyle else { return }
         if document.usesGrayProfile, app.copiedLayerStyleGrayProfile?.digest != document.colorProfile.digest {
             let source = app.copiedLayerStyleGrayProfile?.graySpace
@@ -370,12 +376,14 @@ public extension EditorSession {
                 return document.grayCodeFromInterface(srgb)
             }
         }
-        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
+        let ids = availability.styleTargets(layers)
         perform("Paste Layer Style") { d in for id in ids { d.updateLayer(id) { $0.style = style } } }
     }
-    func clearLayerStyle() {
+    func clearLayerStyle(from layers: Set<LayerID>? = nil) {
         endPendingToolEdits()
-        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
+        let layers = layers ?? Self.layerIDsForDeletion(in: document)
+        if let reason = availability.clearStyle(from: layers) { showMessage(reason); return }
+        let ids = availability.styledLayers(layers)
         perform("Clear Layer Style") { d in for id in ids { d.updateLayer(id) { $0.style = nil } } }
     }
 
@@ -439,12 +447,17 @@ public extension EditorSession {
     // MARK: Merge / group
 
     func mergeDown() {
+        guard let id = document.activeLayerID else { return }
+        mergeDown(id)
+    }
+
+    func mergeDown(_ id: LayerID) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
-        guard let id = document.activeLayerID, let sib = document.siblings(of: id), sib.index > 0 else { return }
-        let below = sib.layers[sib.index - 1]
-        guard below.kind == .pixels else { showMessage("Merge Down needs a pixel layer below."); return }
-        mergeLayers([below.id, id], into: below.id, name: "Merge Down")
+        if let reason = availability.mergeDown(for: id) { showMessage(reason); return }
+        guard let sib = document.siblings(of: id), sib.index > 0 else { return }
+        let below = sib.layers[sib.index - 1].id
+        mergeLayers([below, id], into: below, name: "Merge Down")
     }
 
     func mergeVisible() {
@@ -519,16 +532,12 @@ public extension EditorSession {
     }
 
     func groupSelectedLayers() {
-        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
-        groupLayers(ids)
+        groupLayers(Self.layerIDsForDeletion(in: document))
     }
 
-    private func groupLayers(_ ids: Set<LayerID>) {
+    func groupLayers(_ ids: Set<LayerID>) {
         endPendingToolEdits()
-        guard !document.layers.contains(where: { ids.contains($0.id) && $0.artboard != nil }) else {
-            showMessage("Artboards must stay at the top level.")
-            return
-        }
+        if let reason = availability.group(ids) { showMessage(reason); return }
         guard let anchor = ids.compactMap({ document.indexPath(of: $0) }).max(by: { $0.lexicographicallyPrecedes($1) }),
               let anchorID = document.layer(at: anchor)?.id else { return }
         perform("Group Layers") { d in
@@ -548,6 +557,7 @@ public extension EditorSession {
 
     func ungroup(_ id: LayerID) {
         endPendingToolEdits()
+        if let reason = availability.ungroup(for: id) { showMessage(reason); return }
         guard let g = document.layer(id), let kids = g.children else { return }
         perform("Ungroup Layers") { d in
             var anchor = id
@@ -571,11 +581,12 @@ public extension EditorSession {
     func setSelection(_ s: Selection?, name: String) {
         perform(name) { d in d.selection = (s?.isEmpty ?? true) ? nil : s }
     }
-    /// ⌘-click on a layer thumbnail.
+    /// Select Pixels, and ⌘-click on a layer thumbnail.
     func selectLayerPixels(_ id: LayerID) {
         endPendingToolEdits()
-        guard let r = document.layer(id)?.raster else { return }
-        setSelection(SelectionOps.fromAlpha(of: r, canvas: document.size), name: "Load Selection")
+        if let reason = availability.loadSelection(for: id) { showMessage(reason); return }
+        guard let layer = document.layer(id), let selection = SelectionOps.fromAlpha(of: layer, canvas: document.size) else { return }
+        setSelection(selection, name: "Load Selection")
     }
 
     // MARK: Pixel edits on the active layer

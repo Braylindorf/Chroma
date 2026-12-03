@@ -35,6 +35,17 @@ extension EditorSession {
         invalidateOverlay()
     }
 
+    /// Finishing an edit with no text deletes the committed text layer, in one history step. A document keeps at least
+    /// one layer, so the only one gives way to an empty pixel layer, ready to paint on.
+    func deleteEmptiedTextLayer(_ id: LayerID, fallbackActive: LayerID?) {
+        perform("Delete Layer") { d in
+            let isLast = Self.lastLayerDeletionReason(in: d, removing: [id]) != nil
+            d.removeLayer(id)
+            if isLast { d.layers = [.pixels(d.nextLayerName(), format: d.pixelFormat)] }
+            if d.activeLayerID == nil { d.setActiveLayer(fallbackActive.flatMap { d.layer($0) != nil ? $0 : nil } ?? d.layers.last?.id) }
+        }
+    }
+
     /// A keystroke or box resize from the inline editor: re-renders the text layer and redraws only the
     /// tiles its pixels covered before or cover now (the compositor pads dirty rects for layer styles),
     /// instead of the whole document on every key.

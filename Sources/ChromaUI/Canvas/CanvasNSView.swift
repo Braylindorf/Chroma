@@ -1103,12 +1103,16 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     override public func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        imageURLs(sender).isEmpty ? [] : .copy
+        guard !imageURLs(sender).isEmpty else { return [] }
+        // No drop follows a refusal, so this is where the person learns why.
+        if let reason = session.availability.placeImages { session.showMessage(reason); return [] }
+        return .copy
     }
 
     override public func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let urls = imageURLs(sender)
         guard !urls.isEmpty else { return false }
+        if let reason = session.availability.placeImages { session.showMessage(reason); return false }
         let p = convert(sender.draggingLocation, from: nil)
         let docPoint = session.viewport.viewToDocument(p, viewSize: bounds.size)
         session.placeImages(at: urls, centeredAt: docPoint)

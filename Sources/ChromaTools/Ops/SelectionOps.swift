@@ -79,32 +79,134 @@ public enum SelectionOps {
     public static func fromAlpha(of raster: RasterContent, canvas: IntSize) -> Selection {
         var mask = GrayBuffer(size: canvas)
         for (coord, tile) in raster.surface.tiles {
-            let tileRect = TiledSurface.tileRect(coord).offset(by: raster.offset)
-            let rect = tileRect.intersection(mask.bounds)
-            mask.data.withUnsafeMutableBufferPointer { output in
-                if tile.format == .rgba16u {
-                    tile.withUnsafeBytes { raw in
-                        let words = raw.bindMemory(to: UInt16.self)
-                        for y in rect.minY..<rect.maxY {
-                            for x in rect.minX..<rect.maxX {
-                                let i = ((y - tileRect.y) * Tile.size + x - tileRect.x) * 4 + 3
-                                output[y * canvas.width + x] = UInt8((UInt32(words[i]) + 128) / 257)
-                            }
-                        }
-                    }
-                    return
-                }
-                tile.pixels.withUnsafeBufferPointer { input in
-                    for y in rect.minY..<rect.maxY {
-                        for x in rect.minX..<rect.maxX {
-                            let i = ((y - tileRect.y) * Tile.size + x - tileRect.x) * 4 + 3
-                            output[y * canvas.width + x] = coverageByte(Float(input[i]))
-                        }
-                    }
-                }
-            }
+            writeAlpha(of: tile, at: TiledSurface.tileRect(coord).offset(by: raster.offset), to: &mask)
         }
         return Selection(mask: mask)
+    }
+
+    /// Selection from a native ink layer's alpha plane. Ink under zero alpha selects nothing.
+    public static func fromAlpha(of raster: CMYKRaster, canvas: IntSize) -> Selection {
+        var mask = GrayBuffer(size: canvas)
+        for (coord, tile) in raster.tiles {
+            writeAlpha(of: tile, at: TiledSurface.tileRect(coord).offset(by: raster.offset), to: &mask)
+        }
+        return Selection(mask: mask)
+    }
+
+    /// Selection from the alpha of the layer's own pixels or inks, or nil when it stores none (groups, adjustments, fills).
+    package static func fromAlpha(of layer: Layer, canvas: IntSize) -> Selection? {
+        layer.inkRaster.map { fromAlpha(of: $0, canvas: canvas) } ?? layer.raster.map { fromAlpha(of: $0, canvas: canvas) }
+    }
+
+    /// Whether `fromAlpha(of:canvas:)` would select anything. Reads the stored alpha in place and stops at the first
+    /// covered sample on the canvas, so it can run whenever a menu's state is refreshed.
+    package static func hasCoverage(_ layer: Layer, canvas: IntSize) -> Bool {
+        let bounds = IntRect(size: canvas)
+        if let raster = layer.inkRaster {
+            return raster.tiles.contains { coord, tile in
+                let rect = TiledSurface.tileRect(coord).offset(by: raster.offset)
+                let visible = rect.intersection(bounds)
+                return !visible.isEmpty && hasAlpha(tile) && hasCoverage(tile, at: rect, in: visible)
+            }
+        }
+        guard let raster = layer.raster else { return false }
+        return raster.surface.tiles.contains { coord, tile in
+            let rect = TiledSurface.tileRect(coord).offset(by: raster.offset)
+            let visible = rect.intersection(bounds)
+            return !visible.isEmpty && !tile.isFullyTransparent && hasCoverage(tile, at: rect, in: visible)
+        }
+    }
+
+    private static func hasCoverage(_ tile: Tile, at tileRect: IntRect, in visible: IntRect) -> Bool {
+        tile.withUnsafeBytes { raw in
+            switch tile.format {
+            case .rgba8:
+                return contains(at: tileRect, in: visible) { raw[$0 * 4 + 3] != 0 }
+            case .rgba16u:
+                let words = raw.bindMemory(to: UInt16.self)
+                return contains(at: tileRect, in: visible) { coverageByte(words[$0 * 4 + 3]) != 0 }
+            case .rgba16f:
+                let halves = raw.bindMemory(to: Float16.self)
+                return contains(at: tileRect, in: visible) { coverageByte(Float(halves[$0 * 4 + 3])) != 0 }
+            case .rgba32f:
+                // `fromAlpha` reads these through half floats.
+                let floats = raw.bindMemory(to: Float.self)
+                return contains(at: tileRect, in: visible) { coverageByte(Float(Float16(floats[$0 * 4 + 3]))) != 0 }
+            }
+        }
+    }
+
+    private static func hasCoverage(_ tile: CMYKTile, at tileRect: IntRect, in visible: IntRect) -> Bool {
+        tile.storage.withBytes { raw in
+            let plane = UnsafeRawBufferPointer(rebasing: raw[tile.format.alphaOffset...])
+            switch tile.format {
+            case .cmyk8:
+                return contains(at: tileRect, in: visible) { plane[$0] != 0 }
+            case .cmyk16:
+                let words = plane.bindMemory(to: UInt16.self)
+                return contains(at: tileRect, in: visible) { coverageByte(words[$0]) != 0 }
+            }
+        }
+    }
+
+    /// `covered` takes the index of a pixel in the tile.
+    @inline(__always)
+    private static func contains(at tileRect: IntRect, in visible: IntRect, _ covered: (Int) -> Bool) -> Bool {
+        for y in visible.minY..<visible.maxY {
+            let source = (y - tileRect.y) * Tile.size - tileRect.x
+            for x in visible.minX..<visible.maxX where covered(source + x) { return true }
+        }
+        return false
+    }
+
+    /// Reads the alpha plane eight bytes at a time, so a large erased layer is dismissed quickly.
+    private static func hasAlpha(_ tile: CMYKTile) -> Bool {
+        tile.storage.withBytes { raw in
+            let words = UnsafeRawBufferPointer(rebasing: raw[tile.format.alphaOffset...]).bindMemory(to: UInt64.self)
+            for word in words where word != 0 { return true }
+            return false
+        }
+    }
+
+    /// Writes a tile's alpha as selection coverage.
+    private static func writeAlpha(of tile: Tile, at tileRect: IntRect, to mask: inout GrayBuffer) {
+        if tile.format == .rgba16u {
+            tile.withUnsafeBytes { raw in
+                let words = raw.bindMemory(to: UInt16.self)
+                writeAlpha(at: tileRect, to: &mask) { coverageByte(words[$0 * 4 + 3]) }
+            }
+        } else {
+            tile.pixels.withUnsafeBufferPointer { input in
+                writeAlpha(at: tileRect, to: &mask) { coverageByte(Float(input[$0 * 4 + 3])) }
+            }
+        }
+    }
+
+    private static func writeAlpha(of tile: CMYKTile, at tileRect: IntRect, to mask: inout GrayBuffer) {
+        tile.storage.withBytes { raw in
+            let plane = UnsafeRawBufferPointer(rebasing: raw[tile.format.alphaOffset...])
+            switch tile.format {
+            case .cmyk8:
+                writeAlpha(at: tileRect, to: &mask) { plane[$0] }
+            case .cmyk16:
+                let words = plane.bindMemory(to: UInt16.self)
+                writeAlpha(at: tileRect, to: &mask) { coverageByte(words[$0]) }
+            }
+        }
+    }
+
+    /// `sample` takes the index of a pixel in the tile.
+    @inline(__always)
+    private static func writeAlpha(at tileRect: IntRect, to mask: inout GrayBuffer, _ sample: (Int) -> UInt8) {
+        let width = mask.width
+        let rect = tileRect.intersection(mask.bounds)
+        mask.data.withUnsafeMutableBufferPointer { output in
+            for y in rect.minY..<rect.maxY {
+                let row = y * width
+                let source = (y - tileRect.y) * Tile.size - tileRect.x
+                for x in rect.minX..<rect.maxX { output[row + x] = sample(source + x) }
+            }
+        }
     }
 
     /// Selection from a layer mask, including its origin and outside coverage.
@@ -272,6 +374,9 @@ public enum SelectionOps {
         return Selection(mask: output)
     }
 }
+
+@inline(__always)
+func coverageByte(_ code: UInt16) -> UInt8 { UInt8((UInt32(code) + 128) / 257) }
 
 @inline(__always)
 func coverageByte(_ value: Float) -> UInt8 {

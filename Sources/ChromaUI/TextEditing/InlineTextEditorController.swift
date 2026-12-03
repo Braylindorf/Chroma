@@ -132,7 +132,7 @@ public final class InlineTextEditorController {
     }
 
     /// Ends editing; commits a history step when `commit` is true and the text changed.
-    /// Empty text removes the layer (without a history step when the layer was new). Safe to call twice.
+    /// Empty text removes the layer (without a history step when the layer was new; see `deleteEmptiedTextLayer`). Safe to call twice.
     public func end(commit: Bool) {
         guard !isEnded else { return }
         isEnded = true
@@ -164,11 +164,7 @@ public final class InlineTextEditorController {
             if isNew {
                 session.discardUncommittedLayer(id, fallbackActive: fallbackActive)
             } else {
-                let fallback = fallbackActive
-                session.perform("Delete Layer") { d in
-                    d.removeLayer(id)
-                    if d.activeLayerID == nil { d.setActiveLayer(fallback.flatMap { d.layer($0) != nil ? $0 : nil } ?? d.layers.last?.id) }
-                }
+                session.deleteEmptiedTextLayer(id, fallbackActive: fallbackActive)
             }
             return
         }

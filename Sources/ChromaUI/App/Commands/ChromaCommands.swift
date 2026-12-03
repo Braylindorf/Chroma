@@ -402,19 +402,19 @@ struct LayerCommands: Commands {
                 .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
                 Divider()
                 Menu("Layer Mask") {
-                    Button("Reveal All") { if let id = activeID() { s?.addMask(id, .revealAll) } }.disabled(a?.canAddMask != nil)
-                    Button("Hide All") { if let id = activeID() { s?.addMask(id, .hideAll) } }.disabled(a?.canAddMask != nil)
+                    Button("Reveal All") { if let id = activeID() { s?.addMask(id, .revealAll) } }.disabledMenuItem(because: a?.canAddMask)
+                    Button("Hide All") { if let id = activeID() { s?.addMask(id, .hideAll) } }.disabledMenuItem(because: a?.canAddMask)
                     Button("Reveal Selection") { if let id = activeID() { s?.addMask(id, .revealSelection) } }
-                        .disabled(a?.canAddMask != nil || a?.needsSelection != nil)
+                        .disabledMenuItem(because: a?.canAddMask ?? a?.needsSelection)
                     Button("Hide Selection") { if let id = activeID() { s?.addMask(id, .hideSelection) } }
-                        .disabled(a?.canAddMask != nil || a?.needsSelection != nil)
+                        .disabledMenuItem(because: a?.canAddMask ?? a?.needsSelection)
                     Divider()
-                    Button("Delete") { if let id = activeID() { s?.deleteMask(id) } }.disabled(a?.hasMask != nil)
+                    Button("Delete") { if let id = activeID() { s?.deleteMask(id) } }.disabledMenuItem(because: a?.hasMask)
                     Button("Apply") { if let id = activeID() { s?.applyMask(id) } }.disabledMenuItem(because: a?.applyMask)
                     Divider()
                     let enabled = facts?.maskEnabled ?? true
                     Button(enabled ? "Disable" : "Enable") { if let id = activeID() { s?.setMaskEnabled(id, !enabled) } }
-                        .disabled(a?.hasMask != nil)
+                        .disabledMenuItem(because: a?.hasMask)
                 }
                 .disabled(a?.needsLayer != nil)
                 Button(facts?.isClippingMask == true ? "Release Clipping Mask" : "Create Clipping Mask") {
@@ -423,19 +423,19 @@ struct LayerCommands: Commands {
                 .keyboardShortcut("g", modifiers: [.command, .option])
                 .disabledMenuItem(because: facts?.clippingMaskReason)
                 Divider()
-                Button("Group Layers") { s?.groupSelectedLayers() }.keyboardShortcut("g").disabled(a?.needsLayer != nil)
+                Button("Group Layers") { s?.groupSelectedLayers() }.keyboardShortcut("g").disabledMenuItem(because: a?.group)
                 Button("Ungroup Layers") { if let id = activeID() { s?.ungroup(id) } }
                     .keyboardShortcut("g", modifiers: [.command, .shift])
-                    .disabled(a?.ungroup != nil)
+                    .disabledMenuItem(because: a?.ungroup)
                 Menu("Arrange") {
                     Button("Bring to Front") { s?.arrangeActiveLayer(.front) }
-                        .keyboardShortcut("]", modifiers: [.command, .shift]).disabled(a?.arrange(up: true) != nil)
+                        .keyboardShortcut("]", modifiers: [.command, .shift]).disabledMenuItem(because: a?.arrange(up: true))
                     Button("Bring Forward") { s?.arrangeActiveLayer(.forward) }
-                        .keyboardShortcut("]").disabled(a?.arrange(up: true) != nil)
+                        .keyboardShortcut("]").disabledMenuItem(because: a?.arrange(up: true))
                     Button("Send Backward") { s?.arrangeActiveLayer(.backward) }
-                        .keyboardShortcut("[").disabled(a?.arrange(up: false) != nil)
+                        .keyboardShortcut("[").disabledMenuItem(because: a?.arrange(up: false))
                     Button("Send to Back") { s?.arrangeActiveLayer(.back) }
-                        .keyboardShortcut("[", modifiers: [.command, .shift]).disabled(a?.arrange(up: false) != nil)
+                        .keyboardShortcut("[", modifiers: [.command, .shift]).disabledMenuItem(because: a?.arrange(up: false))
                 }
                 .disabled(a?.needsLayer != nil)
                 Divider()
@@ -448,12 +448,12 @@ struct LayerCommands: Commands {
                     alignmentItems([.spacing(.horizontal), .spacing(.vertical)], in: s)
                 }
                 Divider()
-                Button("Rasterize") { if let id = activeID() { s?.rasterizeLayer(id) } }.disabled(a?.rasterize != nil)
+                Button("Rasterize") { if let id = activeID() { s?.rasterizeLayer(id) } }.disabledMenuItem(because: a?.rasterize)
                 Divider()
-                Button("Merge Down") { s?.mergeDown() }.keyboardShortcut("e").disabled(a?.mergeDown != nil)
+                Button("Merge Down") { s?.mergeDown() }.keyboardShortcut("e").disabledMenuItem(because: a?.mergeDown)
                 Button("Merge Visible") { s?.mergeVisible() }.keyboardShortcut("e", modifiers: [.command, .shift])
-                    .disabled(a?.mergeVisible != nil)
-                Button("Flatten Image") { s?.flattenImage() }.disabled(a?.flatten != nil)
+                    .disabledMenuItem(because: a?.mergeVisible)
+                Button("Flatten Image") { s?.flattenImage() }.disabledMenuItem(because: a?.flatten)
             }
         }
     }
@@ -478,8 +478,8 @@ struct SelectCommands: Commands {
                 .keyboardShortcut("a")
                 .textEditingMenuItem(for: s)
             DocumentItems(session: s) {
-                Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabled(a?.needsSelection != nil)
-                Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabled(a?.reselect != nil)
+                Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabledMenuItem(because: a?.needsSelection)
+                Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabledMenuItem(because: a?.reselect)
                 Button("Inverse") { s?.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Subject") { s?.selectSubject() }
                 Divider()
@@ -487,7 +487,7 @@ struct SelectCommands: Commands {
                     .disabledMenuItem(because: s?.inkReason(.colorSelection))
                 Button("Select and Mask…") { s?.activeDialog = .selectAndMask }
                     .keyboardShortcut("r", modifiers: [.command, .option])
-                    .disabled(a?.needsSelection != nil)
+                    .disabledMenuItem(because: a?.needsSelection)
                 Divider()
                 Menu("Modify") {
                     Button("Border…") { s?.activeDialog = .modifySelection(.border) }
@@ -498,12 +498,12 @@ struct SelectCommands: Commands {
                         .keyboardShortcut(FunctionKey.f6, modifiers: .shift)
                 }
                 .disabled(a?.needsSelection != nil)
-                Button("Grow") { s?.growSelection(similar: false) }.disabled(a?.needsSelection != nil)
-                    .disabledMenuItem(because: s?.inkReason(.colorSelection))
-                Button("Similar") { s?.growSelection(similar: true) }.disabled(a?.needsSelection != nil)
-                    .disabledMenuItem(because: s?.inkReason(.colorSelection))
+                Button("Grow") { s?.growSelection(similar: false) }
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelection)
+                Button("Similar") { s?.growSelection(similar: true) }
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelection)
                 Divider()
-                Button("Load Selection from Layer") { s?.loadSelectionFromActiveLayer() }.disabled(a?.copy != nil)
+                Button("Load Selection from Layer") { s?.loadSelectionFromActiveLayer() }.disabledMenuItem(because: a?.loadSelection)
             }
         }
     }

@@ -8,6 +8,9 @@ import Foundation
 
 public extension EditorSession {
     /// Reads observed state only (safe inside SwiftUI bodies and command builders).
+    ///
+    /// A rule about a layer takes the layer (`mergeDown(for:)`), so the Layers panel's context menu, which acts on the
+    /// row it opened on, the menu bar and the commands share it. The property of the same name answers for the active layer.
     struct Availability {
         let doc: Document
         let session: EditorSession
@@ -92,11 +95,22 @@ public extension EditorSession {
             return l.raster == nil ? "“\(l.name)” has no pixels to copy." : nil
         }
 
-        public var mergeDown: String? {
+        /// Select Pixels, ⌘-click on a thumbnail and Select ▸ Load Selection from Layer.
+        public var loadSelection: String? { loadSelection(for: doc.activeLayerID) }
+
+        func loadSelection(for id: LayerID?) -> String? {
+            guard let layer = layer(id) else { return "Select a layer first." }
+            return SelectionOps.hasCoverage(layer, canvas: doc.size) ? nil : "“\(layer.name)” has no pixels to select."
+        }
+
+        public var mergeDown: String? { mergeDown(for: doc.activeLayerID) }
+
+        func mergeDown(for id: LayerID?) -> String? {
             if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
-            guard let id = doc.activeLayerID, let sib = doc.siblings(of: id) else { return "Select a layer first." }
+            guard let id, let sib = doc.siblings(of: id) else { return "Select a layer first." }
             guard sib.index > 0 else { return "There's no layer below to merge into." }
-            return sib.layers[sib.index - 1].kind == .pixels ? nil : "The layer below isn't a pixel layer."
+            guard sib.layers[sib.index - 1].kind == .pixels else { return "The layer below isn't a pixel layer." }
+            return exact16Reason == nil ? nil : EditorSession.exactCompositeReason(in: doc)
         }
 
         public var mergeVisible: String? {
@@ -112,36 +126,93 @@ public extension EditorSession {
             return nil
         }
 
-        public var rasterize: String? {
-            guard let l = activeLayer else { return "Select a layer first." }
+        public var rasterize: String? { rasterize(for: doc.activeLayerID) }
+
+        func rasterize(for id: LayerID?) -> String? {
+            guard let l = layer(id) else { return "Select a layer first." }
             return EditorSession.rasterizeReason(l, in: doc)
         }
 
-        public var ungroup: String? { activeLayer?.isGroup == true ? nil : "Select a group to ungroup." }
+        /// Group Layers, which takes the whole layer selection.
+        public var group: String? { group(EditorSession.layerIDsForDeletion(in: doc)) }
+
+        func group(_ ids: Set<LayerID>) -> String? {
+            guard ids.contains(where: { doc.layer($0) != nil }) else { return "Select a layer first." }
+            return doc.layers.contains { ids.contains($0.id) && $0.artboard != nil } ? "Artboards must stay at the top level." : nil
+        }
+
+        public var ungroup: String? { ungroup(for: doc.activeLayerID) }
+
+        /// Ungrouping removes the group and keeps its children, so an empty group goes the way of a deleted layer.
+        func ungroup(for id: LayerID?) -> String? {
+            guard let l = layer(id), let children = l.children else { return "Select a group to ungroup." }
+            return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [l.id]) : nil
+        }
 
         public var hasMask: String? { activeLayer?.mask == nil ? "The layer has no mask." : nil }
 
-        public var canAddMask: String? {
-            guard let l = activeLayer else { return "Select a layer first." }
+        public var canAddMask: String? { canAddMask(for: doc.activeLayerID) }
+
+        func canAddMask(for id: LayerID?) -> String? {
+            guard let l = layer(id) else { return "Select a layer first." }
             return l.mask == nil ? nil : "The layer already has a mask."
         }
 
-        public var applyMask: String? {
+        public var applyMask: String? { applyMask(for: doc.activeLayerID) }
+
+        func applyMask(for id: LayerID?) -> String? {
             if let reason = InkOperation.maskApplication.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
-            guard let l = activeLayer else { return "Select a layer first." }
+            guard let l = layer(id) else { return "Select a layer first." }
             if l.mask == nil { return "The layer has no mask." }
             return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
         }
 
-        public var clippingMask: String? {
-            EditorSession.clippingMaskUnavailableReason(in: doc, for: doc.activeLayerID)
-        }
+        public var clippingMask: String? { clippingMask(for: doc.activeLayerID) }
 
-        public func arrange(up: Bool) -> String? {
-            guard let id = doc.activeLayerID, let sib = doc.siblings(of: id) else { return "Select a layer first." }
+        func clippingMask(for id: LayerID?) -> String? { EditorSession.clippingMaskUnavailableReason(in: doc, for: id) }
+
+        public func arrange(up: Bool) -> String? { arrange(up: up, for: doc.activeLayerID) }
+
+        func arrange(up: Bool, for id: LayerID?) -> String? {
+            guard let id, let sib = doc.siblings(of: id) else { return "Select a layer first." }
             if up { return sib.index < sib.layers.count - 1 ? nil : "The layer is already at the top." }
             return sib.index > 0 ? nil : "The layer is already at the bottom."
         }
+
+        /// The Layer Style dialog. Its Blending Options page also serves layers that take no effects (adjustments).
+        public var layerStyleDialog: String? { InkOperation.layerEffects.reason(mode: doc.colorMode, depth: doc.bitDepth) }
+
+        func copyStyle(from id: LayerID?) -> String? {
+            guard let l = layer(id) else { return "Select a layer first." }
+            return l.style == nil ? "“\(l.name)” has no layer style." : nil
+        }
+
+        func pasteStyle(to ids: Set<LayerID>) -> String? {
+            if let reason = layerStyleDialog { return reason }
+            if styleTargets(ids).isEmpty { return session.styleProblem(ids.lazy.compactMap { doc.layer($0) }.first) }
+            return session.app.copiedLayerStyle == nil ? "Copy a layer style first." : nil
+        }
+
+        func clearStyle(from ids: Set<LayerID>) -> String? {
+            guard styledLayers(ids).isEmpty else { return nil }
+            return ids.count == 1 ? copyStyle(from: ids.first) : "The selected layers have no layer style."
+        }
+
+        /// The layers among `ids` that Paste Layer Style changes.
+        func styleTargets(_ ids: Set<LayerID>) -> Set<LayerID> {
+            ids.filter { id in doc.layer(id).map { session.styleProblem($0) == nil } ?? false }
+        }
+
+        /// The layers among `ids` that Clear Layer Style changes.
+        func styledLayers(_ ids: Set<LayerID>) -> Set<LayerID> { ids.filter { doc.layer($0)?.style != nil } }
+
+        /// Placing image files as layers: a drop on the canvas.
+        public var placeImages: String? {
+            if let reason = InkOperation.paste.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
+            return session.isConvertingMode ? "Wait for the running conversion to finish." : nil
+        }
+
+        private func layer(_ id: LayerID?) -> Layer? { id.flatMap { doc.layer($0) } }
 
         public var deleteLayer: String? {
             deleteLayerReason(for: EditorSession.layerIDsForDeletion(in: doc))
@@ -179,13 +250,24 @@ extension EditorSession {
     }
 
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
-        if layer.raster?.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {
-            return Compositor.exactStyleBakeReason(layer)
+        if let raster = layer.raster, raster.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {
+            if let reason = exactCompositeReason(in: document) ?? Compositor.exactStyleBakeReason(layer) { return reason }
+            // Menu facts ask after every commit, so this stops at the first stored sample instead of measuring the plane.
+            let hasSamples = raster.declaredExtent != nil || raster.surface.tiles.values.contains { tile in
+                tile.uniformPixelBits.map { $0 != 0 } ?? tile.withUnsafeBytes { bytes in bytes.contains { $0 != 0 } }
+            }
+            return hasSamples ? nil : "“\(layer.name)” has no pixels to rasterize."
         }
         switch layer.kind {
         case .text, .shape, .solidColor: return nil
         default: return "Only type, shape and fill layers can be rasterized."
         }
+    }
+
+    /// Merging 16-bit layers and rasterizing their effects use `Compositor.rasterizingExact16`.
+    static func exactCompositeReason(in document: Document) -> String? {
+        document.bitDepth == .sixteen && (document.colorMode == .rgb || document.colorMode == .grayscale)
+            ? nil : "This needs a 16-bit RGB or Grayscale document."
     }
 
     static func exactAlphaLockReason(_ layer: Layer?) -> String? {
@@ -251,7 +333,7 @@ public struct MenuFacts: Equatable, Sendable {
         reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
                    a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels,
-                   a.patternFill, a.stroke, a.preserveFillTransparency]
+                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
         maskEnabled = active?.mask?.isEnabled
