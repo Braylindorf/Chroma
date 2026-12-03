@@ -1,11 +1,12 @@
 import ChromaCore
 import CoreGraphics
+import Foundation
 import simd
 
 /// Format-dependent sample conversion shared by the flat and streamed ImageIO inputs.
 struct RasterExportLayout {
     private let space: CGColorSpace
-    private let depth: Int
+    let depth: Int
     private let opaque: Bool
     private let premultiply: Bool
     private let mode: ColorMode
@@ -52,6 +53,35 @@ struct RasterExportLayout {
         opaque = true
         premultiply = false
         channels = mode == .grayscale ? 1 : 4
+    }
+
+    var colorChannels: Int { space.numberOfComponents }
+
+    /// Convert serial bands into packed, big-endian device rows for the file writers.
+    func writePackedRows(_ source: any CompositeBandSource, emit: (Data, Bool) throws -> Void) throws {
+        let width = source.size.width
+        var bytes = Data(count: rowBytes(width))
+        var y = 0
+        while y < source.size.height {
+            try source.withBand(containing: y) { band in
+                let bandOpaque = opaque || band.isOpaque(width: width)
+                for row in band.rows {
+                    try Task.checkCancellation()
+                    bytes.withUnsafeMutableBytes { raw in
+                        convertRow(width: width, into: raw, from: band, row: row)
+                        if depth == 16 {
+                            let words = raw.bindMemory(to: UInt16.self)
+                            for i in words.indices { words[i] = UInt16(littleEndian: words[i]).bigEndian }
+                        } else if depth == 32 {
+                            let words = raw.bindMemory(to: UInt32.self)
+                            for i in words.indices { words[i] = UInt32(littleEndian: words[i]).bigEndian }
+                        }
+                    }
+                    try emit(bytes, bandOpaque)
+                }
+                y = band.rows.upperBound
+            }
+        }
     }
 
     private var bitsPerPixel: Int { channels * depth }

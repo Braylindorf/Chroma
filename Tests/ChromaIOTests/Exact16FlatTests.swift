@@ -41,15 +41,36 @@ import zlib
 
         var options = ExportOptions()
         options.sixteenBit = true
+        options.tiffCompression = .none
         let unusedComposite = PixelBuffer(size: .init(width: 1, height: 1))
         try DocumentIO.export(document: reopened, flattened: unusedComposite, format: format, options: options, to: exported)
         let file = try Data(contentsOf: exported)
-        let alphaLayout: Layout = layout.gray ? .grayAlpha : .rgba
         let (samples, icc) = try format == .png
-            ? independentlyDecodePNG(file, layout: alphaLayout, profileSize: profile.bytes.count)
-            : independentlyDecodeTIFF(file, layout: alphaLayout)
+            ? independentlyDecodePNG(file, layout: layout, profileSize: profile.bytes.count)
+            : independentlyDecodeTIFF(file, layout: layout)
         #expect(icc == profile.bytes)
-        #expect(samples == rows(alphaLayout, opaque: !layout.alpha))
+        #expect(samples == rows(layout))
+    }
+
+    @Test(arguments: [ExportFormat.png, .tiff])
+    func opaqueExportOmitsAlpha(format: ExportFormat) throws {
+        let size = IntSize(width: 1, height: 1)
+        var raster = RasterContent(format: .rgba16u)
+        raster.editExact16(in: IntRect(size: size)) { _, _ in SIMD4(1, 257, 65534, 65535) }
+        let layer = Layer(name: "Pixels", content: .pixels(raster))
+        let doc = Document(size: size, resolution: 72, workingProfile: .sRGB, pixelFormat: .rgba16u, layers: [layer])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(format.fileExtension)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = ExportOptions()
+        options.sixteenBit = true
+        try DocumentIO.exportExact16(doc, format: format, options: options, to: url)
+        let file = try Data(contentsOf: url)
+        if format == .png {
+            #expect(file[25] == 2)
+        } else {
+            let directory = try TIFFDirectory(file)
+            #expect(!directory.fields.contains { number(file, $0, 2) == 338 })
+        }
     }
 
     @Test(arguments: [Layout.rgba, .grayAlpha])

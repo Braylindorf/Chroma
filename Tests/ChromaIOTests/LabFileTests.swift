@@ -128,13 +128,11 @@ import Testing
         try withIOTestDirectory { directory in
             let url = directory.appendingPathComponent("wide." + format.fileExtension)
             if format == .tiff {
-                try FileIO.atomically(to: url) { output in
-                    try Exact16TIFF.writeStrips(size: .init(width: 1, height: 1), channels: 4, depth: 16, photometric: 8,
-                                                profile: nil, resolution: 72, to: output) {
-                        var bytes = Data()
-                        for code in [codes.x, codes.y, codes.z, UInt16.max] { bytes.appendBE(code) }
-                        try output.write(contentsOf: bytes)
-                    }
+                try TIFFStripWriter.write(size: .init(width: 1, height: 1), colors: 3, alpha: false, depth: 16,
+                                          photometric: 8, profile: nil, resolution: 72, compression: .none, to: url) { emit in
+                    var bytes = Data()
+                    for code in [codes.x, codes.y, codes.z] { bytes.appendBE(code) }
+                    try emit(bytes, true)
                 }
             } else {
                 var bytes = Data("8BPS".utf8)
@@ -167,6 +165,7 @@ import Testing
         let settings = InkConversionSettings(compensateBlack: false)
         var options = ExportOptions()
         options.labConversion = settings
+        options.tiffCompression = .none
         var pixels = PixelBuffer(width: size.width, height: size.height)
         for (x, gray) in [Float(0), 0.25, 0.5, 0.75, 1].enumerated() {
             pixels.setPixel(x, 0, SIMD4(gray, gray, gray, 1))
@@ -225,8 +224,10 @@ import Testing
         let directory = try TIFFDirectory(bytes)
         let photo = try #require(directory.fields.first { RasterICC.number(bytes, $0, 2) == 262 })
         #expect(RasterICC.number(bytes, photo + 4 + directory.width, 2) == 8)
+        let channels = try #require(directory.short(277, in: bytes))
+        #expect(channels == 3)
         return (0..<size.width).map { x in
-            SIMD3<UInt16>((0..<3).map { UInt16(RasterICC.number(bytes, 8 + (x * 4 + $0) * depth / 8, depth / 8)) })
+            SIMD3<UInt16>((0..<3).map { UInt16(RasterICC.number(bytes, 8 + (x * channels + $0) * depth / 8, depth / 8)) })
         }
     }
 

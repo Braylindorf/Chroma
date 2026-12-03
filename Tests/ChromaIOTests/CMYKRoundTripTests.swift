@@ -41,7 +41,9 @@ import Testing
         doc.updateLayer(id) { $0.withInks { $0.edit(IntRect(size: size)) { p, _ in samples[p.x] } } }
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".tif")
         defer { try? FileManager.default.removeItem(at: url) }
-        try DocumentIO.export(document: doc, flattened: PixelBuffer(size: size), format: .tiff, options: .init(), to: url)
+        var options = ExportOptions()
+        options.tiffCompression = .none
+        try DocumentIO.export(document: doc, flattened: PixelBuffer(size: size), format: .tiff, options: options, to: url)
         let data = try Data(contentsOf: url)
         let little = data.starts(with: [0x49, 0x49])
         func number(_ offset: Int, _ bytes: Int) -> Int {

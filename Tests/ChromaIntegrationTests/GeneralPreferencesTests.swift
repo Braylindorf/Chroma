@@ -7,6 +7,16 @@ import Testing
 @MainActor struct GeneralPreferencesTests {
     private typealias Key = GeneralPreferences.Key
 
+    @Test func tiffCompressionFallsBackAndPersists() {
+        let defaults = TestDefaults.make("tiff-compression")
+        let preferences = GeneralPreferences(defaults: defaults)
+        #expect(preferences.tiffCompression == .lzw)
+        preferences.tiffCompression = .zip
+        #expect(GeneralPreferences(defaults: defaults).tiffCompression == .zip)
+        defaults.set("unknown", forKey: Key.tiffCompression)
+        #expect(GeneralPreferences(defaults: defaults).tiffCompression == .lzw)
+    }
+
     @Test func aNewMacStartsWithTheDefaults() {
         for prefs in [GeneralPreferences(), GeneralPreferences(defaults: TestDefaults.make("general"))] {
             #expect(prefs.opensDocumentsAsTabs && prefs.fillsScreen)

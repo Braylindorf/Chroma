@@ -115,20 +115,25 @@ enum TIFFLab {
                       depth: Int, options: ExportOptions, to url: URL) throws {
         let transform = try LabConversion(profile: profile.apple, direction: .deviceToLab, options: options.labConversion.options())
         let labProfile = options.embedColorProfile ? try AppleProfile.named(CGColorSpace.genericLab).profile.bytes : nil
-        try FileIO.atomically(to: url) { output in
-            try Exact16TIFF.writeStrips(size: source.size, channels: 4, depth: depth, photometric: 8,
-                                        profile: labProfile, resolution: resolution ?? 72, to: output) {
-                var row = 0
-                while row < source.size.height {
-                    try Task.checkCancellation()
-                    try source.withBand(containing: row) { band in
-                        let bytes = try LabFileSamples.encode(width: source.size.width, rows: band.rows, depth: depth,
+        try TIFFStripWriter.write(size: source.size, colors: 3, alpha: nil, depth: depth, photometric: 8,
+                                  profile: labProfile, resolution: resolution ?? 72, compression: options.tiffCompression,
+                                  to: url) { emit in
+            var row = 0
+            while row < source.size.height {
+                try Task.checkCancellation()
+                try source.withBand(containing: row) { band in
+                    let width = source.size.width
+                    let opaque = band.isOpaque(width: width)
+                    let batch = max(1, min(64, (1 << 20) / (width * 16)))
+                    for start in stride(from: row, to: band.rows.upperBound, by: batch) {
+                        let rows = start..<min(start + batch, band.rows.upperBound)
+                        let bytes = try LabFileSamples.encode(width: width, rows: rows, depth: depth,
                                                               encoding: .tiffCIELab, transform: transform) { x, y in
                             RGBA(premultiplied: band.pixel(x: x, y: y))
                         }
-                        try output.write(contentsOf: bytes)
-                        row = band.rows.upperBound
+                        try emit(bytes, opaque)
                     }
+                    row = band.rows.upperBound
                 }
             }
         }

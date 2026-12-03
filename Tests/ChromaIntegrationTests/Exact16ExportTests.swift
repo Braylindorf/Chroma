@@ -76,6 +76,33 @@ import zlib
         }
     }
 
+    @Test(arguments: TIFFCompression.allCases)
+    func sliceTIFFUsesTheRequestedCompression(compression: TIFFCompression) throws {
+        var document = Self.fixture()
+        let area = IntRect(x: 4, y: 2, width: 10, height: 61)
+        document.slices = [Slice(rect: area, name: "Crop")]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var options = ExportOptions()
+        options.tiffCompression = compression
+        let files = try SliceExport.write(document, baseName: "Exact", format: .tiff, options: options, to: directory)
+        let url = try #require(files.first)
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        let tiff = try #require(props[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+        let expected = [TIFFCompression.none: 1, .lzw: 5, .zip: 8]
+        #expect(tiff[kCGImagePropertyTIFFCompression] as? Int == expected[compression])
+        let pixels = try Self.decodeTIFF(url, size: area.size)
+        for y in 0..<area.height {
+            for x in 0..<area.width {
+                let expected = Self.encoded(Self.composite(document.layers, at: .init(x: area.x + x, y: area.y + y)))
+                let actual = pixels[y * area.width + x]
+                for c in 0..<4 { #expect(abs(Int(expected[c]) - Int(actual[c])) <= 1) }
+            }
+        }
+    }
+
     @Test(arguments: [ExportFormat.png, .jpeg, .heic, .webp, .gif, .bmp])
     func exactFlatExportUsesTheRequestedEncoder(format: ExportFormat) throws {
         let type = try #require(UTType(filenameExtension: format.fileExtension))

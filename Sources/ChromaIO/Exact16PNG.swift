@@ -159,10 +159,75 @@ enum Exact16PNG {
     static func write(_ raster: RasterContent, size: IntSize, gray: Bool, profile: Data?, resolution: Double,
                       clipboard: Bool = false, output: (Data) throws -> Void) throws {
         _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 8)
+        let alpha = try !Exact16Rows.isOpaque(raster, size: size)
+        try writeHeader(size: size, gray: gray, alpha: alpha, profile: profile, resolution: resolution, output: output)
+        let rowBytes = size.width * ((gray ? 1 : 3) + (alpha ? 1 : 0)) * 2 + 1
+        let rowsPerBand = max(1, (2 << 20) / rowBytes)
+        if clipboard && size.height > rowsPerBand {
+            try writeParallelData(raster, size: size, gray: gray, alpha: alpha, rowBytes: rowBytes,
+                                  rowsPerBand: rowsPerBand, output: output)
+        } else {
+            _ = try compress(level: clipboard ? Z_BEST_SPEED : Z_DEFAULT_COMPRESSION, raw: false, rows: { consume in
+                try Exact16Rows.encode(raster, size: size, gray: gray, littleEndian: false, alpha: alpha, leadingBytes: 1,
+                                       consume: consume)
+            }) { try output(chunk("IDAT", $0)) }
+        }
+        try output(chunk("IEND", Data()))
+    }
+
+    /// Consume each composite band once. Scratch holds converted rows while opacity is resolved.
+    static func write(_ source: any CompositeBandSource, layout: RasterExportLayout,
+                      profile: Data?, resolution: Double, to url: URL) throws {
+        let size = source.size
+        guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else {
+            throw IOError.writeFailed("invalid 16-bit PNG dimensions")
+        }
+        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 8)
+        let rowBytes = layout.rowBytes(size.width)
+        let colors = layout.colorChannels
+        try FileIO.withScratch { scratch in
+            var opaque = true
+            try layout.writePackedRows(source) { row, bandOpaque in
+                opaque = opaque && bandOpaque
+                try scratch.write(contentsOf: row)
+            }
+            try scratch.seek(toOffset: 0)
+            try FileIO.atomically(to: url) { output in
+                func write(_ bytes: Data) throws { try output.write(contentsOf: bytes) }
+                try writeHeader(size: size, gray: colors == 1, alpha: !opaque, profile: profile, resolution: resolution, output: write)
+                let stride = (colors + 1) * 2
+                var scanline = Data(count: size.width * (opaque ? colors * 2 : stride) + 1)
+                _ = try compress(level: Z_DEFAULT_COMPRESSION, raw: false, rows: { consume in
+                    for _ in 0..<size.height {
+                        try Task.checkCancellation()
+                        let row = try FileIO.readExactly(rowBytes, from: scratch)
+                        if opaque {
+                            row.withUnsafeBytes { input in
+                                scanline.withUnsafeMutableBytes { target in
+                                    guard let src = input.baseAddress, let dst = target.baseAddress else { return }
+                                    for x in 0..<size.width {
+                                        (dst + 1 + x * colors * 2).copyMemory(from: src + x * stride, byteCount: colors * 2)
+                                    }
+                                }
+                            }
+                        } else {
+                            scanline.replaceSubrange(1..<scanline.count, with: row)
+                        }
+                        try consume(scanline)
+                    }
+                }) { try write(chunk("IDAT", $0)) }
+                try write(chunk("IEND", Data()))
+            }
+        }
+    }
+
+    private static func writeHeader(size: IntSize, gray: Bool, alpha: Bool, profile: Data?, resolution: Double,
+                                    output: (Data) throws -> Void) throws {
         var header = Data()
         header.appendBE(UInt32(size.width))
         header.appendBE(UInt32(size.height))
-        header.append(contentsOf: [16, gray ? 4 : 6, 0, 0, 0])
+        let colorType: UInt8 = gray ? (alpha ? 4 : 0) : (alpha ? 6 : 2)
+        header.append(contentsOf: [16, colorType, 0, 0, 0])
         var preamble = signature
         preamble.append(chunk("IHDR", header))
         if resolution.isFinite, resolution > 0, resolution / 0.0254 <= Double(UInt32.max) {
@@ -174,17 +239,6 @@ enum Exact16PNG {
             preamble.append(chunk("pHYs", density))
         }
         try output(profile.map { try RasterICCExport.exact($0, in: preamble, container: .png) } ?? preamble)
-        let rowBytes = size.width * (gray ? 4 : 8) + 1
-        let rowsPerBand = max(1, (2 << 20) / rowBytes)
-        if clipboard && size.height > rowsPerBand {
-            try writeParallelData(raster, size: size, gray: gray, rowBytes: rowBytes, rowsPerBand: rowsPerBand, output: output)
-        } else {
-            _ = try compress(raster, size: size, gray: gray, rows: 0..<size.height,
-                             level: clipboard ? Z_BEST_SPEED : Z_DEFAULT_COMPRESSION, raw: false) {
-                try output(chunk("IDAT", $0))
-            }
-        }
-        try output(chunk("IEND", Data()))
     }
 
     private struct CompressedBand {
@@ -193,7 +247,7 @@ enum Exact16PNG {
         let inputLength: Int
     }
 
-    private static func writeParallelData(_ raster: RasterContent, size: IntSize, gray: Bool, rowBytes: Int,
+    private static func writeParallelData(_ raster: RasterContent, size: IntSize, gray: Bool, alpha: Bool, rowBytes: Int,
                                           rowsPerBand: Int, output: (Data) throws -> Void) throws {
         // PNG carries one zlib stream. Raw DEFLATE bands end in a byte-aligned
         // nonfinal block, so workers can compress independently before ordered output.
@@ -212,9 +266,10 @@ enum Exact16PNG {
                         let y = first + lane * rowsPerBand
                         let rows = y..<min(y + rowsPerBand, size.height)
                         var bytes = Data()
-                        let adler = try compress(raster, size: size, gray: gray, rows: rows, level: Z_BEST_SPEED, raw: true) {
-                            bytes.append($0)
-                        }
+                        let adler = try compress(level: Z_BEST_SPEED, raw: true, rows: { consume in
+                            try Exact16Rows.encode(raster, size: size, gray: gray, littleEndian: false, alpha: alpha,
+                                                   leadingBytes: 1, rows: rows, consume: consume)
+                        }) { bytes.append($0) }
                         return CompressedBand(bytes: bytes, checksum: adler, inputLength: rows.count * rowBytes)
                     }
                 }
@@ -231,40 +286,42 @@ enum Exact16PNG {
         try output(chunk("IDAT", trailer))
     }
 
-    private static func compress(_ raster: RasterContent, size: IntSize, gray: Bool, rows: Range<Int>,
-                                 level: Int32, raw: Bool, output: (Data) throws -> Void) throws -> UInt {
-        var stream = z_stream()
-        let window = raw ? -MAX_WBITS : MAX_WBITS
-        guard deflateInit2_(&stream, level, Z_DEFLATED, window, 8, Z_DEFAULT_STRATEGY,
-                           ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
-            throw IOError.writeFailed("could not initialize PNG compression")
-        }
-        defer { deflateEnd(&stream) }
-        var checksum: UInt = 1
-        var compressed = Data(count: 64 * 1024)
-        func pump(_ flush: Int32) throws {
-            repeat {
-                let status = compressed.withUnsafeMutableBytes { raw in
-                    stream.next_out = raw.bindMemory(to: UInt8.self).baseAddress
-                    stream.avail_out = UInt32(raw.count)
-                    return deflate(&stream, flush)
-                }
-                guard status == Z_OK || status == Z_STREAM_END else { throw IOError.writeFailed("could not compress PNG rows") }
-                let count = compressed.count - Int(stream.avail_out)
-                if count > 0 { try output(compressed.prefix(count)) }
-                if status == Z_STREAM_END { break }
-            } while stream.avail_in != 0 || stream.avail_out == 0 || flush == Z_FINISH
-        }
-        try Exact16Rows.encode(raster, size: size, gray: gray, littleEndian: false, leadingBytes: 1, rows: rows) { row in
-            try row.withUnsafeBytes { raw in
-                stream.next_in = UnsafeMutablePointer(mutating: raw.bindMemory(to: UInt8.self).baseAddress)
-                stream.avail_in = UInt32(raw.count)
-                if window < 0 { checksum = adler32(checksum, stream.next_in, stream.avail_in) }
-                try pump(Z_NO_FLUSH)
+    private static func compress(level: Int32, raw: Bool, rows: ((Data) throws -> Void) throws -> Void,
+                                 output: (Data) throws -> Void) throws -> UInt {
+        try withoutActuallyEscaping(output) { write in
+            var stream = z_stream()
+            let window = raw ? -MAX_WBITS : MAX_WBITS
+            guard deflateInit2_(&stream, level, Z_DEFLATED, window, 8, Z_DEFAULT_STRATEGY,
+                               ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+                throw IOError.writeFailed("could not initialize PNG compression")
             }
+            defer { deflateEnd(&stream) }
+            var checksum: UInt = 1
+            var compressed = Data(count: 64 * 1024)
+            func pump(_ flush: Int32) throws {
+                repeat {
+                    let status = compressed.withUnsafeMutableBytes { raw in
+                        stream.next_out = raw.bindMemory(to: UInt8.self).baseAddress
+                        stream.avail_out = UInt32(raw.count)
+                        return deflate(&stream, flush)
+                    }
+                    guard status == Z_OK || status == Z_STREAM_END else { throw IOError.writeFailed("could not compress PNG rows") }
+                    let count = compressed.count - Int(stream.avail_out)
+                    if count > 0 { try write(compressed.prefix(count)) }
+                    if status == Z_STREAM_END { break }
+                } while stream.avail_in != 0 || stream.avail_out == 0 || flush == Z_FINISH
+            }
+            try rows { row in
+                try row.withUnsafeBytes { raw in
+                    stream.next_in = UnsafeMutablePointer(mutating: raw.bindMemory(to: UInt8.self).baseAddress)
+                    stream.avail_in = UInt32(raw.count)
+                    if window < 0 { checksum = adler32(checksum, stream.next_in, stream.avail_in) }
+                    try pump(Z_NO_FLUSH)
+                }
+            }
+            try pump(raw ? Z_SYNC_FLUSH : Z_FINISH)
+            return checksum
         }
-        try pump(raw ? Z_SYNC_FLUSH : Z_FINISH)
-        return checksum
     }
 
     private static func chunk(_ tag: String, _ body: Data) -> Data {

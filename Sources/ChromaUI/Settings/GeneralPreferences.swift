@@ -1,6 +1,7 @@
 // App-wide preferences that belong to no tool or panel: the appearance, how document windows open and how many
 // history steps a document keeps. Edited in Settings ▸ General.
 import AppKit
+import ChromaIO
 import Observation
 
 /// Settings ▸ General ▸ Appearance.
@@ -33,6 +34,7 @@ final class GeneralPreferences {
         static let fillScreen = "chroma.openDocumentsFillScreen"
         /// Also the launch argument `-ChromaAppearance`.
         static let appearance = "ChromaAppearance"
+        static let tiffCompression = "chroma.export.tiffCompression"
         static let historyLimit = "chroma.historyLimit"
     }
     static let appearanceVariable = "CHROMA_APPEARANCE"
@@ -46,6 +48,10 @@ final class GeneralPreferences {
     /// A new document window, one that isn't a tab, fills the screen. Read when a window opens.
     var fillsScreen: Bool {
         didSet { if fillsScreen != oldValue { defaults?.set(fillsScreen, forKey: Key.fillScreen) } }
+    }
+    /// Lossless compression used by Export and Export Slices.
+    var tiffCompression: TIFFCompression {
+        didSet { if tiffCompression != oldValue { defaults?.set(tiffCompression.rawValue, forKey: Key.tiffCompression) } }
     }
     /// The appearance in use: the one Chroma was started with, or the saved choice.
     private(set) var appearance: AppearanceChoice
@@ -66,6 +72,7 @@ final class GeneralPreferences {
     /// Nil `defaults` keeps everything in memory. `launchArguments` is the argument domain of the app's defaults.
     init(defaults: UserDefaults? = nil, environment: [String: String] = [:], launchArguments: [String: Any] = [:]) {
         self.defaults = defaults
+        tiffCompression = defaults?.string(forKey: Key.tiffCompression).flatMap(TIFFCompression.init(rawValue:)) ?? .defaultChoice
         opensDocumentsAsTabs = defaults?.object(forKey: Key.documentsAsTabs) as? Bool ?? true
         fillsScreen = defaults?.object(forKey: Key.fillScreen) as? Bool ?? true
         let forced = AppearanceChoice(stored: environment[Self.appearanceVariable])

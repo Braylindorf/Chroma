@@ -16,7 +16,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExportPNG`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
-| Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG or JPEG: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
+| Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG, JPEG or TIFF: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
 | Print / Page Setup | [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) ends pending edits and prints `committedDocument` through the system print panel. See [Printing](#printing). |
 
 For `UserDefaults` keys and the Start window’s Projects store, see [Interface](ui.md#persisted-user-state).
@@ -221,26 +221,26 @@ loss of hidden color and possible quantization of straight samples. Lab and CMYK
 
 ### 16-bit flat files
 
-[`RasterIO.exactRows`](../../Sources/ChromaIO/RasterIO.swift) tries the strict PNG and classic TIFF readers.
+[`RasterIO.exactRows`](../../Sources/ChromaIO/RasterIO.swift) tries the strict PNG and TIFF readers.
 Either reader can use [`Exact16Rows`](../../Sources/ChromaIO/Exact16Rows.swift) to copy words into straight UInt16
 tiles, repeat Gray into RGB, fill absent alpha with 65535 and attach the file's color characterization.
-If the row path rejects the file or throws, import falls through to ImageIO. `FileIO.maximumRasterBytes` bounds the decoded allocation.
+If the row path rejects the file's layout or throws, import falls through to ImageIO. Compressed blocks that can't be
+decoded in a supported TIFF layout fail the open. Padding after a full block, or a missing end code, is accepted. `FileIO.maximumRasterBytes` bounds the decoded allocation.
 
 - `Exact16PNG` reads static, noninterlaced PNG types 0, 2, 4 and 6 and validates chunk CRCs and
   Deflate termination. It uses the same color chunk reader as the ImageIO path. Interlacing and metadata that
   require ImageIO use its decoded sample provider.
-- [`Exact16TIFF`](../../Sources/ChromaIO/Exact16TIFF.swift) reads unsigned, contiguous RGB or BlackIsZero Gray strips with optional unassociated
-  alpha, in either byte order. It supports raw and Deflate strips, including the horizontal predictor.
-  ImageIO handles other TIFF layouts, including LZW, PackBits, tiles, planar storage and orientation.
+- [`Exact16TIFF`](../../Sources/ChromaIO/Exact16TIFF.swift) reads unsigned, contiguous RGB or BlackIsZero Gray strips and tiles with optional unassociated
+  alpha, in either byte order. It supports classic TIFF and BigTIFF, with raw, LZW and Deflate blocks
+  and horizontal differencing. ImageIO handles other layouts, including PackBits, planar storage and orientation.
   `ImageTiles.decodedSamples` copies straight provider words directly, including color under zero alpha,
   and unassociates associated alpha with integer rounding. `Planar16TIFF` decodes the separate alpha
   blocks that ImageIO omits when it combines the color planes. When the provider layout is unsupported, RGB draws
   at Float32 in its source profile before rounding to UInt16. Managed Gray rejects unsupported provider layouts.
 - Direct export requires actual size, 16-bit PNG or TIFF, and a [direct working raster](#paste-place-and-clipboard-precision)
   stored as UInt16 in a 16-bit document. The output covers the canvas at the raster's document offset, with zero
-  words in blank areas. The writer streams
-  PNG scanlines or uncompressed TIFF strips with unassociated alpha, including the original ICC
-  bytes when profile embedding is selected.
+  words in blank areas. The writer scans the existing tiles for opacity and streams PNG scanlines or
+  TIFF strips with unassociated alpha when needed. It embeds the original ICC bytes when requested.
   This route stores the canvas’s decoded sample values, including color under zero alpha.
 - Recomposited flat exports use `MetalCompositeBands` with Float32 exact compositing for every
   supported format. The selected encoder and PNG depth set the destination quantization.
@@ -250,7 +250,8 @@ If the row path rejects the file or throws, import falls through to ImageIO. `Fi
   compare the resulting words to a Double reference within one code. Use Chroma or layered PSD
   to retain layer data outside the canvas.
 - [`SliceExport.write`](../../Sources/ChromaUI/App/SliceExport.swift) and [`ArtboardExport.write`](../../Sources/ChromaUI/App/ArtboardExport.swift)
-  use scoped Float32 bands for exact batches and write 16-bit PNG or 8-bit JPEG.
+  use scoped Float32 bands for exact batches to write 16-bit PNG or 8-bit JPEG. Slice batches also write TIFF
+  with the saved TIFF compression choice.
   [`Exact16ExportTests`](../../Tests/ChromaIntegrationTests/Exact16ExportTests.swift) compares decoded batch PNGs
   to a Double reference within one code and checks JPEG depth and dimensions.
 
@@ -264,12 +265,11 @@ Generic CMYK if absent. It rejects extra spot/saved-selection channels and unsup
 [`PSDReader.readMask`](../../Sources/ChromaIO/PSDReader.swift) keeps byte-expandable CMYK masks in the
 legacy byte storage and stores other 16-bit CMYK mask codes as words.
 
-[`TIFFProfile`](../../Sources/ChromaIO/TIFFProfile.swift) requires classic TIFF with four process channels and at most
+[`TIFFProfile`](../../Sources/ChromaIO/TIFFProfile.swift) requires TIFF with four process channels and at most
 one recognized alpha channel. [`CMYKTIFF.read`](../../Sources/ChromaIO/CMYKTIFF.swift) preserves exact ICC bytes from tag
 34675 or assumes Generic CMYK. It checks the 8- or 16-bit integer layout, handles orientation and byte order, and
 unassociates premultiplied CMYK when possible. The result is one ink raster.
-`CMYKTIFF.write` allocates a flat interleaved CMYK image with straight alpha and the encoded TIFF.
-`TIFFProfile.restore` replaces the ICC bytes and fails if ImageIO omits the ICC field.
+`CMYKTIFF.write` merges native ink rows into contiguous TIFF strips and embeds the exact ICC bytes.
 
 ### Lab interchange
 
@@ -280,8 +280,8 @@ writing bands through `PSDMergedChannels` and `TIFFLab`. `PSDWriter` uses the sa
 
 [`TIFFLab.read`](../../Sources/ChromaIO/TIFFLab.swift) selects CIELab or ICCLab from photometric 8 or 9 and
 rejects JPEG compression. It presents the samples as RGB and hides ICC tag 34675 during ImageIO decompression
-to bypass color matching. `TIFFLab.write` emits uncompressed CIELab strips with unassociated alpha and embeds
-Generic Lab when profile embedding is enabled.
+to bypass color matching. `TIFFLab.write` emits CIELab strips and embeds Generic Lab when profile embedding
+is enabled. It stores unassociated alpha when the composite has coverage below one.
 
 `AppModel.open` uses the compatible Color Settings RGB default as the Lab carrier, with system sRGB as fallback.
 Open and export use the selected intent and black point compensation. Integer carriers clip and quantize RGB,
@@ -325,7 +325,7 @@ model produces an open error. `ImageTiles` copies accessible device samples for 
 after ImageIO using `RasterExportLayout.exportProfile`, which can be a managed Gray document's RGB carrier.
 `RasterIO.write` repairs the profile inside the atomic save. PNG and JPEG can add or replace their profile
 metadata. PNG removes competing color-space tags from ICC-tagged output and omits color-space tags from untagged output.
-TIFF and HEIC repair existing fields or properties. WebP, GIF and BMP can omit the tag when the encoder
+HEIC repairs an existing color property. TIFF writes the exact ICC field directly. WebP, GIF and BMP can omit the tag when the encoder
 leaves it out. Non-TIFF Lab uses its RGB carrier when embedding is enabled, with tagging handled by ImageIO
 on the streamed `RasterIO.write` path.
 
@@ -343,11 +343,21 @@ on the host. A format appearing in the menu does not guarantee ImageIO can encod
 [`Compositor.exportSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) materializes composites up to three million
 pixels when the document uses neither Float32 storage nor the exact 16-bit path. All other composites use
 [`MetalCompositeBands`](../../Sources/ChromaRender/Export/MetalCompositeBands.swift), with two reusable
-readback slots and serial borrowed access. [`RasterIO.write`](../../Sources/ChromaIO/RasterIO.swift) uses a sequential provider for
-actual-size PNG, JPEG and TIFF and a positional provider for the other encoders. The data consumer sends
-encoded chunks to the atomic file transaction. `Exact16ExportBands` scales exact flat exports in bands.
+readback slots and serial borrowed access. [`RasterIO.write`](../../Sources/ChromaIO/RasterIO.swift) uses a sequential ImageIO
+provider for 8-bit PNG and JPEG and a positional provider for the other ImageIO encoders. The data consumer sends
+encoded chunks to the atomic file transaction. The 16-bit PNG writer stages converted composite rows on disk
+while it determines whether the file needs alpha. `Exact16ExportBands` scales exact flat exports in bands.
 Other scaled flat exports flatten to a full working buffer for Core Graphics resampling.
 The `PixelBuffer` export overload can also buffer encoded data in memory.
+
+[`TIFFStripWriter`](../../Sources/ChromaIO/TIFFStripWriter.swift) writes contiguous strips for RGB, Gray, Bitmap,
+CMYK and Lab. TIFF export offers None, LZW and ZIP (Deflate), with LZW as the default. Compressed 8- and
+16-bit integer samples use horizontal differencing. Packed Bitmap and Float32 skip the predictor. TIFF
+tags include straight alpha only when needed. A band source determines opacity during its one composite
+pass. If transparency first appears after the writer has flushed opaque strips, it reads those compressed
+strips back through temporary storage, inserts full alpha and re-encodes them with the final channel layout.
+Strip scratch is bounded independently of canvas height. Before writing, the writer rejects an image whose
+worst-case encoded size could exceed the classic TIFF 4 GiB offset limit.
 
 [`PSDMergedChannels`](../../Sources/ChromaIO/PSDMergedChannels.swift) spools merged bands by plane in temporary files
 for PSD plane order. Lab uses this path even with a materialized composite, which `PSDWriter.write` wraps as

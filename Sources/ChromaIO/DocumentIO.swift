@@ -61,6 +61,8 @@ public struct ExportOptions: Sendable, Equatable {
     public var sixteenBit = false
     /// Defaults to half through 16-bit documents, and full for 32-bit documents.
     public var exrPrecision: OpenEXRPrecision?
+    /// Lossless strip compression used by TIFF export.
+    public var tiffCompression: TIFFCompression = .defaultChoice
     /// Scale factor applied on export (1 = actual size).
     public var scale: Double = 1
     /// Intent and black point compensation for Lab file channels.
@@ -172,7 +174,7 @@ public enum DocumentIO {
     /// Writes a flattened image with its exact working profile.
     public static func export(_ flattened: PixelBuffer, workingProfile colorProfile: WorkingColorProfile, resolution: Double,
                               format: ExportFormat, options: ExportOptions, to url: URL) throws {
-        if format.isHDR {
+        if format.isHDR || format == .tiff || (format == .png && options.sixteenBit) {
             return try RasterIO.write(BufferCompositeSource(flattened), profile: colorProfile, resolution: resolution,
                                       format: format, options: options, to: url)
         }

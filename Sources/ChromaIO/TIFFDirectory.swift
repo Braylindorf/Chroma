@@ -4,6 +4,7 @@ import Foundation
 struct TIFFDirectory {
     let little: Bool
     let width: Int
+    let nextOffset: Int
     let fields: StrideTo<Int>
 
     init(_ data: Data) throws {
@@ -28,12 +29,22 @@ struct TIFFDirectory {
         }
         let count = value(directory, countWidth)
         let entryWidth = 4 + 2 * width
-        guard count >= 0, count <= (data.count - directory - countWidth) / entryWidth else {
+        guard count >= 0, count <= 65_536,
+              directory + countWidth + count * entryWidth <= data.count - width else {
             throw IOError.corrupt("incomplete TIFF directory")
         }
         self.little = little
         self.width = width
         let start = directory + countWidth
-        self.fields = stride(from: start, to: start + count * entryWidth, by: entryWidth)
+        nextOffset = start + count * entryWidth
+        self.fields = stride(from: start, to: nextOffset, by: entryWidth)
     }
+
+    func short(_ tag: Int, in data: Data) -> Int? {
+        func value(_ start: Int, _ count: Int) -> Int { RasterICC.number(data, start, count, little: little) }
+        guard let field = fields.first(where: { value($0, 2) == tag }),
+              value(field + 2, 2) == 3, value(field + 4, width) == 1 else { return nil }
+        return value(field + 4 + width, 2)
+    }
+
 }

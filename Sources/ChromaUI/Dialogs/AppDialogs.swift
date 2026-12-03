@@ -96,6 +96,14 @@ struct ExportDialog: View {
                         .toggleStyle(.chroma)
                         .disabled(because: depth.fixedReason)
                 }
+                if format == .tiff {
+                    ChromaMenuPicker(label: "TIFF compression",
+                                     selection: Binding(get: { session.app.preferences.tiffCompression },
+                                                        set: { session.app.preferences.tiffCompression = $0 })) {
+                        ForEach(TIFFCompression.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                    .help("Choose how TIFF pixel data is stored. LZW and ZIP preserve all sample values.")
+                }
                 Toggle(format.isHDR ? "Include RGB chromaticities" : "Embed color profile",
                        isOn: Binding(get: { profileReason != nil || embedProfile }, set: { embedProfile = $0 }))
                     .toggleStyle(.chroma)
@@ -139,6 +147,7 @@ struct ExportDialog: View {
         var opts = ExportOptions()
         opts.quality = quality / 100
         opts.scale = format.scaleReason(in: snapshot.colorMode) == nil ? scale / 100 : 1
+        opts.tiffCompression = session.app.preferences.tiffCompression
         opts.sixteenBit = ExportDepth(format, depth: snapshot.bitDepth, requested: sixteenBit).isSixteenBit
         if format == .exr { opts.exrPrecision = (exrHalf ?? (snapshot.bitDepth != .thirtyTwo)) ? .half : .full }
         opts.embedColorProfile = embedProfile || format.profileReason(in: snapshot.colorMode) != nil

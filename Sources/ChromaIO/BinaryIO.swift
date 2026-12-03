@@ -126,9 +126,29 @@ enum FileIO {
         }
     }
 
+    /// Private, seekable scratch storage with deterministic cleanup on cancellation or failure.
+    static func withScratch<T>(_ use: (FileHandle) throws -> T) throws -> T {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("chroma-raster-\(UUID())")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw IOError.writeFailed("could not create raster scratch space")
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try FileHandle(forUpdating: url)
+        defer { try? file.close() }
+        return try use(file)
+    }
+
+    static func readExactly(_ count: Int, from file: FileHandle) throws -> Data {
+        guard let data = try file.read(upToCount: count), data.count == count else {
+            throw IOError.writeFailed("incomplete raster scratch data")
+        }
+        return data
+    }
+
     static func compress(_ input: Data, algorithm: compression_algorithm, capacity: Int? = nil) -> Data? {
-        guard input.count > 1 else { return nil }
-        var output = Data(count: capacity ?? input.count - 1)
+        let capacity = capacity ?? input.count - 1
+        guard !input.isEmpty, capacity > 0 else { return nil }
+        var output = Data(count: capacity)
         let written = output.withUnsafeMutableBytes { dst in
             input.withUnsafeBytes { src in
                 // Both buffers are nonempty.

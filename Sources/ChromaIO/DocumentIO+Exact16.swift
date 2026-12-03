@@ -33,7 +33,7 @@ extension DocumentIO {
         (format == .tiff || (format == .png && options.sixteenBit))
             && options.scale == 1 && !document.size.isEmpty
             && document.size.width <= 100_000 && document.size.height <= 100_000
-            && (try? FileIO.rasterByteCount(width: document.size.width, height: document.size.height, stride: 8)) != nil
+            && (format == .tiff || (try? FileIO.rasterByteCount(width: document.size.width, height: document.size.height, stride: 8)) != nil)
             && exact16FlatRaster(document) != nil
     }
 
@@ -44,18 +44,26 @@ extension DocumentIO {
             throw IOError.writeFailed("exact row export requires actual-size 16-bit PNG or TIFF")
         }
         let gray = document.colorMode == .grayscale
-        let profile = options.embedColorProfile ? document.colorProfile.bytes : nil
-        try FileIO.atomically(to: url) { output in
-            switch format {
-            case .png:
+        let outputProfile = gray && document.colorProfile.graySpace == nil ? WorkingColorProfile.genericGray() : document.colorProfile
+        let profile = options.embedColorProfile ? outputProfile.bytes : nil
+        switch format {
+        case .png:
+            try FileIO.atomically(to: url) { output in
                 try Exact16PNG.write(raster, size: document.size, gray: gray, profile: profile, resolution: document.resolution) {
                     try output.write(contentsOf: $0)
                 }
-            case .tiff:
-                try Exact16TIFF.write(raster, size: document.size, gray: gray, profile: profile, resolution: document.resolution, to: output)
-            default:
-                throw IOError.unsupportedFormat("these exact 16-bit rows in \(format.displayName)")
             }
+        case .tiff:
+            let alpha = try !Exact16Rows.isOpaque(raster, size: document.size)
+            try TIFFStripWriter.write(size: document.size, colors: gray ? 1 : 3, alpha: alpha, depth: 16,
+                                      photometric: gray ? 1 : 2, profile: profile, resolution: document.resolution,
+                                      compression: options.tiffCompression, to: url) { emit in
+                try Exact16Rows.encode(raster, size: document.size, gray: gray, littleEndian: false, alpha: alpha) {
+                    try emit($0, !alpha)
+                }
+            }
+        default:
+            throw IOError.unsupportedFormat("these exact 16-bit rows in \(format.displayName)")
         }
     }
 

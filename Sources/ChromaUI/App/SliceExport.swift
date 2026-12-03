@@ -1,4 +1,4 @@
-// File ▸ Export ▸ Export Slices…: writes each user slice of the flattened image as its own PNG or JPEG in a
+// File ▸ Export ▸ Export Slices…: writes each user slice of the flattened image as its own PNG, JPEG or TIFF in a
 // chosen folder, named `<document>-<slice name or number>`. The files go through the ordinary export path
 // (`DocumentActions.exportDocument`) on a cropped copy, so mode gates and encoders are the same as Export As.
 import AppKit
@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 
 enum SliceExport {
     /// The formats Export Slices writes.
-    nonisolated static let formats: [ExportFormat] = [.png, .jpeg]
+    nonisolated static let formats: [ExportFormat] = [.png, .jpeg, .tiff]
 
     /// Why Export Slices can't run, or nil.
     static func unavailableReason(colorMode: ColorMode, slices: [Slice]) -> String? {
@@ -61,10 +61,11 @@ enum SliceExport {
     nonisolated static func write(_ document: Document, baseName: String, format: ExportFormat,
                                   options: ExportOptions = ExportOptions(), to folder: URL) throws -> [URL] {
         let exact = document.exact16BitEditingUnavailableReason != nil
-        if let reason = format.unavailableReason(in: document.colorMode) {
+        if let reason = format.unavailableReason(in: document.colorMode)
+            ?? ExportFormat.png.unavailableReason(in: document.colorMode) {
             throw IOError.unsupportedFormat(reason)
         }
-        guard formats.contains(format) else { throw IOError.unsupportedFormat("Choose PNG or JPEG.") }
+        guard formats.contains(format) else { throw IOError.unsupportedFormat("Choose PNG, JPEG or TIFF.") }
         var written: [URL] = []
         for (slice, url) in destinations(document.slices, baseName: baseName, format: format, in: folder) {
             try Task.checkCancellation()
@@ -90,6 +91,8 @@ enum SliceExport {
     enum Batch: Sendable {
         case slices, artboards
 
+        var formats: [ExportFormat] { self == .slices ? SliceExport.formats : [.png, .jpeg] }
+
         var singular: String { self == .slices ? "slice" : "artboard" }
         var plural: String { singular + "s" }
 
@@ -107,10 +110,11 @@ enum SliceExport {
             }
         }
 
-        nonisolated func write(_ document: Document, baseName: String, format: ExportFormat, to folder: URL) throws -> [URL] {
+        nonisolated func write(_ document: Document, baseName: String, format: ExportFormat, options: ExportOptions = ExportOptions(),
+                               to folder: URL) throws -> [URL] {
             switch self {
-            case .slices: try SliceExport.write(document, baseName: baseName, format: format, to: folder)
-            case .artboards: try ArtboardExport.write(document, baseName: baseName, format: format, to: folder)
+            case .slices: try SliceExport.write(document, baseName: baseName, format: format, options: options, to: folder)
+            case .artboards: try ArtboardExport.write(document, baseName: baseName, format: format, options: options, to: folder)
             }
         }
     }
@@ -127,7 +131,7 @@ enum SliceExport {
         panel.canCreateDirectories = true
         panel.prompt = "Export"
         panel.message = "Choose a folder for the \(batch.plural)."
-        let formats = formats.filter { $0.unavailableReason(in: s.committedDocument.colorMode) == nil }
+        let formats = batch.formats.filter { $0.unavailableReason(in: s.committedDocument.colorMode) == nil }
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.addItems(withTitles: formats.map(\.displayName))
         let label = NSTextField(labelWithString: "Format:")
@@ -158,10 +162,13 @@ enum SliceExport {
                 alert.addButton(withTitle: "Cancel")
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
+            var exportOptions = ExportOptions()
+            exportOptions.tiffCompression = s.app.preferences.tiffCompression
+            let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
             Task {
                 let result = await Task.detached(priority: .userInitiated) {
-                    Result { try batch.write(document, baseName: baseName, format: format, to: folder) }
+                    Result { try batch.write(document, baseName: baseName, format: format, options: options, to: folder) }
                 }.value
                 switch result {
                 case .success(let urls):

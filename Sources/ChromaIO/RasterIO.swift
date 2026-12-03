@@ -11,7 +11,7 @@ enum RasterIO {
                      labConversion: InkConversionSettings = .init()) throws -> Document {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         if let hdr = try HDRRaster.read(data, extension: url.pathExtension.lowercased()) { return hdr }
-        if let exact = exactRows(data) { return exact }
+        if let exact = try exactRows(data) { return exact }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
               CGImageSourceGetType(source) != nil else {
             throw IOError.unsupportedFormat(url.pathExtension)
@@ -19,14 +19,21 @@ enum RasterIO {
         return try read(source, data: data, labProfile: labProfile, labConversion: labConversion)
     }
 
-    private static func exactRows(_ data: Data) -> Document? {
-        // ImageIO also accepts some files outside the strict row decoders' layout and validation rules.
-        try? Exact16PNG.read(data) ?? Exact16TIFF.read(data)
+    private static func exactRows(_ data: Data) throws -> Document? {
+        // ImageIO also accepts some files outside the strict row decoders' layout and validation rules. It fills
+        // damaged TIFF blocks with blank pixels, so those fail here instead.
+        do {
+            return try Exact16PNG.read(data) ?? Exact16TIFF.read(data)
+        } catch let damage as Exact16TIFF.DamagedBlock {
+            throw damage.reason
+        } catch {
+            return nil
+        }
     }
 
     static func readTransferImage(_ data: Data, labTransfer: LabImageTransfer? = nil) throws -> Document {
         if let hdr = try HDRRaster.read(data) { return hdr }
-        if let exact = exactRows(data) { return exact }
+        if let exact = try exactRows(data) { return exact }
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
             throw IOError.corrupt("ImageIO could not read the clipboard image")
         }
@@ -67,8 +74,8 @@ enum RasterIO {
         }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        let compression = tiff?[kCGImagePropertyTIFFCompression] as? Int
-        // ImageIO expands TIFF fax bilevel data into 8-bit gray pixels while decoding.
+        // ImageIO may expand packed bilevel TIFF data into 8-bit Gray, including with an ICC tag.
+        let bilevelTIFF = container == .tiff && (try? TIFFDirectory(data))?.short(258, in: data) == 1
         let pngGray = container == .png && data.count > 25 && [0, 4].contains(data[25])
         let tiffGray = container == .tiff
             && (tiff?[kCGImagePropertyTIFFPhotometricInterpretation] as? Int).map { $0 == 0 || $0 == 1 } == true
@@ -76,7 +83,7 @@ enum RasterIO {
         let monochrome = image.colorSpace?.model == .monochrome || pngGray || tiffGray || jpegGray
         let mode: ColorMode = switch (monochrome, image.colorSpace?.model) {
         case (true, _):
-            !preserveClipboardPrecision && (image.bitsPerComponent == 1 || compression.map { (2...4).contains($0) } == true)
+            !preserveClipboardPrecision && (image.bitsPerComponent == 1 || bilevelTIFF)
                 ? .bitmap : .grayscale
         case (_, .lab): throw IOError.unsupportedFormat("Lab samples without a supported TIFF encoding")
         default: .rgb
@@ -130,6 +137,9 @@ enum RasterIO {
             } else {
                 throw IOError.corrupt("ImageIO did not expose the grayscale device samples")
             }
+        } else if container == .tiff, mode != .bitmap,
+                  let direct = ImageTiles.decodedSamples(decoded, size: size, orientation: orientation, format: format) {
+            surface = direct
         } else if profile.graySpace != nil {
             guard let gray = ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format),
                   image.colorSpace?.model == .monochrome else {
@@ -337,7 +347,6 @@ enum RasterIO {
             if let reason = format.unavailableReason(in: documentMode) { throw IOError.unsupportedFormat(reason) }
             return try HDRRaster.write(source, profile: profile, format: format, options: options, bitDepth: bitDepth, to: url)
         }
-        let type = try destinationType(format)
         if documentMode == .rgb { try profile.requireRGB(.export, depth: bitDepth) }
         if profile.graySpace != nil { try profile.requireGray(.export, depth: bitDepth) }
         if options.scale != 1 {
@@ -357,10 +366,26 @@ enum RasterIO {
 
         let layout = RasterExportLayout(format: format, profile: profile, options: options,
                                         documentMode: documentMode, bitDepth: bitDepth)
+        let embedded = options.embedColorProfile ? layout.exportProfile.bytes : nil
+        if format == .tiff {
+            let monochrome = documentMode == .grayscale || documentMode == .bitmap
+            let tiffProfile = options.embedColorProfile && monochrome && profile.graySpace == nil
+                ? WorkingColorProfile.genericGray().bytes : embedded
+            return try TIFFStripWriter.write(size: source.size, colors: layout.colorChannels,
+                                             alpha: documentMode == .bitmap ? false : nil, depth: layout.depth,
+                                             photometric: monochrome ? 1 : 2, profile: tiffProfile,
+                                             resolution: resolution ?? 72, compression: options.tiffCompression, to: url) { emit in
+                try layout.writePackedRows(source, emit: emit)
+            }
+        }
+        if format == .png, options.sixteenBit {
+            return try Exact16PNG.write(source, layout: layout, profile: embedded, resolution: resolution ?? 72, to: url)
+        }
+        let type = try destinationType(format)
         let provider = try ExportRasterProvider(source, layout: layout)
         // ImageIO requests an entire raster from a direct provider for these formats.
         // The sequential provider produces a row at a time.
-        let sequential = format == .png || format == .jpeg || format == .tiff
+        let sequential = format == .png || format == .jpeg
         guard let image = layout.image(size: source.size, provider: provider.makeProvider(sequential: sequential)) else {
             throw IOError.writeFailed("could not create the \(format.displayName) image")
         }
@@ -439,9 +464,6 @@ enum RasterIO {
         }
         if format.supportsQuality {
             metadata[kCGImageDestinationLossyCompressionQuality] = options.quality.isFinite ? clamp(options.quality, 0, 1) : 0.9
-        }
-        if format == .tiff {
-            metadata[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFCompression: 5]
         }
         CGImageDestinationAddImage(destination, image, metadata as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {

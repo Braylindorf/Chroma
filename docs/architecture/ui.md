@@ -440,6 +440,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Rulers, grid, guides, units | `chroma.rulerUnit`, `chroma.resolutionUnit`, `chroma.gridSettings`, `chroma.guideAppearance`, `chroma.showRulers`, `chroma.showGrid`, `chroma.showPixelGrid` | `Canvas/CanvasPreferences.swift`, `EditorSession` |
 | Properties aspect lock and open sections | `chroma.properties.canvasAspectLocked`, `chroma.properties.open.<section>` | `Canvas/CanvasPreferences.swift` |
 | Document window tabs and sizing, appearance, history steps (10 to 500) | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen`, `ChromaAppearance` (`system`, `light` or `dark`), `chroma.historyLimit` | `Settings/GeneralPreferences.swift` |
+| TIFF compression for Export and Export Slices | `chroma.export.tiffCompression` (`none`, `lzw` or `zip`) | `Settings/GeneralPreferences.swift` |
 | Color Settings: default profiles (catalog entry or included press IDs), intent, black point compensation, located files (path and bookmark per entry ID) | `chroma.colorSettings.rgbProfile`, `.grayProfile`, `.cmykProfile`, `.intent`, `.blackPointCompensation`, `.locatedProfiles`; frame autosave name `chroma.colorSettingsWindow` | `Session/ColorSettings.swift`, `Dialogs/ColorSettingsWindow.swift` |
 | Color panel mode, recent colors (sRGB, newest first) | `chroma.colorPanel.mode`, `chroma.recentColors.v1` | `Panels/ColorPanelPreferences.swift` |
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |

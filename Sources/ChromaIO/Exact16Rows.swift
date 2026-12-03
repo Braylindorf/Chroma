@@ -57,10 +57,35 @@ enum Exact16Rows {
         return result
     }
 
-    /// Supplies one row at a time. Output always carries unassociated alpha, including when opaque.
+    /// Scans the existing tiles and treats missing pixels as transparent.
+    static func isOpaque(_ raster: RasterContent, size: IntSize) throws -> Bool {
+        let bounds = IntRect(x: -raster.offset.x, y: -raster.offset.y, width: size.width, height: size.height)
+        for coord in TiledSurface.tileCoords(covering: bounds) {
+            try Task.checkCancellation()
+            guard let tile = raster.surface.tiles[coord] else { return false }
+            if let uniform = tile.uniformPixelBits {
+                if uniform >> 48 != UInt64(UInt16.max) { return false }
+                continue
+            }
+            let rect = TiledSurface.tileRect(coord)
+            let overlap = rect.intersection(bounds)
+            let opaque = tile.withUnsafeBytes { raw in
+                let words = raw.bindMemory(to: SIMD4<UInt16>.self)
+                for y in (overlap.minY - rect.minY)..<(overlap.maxY - rect.minY) {
+                    for x in (overlap.minX - rect.minX)..<(overlap.maxX - rect.minX)
+                        where words[y * Tile.size + x].w != UInt16.max { return false }
+                }
+                return true
+            }
+            if !opaque { return false }
+        }
+        return true
+    }
+
+    /// Supplies one row at a time. Includes straight alpha when requested.
     static func encode(_ raster: RasterContent, size: IntSize, gray: Bool, littleEndian: Bool,
-                       leadingBytes: Int = 0, rows: Range<Int>? = nil, consume: (Data) throws -> Void) throws {
-        let stride = gray ? 4 : 8
+                       alpha: Bool = true, leadingBytes: Int = 0, rows: Range<Int>? = nil, consume: (Data) throws -> Void) throws {
+        let stride = ((gray ? 1 : 3) + (alpha ? 1 : 0)) * 2
         var row = Data(count: size.width * stride + leadingBytes)
         for y in rows ?? 0..<size.height {
             try Task.checkCancellation()
@@ -96,7 +121,7 @@ enum Exact16Rows {
                                     store(pixel.y, at: target + 2)
                                     store(pixel.z, at: target + 4)
                                 }
-                                store(pixel.w, at: target + stride - 2)
+                                if alpha { store(pixel.w, at: target + stride - 2) }
                             }
                         }
                     } else {

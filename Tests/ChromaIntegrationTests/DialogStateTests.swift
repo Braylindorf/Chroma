@@ -101,6 +101,24 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func tiffCompressionMenuIsSpecificToTIFF(dark: Bool) async throws {
+        let session = Self.hdrSession(.eight)
+        let tiff = HostedDialog(ExportDialog(initialFormat: .tiff)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        let found = await eventually { tiff.elements.contains { $0.label == "TIFF compression" } }
+        #expect(found)
+        #expect(tiff.elements.contains { $0.help == "Choose how TIFF pixel data is stored. LZW and ZIP preserve all sample values." })
+        tiff.close()
+
+        let png = HostedDialog(ExportDialog(initialFormat: .png)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { png.close() }
+        let ready = await eventually { png.elements.contains { $0.label == "16 bits per channel" } }
+        #expect(ready)
+        #expect(!png.elements.contains { $0.label == "TIFF compression" })
+    }
+
     @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo], [false, true])
     func openEXRDialogDefaultsToTheDocumentsFloatPrecision(depth: BitDepth, dark: Bool) async throws {
         _ = NSApplication.shared
