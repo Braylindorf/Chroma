@@ -53,6 +53,27 @@ public enum SelectionTools {
         (ctx.pendingTool(for: .move) as? MoveTool)?.transformMode
     }
 
+    /// The open box as numbers, for the options bar. It belongs to the tool and stays the same from box to box.
+    public static func transformReadout(_ ctx: any ToolContext) -> TransformReadout? {
+        (ctx.pendingTool(for: .move) as? MoveTool)?.readout
+    }
+
+    /// Changes one number of the box it was entered for (`TransformReadout.box`). Another box ignores it.
+    public static func enterTransformNumber(_ value: Double, for field: TransformField, box: UInt64, in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .move) as? MoveTool)?.enter(value, for: field, box: box, ctx)
+    }
+
+    /// Reports a number being typed for a box, or nil once its field has put the old one back. Whatever happens to the
+    /// box next takes it in first.
+    public static func typeTransformNumber(_ value: Double?, for field: TransformField, box: UInt64, in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .move) as? MoveTool)?.typing(value, for: field, box: box)
+    }
+
+    /// Puts the reference point on a corner, an edge or the middle of the open box.
+    public static func setTransformReference(_ anchor: Anchor, box: UInt64, in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .move) as? MoveTool)?.setReference(anchor, box: box, ctx)
+    }
+
     /// Edit ▸ Free Transform (⌘T) switches to Move and starts a pending transform.
     public static func beginFreeTransform(_ ctx: any ToolContext) {
         beginFreeTransform(ctx, mode: nil)

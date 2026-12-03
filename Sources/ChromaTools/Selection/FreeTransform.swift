@@ -6,13 +6,17 @@ import Foundation
 final class FreeTransform {
     enum Manipulation {
         case move, rotate, handle(Int)
+        /// Dragging the reference point.
+        case reference
     }
 
     struct Drag {
         var from: CGPoint
         var quad: [CGPoint]
         var mode: Manipulation
+        var numbers: TransformNumbers
         var lastEvent: ToolEvent?
+        var lastShown = -Double.infinity
     }
 
     let base: Document
@@ -34,9 +38,15 @@ final class FreeTransform {
     /// Snapping for the current drag (collected at mouse-down, without the layer being transformed).
     private var snapper: Snapper?
     private(set) var snapFeedback: SnapFeedback?
+    private(set) var reference = TransformReference.center
+    /// The size, angle and skew of the box. `numbers` adds where the reference point is.
+    private var shape = TransformNumbers()
+    private let readout: TransformReadout?
+    private var sample: TransformPreview?
 
     init(base: Document, layers: TransformLayers, source: IntRect, lifted: LiftedPixels?,
-         regions: [IntRect?], mode: TransformMode = .scale, preparePreview: Bool = true) {
+         regions: [IntRect?], mode: TransformMode = .scale, preparePreview: Bool = true,
+         readout: TransformReadout? = nil) {
         self.base = base
         layerIDs = layers.members.map(\.id)
         snapExclusions = layers.selected.union(layerIDs)
@@ -48,6 +58,8 @@ final class FreeTransform {
             TransformContent($0, bounds: $1, format: base.pixelFormat, lifted: lifted, preparePreview: preparePreview)
         }
         vectorName = members.lazy.compactMap(\.vectorName).first
+        self.readout = readout
+        showNumbers()
     }
 
     var changed: Bool { !matches(quad, source.cgRect.corners) }
@@ -70,6 +82,8 @@ final class FreeTransform {
             let steps = turn == .half ? 2 : turn == .clockwise90 ? 1 : 3
             quarterTurns = (count + steps) % 4
         }
+        shape.angle = TransformNumbers.turn(shape.angle + (turn == .half ? 180 : turn == .clockwise90 ? 90 : -90))
+        showNumbers()
         ctx.invalidateOverlay()
     }
 
@@ -84,23 +98,37 @@ final class FreeTransform {
         }
     }
 
-    func mouseDown(_ point: CGPoint, zoom: Double, snapper: Snapper? = nil) {
+    func mouseDown(_ point: CGPoint, zoom: Double, option: Bool = false, snapper: Snapper? = nil) {
         self.snapper = snapper
         snapFeedback = nil
         let visible = displayedQuad ?? quad
         let handles = BoxHandles.points(visible)
         let mode: Manipulation
-        if TransformPreview.rotationHandle(for: visible, zoom: zoom).distance(to: point) * zoom <= 8 {
+        if grabsReference(at: point, handles: handles, in: visible, zoom: zoom, option: option) {
+            mode = .reference
+        } else if TransformPreview.rotationHandle(for: visible, zoom: zoom).distance(to: point) * zoom <= 8 {
             mode = .rotate
         } else if let handle = BoxHandles.hit(point, among: handles, zoom: zoom) {
             mode = .handle(handle)
         } else {
             mode = closedPath(visible).contains(point) ? .move : .rotate
         }
-        drag = Drag(from: point, quad: quad, mode: mode)
+        drag = Drag(from: point, quad: quad, mode: mode, numbers: shape)
+    }
+
+    /// A press on the reference point takes it, but leaves the handles and the middle of the box what they are for.
+    /// With Option it takes the point from there too, as long as the point was moved or no handle is in reach.
+    private func grabsReference(at point: CGPoint, handles: [CGPoint], in quad: [CGPoint], zoom: Double, option: Bool) -> Bool {
+        let reach = reference.position(in: quad).distance(to: point)
+        guard reach * zoom <= 7 else { return false }
+        let controls = handles + [TransformPreview.rotationHandle(for: quad, zoom: zoom)]
+        let nearest = controls.map { $0.distance(to: point) }.min() ?? .infinity
+        if nearest * zoom > 8 { return option || reference != .center }
+        return option && reference != .center && reach <= nearest
     }
 
     func endDrag() {
+        if drag != nil { showNumbers() }
         drag = nil
         snapper = nil
         snapFeedback = nil
@@ -115,13 +143,19 @@ final class FreeTransform {
         var feedback: SnapFeedback?
         var manipulation = drag.mode
         if mode == .rotate {
-            if case .handle = manipulation, event.modifiers.contains(.command) || event.modifiers.contains(.option) {
-                // Command deforms a handle and Option scales about the center.
+            if case .reference = manipulation {
+                // The point moves in every mode.
+            } else if case .handle = manipulation, event.modifiers.contains(.command) || event.modifiers.contains(.option) {
+                // Command deforms a handle and Option scales about the reference point.
             } else {
                 manipulation = .rotate
             }
         }
         switch manipulation {
+        case .reference:
+            moveReference(to: event.location, snapping: !event.modifiers.disablesSnapping, ctx)
+            showNumbers(at: event.timestamp)
+            return
         case .move:
             if let snapper {
                 if !event.modifiers.disablesSnapping {
@@ -131,7 +165,7 @@ final class FreeTransform {
             }
             proposed = drag.quad.map { $0 + delta }
         case .rotate:
-            let center = drag.quad.reduce(.zero, +) * 0.25
+            let center = reference.position(in: drag.quad)
             let from = drag.from - center, to = event.location - center
             guard (from.length > 0.001 || mode == .rotate), to.length > 0.001 else { return }
             var angle = atan2(to.y, to.x) - atan2(from.y, from.x)
@@ -178,6 +212,130 @@ final class FreeTransform {
             ctx.invalidateOverlay()
         }
         if present(proposed, in: ctx) { quarterTurns = nil }
+        shape = drag.numbers
+        switch manipulation {
+        case .move, .reference: break
+        case .rotate: follow(from: drag.quad, turning: true)
+        case .handle: follow(from: drag.quad, turning: false)
+        }
+        showNumbers(at: event.timestamp)
+    }
+
+    // MARK: Numbers and the reference point
+
+    /// The box as numbers.
+    var numbers: TransformNumbers {
+        var numbers = shape
+        let point = reference.position(in: quad)
+        numbers.x = point.x
+        numbers.y = point.y
+        return numbers
+    }
+
+    private func follow(from start: [CGPoint], turning: Bool) {
+        shape.follow(TransformAxes(quad), from: TransformAxes(start), of: source.cgRect.size, turning: turning)
+    }
+
+    /// Shows the numbers, or during a drag at most 30 times a second.
+    private func showNumbers(at time: Double? = nil) {
+        guard let readout else { return }
+        if let time, let last = drag?.lastShown {
+            guard time - last >= 1.0 / 30 else { return }
+            drag?.lastShown = time
+        }
+        readout.show(numbers, reference)
+    }
+
+    /// Changes one number and leaves the others. The corners turn, scale and skew about the reference point, so a
+    /// distorted box keeps its distortion. A number the transform can't have changes nothing and says why.
+    func set(_ field: TransformField, to entered: Double, in ctx: any ToolContext) {
+        guard entered.isFinite else { return }
+        endDrag()
+        defer {
+            showNumbers()
+            ctx.invalidateOverlay()
+        }
+        let current = numbers, value = TransformNumbers.shown(entered, field)
+        // The number on show stands for the exact one.
+        guard value != TransformNumbers.shown(current[field], field) else { return }
+        var next = current
+        next[field] = value
+        if ctx.options.selection.linksTransformSize {
+            // Each side keeps its own direction, so a flip stays on the side it was entered for.
+            if field == .width { next.height *= abs(value / current.width) }
+            if field == .height { next.width *= abs(value / current.height) }
+        }
+        guard min(abs(next.width), abs(next.height)) >= TransformNumbers.leastScale else {
+            ctx.showMessage("Width and height must be at least 0.1%. A negative number flips.")
+            return
+        }
+        guard max(abs(next.horizontalSkew), abs(next.verticalSkew)) < 90 else {
+            ctx.showMessage("A skew must be between −90° and 90°.")
+            return
+        }
+        let turns = changed ? quarterTurns : 0
+        if field == .angle, reference == .center, let turns {
+            let rest = TransformNumbers.turn(value - current.angle)
+            if let exact: LayerTurn = rest == 90 ? .clockwise90 : rest == -90 ? .counterClockwise90 : rest == 180 ? .half : nil {
+                quarterTurns = turns
+                turn(exact, in: ctx)
+                return
+            }
+        }
+        let proposed = corners(next, from: current)
+        let previousPreference = preferPermutation
+        if let mapping = ImageMapping(source: source, quad: proposed) {
+            // A flip or a quarter turn that lands on whole pixels moves them as they are.
+            preferPermutation = mapping.isPixelPermutation && mapping.integerTranslation == nil
+        }
+        if !present(proposed, in: ctx), !matches(quad, proposed) {
+            preferPermutation = previousPreference
+            if let mapping = ImageMapping(source: source, quad: proposed) {
+                ctx.showMessage(invalidMappingReason(mapping) ?? "The transform exceeds the supported raster dimensions.")
+            } else {
+                ctx.showMessage("These numbers would leave nothing to see.")
+            }
+            return
+        }
+        shape = next
+        quarterTurns = changed ? nil : 0
+    }
+
+    private func corners(_ next: TransformNumbers, from current: TransformNumbers) -> [CGPoint] {
+        let point = CGPoint(x: current.x, y: current.y)
+        if next.x != current.x || next.y != current.y {
+            return quad.map { $0 + CGPoint(x: next.x - current.x, y: next.y - current.y) }
+        }
+        let old = TransformAxes(quad), new = next.axes(of: source.cgRect.size)
+        guard old.isParallelogram else { return quad.map { point + new.point(old.offset($0 - point)) } }
+        let reference = reference.offset
+        return CGRect(x: -0.5, y: -0.5, width: 1, height: 1).corners.map { point + new.point($0 - reference) }
+    }
+
+    func setReference(_ anchor: Anchor, in ctx: any ToolContext) {
+        endDrag()
+        place(.anchor(anchor), ctx)
+        showNumbers()
+    }
+
+    /// Follows the pointer, and settles on a corner, an edge or the middle close to it unless Control is down.
+    private func moveReference(to point: CGPoint, snapping: Bool, _ ctx: any ToolContext) {
+        let spots = Anchor.allCases.map { ($0, TransformReference.anchor($0).position(in: quad).distance(to: point)) }
+        if snapping, let near = spots.min(by: { $0.1 < $1.1 }), near.1 * ctx.viewport.zoom <= 7 {
+            place(.anchor(near.0), ctx)
+        } else {
+            place(.free(TransformAxes(quad).offset(point - quad.reduce(.zero, +) * 0.25)), ctx)
+        }
+    }
+
+    private func place(_ next: TransformReference, _ ctx: any ToolContext) {
+        guard next != reference else { return }
+        reference = next
+        if let moved = sample?.movingReferencePoint(to: next.position(in: quad)) {
+            sample = moved
+            _ = ctx.setTransformPreview(moved)
+        }
+        ctx.invalidateOverlay()
     }
 
     @discardableResult
@@ -204,9 +362,13 @@ final class FreeTransform {
                                     vectorAffine: previewSource.vectorContent == nil ? nil : mapping.affine)
         }
         if let first = members.first.flatMap(sample) {
-            let sample = members.count == 1 ? first : first.includingLayers(members.dropFirst().compactMap(sample))
+            let layers = members.count == 1 ? first : first.includingLayers(members.dropFirst().compactMap(sample))
+            let sample = layers.movingReferencePoint(to: reference.position(in: quad))
             if displayedQuad == nil { displayedQuad = source.cgRect.corners }
-            if ctx.setTransformPreview(sample) { return true }
+            if ctx.setTransformPreview(sample) {
+                self.sample = sample
+                return true
+            }
             displayedQuad = nil
         }
         if members.count > 1 {
@@ -309,6 +471,7 @@ final class FreeTransform {
         return [
             .path(closedPath(quad), .solid), .line(from: handles[1], to: rotation, .solid),
             .handles(handles + [rotation]),
+            .crosshair(reference.position(in: quad)),
             .label(geometryLabel(CGSize(width: width, height: height), angle: edgeAngle(quad)), at: quad[2])
         ]
     }
@@ -324,15 +487,18 @@ final class FreeTransform {
         let corners = rect.corners
         let handles = BoxHandles.points(corners)
         let start = handles[index]
-        let anchor = modifiers.contains(.option) ? rect.midpoint : handles[(index + 4) % 8]
+        let anchor = modifiers.contains(.option) ? reference.source(in: rect, quad: drag.quad, mapping: map)
+            : handles[(index + 4) % 8]
         let handleOnQuad = BoxHandles.points(drag.quad)[index]
         let target = handleOnQuad + delta
         let a = map.sourcePoint(handleOnQuad.x, handleOnQuad.y)
         let b = map.sourcePoint(target.x, target.y)
         let p = start + CGPoint(x: b.x - a.x, y: b.y - a.y)
         let corner = index.isMultiple(of: 2)
-        let moveX = corner || index == 3 || index == 7
-        let moveY = corner || index == 1 || index == 5
+        // A handle level with the point it scales from can't scale that way.
+        let moveX = (corner || index == 3 || index == 7) && abs(start.x - anchor.x) > 1e-6 * rect.width
+        let moveY = (corner || index == 1 || index == 5) && abs(start.y - anchor.y) > 1e-6 * rect.height
+        guard moveX || moveY else { return drag.quad }
         var sx = moveX ? (p.x - anchor.x) / (start.x - anchor.x) : 1
         var sy = moveY ? (p.y - anchor.y) / (start.y - anchor.y) : 1
         if corner != modifiers.contains(.shift) {

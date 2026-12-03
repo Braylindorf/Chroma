@@ -74,6 +74,12 @@ public struct SelectionOptions: Codable, Sendable, Equatable {
     public var perspectiveShowGrid = true
     // Free Transform
     public var interpolation: Interpolation = .bicubic
+    private var storedTransformSizesApart: Bool?
+    /// Whether width and height keep their proportions when one is entered, as a corner handle keeps them.
+    public var linksTransformSize: Bool {
+        get { storedTransformSizesApart != true }
+        set { storedTransformSizesApart = newValue ? nil : true }
+    }
     public init() {}
 }
 

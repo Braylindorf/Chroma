@@ -4,7 +4,8 @@ import AppKit
 import SwiftUI
 
 /// A numeric field whose label scrubs the value when dragged sideways (Shift = coarser, ⌥ = one step
-/// per point), and accepts typed values. ↑/↓ step the value while the field has focus.
+/// per point), and accepts typed values. ↑/↓ step the value while the field has focus, and Esc puts back a number
+/// that isn't entered yet.
 struct ScrubField: View {
     let label: String
     @Binding var value: Double
@@ -16,14 +17,19 @@ struct ScrubField: View {
     var help: String
     var commitsOnDragEnd = false
     var fieldWidth = OptionMetrics.fieldWidth
+    /// What ↑/↓ and a point of scrubbing change, for a range too wide to cover in one drag (⌥ scrubs a tenth of it).
+    var increment: Double?
+    /// Hears a number while it is typed, and nil when Esc takes it back.
+    var onTyping: ((Double?) -> Void)?
 
     @State private var text = ""
-    /// Whether the person has typed since the last number was applied.
-    @State private var typed = false
+    /// What the field last put in `text` itself. Anything else was typed and isn't applied yet.
+    @State private var shown = ""
     @State private var dragStart: Double?
     @FocusState private var focused: Bool
 
     private var displayRange: ClosedRange<Double> { range.lowerBound * scale...range.upperBound * scale }
+    private var typed: Bool { text != shown }
     private var step: Double { precision == 0 ? 1 : pow(10, -Double(precision)) }
 
     var body: some View {
@@ -36,34 +42,39 @@ struct ScrubField: View {
                 .pointerStyle(.columnResize)
                 .gesture(scrub)
                 .accessibilityHidden(true)
-            TextField(label, text: $text)
-                .labelsHidden()
-                .textFieldStyle(.plain)
-                .font(Theme.textData)
-                .multilineTextAlignment(.trailing)
-                .focused($focused)
-                .onSubmit { commitText(); CanvasFocus.restore() }
-                .onKeyPress(.upArrow) { nudge(+1); return .handled }
-                .onKeyPress(.downArrow) { nudge(-1); return .handled }
-                .padding(.horizontal, Theme.space1)
-                .frame(width: fieldWidth, height: OptionMetrics.height - 4)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall)
-                    .strokeBorder(focused ? Theme.accent : Theme.line, lineWidth: focused ? 2 : 1))
-                .accessibilityLabel(label)
-                .accessibilityValue(format(value) + unit)
-                .accessibilityAdjustableAction { dir in nudge(dir == .increment ? 1 : -1) }
+            field
             if !unit.isEmpty {
                 Text(unit).font(Theme.textLabel).foregroundStyle(Theme.muted)
             }
         }
         .help(help)
-        .onAppear { text = format(value) }
-        .onChange(of: value) { _, v in if !focused { text = format(v) } }
-        .onChange(of: text) { _, t in if focused, t != format(value) { typed = true } }
-        .onChange(of: focused) { _, f in if !f { commitText() } }
+        .onAppear { show(format(value)) }
+        .onChange(of: value) { _, v in if !typed { show(format(v)) } }
+        .onChange(of: text) { if focused { onTyping?(typed ? entered : nil) } }
+        .onChange(of: focused) { _, f in if !f { leave() } }
         // The field went before it was left, with what it edits. The number was for that.
         .onDisappear { if typed { commitText() } }
+    }
+
+    private var field: some View {
+        TextField(label, text: $text)
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .font(Theme.textData)
+            .multilineTextAlignment(.trailing)
+            .focused($focused)
+            .onSubmit { leave(); CanvasFocus.restore() }
+            .onExitCommand(perform: typed ? { putBack() } : nil)
+            .onKeyPress(.upArrow) { nudge(+1); return .handled }
+            .onKeyPress(.downArrow) { nudge(-1); return .handled }
+            .padding(.horizontal, Theme.space1)
+            .frame(width: fieldWidth, height: OptionMetrics.height - 4)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall)
+                .strokeBorder(focused ? Theme.accent : Theme.line, lineWidth: focused ? 2 : 1))
+            .accessibilityLabel(label)
+            .accessibilityValue(format(value) + unit)
+            .accessibilityAdjustableAction { dir in nudge(dir == .increment ? 1 : -1) }
     }
 
     private var scrub: some Gesture {
@@ -73,11 +84,12 @@ struct ScrubField: View {
                 let span = displayRange.upperBound - displayRange.lowerBound
                 // ~300 pt covers the whole range, never finer than one display step per point.
                 var perPoint = max(span / 300, step)
+                if let increment { perPoint = increment }
                 if NSEvent.modifierFlags.contains(.shift) { perPoint *= 10 }
-                if NSEvent.modifierFlags.contains(.option) { perPoint = step }
+                if NSEvent.modifierFlags.contains(.option) { perPoint = increment.map { $0 / 10 } ?? step }
                 let v = (dragStart ?? 0) + Double(g.translation.width) * perPoint
                 if commitsOnDragEnd {
-                    text = format(bounded(v) / scale)
+                    show(format(bounded(v) / scale))
                 } else {
                     set(display: v)
                 }
@@ -90,12 +102,12 @@ struct ScrubField: View {
 
     private func nudge(_ dir: Double) {
         let mult = NSEvent.modifierFlags.contains(.shift) ? 10.0 : 1
-        set(display: value * scale + dir * step * mult)
+        set(display: value * scale + dir * (increment ?? step) * mult)
     }
 
     private func set(display v: Double) {
         value = bounded(v) / scale
-        text = format(value)
+        show(format(value))
     }
 
     private func bounded(_ v: Double) -> Double {
@@ -103,14 +115,35 @@ struct ScrubField: View {
         return min(max(rounded, displayRange.lowerBound), displayRange.upperBound)
     }
 
-    private func commitText() {
-        typed = false
-        let cleaned = text.replacingOccurrences(of: unit, with: "").trimmingCharacters(in: .whitespaces)
-        if let v = Double(cleaned), v.isFinite { set(display: v) } else { text = format(value) }
+    private func show(_ number: String) {
+        shown = number
+        text = number
     }
 
+    /// Enters what was typed. A field that was only visited shows what its value is by then.
+    private func leave() {
+        if typed { commitText() } else { show(format(value)) }
+    }
+
+    private func putBack() {
+        show(format(value))
+        onTyping?(nil)
+    }
+
+    private func commitText() {
+        if let v = entered { value = v }
+        show(format(value))
+    }
+
+    /// The number in the field, as the value it would set.
+    private var entered: Double? {
+        let cleaned = text.replacingOccurrences(of: unit, with: "").trimmingCharacters(in: .whitespaces)
+        return Double(cleaned).flatMap { $0.isFinite ? bounded($0) / scale : nil }
+    }
+
+    /// Fields with an increment leave out decimals that say nothing: there are many, and their numbers are usually whole.
     private func format(_ v: Double) -> String {
-        String(format: "%.\(precision)f", v * scale)
+        increment == nil ? String(format: "%.\(precision)f", v * scale) : NumberText.format(v * scale, precision: precision)
     }
 }
 

@@ -221,6 +221,7 @@ import Testing
         #expect(dock.tabs[2] == [.swatches, .layers, .paths])
     }
 
+    #if DEBUG
     /// The canvas reads keys before anything else in its window.
     @Test func escapeDuringADragLeavesTheToolsWorkAlone() throws {
         let app = AppModel()
@@ -246,6 +247,7 @@ import Testing
         dock.escape()
         #expect(!session.activeTool.hasPendingState, "and then for the tool")
     }
+    #endif
 
     /// `DockDragOverlay` is the only view that reads a drag, and the layout it leaves alone is all the panels' strips read.
     @Test func nothingIsWrittenUntilTheDrop() throws {

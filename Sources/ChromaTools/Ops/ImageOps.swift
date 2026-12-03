@@ -6,7 +6,7 @@ import Foundation
 public enum Anchor: String, Codable, Sendable, CaseIterable {
     case topLeft, top, topRight, left, center, right, bottomLeft, bottom, bottomRight
 
-    fileprivate var fraction: IntPoint {
+    var fraction: IntPoint {
         let x: Int = switch self {
         case .topLeft, .left, .bottomLeft: 0
         case .top, .center, .bottom: 1

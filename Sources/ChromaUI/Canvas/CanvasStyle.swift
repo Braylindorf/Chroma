@@ -48,7 +48,7 @@ enum CanvasStyle {
     static let dashPattern: [CGFloat] = [4, 4]
     static let handleSize: CGFloat = 7
     static var transformStyle: CanvasTransformStyle {
-        CanvasTransformStyle(lineWidth: lineWidth, haloWidth: haloWidth, handleSize: handleSize,
+        CanvasTransformStyle(lineWidth: lineWidth, haloWidth: haloWidth, handleSize: handleSize, crosshairSize: crosshairSize,
                              light: .white, halo: RGBA(white: 0, a: Float(lineHalo.alphaComponent)), border: .black)
     }
 

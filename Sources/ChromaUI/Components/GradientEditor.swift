@@ -243,7 +243,7 @@ struct AnchorGrid: View {
                             .contentShape(Rectangle())
                             .onTapGesture { anchor = cells[i] }
                             .accessibilityElement()
-                            .accessibilityLabel(name(cells[i]))
+                            .accessibilityLabel(cells[i].title)
                             .accessibilityAddTraits(i == idx ? [.isButton, .isSelected] : .isButton)
                             .accessibilityAction { anchor = cells[i] }
                     }
@@ -284,9 +284,11 @@ struct AnchorGrid: View {
         default: return "arrow.down.right"
         }
     }
+}
 
-    private func name(_ a: CanvasAnchor) -> String {
-        switch a {
+extension CanvasAnchor {
+    var title: String {
+        switch self {
         case .topLeft: "Top left"; case .top: "Top"; case .topRight: "Top right"
         case .left: "Left"; case .center: "Center"; case .right: "Right"
         case .bottomLeft: "Bottom left"; case .bottom: "Bottom"; case .bottomRight: "Bottom right"

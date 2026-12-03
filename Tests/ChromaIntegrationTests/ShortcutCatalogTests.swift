@@ -383,6 +383,17 @@ import Testing
                 try stage.drag([CGPoint(x: 50, y: 50), CGPoint(x: 70, y: 50)])
                 #expect(try stage.press(chord) && !stage.session.activeTool.hasPendingState)
                 #expect((stage.box.minX != box.minX) == applies, "\(entry)")
+            case "Take the reference point from the middle":
+                for chord in [chord, nil] {
+                    let stage = Stage()
+                    defer { stage.close() }
+                    let box = stage.addBox()
+                    stage.session.beginLayerTransform()
+                    try stage.drag([CGPoint(x: 50, y: 50), CGPoint(x: 70, y: 50)], chord)
+                    #expect((SelectionTools.transformReadout(stage.session)?.anchor == nil) == (chord != nil), "\(entry)")
+                    stage.session.endPendingToolEdits()
+                    #expect((stage.box.minX == box.minX) == (chord != nil), "\(entry)")
+                }
             case "Rotate in steps of 15°":
                 // About the box's center, from the right: 14° and 17° both land on 15°.
                 let center = CGPoint(x: 50, y: 50), far = CGPoint(x: 90, y: 50)
@@ -390,11 +401,11 @@ import Testing
                     try result(chord, from: far, to: center + CGPoint(x: 40 * cos(degrees * .pi / 180), y: 40 * sin(degrees * .pi / 180)))
                 }
                 #expect(try turned(14, chord) == turned(17, chord) && turned(14, nil) != turned(17, nil), "\(entry)")
-            case "Scale width and height separately", "Scale from the center", "Distort", "Perspective":
+            case "Scale width and height separately", "Scale from the reference point", "Distort", "Perspective":
                 let r = try result(chord)
                 #expect(!seen.contains(r), "\(entry) does something of its own")
                 seen.append(r)
-                if entry.name == "Scale from the center" { #expect(touches(r, x: 64) && !touches(plain, x: 64), "\(entry): the other side grows too") }
+                if entry.name == "Scale from the reference point" { #expect(touches(r, x: 64) && !touches(plain, x: 64), "\(entry): the other side grows too") }
                 if entry.name == "Distort" { #expect(!touches(r, x: 64) && r[58 * 120 + 35] < 0.5, "\(entry): only that corner goes") }
             default: Issue.record("Nothing presses \(entry.section) ▸ \(entry.name)")
             }

@@ -211,8 +211,9 @@ final class HostedPanel {
         settle()
     }
 
-    /// Clicks into a field, types over what it holds when there is something to type, and clicks away.
-    func type(_ text: String?, into label: String) -> Bool {
+    /// Clicks into a field, types over what it holds when there is something to type, and clicks away unless it is to
+    /// stay unfinished.
+    func type(_ text: String?, into label: String, leaving: Bool = true) -> Bool {
         guard let element = field(label), let field = (element.node as? NSCell)?.controlView as? NSTextField else { return false }
         guard wait(until: { field.window != nil }), window.makeFirstResponder(field),
               let editor = field.currentEditor() as? NSTextView else { return false }
@@ -222,6 +223,7 @@ final class HostedPanel {
             editor.insertText(text, replacementRange: editor.selectedRange())
             settle()
         }
+        guard leaving else { return true }
         window.makeFirstResponder(nil)
         settle()
         return true

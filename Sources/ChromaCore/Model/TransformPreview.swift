@@ -28,7 +28,7 @@ public struct TransformPreview: Sendable {
         }
     }
 
-    public let revision = Revision.next()
+    public private(set) var revision = Revision.next()
     public let source: Source
     public let quad: [CGPoint]
     public let inverse: simd_double3x3
@@ -39,6 +39,8 @@ public struct TransformPreview: Sendable {
     public let nearest: Bool
     public let isIdentity: Bool
     package private(set) var additionalLayers: [TransformPreview] = []
+    /// The point the box turns about, in the document. It is drawn with the handles.
+    public private(set) var referencePoint: CGPoint?
 
     public init(source: Source, quad: [CGPoint], inverse: simd_double3x3, bounds: IntRect,
                 linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil) {
@@ -56,6 +58,14 @@ public struct TransformPreview: Sendable {
     package func includingLayers(_ layers: [Self]) -> Self {
         var result = self
         result.additionalLayers = layers
+        return result
+    }
+
+    /// The same sample with its reference point elsewhere. The pixels don't change.
+    package func movingReferencePoint(to point: CGPoint) -> Self {
+        var result = self
+        result.referencePoint = point
+        result.revision = Revision.next()
         return result
     }
 

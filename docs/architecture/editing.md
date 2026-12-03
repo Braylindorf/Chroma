@@ -502,13 +502,37 @@ requires editable affine geometry.
 
 `FreeTransform` sends one display-only sample for the set with `ctx.setTransformPreview(_:)`.
 `EditorSession.isFreeTransforming` drives the Move options bar's Free Transform checkbox. Turning it
-off applies the transform as Return does. Mode and Interpolation appear while the box is open.
+off applies the transform as Return does. Mode, the box's numbers and Interpolation appear while the box is open.
 Edit ▸ Transform opens that same box in Scale, Rotate, Skew, Distort or Perspective mode. Switching
 modes keeps the current quad and ends the current drag. Modifier chords still override the handle
 behavior. A context without a preview renderer can still display the handles and commit the edit.
 `TransformCommit` reads the original rasters and masks and publishes one document and history step.
 It resamples a layer set serially on a worker so one member's scratch is live at a time. A command
 that resolves the gesture waits for this result before it takes its own snapshot.
+
+The box is also numbers ([`TransformNumbers`](../../Sources/ChromaTools/Selection/TransformNumbers.swift)): the
+document position of its reference point in pixels, width and height in percent of the original, and an angle, a
+horizontal and a vertical skew in degrees. The sides are scaled, then skewed, then turned clockwise. Corners hold one
+number less than that, so `FreeTransform` keeps the numbers while the box is open: turning it keeps the skews, and any
+other drag keeps the angle. `set(_:to:in:)` changes one number about the reference point through the same `present` as a
+drag. A distorted box shows the numbers of the parallelogram through the middles of its edges, and an edit scales, turns
+or skews all four corners alike, so its distortion stays. An entry equal to the rounded number on show changes nothing.
+A side under 0.1%, a skew of 90° or more and a size the engine can't hold are refused with a message. Width and height
+are linked by default, as a corner handle keeps proportions (`SelectionOptions.linksTransformSize`), and a negative one
+flips only its own side. A quarter turn entered for a box that has only been turned about its middle is
+`LayerTurn`, and any other flip or quarter turn that lands on whole pixels also moves samples as they are.
+
+The reference point (`TransformReference`) starts in the middle and keeps its place on the box. Rotation, Option-scaling
+and the numbers use it. The nine squares in the options bar put it on a corner, an edge or the middle. On the canvas, a
+press on the cross takes it, except in the middle or on a handle, where the press moves the box or works the handle and
+Option takes the point. It settles on those nine places unless Control is down. Moving it changes no pixel and adds no
+step. `TransformPreview.referencePoint` carries it to `encodeTransformHandles`, so it is drawn in the frame of its box.
+
+`TransformReadout` is what the fields observe. It is written when an edit or a drag ends and at most 30 times a second
+during one. Its `box` changes with each opened box, and an entry names the box it is for. `ScrubField.onTyping` reports a
+number that is still being typed, and the Move tool takes it in before the box is dragged, turned or applied, so it never
+reaches another box or goes in twice. Return in a field enters the number and leaves the box open, and Escape there only
+puts the old number back.
 
 Canvas-centered flips and exact turns use the same layer set. A 90° or 180° turn rotates the open quad
 or applies one undoable turn about the set's current bounds. `LayerTurn` anchors mixed-parity bounds
@@ -783,6 +807,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/ToolTortureTests.swift` | Every tool on every kind of layer, with commands interleaved mid-gesture and while pending: unsettled state, extra history steps, a command undone by a tool finishing |
 | `Tests/ChromaIntegrationTests/ToolInvariantSweepTests.swift` | The same invariants from an independent harness, across tools × targets × gestures × interleavings |
 | `Tests/ChromaIntegrationTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
+| `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
 | `Tests/ChromaIntegrationTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |

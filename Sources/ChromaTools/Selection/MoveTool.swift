@@ -5,7 +5,11 @@ import Foundation
 @MainActor
 final class MoveTool: Tool, SnapFeedbackProviding {
     let id = ToolID.move
-    private var transform: FreeTransform?
+    private var transform: FreeTransform? {
+        didSet { if transform == nil { readout.close() } }
+    }
+    /// The open box as the options bar shows it.
+    let readout = TransformReadout()
     private var move: MoveGesture?
     /// Dragging a paragraph text box's handle with transform controls shown: the box resizes and the text reflows.
     private var boxResize: TextBoxResize?
@@ -71,15 +75,60 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             return
         }
         transform = FreeTransform(base: doc, layers: layers, source: source, lifted: lifted,
-                                  regions: regions, mode: mode ?? .scale)
+                                  regions: regions, mode: mode ?? .scale, readout: readout)
+        readout.box = Revision.next()
         pendingRevision = ctx.structureRevision
         ctx.invalidateOverlay()
+    }
+
+    // MARK: Numbers
+
+    /// The box named `box`, if it is still the open one.
+    private func openTransform(_ box: UInt64, _ ctx: any ToolContext) -> FreeTransform? {
+        discardIfStale(ctx)
+        return readout.box == box ? transform : nil
+    }
+
+    /// Enters a number from the options bar, unless the tool already took it from the field it was typed into.
+    func enter(_ value: Double, for field: TransformField, box: UInt64, _ ctx: any ToolContext) {
+        guard let transform = openTransform(box, ctx) else { return }
+        let taken = readout.taken
+        readout.typed = nil
+        readout.taken = nil
+        if let taken, taken.field == field, taken.value == value { return }
+        transform.set(field, to: value, in: ctx)
+    }
+
+    func typing(_ value: Double?, for field: TransformField, box: UInt64) {
+        guard readout.box == box else { return }
+        if let value {
+            readout.typed = (field, value)
+            readout.taken = nil
+        } else if readout.typed?.field == field {
+            readout.typed = nil
+        }
+    }
+
+    func setReference(_ anchor: Anchor, box: UInt64, _ ctx: any ToolContext) {
+        guard openTransform(box, ctx) != nil else { return }
+        takeTyped(ctx)
+        transform?.setReference(anchor, in: ctx)
+    }
+
+    /// A number still in its field was typed for the box as it is, so it goes in before the box is dragged, turned or
+    /// applied. The field enters it again when it is left.
+    private func takeTyped(_ ctx: any ToolContext) {
+        guard let transform, let typed = readout.typed else { return }
+        readout.typed = nil
+        readout.taken = typed
+        transform.set(typed.field, to: typed.value, in: ctx)
     }
 
     /// Turns the pending box and consumes any mouse-up from the previous drag.
     func turnTransform(_ turn: LayerTurn, in ctx: any ToolContext) -> Bool {
         discardIfStale(ctx)
         guard let transform else { return false }
+        takeTyped(ctx)
         if let reason = TransformTarget.permutation.reason(in: ctx.document) {
             ctx.showMessage(reason)
         } else {
@@ -91,7 +140,9 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         discardIfStale(ctx)
         if let transform {
-            transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: transform.snapExclusions))
+            takeTyped(ctx)
+            transform.mouseDown(e.location, zoom: ctx.viewport.zoom, option: e.modifiers.contains(.option),
+                                snapper: ctx.makeSnapper(excluding: transform.snapExclusions))
             return
         }
         let showsControls = ctx.options.selection.showTransformControls
@@ -236,6 +287,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
 
     func commitPending(_ ctx: any ToolContext) {
         discardIfStale(ctx)
+        takeTyped(ctx)
         if let transform {
             self.transform = nil
             _ = ctx.setTransformPreview(nil)
