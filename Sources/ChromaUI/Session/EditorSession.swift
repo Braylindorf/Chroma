@@ -33,6 +33,11 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var savedHistoryEntryID: UUID? { didSet { historyDidChange() } }
     /// True while a save runs in the background.
     public internal(set) var isSaving = false
+    /// True while the document's print or page setup panel is open and while its pages are drawn.
+    var isPrinting = false
+    /// Paper, printer and scale from this document's last print or page setup. They last as long as the session.
+    @ObservationIgnored var printInfo: NSPrintInfo?
+    @ObservationIgnored var printOptions: PrintOptions?
     var inkSwatches: InkSwatches?
     private var inkOptions: ToolOptions?
     @ObservationIgnored var inkConversion: Task<(Document, String?), any Error>?

@@ -12,6 +12,7 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | --- | --- |
 | `App/` | Scenes (`ChromaScenes.swift`), the app delegate, File-menu flows (`DocumentActions.swift`), the Start window (`StartView.swift`, `StartProjects.swift`, `ProjectLibrary.swift`, `RecentDocuments.swift`), the debug self-test |
 | `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`, `ExportSlicesItem.swift`), the rules its items share (`MenuItems.swift`) and what it shows that isn't observable (`MenuWindowState.swift`) |
+| `App/Printing/` | File ▸ Print and Page Setup (see [Printing](files.md#printing)) |
 | `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
 | `Session/` | `AppModel`, `EditorSession` and its core extensions, `DialogRequest`, the profile library, gate and Color Settings (see [Color profiles](#color-profiles)) |
 | `Canvas/` | `CanvasNSView` (input and the Metal view), `CanvasPicker`, the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |

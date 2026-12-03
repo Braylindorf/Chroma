@@ -83,6 +83,8 @@ public final class AppModel {
     @ObservationIgnored var colorPanel = ColorPanelPreferences()
     /// Settings ▸ General. In memory until the app delegate installs the stored ones.
     var preferences = GeneralPreferences() { didSet { followPreferences() } }
+    /// The scale the next document starts to print with: the last one used since the app opened.
+    @ObservationIgnored var printOptions = PrintOptions()
     /// The pane the Settings window shows.
     var settingsPane = SettingsPane.general
     /// Set by the shell: shows the Settings window.

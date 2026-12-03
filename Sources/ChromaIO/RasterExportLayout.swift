@@ -35,6 +35,25 @@ struct RasterExportLayout {
         premultiply = format == .gif || format == .heic || format == .webp
     }
 
+    /// Opaque device samples for a printed page, in the document's own profile. Native CMYK bands carry inks in place of RGBA.
+    init(printing document: Document) throws {
+        let profile = document.colorProfile
+        gray = profile.graySpace
+        mode = document.colorMode == .cmyk ? .cmyk : (gray == nil ? .rgb : .grayscale)
+        depth = document.bitDepth.rawValue > 8 ? 16 : 8
+        exportProfile = profile
+        untaggedGrayAsRGB = false
+        if mode == .cmyk {
+            guard let inks = document.cmykProfile else { throw CMYKDocumentError.missingProfile }
+            space = inks.colorSpace
+        } else {
+            space = profile.cgColorSpace
+        }
+        opaque = true
+        premultiply = false
+        channels = mode == .grayscale ? 1 : 4
+    }
+
     private var bitsPerPixel: Int { channels * depth }
 
     func rowBytes(_ width: Int) -> Int { (width * bitsPerPixel + 7) / 8 }
@@ -57,6 +76,9 @@ struct RasterExportLayout {
         } else if band.format == .rgba32f, mode == .rgb, gray == nil, depth < 32, !opaque, !premultiply {
             let input = band.pixels.baseAddress! + (row - band.rows.lowerBound) * band.bytesPerRow
             convertStraightRGB(input.assumingMemoryBound(to: SIMD4<Float>.self), count: width, into: output)
+        } else if band.format == .rgba32f, opaque, gray == nil, depth < 32, mode == .rgb || mode == .cmyk {
+            let input = band.pixels.baseAddress! + (row - band.rows.lowerBound) * band.bytesPerRow
+            convertOpaque(input.assumingMemoryBound(to: SIMD4<Float>.self), count: width, into: output)
         } else {
             convertRow(width: width, into: output) { band.pixel(x: $0, y: row) }
         }
@@ -83,6 +105,23 @@ struct RasterExportLayout {
             for x in 0..<count {
                 words[x] = Exact16.quantize(straight(input[x]))
             }
+        }
+    }
+
+    /// Associated RGB over white. Inks are already what white paper takes.
+    private func convertOpaque(_ input: UnsafePointer<SIMD4<Float>>, count: Int, into output: UnsafeMutableRawBufferPointer) {
+        @inline(__always) func onPaper(_ pixel: SIMD4<Float>) -> SIMD4<Float> {
+            var value = mode == .cmyk ? pixel : pixel + (1 - RasterIO.unit(pixel.w))
+            if mode != .cmyk { value.w = 1 }
+            value.replace(with: Float.zero, where: value .!= value)
+            return simd_clamp(value, .zero, SIMD4(repeating: 1))
+        }
+        if depth == 8 {
+            let bytes = output.bindMemory(to: SIMD4<UInt8>.self)
+            for x in 0..<count { bytes[x] = simd_uchar_sat((onPaper(input[x]) * 255).rounded(.toNearestOrAwayFromZero)) }
+        } else {
+            let words = output.bindMemory(to: SIMD4<UInt16>.self)
+            for x in 0..<count { words[x] = Exact16.quantize(onPaper(input[x])) }
         }
     }
 

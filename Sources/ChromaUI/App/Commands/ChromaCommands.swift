@@ -18,6 +18,7 @@ struct MenuState: Equatable {
     var hasDialog = false
     var isSaving = false
     var isConverting = false
+    var isPrinting = false
     var lastFilter: FilterKind?
     var paintTarget = PaintTarget.pixels
     var hasLastSelection = false
@@ -70,6 +71,7 @@ struct MenuState: Equatable {
         hasDialog = s.activeDialog != nil
         isSaving = s.isSaving
         isConverting = s.isConvertingMode
+        isPrinting = s.isPrinting
         lastFilter = s.lastFilter?.kind
         paintTarget = s.paintTarget
         hasLastSelection = s.lastSelection != nil
@@ -181,7 +183,17 @@ struct FileCommands: Commands {
                 }
             }
         }
-        CommandGroup(replacing: .printItem) {}
+        CommandGroup(replacing: .printItem) {
+            let reason = s == nil ? "Open a document to print." : s?.printReason
+            DocumentItems(session: s) {
+                Button("Page Setup…") { if let s { DocumentPrinting.pageSetup(s) } }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabledMenuItem(because: reason)
+                Button("Print…") { if let s { DocumentPrinting.print(s) } }
+                    .keyboardShortcut("p")
+                    .disabledMenuItem(because: reason)
+            }
+        }
     }
 }
 

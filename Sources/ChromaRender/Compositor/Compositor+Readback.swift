@@ -98,6 +98,15 @@ extension Compositor {
         }
     }
 
+    /// Renders an area of the canvas in bounded bands, for a page that prints it. Create and consume it on one thread.
+    package static func printSource(for document: Document, in region: IntRect) throws -> any CompositeBandSource {
+        guard document.colorMode != .cmyk else { throw RenderError.commandFailure("CMYK printing requires native ink bands.") }
+        return try autoreleasepool {
+            try MetalCompositeBands(document, context: .shared, region: region,
+                                    exactOutput: document.exact16BitEditingUnavailableReason != nil)
+        }
+    }
+
     /// Renders one top-level artboard, including its background, without compositing its canvas siblings.
     package static func exportArtboard(_ id: LayerID, in document: Document) throws -> any CompositeBandSource {
         guard document.colorMode != .cmyk else { throw RenderError.commandFailure("Artboards require an RGB-backed document.") }

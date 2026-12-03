@@ -256,6 +256,12 @@ public extension EditorSession {
 extension EditorSession {
     var quickPNGReason: String? { menuFacts.quickPNGReason }
 
+    /// Why File ▸ Print and Page Setup can't open, or nil.
+    var printReason: String? {
+        if isPrinting { return "Printing is already open for this document." }
+        return isConvertingMode ? "Wait for the running conversion to finish." : nil
+    }
+
     static func layerIDsForDeletion(in document: Document) -> Set<LayerID> {
         if !document.selectedLayerIDs.isEmpty { return document.selectedLayerIDs }
         if let id = document.activeLayerID { return [id] }

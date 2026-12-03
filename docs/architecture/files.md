@@ -17,6 +17,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExportPNG`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
 | Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG or JPEG: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
+| Print / Page Setup | [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) ends pending edits and prints `committedDocument` through the system print panel. See [Printing](#printing). |
 
 For `UserDefaults` keys and the Start window’s Projects store, see [Interface](ui.md#persisted-user-state).
 
@@ -325,6 +326,27 @@ for PSD plane order. Lab uses this path even with a materialized composite, whic
 a band source. `DocumentIO.writePSD` can write other materialized RGB-backed composites directly. Native CMYK PSD
 has its own row writer.
 
+## Printing
+
+A page shows what Export shows: the visible composite, in the document's own profile, with transparency as paper.
+macOS converts it for the printer. Printing reads a snapshot and changes neither the document nor its history.
+
+| Piece | Role |
+| --- | --- |
+| [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) | Refuses with `EditorSession.printReason`, settles the document, and runs an `NSPrintOperation`. `EditorSession.printInfo` and `printOptions` keep the settings of a document's last print while it is open. `AppModel.printOptions` is the last scale used, which other documents start with. None of it is saved, and `NSPrintInfo.shared` is only copied. |
+| [`PrintLayout`](../../Sources/ChromaUI/App/Printing/PrintLayout.swift) | Places the image on whole sheets. Scale to fit fills the printable area. Actual size uses `Document.resolution` and the pixel aspect ratio. An image that fits the sheet is one page even where the printer can't reach its edges, and a larger one spreads over the printable area of several pages, left to right and then down. Page Setup's scale multiplies either choice. |
+| [`PrintJob` and `PrintView`](../../Sources/ChromaUI/App/Printing/PrintJob.swift) | Draw a page. The panel's preview asks for a responsive rendering and gets a small thumbnail. A print draws each page as one image. |
+| [`PrintRaster`](../../Sources/ChromaIO/PrintRaster.swift) | That image: 8 bits per channel for documents of up to 8 bits and 16 for the rest, tagged with the working profile. Native CMYK keeps its inks and exact ICC bytes. Lab, Bitmap and 32-bit Grayscale print in their RGB working profile. Rows are composited in bands as Core Graphics reads them. An image of 1200 or more pixels per printed inch is averaged in whole blocks down to 600 or more. |
+| [`PrintAccessory`](../../Sources/ChromaUI/App/Printing/PrintAccessory.swift) | The panel's scale and centering controls, and the size and page count they give. The panel redraws its preview when `revision` changes. |
+
+AppKit draws the pages on a thread of its own (`canSpawnSeparateThread`), so `PrintJob` and the overrides in `PrintView`
+are free of the main actor, and `CurrentPrint` reads the thread's operation through Objective-C because Swift traps on
+those properties off the main actor. Core Graphics reads each page image twice, first to hash it. The progress sheet's
+Cancel changes the job disposition, which a page checks before each band. A page that fails cancels the job.
+
+Tests print with every panel off and a file destination, then read the PDF. A job with any other destination can make
+AppKit ask for a printer.
+
 ## Save ordering, identity and quit
 
 [`DocumentActions.write`](../../Sources/ChromaUI/App/DocumentActions.swift) ends pending tool edits before capturing the committed
@@ -352,4 +374,5 @@ saves. An ordinary Export is a separate task.
 | [CMYKPSDPlateTests.swift](../../Tests/ChromaIOTests/CMYKPSDPlateTests.swift) | `layerAndMergedChannels` and `maskPrecision` inspect plate encoding and mask limits. |
 | [PSDAnnotationTests.swift](../../Tests/ChromaIOTests/PSDAnnotationTests.swift) | `roundTripDocumentAnnotations` checks the PSD resource layout and editable annotations in RGB and native CMYK PSD and PSB. `ignoresDamagedOptionalResourcePayloads` checks malformed metadata and adjacent resource recovery. |
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
+| [DocumentPrintingTests.swift](../../Tests/ChromaIntegrationTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. |

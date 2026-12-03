@@ -154,7 +154,7 @@ enum ShortcutCatalog {
     static let menus: [ShortcutEntry] = [
         ("Chroma", "Settings", "⌘,"),
         ("File", "New", "⌘N"), ("File", "Open", "⌘O"), ("File", "Save", "⌘S"), ("File", "Save As", "⇧⌘S"),
-        ("File", "Export", "⌥⇧⌘W"), ("File", "Close", "⌘W"),
+        ("File", "Export", "⌥⇧⌘W"), ("File", "Page Setup", "⇧⌘P"), ("File", "Print", "⌘P"), ("File", "Close", "⌘W"),
         ("Edit", "Undo", "⌘Z"), ("Edit", "Redo", "⇧⌘Z"), ("Edit", "Cut", "⌘X"), ("Edit", "Copy", "⌘C"),
         ("Edit", "Copy Merged", "⇧⌘C"), ("Edit", "Paste", "⌘V"), ("Edit", "Fill", "⇧F5"),
         ("Edit", "Free Transform", "⌘T"), ("Edit", "Transform Again", "⇧⌘T"), ("Edit", "Color Settings", "⇧⌘K"),

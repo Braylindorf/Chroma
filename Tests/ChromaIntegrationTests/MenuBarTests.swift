@@ -392,6 +392,39 @@ import Testing
 
     // MARK: Shortcuts, colors and cost
 
+    /// No test chooses either item: both open a system panel.
+    @Test func printAndPageSetupFollowTheDocument() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let titles = ["Page Setup…", "Print…"]
+                for title in titles {
+                    #expect(bar.item("File", title)?.isEnabled == false, "\(title) needs a document")
+                    #expect(bar.item("File", title)?.toolTip == "Open a document to print.", "\(title)")
+                }
+                let s = bar.openDocument()
+                await bar.expect("the document can be printed") { titles.allSatisfy { bar.isEnabled("File", $0) } }
+                #expect(bar.item("File", "Print…")?.keyEquivalent == "p")
+                #expect(bar.item("File", "Print…")?.keyEquivalentModifierMask == .command)
+                #expect(bar.item("File", "Page Setup…")?.keyEquivalent.lowercased() == "p")
+                #expect(bar.item("File", "Page Setup…")?.keyEquivalentModifierMask.contains([.command, .shift]) == true)
+                let file = NSApp.mainMenu?.item(withTitle: "File")?.submenu?.items.map(\.title) ?? []
+                if let setup = file.firstIndex(of: titles[0]), let export = file.firstIndex(of: "Export") {
+                    #expect(file.firstIndex(of: titles[1]) == setup + 1 && export < setup, "Page Setup and Print close the File menu")
+                } else { Issue.record("File has no Page Setup or Export: \(file)") }
+                #expect(ShortcutCatalog.menus.contains { $0.section == "File" && $0.name == "Print" && $0.keys == "⌘P" })
+                #expect(ShortcutCatalog.menus.contains { $0.section == "File" && $0.name == "Page Setup" && $0.keys == "⇧⌘P" })
+
+                let before = MenuState(.shared)
+                s.isConvertingMode = true
+                await bar.expect("a conversion holds printing back") { !titles.contains { bar.isEnabled("File", $0) } }
+                #expect(MenuState(.shared) != before, "a shortcut would refresh the menus")
+                #expect(bar.item("File", "Print…")?.toolTip == "Wait for the running conversion to finish.")
+                s.isConvertingMode = false
+                await bar.expect("the items come back") { titles.allSatisfy { bar.isEnabled("File", $0) } }
+            }
+        }
+    }
+
     @Test func transformCommandsAppearInTheEditMenu() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in
