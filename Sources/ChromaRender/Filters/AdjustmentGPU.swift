@@ -13,25 +13,30 @@ public final class AdjustmentGPU: @unchecked Sendable {
 
     private struct CachedAdjustment {
         let adjustment: Adjustment
+        let range: AdjustmentMath.Range
         let operation: UInt32
         let parameters: any MTLBuffer
     }
 
-    /// Writes the adjustment into a same-size rgba16Float premultiplied texture.
+    /// Writes a bounded adjustment into a same-size premultiplied texture.
     public func encode(_ adjustment: Adjustment, input: any MTLTexture, output: any MTLTexture,
                        commandBuffer: any MTLCommandBuffer) throws {
-        try encode(adjustment, input: input, output: output, origin: .zero, commandBuffer: commandBuffer)
+        try encode(adjustment, input: input, output: output, origin: .zero, frameCommand: .legacy(commandBuffer))
     }
 
     func encode(_ adjustment: Adjustment, input: any MTLTexture, output: any MTLTexture,
                 origin: IntPoint, commandBuffer: any MTLCommandBuffer) throws {
-        try encode(adjustment, input: input, output: output, origin: origin, frameCommand: .legacy(commandBuffer))
+        // The destructive raster path uploads directly from its native format. Exact-word rasters
+        // use a separate encoder, and mask and working-buffer uploads use half-float textures.
+        let format: PixelFormat = input.pixelFormat == .rgba32Float ? .rgba32f : .rgba16f
+        try encode(adjustment, input: input, output: output, origin: origin, frameCommand: .legacy(commandBuffer),
+                   range: .init(pixelFormat: format))
     }
 
     func encode(_ adjustment: Adjustment, input: any MTLTexture, output: any MTLTexture,
-                origin: IntPoint, frameCommand: FrameCommand) throws {
-        let prepared = try preparedAdjustment(adjustment)
-        let pipeline = try context.computePipeline("chroma_adjust")
+                origin: IntPoint, frameCommand: FrameCommand, range: AdjustmentMath.Range = .bounded) throws {
+        let prepared = try preparedAdjustment(adjustment, range: range)
+        let pipeline = try context.computePipeline(range == .unbounded ? "chroma_adjust_unbounded" : "chroma_adjust")
         guard let encoder = frameCommand.makeComputeCommandEncoder() else {
             throw FilterError.gpu("Couldn’t create the adjustment compute encoder.")
         }
@@ -78,36 +83,39 @@ public final class AdjustmentGPU: @unchecked Sendable {
             bytes.baseAddress.flatMap { context.makeDisplayBuffer(bytes: $0, length: bytes.count) }
         }
         guard let buffer else { throw FilterError.gpu("Couldn’t allocate exact adjustment channels.") }
-        let setup = CachedAdjustment(adjustment: adjustment, operation: 17, parameters: buffer)
+        let setup = CachedAdjustment(adjustment: adjustment, range: .bounded, operation: 17, parameters: buffer)
         exactChannelTable = setup
         return setup
     }
 
-    private func preparedAdjustment(_ adjustment: Adjustment) throws -> CachedAdjustment {
+    private func preparedAdjustment(_ adjustment: Adjustment, range: AdjustmentMath.Range = .bounded) throws -> CachedAdjustment {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if let index = cache.lastIndex(where: { $0.adjustment == adjustment }) {
+        if let index = cache.lastIndex(where: { $0.adjustment == adjustment && $0.range == range }) {
             let hit = cache.remove(at: index)
             cache.append(hit)
             return hit
         }
-        let (operation, rows) = Self.pack(adjustment)
+        let (operation, rows) = Self.pack(adjustment, range: range)
         let buffer = rows.withUnsafeBytes { bytes -> (any MTLBuffer)? in
             guard let address = bytes.baseAddress else { return nil }
             return context.makeDisplayBuffer(bytes: address, length: bytes.count)
         }
         guard let buffer else { throw FilterError.gpu("Couldn’t allocate adjustment parameters.") }
-        let entry = CachedAdjustment(adjustment: adjustment, operation: operation, parameters: buffer)
+        let entry = CachedAdjustment(adjustment: adjustment, range: range, operation: operation, parameters: buffer)
         if cache.count == 32 { cache.removeFirst() }
         cache.append(entry)
         return entry
     }
 
     // Operation numbers and float4 rows are the buffer ABI in chroma_adjust.
-    private static func pack(_ adjustment: Adjustment) -> (UInt32, [SIMD4<Float>]) {
+    private static func pack(_ adjustment: Adjustment, range: AdjustmentMath.Range) -> (UInt32, [SIMD4<Float>]) {
+        let unbounded = range == .unbounded
+        if unbounded && AdjustmentMath.isUnboundedIdentity(adjustment) { return (20, [.zero]) }
         switch adjustment {
         case .brightnessContrast(let p):
             if p.useLegacy { return (0, [SIMD4(p.brightness / 255, p.contrast / 100, 0, 0)]) }
+            if unbounded { return (15, [SIMD4(exp2(-2.5 * p.brightness / 150), p.contrast / 100, 0, 0)]) }
             // The modern curve is smooth and bounded, so this table can be sampled linearly.
             let count = 1025
             let lut = AdjustmentMath.channelLUTs(adjustment, count: count)?.r ?? []
@@ -115,19 +123,25 @@ public final class AdjustmentGPU: @unchecked Sendable {
         case .levels(let p):
             let rows = [p.rgb, p.red, p.green, p.blue].flatMap { c in
                 [SIMD4(c.inputBlack, c.inputWhite, 1 / max(0.01, c.gamma), c.outputBlack),
-                 SIMD4(c.outputWhite, 0, 0, 0)]
+                 SIMD4(c.outputWhite, c.isIdentity ? 1 : 0, 0, 0)]
             }
             return (1, rows)
         case .curves(let p):
             var rows = [SIMD4<Float>](repeating: .zero, count: 4)
             for (i, points) in [p.rgb, p.red, p.green, p.blue].enumerated() {
                 let curve = AdjustmentCurve(points)
-                rows[i] = SIMD4(Float(rows.count), Float(curve.segments.count / 2), curve.first, curve.last)
+                rows[i] = SIMD4(Float(rows.count), unbounded && curve.isIdentity ? -1 : Float(curve.segments.count / 2), curve.first, curve.last)
                 rows.append(contentsOf: curve.segments)
             }
             return (2, rows)
         case .exposure(let p):
-            return (3, [SIMD4(exp2(p.exposure), p.offset, 1 / (max(0.01, p.gamma) * p.toneGamma), p.toneGamma)])
+            let row = SIMD4(exp2(p.exposure), p.offset, 1 / (max(0.01, p.gamma) * p.toneGamma), p.toneGamma)
+            if unbounded {
+                let encodedGain = p.offset == 0 && p.gamma == 1 ? exp2(p.exposure / p.toneGamma) : 0
+                let limits = AdjustmentMath.exposureLimits(stops: p.exposure, tone: row.w, power: row.z)
+                return (3, [row, SIMD4(encodedGain, limits.x, limits.y, p.exposure)])
+            }
+            return (3, [row])
         case .vibrance(let p):
             return (4, [SIMD4(p.vibrance / 100, p.saturation / 100, 0, 0)])
         case .hueSaturation(let p):
@@ -165,6 +179,60 @@ public final class AdjustmentGPU: @unchecked Sendable {
         case .desaturate:
             return (16, [.zero])
         }
+    }
+}
+
+extension FilterEngine {
+    /// Uses the document's domain when a raster was retained in a different storage format.
+    package func applyDocumentAdjustment(_ adjustment: Adjustment, to raster: inout RasterContent,
+                                         canvas: IntSize, selection: Selection?, mode: ColorMode,
+                                         pixelFormat: PixelFormat) throws {
+        let documentRange = AdjustmentMath.Range(pixelFormat: pixelFormat)
+        guard documentRange != AdjustmentMath.Range(pixelFormat: raster.surface.format) else {
+            try applyAdjustment(adjustment, to: &raster, canvas: canvas, selection: selection, mode: mode)
+            return
+        }
+        if documentRange == .bounded {
+            try applyBoundedFloatAdjustment(adjustment, to: &raster, selection: selection)
+            return
+        }
+        var native = raster
+        native.surface = native.surface.converted(to: pixelFormat)
+        let baseline = native.surface.storageRevision
+        try applyAdjustment(adjustment, to: &native, canvas: canvas, selection: selection, mode: mode)
+        if native.surface.storageRevision != baseline { raster = native }
+    }
+
+    /// A retained Float32 raster in an integer document uses bounded math on its native samples.
+    private func applyBoundedFloatAdjustment(_ adjustment: Adjustment, to raster: inout RasterContent,
+                                             selection: Selection?) throws {
+        guard let content = raster.contentBounds(), selection?.isEmpty != true else {
+            throw FilterError.notEditable("There are no layer pixels to adjust.")
+        }
+        let bounds = content.intersection(selection?.bounds ?? content)
+        guard !bounds.isEmpty else { throw FilterError.notEditable("The selection misses the layer.") }
+        var pixels = raster.readFloatPixels(in: bounds)
+        guard pixels.contains(where: { $0.w > 0 }) else {
+            throw FilterError.notEditable("The selection misses the layer pixels.")
+        }
+        let region = MTLRegionMake2D(0, 0, bounds.width, bounds.height)
+        let rowBytes = bounds.width * MemoryLayout<SIMD4<Float>>.stride
+        try withFilterFrame(format: .rgba32Float) { frame in
+            let input = try frame.texture(bounds.size, slot: .input)
+            let output = try frame.texture(bounds.size, slot: .output)
+            pixels.withUnsafeBytes { bytes in
+                guard let address = bytes.baseAddress else { return }
+                input.replace(region: region, mipmapLevel: 0, withBytes: address, bytesPerRow: rowBytes)
+            }
+            try adjustments.encode(adjustment, input: input, output: output, origin: bounds.origin,
+                                   frameCommand: .legacy(frame.command), range: .bounded)
+            try frame.complete()
+            pixels.withUnsafeMutableBytes { bytes in
+                guard let address = bytes.baseAddress else { return }
+                output.getBytes(address, bytesPerRow: rowBytes, from: region, mipmapLevel: 0)
+            }
+        }
+        raster.writeFloatPixels(pixels, in: bounds, selection: selection)
     }
 }
 

@@ -194,7 +194,7 @@ extension ShaderSources {
         if (weight <= 0.0) return;
 
         const float4 d = float4(target.read(targetPixel));
-        if (u.operation == 3) { // Interpolate pass-through groups and adjustment results.
+        if (u.operation == 3 || u.operation == 6) { // Interpolate pass-through groups and adjustment results.
             // An adjustment changes the backdrop color while preserving its alpha.
             if (u.blendMode > 1 && d.a > 0.0) {
                 if (u.blendMode == 2) {
@@ -203,7 +203,15 @@ extension ShaderSources {
                     s = float4(chroma_blend_color(d.rgb / d.a, s.rgb / d.a, u.blendMode) * d.a, d.a);
                 }
             }
-            target.write(mix(d, s, weight), targetPixel);
+            if (u.operation == 6) {
+                #pragma clang fp reassociate(off)
+                // A convex sum keeps opposite-signed Float32 extremes from overflowing their difference.
+                float3 adjusted = weight == 1 || all(d.rgb == s.rgb) ? s.rgb : d.rgb * (1 - weight) + s.rgb * weight;
+                constexpr float limit = 0x1.fffffep127f;
+                target.write(float4(clamp(adjusted, -limit, limit), d.a), targetPixel);
+            } else {
+                target.write(mix(d, s, weight), targetPixel);
+            }
             return;
         }
         if (u.flags & 8) { // Impose the original clipping base coverage.

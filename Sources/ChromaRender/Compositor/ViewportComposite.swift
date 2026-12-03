@@ -7,6 +7,7 @@ import Metal
 final class ViewportComposite {
     private struct CheckpointKey: Hashable {
         let canvas: IntRect
+        let format: PixelFormat
         let chunk: IntRect
         let grid: DisplayGrid
         let layerCount: Int
@@ -61,6 +62,7 @@ final class ViewportComposite {
     private var checkpoints = RenderTextureLRU<CheckpointKey, Checkpoint>(budget: 48 * 1024 * 1024)
     private var state: [[DisplayLayerState]] = []
     private var previousMode: ColorMode?
+    private var previousFormat: PixelFormat?
     private var previousBounds: IntRect?
     private var damagePadding: Int?
     private var frame: Frame?
@@ -150,6 +152,7 @@ final class ViewportComposite {
         previousTransform = transform
         let next = DisplayLayerState.stack(plan, light: document.globalLight)
         let canvasChanged = previousBounds != document.bounds || previousMode != document.colorMode
+            || previousFormat != document.pixelFormat
         let sameLayers = state == next
         let structureChanged = canvasChanged || (!sameLayers &&
             state.flatMap { $0.map(\.signature) } != next.flatMap { $0.map(\.signature) })
@@ -191,6 +194,7 @@ final class ViewportComposite {
         previousActive = document.activeLayerID
         previousBounds = document.bounds
         previousMode = document.colorMode
+        previousFormat = document.pixelFormat
         state = next
 
         let previous = frame
@@ -276,7 +280,8 @@ final class ViewportComposite {
             try Self.forEachChunk(in: update, canvas: canvas, side: chunkSide) { chunk, damaged in
                 var backdrop: CompositePlane?
                 if !lower.isEmpty {
-                    let key = CheckpointKey(canvas: document.bounds, chunk: chunk, grid: grid, layerCount: split)
+                    let key = CheckpointKey(canvas: document.bounds, format: document.pixelFormat,
+                                            chunk: chunk, grid: grid, layerCount: split)
                     let cached = checkpoints.value(for: key)
                     if let cached, cached.dependencies == dependencies {
                         backdrop = cached.plane
@@ -493,6 +498,7 @@ final class ViewportComposite {
 
 struct DisplayLayerState: Equatable {
     let signature: LayerSignature
+    var adjustmentRange: AdjustmentMath.Range = .bounded
     let tiles: UInt64?
     let mask: UInt64?
 
@@ -512,6 +518,7 @@ struct DisplayLayerState: Equatable {
         plan.map { node in
             let layer = node.layer
             return [Self(signature: LayerSignature(layer, light: light),
+                         adjustmentRange: layer.kind == .adjustment ? node.adjustmentRange : .bounded,
                          tiles: layer.raster?.surface.storageRevision, mask: layer.mask?.revision)]
                 + stack(node.children, light: light).joined()
         }

@@ -270,12 +270,37 @@ directly when the chunk starts at the texture origin. The compositor applies the
 or Copy Merged selection coverage after the stack resolves. Metal encodes the straight words into a
 shared buffer for tiled writeback.
 
+## Float32 adjustment range
+
+The document pixel format selects the domain for [AdjustmentMath](../../Sources/ChromaCore/Adjustments/AdjustmentMath.swift)
+and [AdjustmentGPU](../../Sources/ChromaRender/Filters/AdjustmentGPU.swift). A Float32 render target for exact
+16-bit output still uses the bounded adjustment domain. Native Float32 adjustment commands and retained
+composites evaluate straight RGB in Float32, preserve the source alpha, and write associated Float32
+samples. Transparent samples stay zero. Selection, layer opacity and mask coverage weight the result
+in associated color. Results outside the representable Float32 range saturate at its finite limits.
+
+| Adjustment | Float32 domain |
+| --- | --- |
+| Exposure | Applies gain and offset in light, using signed powers to decode and encode negative channels. With neutral offset and gamma it multiplies by the equivalent encoded gain, so opposite stops round-trip within Float32 rounding. |
+| Invert, Channel Mixer, legacy Brightness/Contrast | Evaluate the inverse, channel matrix or affine contrast formula with signed, extended RGB. |
+| Photo Filter, Color Balance | Evaluate the transmission or tonal shift with extended RGB. Preserve Luminosity offsets the result to the original luma without fitting it to the unit gamut. |
+| Levels | Keeps the configured mapping over 0…1. Outside that domain it extends from the boundary value with slope equal to output white minus output black, so reversed and flat output ranges stay monotone and output endpoints still control contrast. |
+| Curves | Extends the spline linearly from its first and last knots using the end segment's slope limited to ±1. This preserves the direction and continuity of the curve without extrapolating a cubic or amplifying very narrow segments. Levels and Curves copy identity inputs exactly. |
+| Modern Brightness/Contrast, Vibrance, Hue/Saturation, Selective Color | Apply the unit-domain calculation to the positive channels divided by their peak (at least 1), then restore the peak and add back the negative components. Scaling is continuous at white, and identity settings copy the input exactly. |
+| Posterize, Threshold, Gradient Map | Use the bounded bins, binary colors or gradient stops. Posterize clamps the input before picking a bin, and Threshold and Gradient Map address the binary output or stops by luminance. |
+| Black & White | Runs the bounded grayscale and tint calculation at a peak of at most 1, then restores the peak so bright grays retain their level. |
+| Desaturate | Averages the minimum and maximum of the straight channels, including extended and negative samples. |
+
+The Levels and Curves point pickers place control points in 0…1. A white point picked from a
+color with a channel above white places that channel's endpoint at 1 and retains its extended result.
+
 ## Filters and destructive adjustments
 
 [`FilterEngine`](../../Sources/ChromaRender/Filters/FilterEngine.swift) filters rasters, applies destructive adjustments and
 computes RGB and luma histograms. A filter can read neighbours outside a selection. Selection coverage weights
-the writeback. [FilterPasses](../../Sources/ChromaRender/Filters/FilterPasses.swift) schedules the kernels in
-[FilterShaders](../../Sources/ChromaRender/Shaders/FilterShaders.swift). Float32 raster edits read and write native components
+the writeback. [FilterPasses](../../Sources/ChromaRender/Filters/FilterPasses.swift) schedules the
+[FilterShaders](../../Sources/ChromaRender/Shaders/FilterShaders.swift) kernels. Destructive adjustments and
+adjustment layers share [AdjustmentShaders](../../Sources/ChromaRender/Shaders/AdjustmentShaders.swift). Float32 raster edits read and write native components
 through [FloatRaster.swift](../../Sources/ChromaCore/Pixels/FloatRaster.swift) and use `rgba32Float` textures.
 [`Exact16Filter`](../../Sources/ChromaRender/Filters/Exact16Filter.swift) stages packed UInt16 words in
 shared buffers and converts to and from Float32 in Metal. Gaussian Blur bounds the working textures

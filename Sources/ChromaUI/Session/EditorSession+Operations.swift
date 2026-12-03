@@ -760,8 +760,11 @@ public extension EditorSession {
         let engine = filterEngine
         do {
             try editActivePixels(adjustment.kind.displayName, allowsExact16: true) { r, d in
-                try engine.applyAdjustment(adjustment.resolved(for: d.colorProfile), to: &r, canvas: d.size, selection: d.selection, mode: d.colorMode)
-                if d.exact16BitEditingUnavailableReason == nil { r.surface = r.surface.converted(to: d.pixelFormat) }
+                try engine.applyDocumentAdjustment(adjustment.resolved(for: d.colorProfile), to: &r, canvas: d.size,
+                                                   selection: d.selection, mode: d.colorMode, pixelFormat: d.pixelFormat)
+                if d.exact16BitEditingUnavailableReason == nil, d.pixelFormat != .rgba32f {
+                    r.surface = r.surface.converted(to: d.pixelFormat)
+                }
             }
         } catch { showMessage("\(error)") }
     }

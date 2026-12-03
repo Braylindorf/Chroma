@@ -105,6 +105,159 @@ import Testing
         }
     }
 
+    @Test(arguments: ["legacy", "metal4"])
+    func exposureRoundTripsFloat32(_ backend: String) throws {
+        let context = try MetalContext(frameBackend: backend)
+        if backend == "metal4" { try #require(context.metal4Frames != nil) }
+        let values: [Float] = [-4, -0.5, 0, 0.001, 0.5, 1, 4, 100]
+        let bounds = IntRect(x: 0, y: 0, width: values.count, height: 1)
+        let pixels = values.map { SIMD4<Float>($0, $0, $0, 1) }
+        let source = raster(pixels, in: bounds)
+        var positive = ExposureParams(), negative = ExposureParams()
+        positive.exposure = 1
+        negative.exposure = -1
+        let layers = [Layer(name: "Paint", content: .pixels(source)),
+                      Layer(name: "Brighten", content: .adjustment(.exposure(positive))),
+                      Layer(name: "Darken", content: .adjustment(.exposure(negative)))]
+        let document = Document(size: bounds.size, pixelFormat: .rgba32f, layers: layers, background: nil)
+        let composite = try renderFloat(document, context: context)
+        let engine = FilterEngine(context: context)
+        var edited = source
+        for setting in [positive, negative] {
+            try engine.applyAdjustment(Adjustment.exposure(setting).resolved(for: document.colorProfile),
+                                       to: &edited, canvas: bounds.size, selection: nil)
+        }
+        for (expected, pair) in zip(pixels, zip(composite, edited.readFloatPixels(in: bounds))) {
+            for actual in [pair.0, pair.1] {
+                #expect(abs(actual.x - expected.x) <= expected.x.ulp * 3, "\(backend): \(expected) → \(actual)")
+                #expect(actual.w == expected.w)
+            }
+        }
+    }
+
+    @Test(arguments: ["legacy", "metal4"])
+    func float32AdjustmentsAgreeWithCPU(_ backend: String) throws {
+        let context = try MetalContext(frameBackend: backend)
+        if backend == "metal4" { try #require(context.metal4Frames != nil) }
+        let engine = FilterEngine(context: context)
+        let values: [Float] = [-Float.greatestFiniteMagnitude, -0.5, 0, 1e-4, 0.5, 1, 1.0001, 4, 1000,
+                               .greatestFiniteMagnitude]
+        var samples: [SIMD4<Float>] = []
+        for value in values {
+            samples.append(SIMD4(value, value, value, 1))
+            samples.append(SIMD4(value * 0.25, 0.11, -0.025, 0.5))
+        }
+        samples.append(.zero)
+        let bounds = IntRect(x: 0, y: 0, width: samples.count, height: 1)
+        let source = raster(samples, in: bounds)
+        let paint = Layer(name: "Paint", content: .pixels(source))
+        var extremeExposure = ExposureParams()
+        extremeExposure.exposure = 20
+        extremeExposure.offset = -0.5
+        extremeExposure.gamma = 0.01
+        let identityKinds: [AdjustmentKind] = [.brightnessContrast, .levels, .curves, .exposure, .vibrance,
+                                                .hueSaturation, .colorBalance, .channelMixer, .selectiveColor]
+        var neutralPhoto = PhotoFilterParams()
+        neutralPhoto.density = 0
+        var neutralLegacy = BrightnessContrastParams()
+        neutralLegacy.useLegacy = true
+        let extraIdentities: [Adjustment] = [.photoFilter(neutralPhoto), .brightnessContrast(neutralLegacy)]
+        let identities = identityKinds.map(\.defaultValue) + extraIdentities
+        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + extraIdentities
+            + [try rangedHue(), .exposure(extremeExposure)]
+        for adjustment in variants {
+            let identity = identities.contains(adjustment)
+            let layer = Layer(name: "Adjustment", content: .adjustment(adjustment))
+            let document = Document(size: bounds.size, pixelFormat: .rgba32f, layers: [paint, layer], background: nil)
+            let resolved = adjustment.resolved(for: document.colorProfile)
+            let composite = try renderFloat(document, context: context)
+            var edited = source
+            try engine.applyAdjustment(resolved, to: &edited, canvas: bounds.size, selection: nil)
+            let destructive = edited.readFloatPixels(in: bounds)
+            let cpu = CPUComposite(document)
+            for (index, source) in samples.enumerated() {
+                let reference = cpu.pixel(at: IntPoint(x: index, y: 0))
+                for actual in [composite[index], destructive[index]] {
+                    #expect(actual.w == source.w)
+                    if source.w == 0 { #expect(actual == .zero) }
+                    if identity { #expect(actual == source) }
+                    for channel in 0..<3 {
+                        #expect(actual[channel].isFinite && reference[channel].isFinite)
+                        // Normalized hue and curve arithmetic can differ by a few ulps between CPU and Metal.
+                        let tolerance = max(abs(reference[channel]) * 3e-5, 3e-6)
+                        #expect(abs(actual[channel] - reference[channel]) <= tolerance,
+                                "\(backend) \(adjustment.kind) on \(source): CPU \(reference), GPU \(actual)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func selectionMixesOppositeFloat32Extremes() throws {
+        let bounds = IntRect(x: 0, y: 0, width: 1, height: 1)
+        let alpha: Float = 0.75
+        let value = Float.greatestFiniteMagnitude * alpha
+        var source = raster([SIMD4(value, value, value, alpha)], in: bounds)
+        let selection = Selection(mask: GrayBuffer(size: bounds.size, value: 128))
+        try FilterEngine().applyAdjustment(.invert, to: &source, canvas: bounds.size, selection: selection)
+        let actual = source.pixel(atDocument: .zero)
+        let weight: Float = 128 / 255
+        let expected = value * (1 - weight) - value * weight
+        #expect(actual == SIMD4(expected, expected, expected, alpha))
+    }
+
+    @Test func unboundedToneExtensionsKeepTheirEndpoints() {
+        let bounds = IntRect(x: 0, y: 0, width: 1, height: 1)
+        func evaluate(_ adjustment: Adjustment, _ straight: SIMD4<Float>) -> SIMD4<Float> {
+            let associated = SIMD4(straight.x * straight.w, straight.y * straight.w, straight.z * straight.w, straight.w)
+            let paint = Layer(name: "Paint", content: .pixels(raster([associated], in: bounds)))
+            let edit = Layer(name: "Adjustment", content: .adjustment(adjustment))
+            let document = Document(size: bounds.size, pixelFormat: .rgba32f, layers: [paint, edit], background: nil)
+            let sample = CPUComposite(document).pixel(at: .zero)
+            return SIMD4(sample.x / sample.w, sample.y / sample.w, sample.z / sample.w, sample.w)
+        }
+
+        var levels = LevelsParams()
+        levels.rgb.outputBlack = 0.25
+        levels.rgb.outputWhite = 0.75
+        var curves = CurvesParams()
+        curves.rgb = [CurvePoint(0.25, 0.375), CurvePoint(0.75, 0.625)]
+        for adjustment in [Adjustment.levels(levels), .curves(curves)] {
+            let actual = evaluate(adjustment, SIMD4(-0.5, 1, 4, 0.5))
+            #expect(actual == SIMD4(0, 0.75, 2.25, 0.5))
+        }
+        let gray = SIMD4<Float>(1000, 1000, 1000, 1)
+        for adjustment in [Adjustment.desaturate, .blackAndWhite(.init())] {
+            #expect(evaluate(adjustment, gray) == gray)
+        }
+    }
+
+    private func raster(_ pixels: [SIMD4<Float>], in bounds: IntRect) -> RasterContent {
+        var source = RasterContent(format: .rgba32f)
+        pixels.withUnsafeBufferPointer { source.writeFloatPixels($0, stride: bounds.width, in: bounds) }
+        return source
+    }
+
+    private func renderFloat(_ document: Document, context: MetalContext) throws -> [SIMD4<Float>] {
+        let plan = RenderLayer.plan(document)
+        let styles = LayerStyleCache(), cache = LayerTextureCache()
+        _ = styles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)
+        let command = try context.makeFrameCommand(label: "Float32 adjustment composite")
+        let output = try context.makeCompositeTexture(document.size, storage: .shared, format: .rgba32Float)
+        try cache.prepare(plan, region: document.bounds, context: context, styleBounds: styles)
+        let pass = try CompositePass(context: context, command: command, cache: cache, styles: styles, float32Readback: true)
+        try pass.encode(plan, into: CompositePlane(texture: output, origin: .zero), region: document.bounds)
+        pass.finish()
+        try command.complete()
+        var result = [SIMD4<Float>](repeating: .zero, count: document.bounds.area)
+        result.withUnsafeMutableBytes { bytes in
+            guard let address = bytes.baseAddress else { return }
+            output.getBytes(address, bytesPerRow: document.size.width * MemoryLayout<SIMD4<Float>>.stride,
+                            from: MTLRegionMake2D(0, 0, document.size.width, document.size.height), mipmapLevel: 0)
+        }
+        return result
+    }
+
     private func rangedHue() throws -> Adjustment {
         let data = Data(#"""
             {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{

@@ -5,7 +5,8 @@ package struct CPUComposite: Sendable {
     private let mode: ColorMode
 
     package init(_ document: Document) {
-        stack = Self.prepare(document.layers, profile: document.colorProfile)
+        stack = Self.prepare(document.layers, profile: document.colorProfile,
+                             range: .init(pixelFormat: document.pixelFormat))
         mode = document.colorMode
     }
 
@@ -26,7 +27,7 @@ package struct CPUComposite: Sendable {
         enum Content: Sendable {
             case raster(RasterContent, IntRect)
             case solid(SIMD4<Float>)
-            case adjustment(@Sendable (SIMD3<Float>, SIMD2<UInt32>) -> SIMD3<Float>)
+            case adjustment(AdjustmentMath.Transform, identity: Bool)
             case group([Chain])
             case artboard(Artboard, [Chain])
         }
@@ -36,8 +37,9 @@ package struct CPUComposite: Sendable {
         let mask: LayerMask?
         let mode: BlendMode
         let seed: UInt32
+        let range: AdjustmentMath.Range
 
-        init?(_ layer: Layer, profile: WorkingColorProfile) {
+        init?(_ layer: Layer, profile: WorkingColorProfile, range: AdjustmentMath.Range) {
             let opacity = clamp(layer.opacity * layer.fillOpacity, 0, 1)
             guard layer.isVisible, opacity > 0 else { return nil }
             switch layer.content {
@@ -45,14 +47,18 @@ package struct CPUComposite: Sendable {
                 guard let bounds = raster.surface.allocatedBounds else { return nil }
                 content = .raster(raster, bounds.offset(by: raster.offset))
             case .solidColor(let color): content = .solid(color.premultiplied)
-            case .adjustment(let adjustment): content = .adjustment(AdjustmentMath.prepare(adjustment.resolved(for: profile)))
+            case .adjustment(let adjustment):
+                let resolved = adjustment.resolved(for: profile)
+                content = .adjustment(AdjustmentMath.prepare(resolved, range: range),
+                                      identity: range == .unbounded && AdjustmentMath.isUnboundedIdentity(resolved))
             case .group(let group):
-                let children = CPUComposite.prepare(group.children, profile: profile)
+                let children = CPUComposite.prepare(group.children, profile: profile, range: range)
                 if let artboard = group.artboard { content = .artboard(artboard, children) }
                 else { content = .group(children) }
             case .inks: return nil
             }
             self.opacity = opacity
+            self.range = range
             mask = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
             mode = layer.blendMode
             seed = mode == .dissolve ? BlendMath.dissolveSeed(layer.id) : 0
@@ -84,15 +90,19 @@ package struct CPUComposite: Sendable {
 
         func composite(at point: IntPoint, over backdrop: SIMD4<Float>) -> SIMD4<Float> {
             switch content {
-            case .adjustment(let adjust):
+            case .adjustment(let adjust, let identity):
+                if identity && (mode == .normal || mode == .passThrough || mode == .dissolve) { return backdrop }
                 let strength = weight(at: point)
                 guard backdrop.w > 0, strength > 0 else { return backdrop }
-                let color = SIMD3(backdrop.x, backdrop.y, backdrop.z) / backdrop.w
+                var color = SIMD3(backdrop.x, backdrop.y, backdrop.z) / backdrop.w
+                if range == .unbounded { color = AdjustmentMath.fitFloat32(color) }
                 let xy = SIMD2(UInt32(truncatingIfNeeded: point.x), UInt32(truncatingIfNeeded: point.y))
                 let corrected = adjust(color, xy)
                 let blended = BlendMath.blendColor(color, corrected, mode)
                 let mix = mode == .dissolve ? (BlendMath.dissolveNoise(at: point, seed: seed) < strength ? 1 : 0) : strength
-                return backdrop + (SIMD4(blended * backdrop.w, backdrop.w) - backdrop) * mix
+                let associated = SIMD4(blended * backdrop.w, backdrop.w)
+                if range == .unbounded { return AdjustmentMath.mixAssociated(backdrop, associated, coverage: mix) }
+                return backdrop + (associated - backdrop) * mix
             case .group(let children) where mode == .passThrough:
                 let combined = CPUComposite.composite(children, at: point, over: backdrop)
                 return backdrop + (combined - backdrop) * weight(at: point)
@@ -102,7 +112,8 @@ package struct CPUComposite: Sendable {
         }
     }
 
-    private static func prepare(_ layers: [Layer], profile: WorkingColorProfile) -> [Chain] {
+    private static func prepare(_ layers: [Layer], profile: WorkingColorProfile,
+                                range: AdjustmentMath.Range) -> [Chain] {
         var chains: [Chain] = []
         var index = 0
         while index < layers.count {
@@ -110,8 +121,8 @@ package struct CPUComposite: Sendable {
             index += 1
             let firstClip = index
             while index < layers.count && layers[index].isClippingMask { index += 1 }
-            guard let node = Node(base, profile: profile) else { continue }
-            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, profile: profile) }
+            guard let node = Node(base, profile: profile, range: range) else { continue }
+            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, profile: profile, range: range) }
             chains.append(Chain(base: node, clips: clips))
         }
         return chains

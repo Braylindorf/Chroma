@@ -43,10 +43,10 @@ import Testing
         }
     }
 
-    /// Values above white count as white, and a color that can't become the point changes nothing.
-    @Test(arguments: [AdjustmentKind.levels, .curves]) func brightColorsStayInRange(_ kind: AdjustmentKind) async {
+    /// Picker controls use the unit range while an extended channel keeps its value in the composite.
+    @Test(arguments: [AdjustmentKind.levels, .curves]) func whitePointPickerKeepsExtendedChannels(_ kind: AdjustmentKind) async {
         await #expect(processExitsWith: .success) { [kind = kind as AdjustmentKind] in
-            try await TonePointPickerChecks().brightColorsStayInRange(kind)
+            try await TonePointPickerChecks().whitePointPickerKeepsExtendedChannels(kind)
         }
     }
 
@@ -269,7 +269,7 @@ enum PickedDepth: String, CaseIterable, Codable, Sendable {
         #expect(abs(levels.red.inputBlack - (7 * 0.2 + 0.65) / 8) < 0.001)
     }
 
-    func brightColorsStayInRange(_ kind: AdjustmentKind) async throws {
+    func whitePointPickerKeepsExtendedChannels(_ kind: AdjustmentKind) async throws {
         var document = Self.document(.thirtyTwo, adjustment: kind.defaultValue)
         var raster = Self.raster(.thirtyTwo)
         raster.writeFloatPixels([SIMD4(4, 0.7, 0.6, 1)], in: IntRect(origin: Self.white, size: IntSize(width: 1, height: 1)), selection: nil)
@@ -289,7 +289,8 @@ enum PickedDepth: String, CaseIterable, Codable, Sendable {
         #expect(await view.wait { session.history.entries.count == 2 })
         session.document.updateLayer(session.document.layers[1].id) { $0.isVisible = true }
         let result = try color(session.document, Self.white)
-        #expect(abs(result.max() - 1) <= 1 / 65535 && abs(result.min() - 1) <= 1 / 65535, "\(result)")
+        #expect(result.x == 4)
+        #expect(abs(result.y - 1) <= 1 / 65535 && abs(result.z - 1) <= 1 / 65535, "\(result)")
     }
 
     func clicksWithNothingToPickSayWhy() async throws {

@@ -65,7 +65,7 @@ public enum ToneMath {
         return (low, high)
     }
 
-    /// Channel values above white are white to these adjustments, and values below black are black.
+    /// The tone pickers place their control points in the unit interval.
     static func picked(_ color: SIMD3<Float>) throws(TonePointError) -> SIMD3<Float> {
         guard color.x.isFinite, color.y.isFinite, color.z.isFinite else { throw .notAColor }
         return simd_clamp(color, .zero, .one)

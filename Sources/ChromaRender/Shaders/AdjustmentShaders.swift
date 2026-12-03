@@ -229,6 +229,126 @@ extension ShaderSources {
         output.write(float4(adjusted, p.a), xy);
     }
 
+    // The bounded kernels retain their native integer and half-float rounding behavior.
+    float adj_extended_level(float x, device const float4 *p) {
+        if (p[1].y) return x;
+        float edge = saturate(x);
+        return adj_levels(edge, p) + (x - edge) * (p[1].x - p[0].w);
+    }
+
+    float adj_extended_curve(float x, device const float4 *p, uint channel) {
+        float4 head = p[channel];
+        if (head.y < 0) return x;
+        uint count = uint(head.y);
+        if (!count) return head.z;
+        uint start = uint(head.x);
+        float4 first = p[start], last = p[start + 2 * (count - 1)];
+        if (x >= first.x && x <= last.y) return adj_curve(x, p, channel);
+        bool below = x < first.x;
+        float4 segment = below ? first : last;
+        float slope = clamp((segment.w - segment.z) / max(segment.y - segment.x, 0x1p-126f), -1.0f, 1.0f);
+        return (below ? first.z : last.w) + (x - (below ? first.x : last.y)) * slope;
+    }
+
+    constant float adj_float_max = 0x1.fffffep127f;
+
+    float3 adj_fit_float32(float3 c, float scale) {
+        if (scale <= 1) return c * scale;
+        float limit = precise::divide(adj_float_max, scale);
+        return clamp(clamp(c, -limit, limit) * scale, -adj_float_max, adj_float_max);
+    }
+
+    float adj_exposure_exp2(float exponent) {
+        return exponent >= 128 ? adj_float_max : precise::exp2(exponent);
+    }
+
+    float adj_extended_exposure(float x, float4 p, float4 extended) {
+        float magnitude = abs(x);
+        if (magnitude > extended.y || (!p.y && magnitude < 0x1p-25f)) {
+            if (x == 0) return x;
+            float logLight = precise::log2(magnitude) * p.w + extended.w;
+            return copysign(adj_exposure_exp2(logLight * p.z), x);
+        }
+        float light = copysign(powr(magnitude, p.w) * p.x, x) + p.y;
+        float level = abs(light);
+        float result = level > extended.z ? adj_exposure_exp2(precise::log2(level) * p.z) : powr(level, p.z);
+        return copysign(result, light);
+    }
+
+    float3 adj_apply_unbounded(float3 c, device const float4 *p, uint operation, uint2 xy) {
+        float scale = max(abs(adj_min(c)), abs(adj_max(c))) > 0x1p100f ? 0x1p32f : 1.0f;
+        switch (operation) {
+        case 0:
+            return adj_fit_float32((c / scale - 0.5f / scale) * max(0.0f, 1 + p[0].y) + (0.5f + p[0].x) / scale, scale);
+        case 1:
+            return float3(adj_extended_level(adj_extended_level(c.x, p + 2), p),
+                          adj_extended_level(adj_extended_level(c.y, p + 4), p),
+                          adj_extended_level(adj_extended_level(c.z, p + 6), p));
+        case 2:
+            return float3(adj_extended_curve(adj_extended_curve(c.x, p, 1), p, 0),
+                          adj_extended_curve(adj_extended_curve(c.y, p, 2), p, 0),
+                          adj_extended_curve(adj_extended_curve(c.z, p, 3), p, 0));
+        case 3:
+            if (p[1].x) return adj_fit_float32(c, p[1].x);
+            return float3(adj_extended_exposure(c.x, p[0], p[1]), adj_extended_exposure(c.y, p[0], p[1]),
+                          adj_extended_exposure(c.z, p[0], p[1]));
+        case 6: {
+            float tone = chroma_luma(c / scale) * scale;
+            float shadows = 1 - smoothstep(0.0f, 0.5f, tone), highlights = smoothstep(0.5f, 1.0f, tone);
+            float3 shift = p[0].rgb * shadows + p[1].rgb * (1 - shadows - highlights) + p[2].rgb * highlights;
+            if (p[0].w) shift -= chroma_luma(shift);
+            return c + shift;
+        }
+        case 8: {
+            float3 input = c / scale;
+            float3 out = input * (1 - (1 - p[0].rgb) * p[0].w);
+            if (p[1].x) out += chroma_luma(input - out);
+            return adj_fit_float32(out, scale);
+        }
+        case 9: {
+            float4 input = float4(c / scale, 1 / scale);
+            float red = dot(input, p[0]);
+            return adj_fit_float32(p[3].x ? float3(red) : float3(red, dot(input, p[1]), dot(input, p[2])), scale);
+        }
+        case 4: case 5: case 7: case 10: case 15: case 18: {
+            float peak = max(1.0f, adj_max(c));
+            float3 base = precise::divide(max(c, 0.0f), float3(peak));
+            float3 residual = operation == 7 ? float3(0) : min(c, 0.0f);
+            if (operation != 15) return adj_apply(base, p, operation, xy) * peak + residual;
+            float3 x = base / (base + (1 - base) * p[0].x);
+            float contrast = p[0].y;
+            float3 adjusted = contrast < 0 ? x + (0.5f - x) * -contrast :
+                              saturate(x + 2 * contrast * (2 * x - 1) * x * (1 - x));
+            return adjusted * peak + residual;
+        }
+        case 12: return adj_apply(saturate(c), p, operation, xy);
+        case 16: {
+            #pragma clang fp reassociate(off)
+            return float3(adj_min(c) * 0.5f + adj_max(c) * 0.5f);
+        }
+        default: return adj_apply(c, p, operation, xy);
+        }
+    }
+
+    kernel void chroma_adjust_unbounded(texture2d<float, access::read> input [[texture(0)]],
+                                        texture2d<float, access::write> output [[texture(1)]],
+                                        device const float4 *parameters [[buffer(0)]],
+                                        constant uint4 &args [[buffer(1)]],
+                                        uint2 xy [[thread_position_in_grid]]) {
+        float4 p = input.read(xy);
+        if (p.a <= 0) {
+            output.write(float4(0), xy);
+        } else if (args.x == 20) {
+            output.write(p, xy);
+        } else {
+            bool opaque = p.a == 1;
+            float3 c = opaque ? p.rgb : clamp(precise::divide(p.rgb, float3(p.a)), -adj_float_max, adj_float_max);
+            float3 adjusted = adj_apply_unbounded(c, parameters, args.x, xy + args.yz);
+            float3 associated = opaque ? adjusted : clamp(adjusted * p.a, -adj_float_max, adj_float_max);
+            output.write(float4(associated, p.a), xy);
+        }
+    }
+
     kernel void chroma_adjust_exact16(device const ushort4 *baseline [[buffer(0)]],
                                       device ushort4 *output [[buffer(1)]],
                                       device const float4 *parameters [[buffer(2)]],

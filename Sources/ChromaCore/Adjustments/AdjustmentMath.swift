@@ -2,9 +2,20 @@ import Foundation
 import simd
 
 public enum AdjustmentMath {
-    /// Applies an adjustment to one straight-alpha color (rgb 0…1, alpha untouched).
-    public static func apply(_ adjustment: Adjustment, to c: SIMD4<Float>) -> SIMD4<Float> {
-        let rgb = prepare(adjustment)(c.rgb, .zero)
+    /// The adjustment domain follows document storage, independently of render target precision.
+    public enum Range: Sendable, Equatable {
+        case bounded
+        case unbounded
+
+        public init(pixelFormat: PixelFormat) {
+            self = pixelFormat == .rgba32f ? .unbounded : .bounded
+        }
+    }
+
+    /// Applies an adjustment to one straight-alpha color, preserving alpha.
+    public static func apply(_ adjustment: Adjustment, to c: SIMD4<Float>, range: Range = .bounded) -> SIMD4<Float> {
+        if range == .unbounded && c.w == 0 { return .zero }
+        let rgb = prepare(adjustment, range: range)(c.rgb, .zero)
         return SIMD4(rgb, c.w)
     }
 
@@ -53,7 +64,13 @@ public enum AdjustmentMath {
         }
     }
 
-    static func prepare(_ adjustment: Adjustment) -> @Sendable (SIMD3<Float>, SIMD2<UInt32>) -> SIMD3<Float> {
+    typealias Transform = @Sendable (SIMD3<Float>, SIMD2<UInt32>) -> SIMD3<Float>
+
+    static func prepare(_ adjustment: Adjustment, range: Range = .bounded) -> Transform {
+        range == .unbounded ? prepareUnbounded(adjustment) : prepareBounded(adjustment)
+    }
+
+    private static func prepareBounded(_ adjustment: Adjustment) -> Transform {
         switch adjustment {
         case .brightnessContrast(let p):
             let gain = exp2(-2.5 * p.brightness / 150)
@@ -209,6 +226,157 @@ public enum AdjustmentMath {
         }
     }
 
+    static func fitFloat32(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        let limit = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
+        return simd_clamp(c, -limit, limit)
+    }
+
+    static func mixAssociated(_ original: SIMD4<Float>, _ adjusted: SIMD4<Float>, coverage: Float) -> SIMD4<Float> {
+        if coverage == 1 || original == adjusted { return adjusted }
+        if coverage == 0 { return original }
+        let rgb = original.rgb * (1 - coverage) + adjusted.rgb * coverage
+        return SIMD4(fitFloat32(rgb), original.w)
+    }
+
+    // Shared with the Metal parameter encoder so no-op settings can copy associated samples.
+    package static func isUnboundedIdentity(_ adjustment: Adjustment) -> Bool {
+        switch adjustment {
+        case .brightnessContrast(let p): p.brightness == 0 && p.contrast == 0
+        case .levels(let p): p.rgb.isIdentity && p.red.isIdentity && p.green.isIdentity && p.blue.isIdentity
+        case .curves(let p): [p.rgb, p.red, p.green, p.blue].allSatisfy { AdjustmentCurve($0).isIdentity }
+        case .exposure(let p): p.exposure == 0 && p.offset == 0 && p.gamma == 1
+        case .vibrance(let p): p.vibrance == 0 && p.saturation == 0
+        case .hueSaturation(let p): p.isIdentity
+        case .colorBalance(let p): p.shadows == .zero && p.midtones == .zero && p.highlights == .zero
+        case .photoFilter(let p): p.density == 0
+        case .channelMixer(let p): p == ChannelMixerParams()
+        case .selectiveColor(let p): p.ranges.values.allSatisfy { $0 == .zero }
+        default: false
+        }
+    }
+
+    private static func prepareUnbounded(_ adjustment: Adjustment) -> Transform {
+        if isUnboundedIdentity(adjustment) { return { c, _ in c } }
+
+        switch adjustment {
+        case .brightnessContrast(let p) where p.useLegacy:
+            let gain = max(0, 1 + p.contrast / 100), bias = 0.5 + p.brightness / 255
+            return { c, _ in
+                let scale = arithmeticScale(c)
+                return fitFloat32(((c / scale - 0.5 / scale) * gain + bias / scale), scaledBy: scale)
+            }
+        case .levels(let p):
+            return { c, _ in
+                SIMD3(extendedLevel(extendedLevel(c.x, p.red), p.rgb),
+                      extendedLevel(extendedLevel(c.y, p.green), p.rgb),
+                      extendedLevel(extendedLevel(c.z, p.blue), p.rgb))
+            }
+        case .curves(let p):
+            let master = AdjustmentCurve(p.rgb)
+            let red = AdjustmentCurve(p.red), green = AdjustmentCurve(p.green), blue = AdjustmentCurve(p.blue)
+            return { c, _ in
+                SIMD3(master.extendedSample(red.extendedSample(c.x)), master.extendedSample(green.extendedSample(c.y)),
+                      master.extendedSample(blue.extendedSample(c.z)))
+            }
+        case .exposure(let p):
+            let gain = exp2(p.exposure), tone = p.toneGamma, power = 1 / (max(0.01, p.gamma) * tone)
+            let encodedGain = exp2(p.exposure / tone)
+            if p.offset == 0, p.gamma == 1 {
+                return { c, _ in fitFloat32(c, scaledBy: encodedGain) }
+            }
+            let limits = exposureLimits(stops: p.exposure, tone: tone, power: power)
+            return { c, _ in
+                SIMD3(extendedExposure(c.x, p, gain: gain, power: power, limits: limits),
+                      extendedExposure(c.y, p, gain: gain, power: power, limits: limits),
+                      extendedExposure(c.z, p, gain: gain, power: power, limits: limits))
+            }
+        case .colorBalance(let p):
+            return { c, _ in
+                let scale = arithmeticScale(c)
+                let tone = luma(c / scale) * scale
+                let shadows = 1 - smooth(0, 0.5, tone), highlights = smooth(0.5, 1, tone)
+                var shift = (p.shadows * shadows + p.midtones * (1 - shadows - highlights) + p.highlights * highlights) / 100
+                if p.preserveLuminosity { shift -= luma(shift) }
+                return c + shift
+            }
+        case .photoFilter(let p):
+            let multiplier = 1 - (1 - p.color.simd.rgb) * (p.density / 100)
+            return { c, _ in
+                let scale = arithmeticScale(c)
+                let input = c / scale
+                var out = input * multiplier
+                if p.preserveLuminosity { out += luma(input - out) }
+                return fitFloat32(out, scaledBy: scale)
+            }
+        case .channelMixer(let p):
+            let red = p.red / 100, green = p.green / 100, blue = p.blue / 100
+            return { c, _ in
+                let scale = arithmeticScale(c)
+                let input = SIMD4(c / scale, 1 / scale)
+                let r = dot(input, red)
+                let out = p.monochrome ? SIMD3(repeating: r) : SIMD3(r, dot(input, green), dot(input, blue))
+                return fitFloat32(out, scaledBy: scale)
+            }
+        case .brightnessContrast, .vibrance, .hueSaturation, .selectiveColor, .blackAndWhite:
+            let adjust = prepareBounded(adjustment)
+            return { c, xy in
+                // Normalize only positive channels and retain the signed residual for color edits.
+                let peak = max(1, c.max())
+                let result = adjust(simd_max(c, .zero) / peak, xy) * peak
+                if case .blackAndWhite = adjustment { return result }
+                return result + simd_min(c, .zero)
+            }
+        case .posterize:
+            let adjust = prepareBounded(adjustment)
+            return { c, xy in adjust(unit(c), xy) }
+        case .desaturate:
+            return { c, _ in SIMD3(repeating: c.min() * 0.5 + c.max() * 0.5) }
+        case .invert, .threshold, .gradientMap:
+            return prepareBounded(adjustment)
+        }
+    }
+
+    private static func extendedLevel(_ x: Float, _ p: LevelsChannel) -> Float {
+        if p.isIdentity { return x }
+        let edge = clamp(x, 0, 1)
+        return level(edge, p) + (x - edge) * (p.outputWhite - p.outputBlack)
+    }
+
+    /// Stay in ordinary Float32 arithmetic while decoding and re-encoding have headroom.
+    package static func exposureLimits(stops: Float, tone: Float, power: Float) -> SIMD2<Float> {
+        SIMD2(exp2(min(120, (100 - stops) / tone)), exp2(min(120, 120 / power)))
+    }
+
+    private static func extendedExposure(_ x: Float, _ p: ExposureParams, gain: Float, power: Float,
+                                         limits: SIMD2<Float>) -> Float {
+        let magnitude = abs(x)
+        if magnitude > limits.x || (p.offset == 0 && magnitude < 0x1p-25) {
+            if x == 0 { return x }
+            let logLight = log2(magnitude) * p.toneGamma + p.exposure
+            return copysign(exposureExp2(logLight * power), x)
+        }
+        let light = copysign(pow(magnitude, p.toneGamma) * gain, x) + p.offset
+        let level = abs(light)
+        let output = level > limits.y ? exposureExp2(log2(level) * power) : pow(level, power)
+        return copysign(output, light)
+    }
+
+    private static func exposureExp2(_ exponent: Float) -> Float {
+        if exponent >= 128 { return .greatestFiniteMagnitude }
+        return exp2(exponent)
+    }
+
+    /// Leave headroom for intermediate arithmetic only at the far end of the Float32 range.
+    private static func arithmeticScale(_ c: SIMD3<Float>) -> Float {
+        max(abs(c.min()), abs(c.max())) > 0x1p100 ? 0x1p32 : 1
+    }
+
+    private static func fitFloat32(_ c: SIMD3<Float>, scaledBy scale: Float) -> SIMD3<Float> {
+        guard scale > 1 else { return c * scale }
+        let limit = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude / scale)
+        return fitFloat32(simd_clamp(c, -limit, limit) * scale)
+    }
+
     static func level(_ x: Float, _ p: LevelsChannel) -> Float {
         let normalized = clamp((x - p.inputBlack) / max(p.inputWhite - p.inputBlack, 1e-6), 0, 1)
         return clamp(lerp(p.outputBlack, p.outputWhite, pow(normalized, 1 / max(0.01, p.gamma))), 0, 1)
@@ -279,6 +447,7 @@ package struct AdjustmentCurve {
     package let segments: [SIMD4<Float>]
     package let first: Float
     package let last: Float
+    package let isIdentity: Bool
 
     package init(_ points: [CurvePoint]) {
         var knots: [CurvePoint] = []
@@ -290,6 +459,7 @@ package struct AdjustmentCurve {
         if knots.isEmpty { knots = CurvePoint.identity }
         first = knots[0].y
         last = knots[knots.count - 1].y
+        isIdentity = knots.first?.x == 0 && knots.last?.x == 1 && knots.allSatisfy { $0.x == $0.y }
         guard knots.count > 1 else { segments = []; return }
 
         let widths = zip(knots, knots.dropFirst()).map { $1.x - $0.x }
@@ -317,6 +487,20 @@ package struct AdjustmentCurve {
             rows.append(SIMD4(m0, m1, 0, 0))
         }
         segments = rows
+    }
+
+    func extendedSample(_ x: Float) -> Float {
+        if isIdentity { return x }
+        guard let first = segments.first else { return self.first }
+        let last = segments[segments.count - 2]
+        if x < first.x { return Self.extend(x, first.x, first.z, first) }
+        if x > last.y { return Self.extend(x, last.y, last.w, last) }
+        return sample(x)
+    }
+
+    private static func extend(_ x: Float, _ edge: Float, _ value: Float, _ segment: SIMD4<Float>) -> Float {
+        let slope = clamp((segment.w - segment.z) / max(segment.y - segment.x, Float.leastNormalMagnitude), -1, 1)
+        return value + (x - edge) * slope
     }
 
     func sample(_ x: Float) -> Float {

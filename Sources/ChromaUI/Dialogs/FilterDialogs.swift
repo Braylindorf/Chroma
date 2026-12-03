@@ -197,8 +197,10 @@ struct AdjustmentDialog: View {
         let engine = session.filterEngine
         let mode = session.document.colorMode
         let resolved = a.resolved(for: session.document.colorProfile)
+        let pixelFormat = session.document.pixelFormat
         return LayerPreview.Edit(
-            pixels: { try engine.applyAdjustment(resolved, to: &$0, canvas: $1, selection: $2, mode: mode) },
+            pixels: { try engine.applyDocumentAdjustment(resolved, to: &$0, canvas: $1, selection: $2,
+                                                         mode: mode, pixelFormat: pixelFormat) },
             mask: { try engine.applyAdjustment(a, to: &$0, canvas: $1, selection: $2) },
             inks: { try $0.apply(a, bounds: IntRect(size: $1), selection: $2) }
         )

@@ -75,7 +75,15 @@ package extension RasterContent {
                     let i = (y - bounds.y) * Tile.size + x - bounds.x
                     let before = tile[i]
                     let new = pixels[(y - region.y) * region.width + x - region.x]
-                    let result = coverage == 255 ? new : before + (new - before) * (Float(coverage) / 255)
+                    let weight = Float(coverage) / 255
+                    var result = coverage == 255 ? new : before + (new - before) * weight
+                    if coverage < 255 && (!result.x.isFinite || !result.y.isFinite || !result.z.isFinite) {
+                        // Opposite finite extremes can overflow the difference before weighting.
+                        let limit = Float.greatestFiniteMagnitude
+                        for channel in 0..<3 where !result[channel].isFinite && before[channel].isFinite && new[channel].isFinite {
+                            result[channel] = clamp(before[channel] * (1 - weight) + new[channel] * weight, -limit, limit)
+                        }
+                    }
                     if result != before {
                         tile[i] = result
                         changed = true

@@ -159,11 +159,13 @@ final class CompositePass {
         case .adjustment(let adjustment):
             // Exact readback already starts each chunk at texture coordinate (0, 0).
             if targetIsRegionScratch || (exactOutput && target.origin == region.origin) {
-                try compositeAdjustment(adjustment, layer: layer, from: target, into: target, region: region)
+                try compositeAdjustment(adjustment, layer: layer, from: target, into: target,
+                                        region: region, range: node.adjustmentRange)
             } else {
                 try withScratch(region) { input in
                     try apply(.replace, from: target, to: input, region: region)
-                    try compositeAdjustment(adjustment, layer: layer, from: input, into: target, region: region)
+                    try compositeAdjustment(adjustment, layer: layer, from: input, into: target,
+                                            region: region, range: node.adjustmentRange)
                 }
             }
         default:
@@ -172,13 +174,14 @@ final class CompositePass {
     }
 
     private func compositeAdjustment(_ adjustment: Adjustment, layer: Layer, from input: CompositePlane,
-                                     into target: CompositePlane, region: IntRect) throws {
+                                     into target: CompositePlane, region: IntRect, range: AdjustmentMath.Range) throws {
         try withScratch(region) { adjusted in
             // AdjustmentGPU owns its encoder and reads a texture local to this region.
             finish()
             try adjustments.encode(adjustment, input: input.texture, output: adjusted.texture,
-                                   origin: region.origin, frameCommand: command)
-            try apply(.mix, from: adjusted, to: target, region: region, layer: layer)
+                                   origin: region.origin, frameCommand: command, range: range)
+            try apply(range == .unbounded ? .unboundedAdjustmentMix : .mix,
+                      from: adjusted, to: target, region: region, layer: layer)
         }
     }
 
@@ -340,7 +343,7 @@ final class CompositePass {
         try body(CompositePlane(texture: texture, origin: region.origin))
     }
 
-    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap }
+    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix }
 
     private func apply(_ operation: Operation, from source: CompositePlane? = nil,
                        to target: CompositePlane, region: IntRect, color: SIMD4<Float> = .zero,
@@ -365,7 +368,8 @@ final class CompositePass {
             gridFactor: UInt32(cache.grid.factor))
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
-        let floatMask = mask?.texture != nil && (float32Readback || mask?.is16Bit == true)
+        let floatMask = mask?.texture != nil
+            && (float32Readback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix)
         if floatMask {
             dispatchPipeline = try context.computePipeline("chroma_composite_float_mask")
             compute.setComputePipelineState(dispatchPipeline)
