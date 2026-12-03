@@ -11,7 +11,7 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | Folder in `Sources/ChromaUI` | Holds |
 | --- | --- |
 | `App/` | Scenes (`ChromaScenes.swift`), the app delegate, File-menu flows (`DocumentActions.swift`), the Start window (`StartView.swift`, `StartProjects.swift`, `ProjectLibrary.swift`, `RecentDocuments.swift`), the debug self-test |
-| `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`) |
+| `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`, `ExportSlicesItem.swift`), the rules its items share (`MenuItems.swift`) and what it shows about windows (`MenuWindowState.swift`) |
 | `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
 | `Session/` | `AppModel`, `EditorSession` and its core extensions, `DialogRequest`, the profile library, gate and Color Settings (see [Color profiles](#color-profiles)) |
 | `Canvas/` | `CanvasNSView` (input and the Metal view), the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
@@ -95,7 +95,14 @@ commit writes.
 - `ChromaCommands` builds the menu bar. Items act on `AppModel.activeSession`. An item
   that cannot apply is disabled; its reason comes from `EditorSession.Availability`
   (`Session/EditorSession+Availability.swift`), which is also where a color-mode gate becomes visible
-  (`InkOperation.reason`).
+  (`InkOperation.reason`), and `disabledMenuItem(because:)` shows it.
+- Put every item that needs a document inside `DocumentItems`, which disables them all when `commandTarget` finds
+  none (no document in front, or a dialog open on it). Items outside it are app-wide, or take text first
+  (`textEditingMenuItem`, Undo, Redo). `MenuBarTests` lists the app-wide items and fails for any other item that is
+  enabled without a document.
+- A title ends in "…" only when the item asks for something before it acts.
+- Text focus, full screen and the tab bar are AppKit state that SwiftUI can't observe. Menus read them from
+  `MenuWindowState`, which copies them after each event and writes only when an answer changes.
 - SwiftUI re-evaluates `Commands` lazily, so `MenuRefresher` keeps items current for keyboard shortcuts, and
   `TextEditingKeys` lets ⌘A ⌘C ⌘X ⌘V ⌘Z reach a focused text field first.
 - A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
@@ -341,6 +348,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
+| `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog or a focused text field, titles, shortcuts, and what doesn't rebuild it |
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
 | `LabReadoutTests.swift` | Sampler and pointer Lab readouts drifting from the native samples |

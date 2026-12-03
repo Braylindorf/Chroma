@@ -17,6 +17,5 @@ struct PixelAspectRatioMenu: View {
                 }
             }
         }
-        .disabled(session == nil)
     }
 }

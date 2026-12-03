@@ -9,10 +9,12 @@ struct TypeCommands: Commands {
         // `menuFacts` instead of the document: the Type menu updates only when its own answers change.
         let facts = s?.menuFacts
         CommandMenu("Type") {
-            Button(facts?.paragraphText == true ? "Convert to Point Text" : "Convert to Paragraph Text") {
-                s?.toggleParagraphText()
+            DocumentItems(session: s) {
+                Button(facts?.paragraphText == true ? "Convert to Point Text" : "Convert to Paragraph Text") {
+                    s?.toggleParagraphText()
+                }
+                .disabled(facts?.convertTextReason != nil)
             }
-            .disabled(s == nil || facts?.convertTextReason != nil)
         }
     }
 }

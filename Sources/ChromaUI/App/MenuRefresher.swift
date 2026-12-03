@@ -11,6 +11,7 @@ import Observation
 @MainActor
 enum MenuRefresher {
     private static var last: MenuState?
+    private static var needsAnotherPass = false
     private static var monitor: Any?
     /// Number of menu refreshes so far (diagnostics and tests).
     private(set) static var refreshCount = 0
@@ -32,10 +33,13 @@ enum MenuRefresher {
         return (UInt32(NSF1FunctionKey)...UInt32(NSF35FunctionKey)).contains(key)
     }
 
-    /// Brings the menus up to date if anything they show changed since the last refresh.
+    /// Brings the menus up to date if anything they show changed since the last refresh. SwiftUI rebuilds its side
+    /// a run-loop turn after a change, so a refresh in the same turn can still get the old items: the call after
+    /// a changed state refreshes too.
     static func refreshIfNeeded() {
         let state = MenuState(AppModel.shared)
-        guard state != last else { return }
+        guard state != last || needsAnotherPass else { return }
+        needsAnotherPass = state != last
         last = state
         refreshNow()
     }

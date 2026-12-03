@@ -17,6 +17,7 @@ struct MenuState: Equatable {
     var historyCount = 0
     var hasDialog = false
     var isSaving = false
+    var isConverting = false
     var lastFilter: FilterKind?
     var hasLastSelection = false
     var canZoomIn = false
@@ -36,6 +37,8 @@ struct MenuState: Equatable {
     var performanceHUD = false
     /// Type menu: whether the target text layer is paragraph text (nil: no text layer).
     var paragraphText: Bool?
+    var isEditingText = false
+    var documentWindow = MenuWindowState.DocumentWindow()
 
     @MainActor init(_ app: AppModel) {
         sessionCount = app.sessions.count
@@ -44,6 +47,8 @@ struct MenuState: Equatable {
         snap = SnapPreferences.shared.settings
         performanceHUD = PerformanceHUDSettings.shared.isVisible
         rulerUnit = CanvasPreferences.shared.rulerUnit
+        isEditingText = MenuWindowState.shared.isEditingText
+        documentWindow = MenuWindowState.shared.documentWindow
         guard let s = app.activeSession else { return }
         session = s.id
         structure = s.structureRevision
@@ -51,6 +56,7 @@ struct MenuState: Equatable {
         historyCount = s.history.entries.count
         hasDialog = s.activeDialog != nil
         isSaving = s.isSaving
+        isConverting = s.isConvertingMode
         lastFilter = s.lastFilter?.kind
         hasLastSelection = s.lastSelection != nil
         canZoomIn = s.viewSummary.canZoomIn
@@ -144,27 +150,28 @@ struct FileCommands: Commands {
                 .keyboardShortcut("w", modifiers: [.command, .option])
                 .disabled(app.sessions.isEmpty)
             Divider()
-            Button("Save") { if let s { DocumentActions.save(s) } }
-                .keyboardShortcut("s")
-                .disabled(s == nil || s?.isSaving == true)
-            Button("Save As…") { if let s { DocumentActions.saveAs(s) } }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(s == nil || s?.isSaving == true)
+            DocumentItems(session: s) {
+                Button("Save") { if let s { DocumentActions.save(s) } }
+                    .keyboardShortcut("s")
+                    .disabled(s?.isSaving == true)
+                Button("Save As…") { if let s { DocumentActions.saveAs(s) } }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(s?.isSaving == true)
+            }
         }
         CommandGroup(replacing: .importExport) {
             Menu("Export") {
-                Button("Quick Export as PNG") { if let s { DocumentActions.quickExportPNG(s) } }
-                    .keyboardShortcut("'", modifiers: [.command, .option, .shift])
-                    .disabled(because: s == nil ? "Open a document to export." :
-                        s?.quickPNGReason)
-                Button("Export As…") { s?.activeDialog = .export }
-                    .keyboardShortcut("w", modifiers: [.command, .option, .shift])
-                    .disabled(s == nil)
-                Button("Artboards to Files…") { if let s { SliceExport.run(s, batch: .artboards) } }
-                    .disabled(because: s?.menuFacts.artboardExportReason ?? (s == nil ? "Open a document to export." : nil))
-                Button("Export Slices…") { if let s { SliceExport.run(s) } }
-                    .disabled(because: s.flatMap { SliceExport.unavailableReason(in: $0.snapshot) }
-                              ?? (s == nil ? "Open a document to export." : nil))
+                DocumentItems(session: s) {
+                    Button("Quick Export as PNG…") { if let s { DocumentActions.quickExportPNG(s) } }
+                        .keyboardShortcut("'", modifiers: [.command, .option, .shift])
+                        .disabledMenuItem(because: s == nil ? "Open a document to export." :
+                            s?.quickPNGReason)
+                    Button("Export As…") { s?.activeDialog = .export }
+                        .keyboardShortcut("w", modifiers: [.command, .option, .shift])
+                    Button("Artboards to Files…") { if let s { SliceExport.run(s, batch: .artboards) } }
+                        .disabledMenuItem(because: s?.menuFacts.artboardExportReason ?? (s == nil ? "Open a document to export." : nil))
+                    ExportSlicesItem(session: s)
+                }
             }
         }
         CommandGroup(replacing: .printItem) {}
@@ -181,62 +188,63 @@ struct EditCommands: Commands {
         let a = s?.availability
         // Titles: `UndoMenuTitles` names the action on the AppKit items ("Undo Opacity") without a rebuild.
         let h = s?.undoRedo
+        let editingText = MenuWindowState.shared.isEditingText
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") {
                 if !TextResponder.send(Selector(("undo:"))) { s?.undo() }
             }
             .keyboardShortcut("z")
-            .disabled(!TextResponder.isActive && (!(h?.canUndo ?? false) && !(s?.activeTool.hasPendingState ?? false)))
+            .disabled(!editingText && (!(h?.canUndo ?? false) && !(s?.activeTool.hasPendingState ?? false)))
             Button("Redo") {
                 if !TextResponder.send(Selector(("redo:"))) { s?.redo() }
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
-            .disabled(!TextResponder.isActive && (!(h?.canRedo ?? false)))
+            .disabled(!editingText && (!(h?.canRedo ?? false)))
         }
         CommandGroup(replacing: .pasteboard) {
             Button("Cut") { if !TextResponder.send(#selector(NSText.cut(_:))) { s?.cut() } }
                 .keyboardShortcut("x")
-                .disabled(s == nil)
-                .disabled(because: TextResponder.isActive ? nil : a?.cutPixels)
+                .textEditingMenuItem(for: s, because: a?.cutPixels)
             Button("Copy") { if !TextResponder.send(#selector(NSText.copy(_:))) { s?.copy() } }
                 .keyboardShortcut("c")
-                .disabled(s == nil)
-                .disabled(because: TextResponder.isActive ? nil : (a?.copyPixels ?? a?.copy))
-            Button("Copy Merged") { s?.copy(merged: true) }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(s == nil)
-                .disabled(because: s?.inkReason(.copyMerged))
+                .textEditingMenuItem(for: s, because: a?.copyPixels ?? a?.copy)
+            DocumentItems(session: s) {
+                Button("Copy Merged") { s?.copy(merged: true) }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabledMenuItem(because: s?.inkReason(.copyMerged))
+            }
             Button("Paste") { if !TextResponder.send(#selector(NSText.paste(_:))) { s?.paste() } }
                 .keyboardShortcut("v")
-                .disabled(s == nil && !TextResponder.isActive)
-                .disabled(because: TextResponder.isActive ? nil : s?.clipboardPasteReason)
-            Button("Clear") { s?.clearSelectedPixels() }
-                .disabled(because: a?.clearPixels)
-            Divider()
-            Button("Fill…") { s?.activeDialog = .fill }
-                .keyboardShortcut(FunctionKey.f5, modifiers: .shift)
-                .disabled(because: a?.exactPixelEdit)
-            // DOCK & WORKSPACE: Pattern commands
-            Button("Fill with Pattern") { s?.fillSelectionWithCurrentPattern() }
-                .disabled(a?.exactPixelEdit != nil || PatternPresetStore.shared.selectedPattern == nil)
-                .disabled(because: s?.inkReason(.patternFill))
-            Button("Define Pattern…") { s?.promptDefinePattern() }
-                .disabled(s == nil || a?.needsLayer != nil)
-                .disabled(because: s?.inkReason(.pattern))
-            Button("Stroke…") { s?.activeDialog = .stroke }
-                .disabled(because: a?.needsSelection ?? a?.exactPixelEdit)
-                .disabled(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.stroke) : nil)
-            Divider()
-            Button("Free Transform") { if let s { SelectionTools.beginFreeTransform(s) } }
-                .keyboardShortcut("t")
+                .textEditingMenuItem(for: s, because: s?.clipboardPasteReason)
+            DocumentItems(session: s) {
+                Button("Clear") { s?.clearSelectedPixels() }
+                    .disabledMenuItem(because: a?.clearPixels)
+                Divider()
+                Button("Fill…") { s?.activeDialog = .fill }
+                    .keyboardShortcut(FunctionKey.f5, modifiers: .shift)
+                    .disabledMenuItem(because: a?.exactPixelEdit)
+                // DOCK & WORKSPACE: Pattern commands
+                Button("Fill with Pattern") { s?.fillSelectionWithCurrentPattern() }
+                    .disabled(a?.exactPixelEdit != nil || PatternPresetStore.shared.selectedPattern == nil)
+                    .disabledMenuItem(because: s?.inkReason(.patternFill))
+                Button("Define Pattern…") { s?.promptDefinePattern() }
+                    .disabled(a?.needsLayer != nil)
+                    .disabledMenuItem(because: s?.inkReason(.pattern))
+                Button("Stroke…") { s?.activeDialog = .stroke }
+                    .disabledMenuItem(because: a?.needsSelection ?? a?.exactPixelEdit)
+                    .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.stroke) : nil)
+                Divider()
+                Button("Free Transform") { if let s { SelectionTools.beginFreeTransform(s) } }
+                    .keyboardShortcut("t")
+                    .disabled(a?.needsLayer != nil)
+                    .disabledMenuItem(because: s?.inkReason(.freeTransform))
+                Menu("Transform") {
+                    Button("Flip Horizontal") { s?.flipActiveLayer(horizontal: true) }
+                    Button("Flip Vertical") { s?.flipActiveLayer(horizontal: false) }
+                }
                 .disabled(a?.needsLayer != nil)
-                .disabled(because: s?.inkReason(.freeTransform))
-            Menu("Transform") {
-                Button("Flip Horizontal") { s?.flipActiveLayer(horizontal: true) }
-                Button("Flip Vertical") { s?.flipActiveLayer(horizontal: false) }
+                .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
             }
-            .disabled(a?.needsLayer != nil)
-            .disabled(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
         }
         CommandGroup(replacing: .textEditing) {
             if let s, s.isConvertingMode, s.inkConversion != nil {
@@ -244,10 +252,12 @@ struct EditCommands: Commands {
             }
             Button("Color Settings…") { ColorSettingsWindow.show() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
-            Button("Assign Profile…") { s?.activeDialog = .colorProfile(convert: false) }
-                .disabled(because: s == nil ? "Open a document first." : s?.profileCommandReason(.assign))
-            Button("Convert to Profile…") { s?.activeDialog = .colorProfile(convert: true) }
-                .disabled(because: s == nil ? "Open a document first." : s?.profileCommandReason(.convert))
+            DocumentItems(session: s) {
+                Button("Assign Profile…") { s?.activeDialog = .colorProfile(convert: false) }
+                    .disabledMenuItem(because: s == nil ? "Open a document first." : s?.profileCommandReason(.assign))
+                Button("Convert to Profile…") { s?.activeDialog = .colorProfile(convert: true) }
+                    .disabledMenuItem(because: s == nil ? "Open a document first." : s?.profileCommandReason(.convert))
+            }
         }
     }
 }
@@ -295,54 +305,51 @@ struct ImageCommands: Commands {
         let s = commandTarget(AppModel.shared.activeSession)
         let a = s?.availability
         CommandMenu("Image") {
-            Menu("Mode") { Self.modeItems(for: s) }
-            .disabled(s == nil || s?.isConvertingMode == true)
-            Menu("Adjustments") {
-                ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
-                    if i > 0 { Divider() }
-                    ForEach(section) { kind in
-                        let title = kind.displayName + (kind.isParameterless ? "" : "…")
-                        if let (key, mods) = Self.shortcut(kind) {
-                            Button(title) { s?.runAdjustment(kind) }.keyboardShortcut(key, modifiers: mods)
-                                .disabled(because: s?.adjustmentReason(kind, observed: true))
-                        } else {
-                            Button(title) { s?.runAdjustment(kind) }
-                                .disabled(because: s?.adjustmentReason(kind, observed: true))
+            DocumentItems(session: s) {
+                Menu("Mode") { Self.modeItems(for: s) }
+                .disabled(s?.isConvertingMode == true)
+                Menu("Adjustments") {
+                    ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
+                        if i > 0 { Divider() }
+                        ForEach(section) { kind in
+                            let title = kind.displayName + (kind.isParameterless ? "" : "…")
+                            if let (key, mods) = Self.shortcut(kind) {
+                                Button(title) { s?.runAdjustment(kind) }.keyboardShortcut(key, modifiers: mods)
+                                    .disabledMenuItem(because: s?.adjustmentReason(kind, observed: true))
+                            } else {
+                                Button(title) { s?.runAdjustment(kind) }
+                                    .disabledMenuItem(because: s?.adjustmentReason(kind, observed: true))
+                            }
                         }
                     }
                 }
-            }
-            .disabled(s == nil || a?.exactPixelEdit != nil)
-            Divider()
-            Button("Image Size…") { s?.activeDialog = .imageSize }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(s == nil)
-                .disabled(because: s?.inkReason(.imageSize))
-            Button("Canvas Size…") { s?.activeDialog = .canvasSize }
-                .keyboardShortcut("c", modifiers: [.command, .option])
-                .disabled(s == nil)
-                .disabled(because: s?.inkReason(.canvasSize))
-            Menu("Image Rotation") {
-                Button("180°") { s?.rotateCanvas(.half) }
-                Button("90° Clockwise") { s?.rotateCanvas(.clockwise90) }
-                Button("90° Counter Clockwise") { s?.rotateCanvas(.counterClockwise90) }
-                Button("Arbitrary…") { s?.activeDialog = .rotateCanvas }
-                    .disabled(because: s?.inkReason(.rotate))
+                .disabled(a?.exactPixelEdit != nil)
                 Divider()
-                Button("Flip Canvas Horizontal") { s?.flipCanvas(horizontal: true) }
-                Button("Flip Canvas Vertical") { s?.flipCanvas(horizontal: false) }
+                Button("Image Size…") { s?.activeDialog = .imageSize }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                    .disabledMenuItem(because: s?.inkReason(.imageSize))
+                Button("Canvas Size…") { s?.activeDialog = .canvasSize }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+                    .disabledMenuItem(because: s?.inkReason(.canvasSize))
+                Menu("Image Rotation") {
+                    Button("180°") { s?.rotateCanvas(.half) }
+                    Button("90° Clockwise") { s?.rotateCanvas(.clockwise90) }
+                    Button("90° Counter Clockwise") { s?.rotateCanvas(.counterClockwise90) }
+                    Button("Arbitrary…") { s?.activeDialog = .rotateCanvas }
+                        .disabledMenuItem(because: s?.inkReason(.rotate))
+                    Divider()
+                    Button("Flip Canvas Horizontal") { s?.flipCanvas(horizontal: true) }
+                    Button("Flip Canvas Vertical") { s?.flipCanvas(horizontal: false) }
+                }
+                .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
+                Button("Crop") { s?.cropToSelection() }
+                    .disabled(a?.needsSelection != nil)
+                    .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
+                Button("Trim") { s?.trimTransparent() }
+                    .disabledMenuItem(because: s?.inkReason(.transform))
+                Divider()
+                Button("Duplicate") { s?.duplicateDocument() }
             }
-            .disabled(s == nil)
-            .disabled(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
-            Button("Crop") { s?.cropToSelection() }
-                .disabled(a?.needsSelection != nil)
-                .disabled(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
-            Button("Trim") { s?.trimTransparent() }
-                .disabled(s == nil)
-                .disabled(because: s?.inkReason(.transform))
-            Divider()
-            Button("Duplicate") { s?.duplicateDocument() }
-                .disabled(s == nil)
         }
     }
 }
@@ -362,105 +369,101 @@ struct LayerCommands: Commands {
         let facts = s?.menuFacts
         let activeID: () -> LayerID? = { s?.document.activeLayerID }
         CommandMenu("Layer") {
-            Menu("New") {
-                Button("Layer…") { s?.newLayer() }.keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("Group") { s?.newGroup() }
-                Divider()
-                Button("Layer via Copy") { s?.layerVia(cut: false) }.keyboardShortcut("j")
-                    .disabled(because: a?.copyPixels ?? a?.copy)
-                Button("Layer via Cut") { s?.layerVia(cut: true) }.keyboardShortcut("j", modifiers: [.command, .shift])
-                    .disabled(because: a?.cutPixels)
-            }
-            .disabled(s == nil)
-            Button("Duplicate Layer") { s?.duplicateActiveLayer() }.disabled(a?.needsLayer != nil)
-            Button("Delete Layer") { s?.deleteSelectedLayers() }.disabled(because: a?.deleteLayer)
-            Divider()
-            LayerStyleMenu(session: s)
-                .disabled(because: s?.inkReason(.layerEffects))
-            Menu("New Fill Layer") {
-                Button("Solid Color…") {
-                    guard let s else { return }
-                    s.addSolidColorLayer(s.foregroundColor)
+            DocumentItems(session: s) {
+                Menu("New") {
+                    Button("Layer") { s?.newLayer() }.keyboardShortcut("n", modifiers: [.command, .shift])
+                    Button("Group") { s?.newGroup() }
+                    Divider()
+                    Button("Layer via Copy") { s?.layerVia(cut: false) }.keyboardShortcut("j")
+                        .disabledMenuItem(because: a?.copyPixels ?? a?.copy)
+                    Button("Layer via Cut") { s?.layerVia(cut: true) }.keyboardShortcut("j", modifiers: [.command, .shift])
+                        .disabledMenuItem(because: a?.cutPixels)
                 }
-            }
-            .disabled(s == nil)
-            .disabled(because: s?.inkReason(.adjustmentLayer))
-            Menu("New Adjustment Layer") {
-                ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
-                    if i > 0 { Divider() }
-                    ForEach(section.filter(\.supportsLayer)) { kind in
-                        Button(kind.displayName + "…") {
-                            s?.addAdjustmentLayer(kind.defaultValue, clipToBelow: ClickModifiers.option)
+                Button("Duplicate Layer") { s?.duplicateActiveLayer() }.disabled(a?.needsLayer != nil)
+                Button("Delete Layer") { s?.deleteSelectedLayers() }.disabledMenuItem(because: a?.deleteLayer)
+                Divider()
+                LayerStyleMenu(session: s)
+                    .disabledMenuItem(because: s?.inkReason(.layerEffects))
+                Menu("New Fill Layer") {
+                    Button("Solid Color") {
+                        guard let s else { return }
+                        s.addSolidColorLayer(s.foregroundColor)
+                    }
+                }
+                .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
+                Menu("New Adjustment Layer") {
+                    ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
+                        if i > 0 { Divider() }
+                        ForEach(section.filter(\.supportsLayer)) { kind in
+                            Button(kind.displayName) {
+                                s?.addAdjustmentLayer(kind.defaultValue, clipToBelow: ClickModifiers.option)
+                            }
                         }
                     }
                 }
-            }
-            .disabled(s == nil)
-            .disabled(because: s?.inkReason(.adjustmentLayer))
-            Divider()
-            Menu("Layer Mask") {
-                Button("Reveal All") { if let id = activeID() { s?.addMask(id, .revealAll) } }.disabled(a?.canAddMask != nil)
-                Button("Hide All") { if let id = activeID() { s?.addMask(id, .hideAll) } }.disabled(a?.canAddMask != nil)
-                Button("Reveal Selection") { if let id = activeID() { s?.addMask(id, .revealSelection) } }
-                    .disabled(a?.canAddMask != nil || a?.needsSelection != nil)
-                Button("Hide Selection") { if let id = activeID() { s?.addMask(id, .hideSelection) } }
-                    .disabled(a?.canAddMask != nil || a?.needsSelection != nil)
+                .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
                 Divider()
-                Button("Delete") { if let id = activeID() { s?.deleteMask(id) } }.disabled(a?.hasMask != nil)
-                Button("Apply") { if let id = activeID() { s?.applyMask(id) } }.disabled(because: a?.applyMask)
+                Menu("Layer Mask") {
+                    Button("Reveal All") { if let id = activeID() { s?.addMask(id, .revealAll) } }.disabled(a?.canAddMask != nil)
+                    Button("Hide All") { if let id = activeID() { s?.addMask(id, .hideAll) } }.disabled(a?.canAddMask != nil)
+                    Button("Reveal Selection") { if let id = activeID() { s?.addMask(id, .revealSelection) } }
+                        .disabled(a?.canAddMask != nil || a?.needsSelection != nil)
+                    Button("Hide Selection") { if let id = activeID() { s?.addMask(id, .hideSelection) } }
+                        .disabled(a?.canAddMask != nil || a?.needsSelection != nil)
+                    Divider()
+                    Button("Delete") { if let id = activeID() { s?.deleteMask(id) } }.disabled(a?.hasMask != nil)
+                    Button("Apply") { if let id = activeID() { s?.applyMask(id) } }.disabledMenuItem(because: a?.applyMask)
+                    Divider()
+                    let enabled = facts?.maskEnabled ?? true
+                    Button(enabled ? "Disable" : "Enable") { if let id = activeID() { s?.setMaskEnabled(id, !enabled) } }
+                        .disabled(a?.hasMask != nil)
+                }
+                .disabled(a?.needsLayer != nil)
+                Button(facts?.isClippingMask == true ? "Release Clipping Mask" : "Create Clipping Mask") {
+                    if let id = activeID() { s?.toggleClippingMask(id) }
+                }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                .disabledMenuItem(because: facts?.clippingMaskReason)
                 Divider()
-                let enabled = facts?.maskEnabled ?? true
-                Button(enabled ? "Disable" : "Enable") { if let id = activeID() { s?.setMaskEnabled(id, !enabled) } }
-                    .disabled(a?.hasMask != nil)
-            }
-            .disabled(a?.needsLayer != nil)
-            Button(facts?.isClippingMask == true ? "Release Clipping Mask" : "Create Clipping Mask") {
-                if let id = activeID() { s?.toggleClippingMask(id) }
-            }
-            .keyboardShortcut("g", modifiers: [.command, .option])
-            .disabled(s == nil)
-            .disabled(because: facts?.clippingMaskReason)
-            Divider()
-            Button("Group Layers") { s?.groupSelectedLayers() }.keyboardShortcut("g").disabled(a?.needsLayer != nil)
-            Button("Ungroup Layers") { if let id = activeID() { s?.ungroup(id) } }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(a?.ungroup != nil)
-            Menu("Arrange") {
-                Button("Bring to Front") { s?.arrangeActiveLayer(.front) }
-                    .keyboardShortcut("]", modifiers: [.command, .shift]).disabled(a?.arrange(up: true) != nil)
-                Button("Bring Forward") { s?.arrangeActiveLayer(.forward) }
-                    .keyboardShortcut("]").disabled(a?.arrange(up: true) != nil)
-                Button("Send Backward") { s?.arrangeActiveLayer(.backward) }
-                    .keyboardShortcut("[").disabled(a?.arrange(up: false) != nil)
-                Button("Send to Back") { s?.arrangeActiveLayer(.back) }
-                    .keyboardShortcut("[", modifiers: [.command, .shift]).disabled(a?.arrange(up: false) != nil)
-            }
-            .disabled(a?.needsLayer != nil)
-            Divider()
-            Menu("Align") {
-                alignmentItems(Self.anchors.map(LayerAlignment.Operation.align), in: s)
-            }
-            .disabled(s == nil)
-            Menu("Distribute") {
-                alignmentItems(Self.anchors.map(LayerAlignment.Operation.distribute), in: s)
+                Button("Group Layers") { s?.groupSelectedLayers() }.keyboardShortcut("g").disabled(a?.needsLayer != nil)
+                Button("Ungroup Layers") { if let id = activeID() { s?.ungroup(id) } }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .disabled(a?.ungroup != nil)
+                Menu("Arrange") {
+                    Button("Bring to Front") { s?.arrangeActiveLayer(.front) }
+                        .keyboardShortcut("]", modifiers: [.command, .shift]).disabled(a?.arrange(up: true) != nil)
+                    Button("Bring Forward") { s?.arrangeActiveLayer(.forward) }
+                        .keyboardShortcut("]").disabled(a?.arrange(up: true) != nil)
+                    Button("Send Backward") { s?.arrangeActiveLayer(.backward) }
+                        .keyboardShortcut("[").disabled(a?.arrange(up: false) != nil)
+                    Button("Send to Back") { s?.arrangeActiveLayer(.back) }
+                        .keyboardShortcut("[", modifiers: [.command, .shift]).disabled(a?.arrange(up: false) != nil)
+                }
+                .disabled(a?.needsLayer != nil)
                 Divider()
-                alignmentItems([.spacing(.horizontal), .spacing(.vertical)], in: s)
+                Menu("Align") {
+                    alignmentItems(Self.anchors.map(LayerAlignment.Operation.align), in: s)
+                }
+                Menu("Distribute") {
+                    alignmentItems(Self.anchors.map(LayerAlignment.Operation.distribute), in: s)
+                    Divider()
+                    alignmentItems([.spacing(.horizontal), .spacing(.vertical)], in: s)
+                }
+                Divider()
+                Button("Rasterize") { if let id = activeID() { s?.rasterizeLayer(id) } }.disabled(a?.rasterize != nil)
+                Divider()
+                Button("Merge Down") { s?.mergeDown() }.keyboardShortcut("e").disabled(a?.mergeDown != nil)
+                Button("Merge Visible") { s?.mergeVisible() }.keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(a?.mergeVisible != nil)
+                Button("Flatten Image") { s?.flattenImage() }.disabled(a?.flatten != nil)
             }
-            .disabled(s == nil)
-            Divider()
-            Button("Rasterize") { if let id = activeID() { s?.rasterizeLayer(id) } }.disabled(a?.rasterize != nil)
-            Divider()
-            Button("Merge Down") { s?.mergeDown() }.keyboardShortcut("e").disabled(a?.mergeDown != nil)
-            Button("Merge Visible") { s?.mergeVisible() }.keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(a?.mergeVisible != nil)
-            Button("Flatten Image") { s?.flattenImage() }.disabled(a?.flatten != nil)
         }
     }
 
     private func alignmentItems(_ operations: [LayerAlignment.Operation], in session: EditorSession?) -> some View {
         ForEach(operations, id: \.self) { operation in
             Button(operation.menuTitle) { session?.alignLayers(operation) }
-                .disabled(because: session?.layerAlignmentReason(operation))
+                .disabledMenuItem(because: session?.layerAlignmentReason(operation))
         }
     }
 }
@@ -475,33 +478,35 @@ struct SelectCommands: Commands {
         CommandMenu("Select") {
             Button("All") { if !TextResponder.send(#selector(NSText.selectAll(_:))) { s?.selectAll() } }
                 .keyboardShortcut("a")
-                .disabled(s == nil && !TextResponder.isActive)
-            Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabled(a?.needsSelection != nil)
-            Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabled(a?.reselect != nil)
-            Button("Inverse") { s?.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift]).disabled(s == nil)
-            Button("Subject") { s?.selectSubject() }.disabled(s == nil)
-            Divider()
-            Button("Color Range…") { s?.activeDialog = .colorRange }.disabled(s == nil)
-                .disabled(because: s?.inkReason(.colorSelection))
-            Button("Select and Mask…") { s?.activeDialog = .selectAndMask }
-                .keyboardShortcut("r", modifiers: [.command, .option])
+                .textEditingMenuItem(for: s)
+            DocumentItems(session: s) {
+                Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabled(a?.needsSelection != nil)
+                Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabled(a?.reselect != nil)
+                Button("Inverse") { s?.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("Subject") { s?.selectSubject() }
+                Divider()
+                Button("Color Range…") { s?.activeDialog = .colorRange }
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection))
+                Button("Select and Mask…") { s?.activeDialog = .selectAndMask }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(a?.needsSelection != nil)
+                Divider()
+                Menu("Modify") {
+                    Button("Border…") { s?.activeDialog = .modifySelection(.border) }
+                    Button("Smooth…") { s?.activeDialog = .modifySelection(.smooth) }
+                    Button("Expand…") { s?.activeDialog = .modifySelection(.expand) }
+                    Button("Contract…") { s?.activeDialog = .modifySelection(.contract) }
+                    Button("Feather…") { s?.activeDialog = .modifySelection(.feather) }
+                        .keyboardShortcut(FunctionKey.f6, modifiers: .shift)
+                }
                 .disabled(a?.needsSelection != nil)
-            Divider()
-            Menu("Modify") {
-                Button("Border…") { s?.activeDialog = .modifySelection(.border) }
-                Button("Smooth…") { s?.activeDialog = .modifySelection(.smooth) }
-                Button("Expand…") { s?.activeDialog = .modifySelection(.expand) }
-                Button("Contract…") { s?.activeDialog = .modifySelection(.contract) }
-                Button("Feather…") { s?.activeDialog = .modifySelection(.feather) }
-                    .keyboardShortcut(FunctionKey.f6, modifiers: .shift)
+                Button("Grow") { s?.growSelection(similar: false) }.disabled(a?.needsSelection != nil)
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection))
+                Button("Similar") { s?.growSelection(similar: true) }.disabled(a?.needsSelection != nil)
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection))
+                Divider()
+                Button("Load Selection from Layer") { s?.loadSelectionFromActiveLayer() }.disabled(a?.copy != nil)
             }
-            .disabled(a?.needsSelection != nil)
-            Button("Grow") { s?.growSelection(similar: false) }.disabled(a?.needsSelection != nil)
-                .disabled(because: s?.inkReason(.colorSelection))
-            Button("Similar") { s?.growSelection(similar: true) }.disabled(a?.needsSelection != nil)
-                .disabled(because: s?.inkReason(.colorSelection))
-            Divider()
-            Button("Load Selection from Layer") { s?.loadSelectionFromActiveLayer() }.disabled(a?.copy != nil)
         }
     }
 }
@@ -514,19 +519,21 @@ struct FilterCommands: Commands {
         let s = commandTarget(AppModel.shared.activeSession)
         let a = s?.availability
         CommandMenu("Filter") {
-            Button(s?.lastFilter.map { "Last Filter (\($0.kind.displayName))" } ?? "Last Filter") { s?.applyLastFilter() }
-                .keyboardShortcut("f", modifiers: [.command, .control])
-                .disabled(a?.lastFilter != nil || a?.exactPixelEdit != nil)
-                .disabled(because: s?.filterReason(s?.lastFilter?.kind, observed: true))
-            Divider()
-            ForEach(FilterCategory.allCases) { category in
-                Menu(category.rawValue) {
-                    ForEach(FilterKind.allCases.filter { $0.category == category }) { kind in
-                        Button(kind.displayName + (kind.isParameterless ? "" : "…")) { s?.runFilter(kind) }
-                            .disabled(because: s?.filterReason(kind, observed: true))
+            DocumentItems(session: s) {
+                Button(s?.lastFilter.map { "Last Filter (\($0.kind.displayName))" } ?? "Last Filter") { s?.applyLastFilter() }
+                    .keyboardShortcut("f", modifiers: [.command, .control])
+                    .disabled(a?.lastFilter != nil || a?.exactPixelEdit != nil)
+                    .disabledMenuItem(because: s?.filterReason(s?.lastFilter?.kind, observed: true))
+                Divider()
+                ForEach(FilterCategory.allCases) { category in
+                    Menu(category.rawValue) {
+                        ForEach(FilterKind.allCases.filter { $0.category == category }) { kind in
+                            Button(kind.displayName + (kind.isParameterless ? "" : "…")) { s?.runFilter(kind) }
+                                .disabledMenuItem(because: s?.filterReason(kind, observed: true))
+                        }
                     }
+                    .disabled(a?.exactPixelEdit != nil)
                 }
-                .disabled(a?.exactPixelEdit != nil)
             }
         }
     }
@@ -538,43 +545,44 @@ struct ViewCommands: Commands {
 
     var body: some Commands {
         let s = commandTarget(AppModel.shared.activeSession)
+        let window = MenuWindowState.shared.documentWindow
+        let documentWindow = { s.flatMap(SessionWindows.shared.window(for:)) }
         // View belongs after Filter. SwiftUI places the system View menu after Edit, so the view commands
         // live in our own View menu and `MainMenuOrder` hides the emptied system one (in place: moving
         // SwiftUI's menu items breaks its updates).
         CommandGroup(replacing: .toolbar) {}
         CommandGroup(replacing: .sidebar) {}
         CommandMenu("View") {
-            // `viewLimits`, not `viewport` or `viewSummary`: panning and zoom animations must not rebuild the menu bar.
-            Button("Zoom In") { s?.zoomIn() }.keyboardShortcut("=").disabled(!(s?.viewLimits.canZoomIn ?? false))
-            Button("Zoom Out") { s?.zoomOut() }.keyboardShortcut("-").disabled(!(s?.viewLimits.canZoomOut ?? false))
-            Button("Fit on Screen") { s?.fitOnScreen() }.keyboardShortcut("0").disabled(s == nil)
-            Button("100%") { s?.actualPixels() }.keyboardShortcut("1").disabled(s == nil)
-            Button("Reset View Rotation") { s?.resetViewRotation() }
-                .keyboardShortcut(.escape, modifiers: [.command, .option])
-                .disabled(s == nil || s?.viewLimits.isRotated == false)
-            Divider()
-            PixelAspectRatioMenu(session: s)
-            Toggle("Pixel Grid", isOn: Binding(get: { s?.showPixelGrid ?? false }, set: { s?.showPixelGrid = $0 }))
-                .keyboardShortcut("'", modifiers: [.command, .option])
-                .disabled(s == nil)
-            Toggle("Rulers", isOn: Binding(get: { s?.showRulers ?? false }, set: { s?.showRulers = $0 }))
-                .keyboardShortcut("r")
-                .disabled(s == nil)
+            DocumentItems(session: s) {
+                // `viewLimits`, not `viewport` or `viewSummary`: panning and zoom animations must not rebuild the menu bar.
+                Button("Zoom In") { s?.zoomIn() }.keyboardShortcut("=").disabled(!(s?.viewLimits.canZoomIn ?? false))
+                Button("Zoom Out") { s?.zoomOut() }.keyboardShortcut("-").disabled(!(s?.viewLimits.canZoomOut ?? false))
+                Button("Fit on Screen") { s?.fitOnScreen() }.keyboardShortcut("0")
+                Button("100%") { s?.actualPixels() }.keyboardShortcut("1")
+                Button("Reset View Rotation") { s?.resetViewRotation() }
+                    .keyboardShortcut(.escape, modifiers: [.command, .option])
+                    .disabled(s?.viewLimits.isRotated == false)
+                Divider()
+                PixelAspectRatioMenu(session: s)
+                Toggle("Pixel Grid", isOn: Binding(get: { s?.showPixelGrid ?? false }, set: { s?.showPixelGrid = $0 }))
+                    .keyboardShortcut("'", modifiers: [.command, .option])
+                Toggle("Rulers", isOn: Binding(get: { s?.showRulers ?? false }, set: { s?.showRulers = $0 }))
+                    .keyboardShortcut("r")
+            }
             Menu("Ruler Units") {
                 ForEach(LengthUnit.allCases) { u in
                     Toggle(u.label, isOn: Binding(get: { CanvasPreferences.shared.rulerUnit == u }, set: { if $0 { CanvasPreferences.shared.rulerUnit = u } }))
                 }
             }
-            Toggle("Grid", isOn: Binding(get: { s?.showGrid ?? false }, set: { s?.showGrid = $0 }))
-                .keyboardShortcut("'")
-                .disabled(s == nil)
-            Toggle("Guides", isOn: Binding(get: { s?.showGuides ?? false }, set: { s?.showGuides = $0 }))
-                .keyboardShortcut(";")
-                .disabled(s == nil)
-            Toggle("Lock Guides", isOn: Binding(get: { s?.guidesLocked ?? false }, set: { s?.guidesLocked = $0 }))
-                .keyboardShortcut(";", modifiers: [.command, .option])
-                .disabled(s == nil)
-            Button("Clear Guides") { s?.clearGuides() }.disabled(s?.availability.clearGuides != nil)
+            DocumentItems(session: s) {
+                Toggle("Grid", isOn: Binding(get: { s?.showGrid ?? false }, set: { s?.showGrid = $0 }))
+                    .keyboardShortcut("'")
+                Toggle("Guides", isOn: Binding(get: { s?.showGuides ?? false }, set: { s?.showGuides = $0 }))
+                    .keyboardShortcut(";")
+                Toggle("Lock Guides", isOn: Binding(get: { s?.guidesLocked ?? false }, set: { s?.guidesLocked = $0 }))
+                    .keyboardShortcut(";", modifiers: [.command, .option])
+                Button("Clear Guides") { s?.clearGuides() }.disabled(s?.availability.clearGuides != nil)
+            }
             Menu("Show") {
                 Toggle("Smart Guides", isOn: snapBinding(\.showsSmartGuides))
             }
@@ -594,8 +602,12 @@ struct ViewCommands: Commands {
             Button(PerformanceHUDSettings.shared.isVisible ? "Hide Performance HUD" : "Show Performance HUD") {
                 PerformanceHUDSettings.shared.isVisible.toggle()
             }
-            Button("Show Tab Bar") { NSApp.keyWindow?.toggleTabBar(nil) }.disabled(s == nil)
-            Button("Enter Full Screen") { NSApp.keyWindow?.toggleFullScreen(nil) }.disabled(s == nil)
+            DocumentItems(session: s) {
+                // The document's window, which the titles describe, even while a settings window is key.
+                Button(window.showsTabBar ? "Hide Tab Bar" : "Show Tab Bar") { documentWindow()?.toggleTabBar(nil) }
+                    .disabled(window.hasSeveralTabs)
+                Button(window.isFullScreen ? "Exit Full Screen" : "Enter Full Screen") { documentWindow()?.toggleFullScreen(nil) }
+            }
         }
     }
 }
@@ -626,8 +638,9 @@ struct WindowCommands: Commands {
                 Toggle(p.title, isOn: Binding(get: { layout.isVisible(p) }, set: { _ in layout.toggle(p) }))
             }
             Divider()
-            Button(s?.panelsHidden == true ? "Show Panels" : "Hide Panels") { s?.panelsHidden.toggle() }
-                .disabled(s == nil)
+            DocumentItems(session: s) {
+                Button(s?.panelsHidden == true ? "Show Panels" : "Hide Panels") { s?.panelsHidden.toggle() }
+            }
             Button("Reset Workspace") { layout.reset(); s?.panelsHidden = false; s?.dockHidden = false }
             Divider()
         }

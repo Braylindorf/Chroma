@@ -20,18 +20,20 @@ enum UndoMenuTitles {
         track()
     }
 
-    /// Re-applies the titles whenever the menu target's history summary (or the target itself) changes.
+    /// Re-applies the titles whenever the menu target's history summary, the target itself or text focus changes.
     private static func track() {
         withObservationTracking {
             _ = commandTarget(AppModel.shared.activeSession)?.historySummary
+            _ = MenuWindowState.shared.isEditingText
         } onChange: {
             DispatchQueue.main.async { MainActor.assumeIsolated { apply(); track() } }
         }
         apply()
     }
 
-    /// The titles the Undo and Redo items should show now.
+    /// The titles the Undo and Redo items should show now. In a focused text field they undo typing, not the document's step.
     static func titles() -> (undo: String, redo: String) {
+        if MenuWindowState.shared.isEditingText { return ("Undo", "Redo") }
         let h = commandTarget(AppModel.shared.activeSession)?.historySummary
         return (h?.undoName.map { "Undo \($0)" } ?? "Undo", h?.redoName.map { "Redo \($0)" } ?? "Redo")
     }
