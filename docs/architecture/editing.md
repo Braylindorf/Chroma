@@ -662,7 +662,7 @@ Commands, tool switches and Undo discard a path drag while the pointer is down. 
 pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
-Shape mode, vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
+The Pen draws document paths. Vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 `PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's
@@ -677,6 +677,13 @@ pointer smoothing and interpolation. Simulate pressure follows arc length, taper
 subpath. Closed and point-only subpaths use full pressure. Stroke Path honors the current pixel or mask target and
 commits once. Geometry and selection conversion work in native CMYK. Fill Path and Stroke Path require a
 non-CMYK document.
+
+Make ▸ Shape uses the active Work Path or saved path and the current shape fill, stroke, alignment and
+antialiasing options. `PathOps.makeShape` makes one history entry and selects the new Shape layer. The
+document path stays active. The new shape sits above the active layer in the same group or artboard.
+An active artboard receives the shape as its top child. With no active layer the shape goes on top
+at the root. The operation creates new content independently of the previous layer's locks, visibility,
+mask and pixel selection. Native CMYK cannot hold editable shape layers.
 
 ## Crop
 

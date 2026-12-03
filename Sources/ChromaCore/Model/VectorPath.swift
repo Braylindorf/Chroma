@@ -59,10 +59,12 @@ public struct VectorPath: Codable, Sendable, Hashable, Identifiable {
     public var isEmpty: Bool { subpaths.allSatisfy { $0.anchors.isEmpty } }
 
     /// The path as Core Graphics geometry (document coordinates).
-    public var cgPath: CGPath {
+    public var cgPath: CGPath { Self.cgPath(for: subpaths) }
+
+    package static func cgPath(for subpaths: [Subpath], includingIsolatedAnchors: Bool = true) -> CGPath {
         let path = CGMutablePath()
         for sub in subpaths {
-            guard let first = sub.anchors.first else { continue }
+            guard let first = sub.anchors.first, includingIsolatedAnchors || sub.anchors.count > 1 else { continue }
             path.move(to: first.point)
             var previous = first
             for anchor in sub.anchors.dropFirst() {

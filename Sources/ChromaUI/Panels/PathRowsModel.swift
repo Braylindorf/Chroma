@@ -5,6 +5,7 @@
 // O(1) for untouched paths), so a brush stroke costs the panel one comparison. SwiftUI reads `summary`, which is
 // written only when it differs; the AppKit list takes row changes from `addListener`.
 import ChromaCore
+import ChromaTools
 import Foundation
 import Observation
 
@@ -22,6 +23,7 @@ struct PathsSummary: Equatable {
     var activeName: String?
     var activeIsWorkPath = false
     var activeHasAnchors = false
+    var makeShape = PathOps.ShapeAvailability(path: nil)
     var hasWorkPath = false
     var savedCount = 0
 }
@@ -80,7 +82,7 @@ final class PathRowsModel {
         let current = active.flatMap(row)
         let s = PathsSummary(activeID: current?.id, activeName: current?.name, activeIsWorkPath: current?.isWorkPath ?? false,
                              activeHasAnchors: current.map { !$0.path.isEmpty } ?? false,
-                             hasWorkPath: doc.workPath != nil, savedCount: doc.paths.count)
+                             makeShape: PathOps.ShapeAvailability(path: current?.path), hasWorkPath: doc.workPath != nil, savedCount: doc.paths.count)
         if s != summary { summary = s }
         for l in listeners.values { l(change) }
     }

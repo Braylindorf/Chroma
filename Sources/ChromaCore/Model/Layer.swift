@@ -190,6 +190,9 @@ public enum ShapeKind: Codable, Sendable, Equatable {
     case polygon(sides: Int, starInset: Double)   // starInset 0 = regular polygon
     case line(arrowStart: Bool, arrowEnd: Bool)   // drawn from rect.min to rect.max
     case path([CGPoint], closed: Bool)            // document-space polyline
+    case cubicPath(CubicOutline)
+
+    package var isCubicPath: Bool { if case .cubicPath = self { true } else { false } }
 }
 
 public enum StrokeAlignment: String, Codable, Sendable, CaseIterable { case inside, center, outside }
@@ -198,7 +201,7 @@ public enum StrokeAlignment: String, Codable, Sendable, CaseIterable { case insi
 public struct ShapeContent: Codable, Sendable, Equatable {
     public var kind: ShapeKind
     /// Bounding rect in document coordinates (for `.line`, minX/minY → maxX/maxY is the segment;
-    /// width/height may be negative to encode direction).
+    /// width/height may be negative to encode direction). Cubic outlines derive their bounds from their anchors.
     public var rect: CGRect
     public var fill: RGBA?
     public var stroke: RGBA?

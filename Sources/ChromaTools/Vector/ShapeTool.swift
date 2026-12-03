@@ -156,9 +156,9 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     func currentShape(from s: CGPoint, _ ctx: any ToolContext) -> ShapeContent? {
         let constrain = modifiers.contains(.shift), fromCenter = modifiers.contains(.option)
         let o = ctx.options.vector
-        let fill = o.fillColor.map { ctx.document.grayCodeFromInterface($0) } ?? ctx.foregroundColor
-        let stroke = ctx.document.grayCodeFromInterface(o.strokeColor)
         if id == .line {
+            let fill = o.fillColor.map { ctx.document.grayCodeFromInterface($0) } ?? ctx.foregroundColor
+            let stroke = ctx.document.grayCodeFromInterface(o.strokeColor)
             let seg = Self.lineSegment(from: s, to: current, constrain: constrain, fromCenter: fromCenter)
             guard (seg.1 - seg.0).length >= 1 else { return nil }
             let color = o.strokeEnabled ? stroke : fill
@@ -175,13 +175,7 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
         case .polygon: .polygon(sides: o.polygonSides, starInset: o.starInset)
         default: .rectangle(cornerRadius: o.cornerRadius)
         }
-        var shape = ShapeContent(kind: kind, rect: rect,
-                                 fill: o.fillEnabled ? fill : nil,
-                                 stroke: o.strokeEnabled ? stroke : nil,
-                                 strokeWidth: o.strokeEnabled ? o.strokeWidth : 0)
-        shape.strokeAlignment = o.strokeAlignment
-        shape.antialiased = o.shapeAntialiased
-        return shape
+        return o.styledShape(kind, rect: rect, document: ctx.document, foreground: ctx.foregroundColor)
     }
 
     /// Updates the in-progress shape (creating its layer on the first real drag). The layer's vector content

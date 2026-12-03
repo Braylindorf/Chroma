@@ -1,5 +1,6 @@
 // CONTRACT. Fields listed here are a contract with the options bar.
 import ChromaCore
+import CoreGraphics
 
 public struct VectorOptions: Codable, Sendable, Equatable {
     // Type
@@ -59,5 +60,17 @@ public struct VectorOptions: Codable, Sendable, Equatable {
         arrowStart = v(.arrowStart, d.arrowStart)
         arrowEnd = v(.arrowEnd, d.arrowEnd)
         shapeAntialiased = v(.shapeAntialiased, d.shapeAntialiased)
+    }
+}
+
+extension VectorOptions {
+    func styledShape(_ kind: ShapeKind, rect: CGRect, document: Document, foreground: RGBA) -> ShapeContent {
+        let fill = fillColor.map { document.grayCodeFromInterface($0) } ?? foreground
+        var shape = ShapeContent(kind: kind, rect: rect, fill: fillEnabled ? fill : nil,
+                                 stroke: strokeEnabled ? document.grayCodeFromInterface(strokeColor) : nil,
+                                 strokeWidth: strokeEnabled ? strokeWidth : 0)
+        shape.strokeAlignment = strokeAlignment
+        shape.antialiased = shapeAntialiased
+        return shape
     }
 }

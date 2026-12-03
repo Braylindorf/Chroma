@@ -27,7 +27,12 @@ public enum ShapeRenderer {
                                retaining baseline: RasterContent?) -> RasterContent {
         let space = format == .rgba32f ? VectorDrawing.float32DrawingSpace(colorSpace) : colorSpace
         guard let drawing = drawing(shape, colorSpace: space) else { return RasterContent(format: format) }
-        let r = IntRect(enclosing: drawing.bounds).insetBy(dx: -1, dy: -1)
+        let bounds = drawing.bounds
+        guard bounds.width <= CGFloat(TextRenderer.maxSide), bounds.height <= CGFloat(TextRenderer.maxSide),
+              abs(bounds.minX) <= CGFloat(Int32.max), abs(bounds.minY) <= CGFloat(Int32.max) else {
+            return RasterContent(format: format)
+        }
+        let r = IntRect(enclosing: bounds).insetBy(dx: -1, dy: -1)
         guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide else { return RasterContent(format: format) }
         if format == .rgba16u {
             return Exact16VectorRasterizer.render(in: r, colorSpace: colorSpace, retaining: baseline, drawing.draw)
@@ -41,12 +46,23 @@ public enum ShapeRenderer {
     }
 
     static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace) -> VectorDrawing? {
-        guard let ink = inkBounds(of: shape) else { return nil }
-        return VectorDrawing(bounds: ink) { ctx in
+        let cubic: CubicShapeDrawing?
+        let bounds: CGRect?
+        if case .cubicPath(let outline) = shape.kind {
+            let drawing = CubicShapeDrawing(outline, shape: shape)
+            cubic = drawing
+            bounds = validBounds(drawing.bounds(applying: shape.transform))
+        } else {
+            cubic = nil
+            bounds = inkBounds(of: shape)
+        }
+        guard let bounds else { return nil }
+        return VectorDrawing(bounds: bounds) { ctx in
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(shape.antialiased)
             ctx.concatenate(shape.transform)
-            draw(shape, in: ctx, colorSpace: colorSpace)
+            if let cubic { cubic.draw(shape, in: ctx, colorSpace: colorSpace) }
+            else { draw(shape, in: ctx, colorSpace: colorSpace) }
         }
     }
 
@@ -58,6 +74,9 @@ public enum ShapeRenderer {
 
     /// Bounds of everything `render` paints, in document coordinates; nil when nothing paints.
     public static func inkBounds(of shape: ShapeContent) -> CGRect? {
+        if case .cubicPath(let outline) = shape.kind {
+            return validBounds(CubicShapeDrawing(outline, shape: shape).bounds(applying: shape.transform))
+        }
         var t = shape.transform
         func box(_ p: CGPath) -> CGRect { (p.copy(using: &t) ?? p).boundingBoxOfPath }
         var r = CGRect.null
@@ -77,6 +96,10 @@ public enum ShapeRenderer {
                 }
             }
         }
+        return validBounds(r)
+    }
+
+    private static func validBounds(_ r: CGRect) -> CGRect? {
         guard !r.isNull, !r.isEmpty, r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite else { return nil }
         return r
     }
@@ -127,6 +150,8 @@ public enum ShapeRenderer {
             p.addLines(between: points)
             if closed { p.closeSubpath() }
             return p
+        case .cubicPath(let outline):
+            return outline.cgPath
         }
     }
 

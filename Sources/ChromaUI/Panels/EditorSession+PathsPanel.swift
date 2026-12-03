@@ -64,6 +64,19 @@ extension EditorSession {
         body()
     }
 
+    var makePathShapeReason: String? {
+        let state = snapshot
+        return pathRows.summary.makeShape.reason(mode: state.colorMode, depth: state.bitDepth,
+                                                 options: options.vector, foreground: app.foregroundColor)
+    }
+
+    func makeShapeFromActivePath() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        if let reason = makePathShapeReason { showMessage(reason); return }
+        PathOps.makeShape(in: self)
+    }
+
     /// Footer: Fill path with foreground color.
     func fillActivePathWithForeground() {
         runPathCommand(\.fill) { fillPath(color: document.grayCodeFromInterface(app.foregroundColor), opacity: 1, blendMode: .normal) }

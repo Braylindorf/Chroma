@@ -5,10 +5,29 @@ import Foundation
 /// 24-byte-per-entry directory. In v1.2 the low byte of the directory flags is
 /// the codec and the next byte tags the tile format (0 for masks and preview).
 /// v1.3 adds mode and depth, v1.4 native inks, v1.5 an exact RGB working profile,
-/// v1.6 an exact grayscale working profile, v1.7 straight UInt16 rasters, and v1.8 word masks.
+/// v1.6 an exact grayscale working profile, v1.7 straight UInt16 rasters, v1.8 word masks,
+/// and v1.9 a manifest feature declaration.
 enum NativeDocument {
     static let magic = Data([0x43, 0x48, 0x52, 0x4f, 0x4d, 0x41, 0x0d, 0x0a])
     private static let headerSize = 36
+
+    private static let cubicShapesFeature = "cubic-shapes"
+
+    /// Version 1.9 wraps the existing storage layout in a feature declaration. The base version
+    /// keeps ICC, tile and mask checks independent of the list of document features.
+    private struct FeatureDeclaration: Decodable {
+        let features: [String]
+        let baseVersion: Int
+
+        func validate() throws {
+            if let unknown = features.first(where: { $0 != NativeDocument.cubicShapesFeature }) {
+                throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
+            }
+            guard !features.isEmpty, Set(features).count == features.count, (2...8).contains(baseVersion) else {
+                throw IOError.corrupt("invalid Chroma feature declaration")
+            }
+        }
+    }
 
     static func write(_ document: Document, flattened: PixelBuffer? = nil, to url: URL) throws {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
@@ -16,10 +35,11 @@ enum NativeDocument {
         if document.colorMode == .cmyk { try document.validateInkStack() }
         let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
         if exact { try validateExactStorage(document) }
+        let layers = document.allLayers
         let extended = document.colorMode != .rgb || document.bitDepth != document.pixelFormat.bitDepth
             || document.pixelAspectRatio != .square || document.pixelFormat == .rgba32f || exact
-            || document.allLayers.contains { $0.raster?.surface.format == .rgba32f }
-        let wordMasks = document.allLayers.contains { $0.mask?.is16Bit == true }
+            || layers.contains { $0.raster?.surface.format == .rgba32f }
+        let wordMasks = layers.contains { $0.mask?.is16Bit == true }
         let storesGrayICC = document.usesGrayProfile
         // The reader expects a working ICC in every 1.5–1.8 file without native inks.
         let storesWorkingICC = storesGrayICC || document.colorMode == .rgb || (exact && document.colorMode == .lab)
@@ -29,8 +49,15 @@ enum NativeDocument {
         guard !wordMasks || document.bitDepth == .sixteen else {
             throw IOError.writeFailed("16-bit layer masks require a 16-bit document")
         }
+        let baseVersion = wordMasks ? 8 : exact ? 7 : storesGrayICC ? 6 : storesWorkingICC ? 5
+            : document.colorMode == .cmyk ? 4 : extended ? 3 : 2
+        let hasCubicShapes = layers.contains {
+            if case .shape(let shape, _) = $0.content { return shape.kind.isCubicPath }
+            return false
+        }
         let chunks = NativeChunks.Writer()
-        let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC, write: chunks)
+        let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
+                                    features: hasCubicShapes ? [cubicShapesFeature] : nil, baseVersion: baseVersion, write: chunks)
         let preview = try chunks.preview(NativePreview.png(document, flattened: flattened))
         let encoder = JSONEncoder()
         encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
@@ -44,8 +71,7 @@ enum NativeDocument {
 
             var header = magic
             header.appendBE(UInt16(1))
-            header.appendBE(UInt16(wordMasks ? 8 : exact ? 7 : storesGrayICC ? 6 : storesWorkingICC ? 5
-                                   : document.colorMode == .cmyk ? 4 : extended ? 3 : 2))
+            header.appendBE(UInt16(hasCubicShapes ? 9 : baseVersion))
             header.appendBE(UInt64(manifestOffset))
             header.appendBE(UInt64(json.count))
             header.appendBE(UInt32(chunks.count))
@@ -92,7 +118,7 @@ enum NativeDocument {
         guard try reader.bytes(magic.count) == magic else { throw IOError.corrupt("missing Chroma signature") }
         let major = try reader.u16()
         let minor = try reader.u16()
-        guard major == 1, minor <= 8 else { throw IOError.unsupportedFormat("Chroma document version \(major).\(minor)") }
+        guard major == 1, minor <= 9 else { throw IOError.unsupportedFormat("Chroma document version \(major).\(minor)") }
         let manifestOffset = try reader.u64()
         let manifestSize = try reader.u64()
         let count = try reader.u32()
@@ -105,21 +131,33 @@ enum NativeDocument {
         let decoder = JSONDecoder()
         decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
         let manifest: Manifest
-        do { manifest = try decoder.decode(Manifest.self, from: json) }
-        catch { throw IOError.corrupt("invalid Chroma manifest (\(error.localizedDescription))") }
+        let declaration: FeatureDeclaration?
+        do {
+            declaration = minor == 9 ? try decoder.decode(FeatureDeclaration.self, from: json) : nil
+            try declaration?.validate()
+            manifest = try decoder.decode(Manifest.self, from: json)
+        } catch let error as IOError {
+            throw error
+        } catch DecodingError.dataCorrupted(let context) {
+            throw IOError.corrupt("invalid Chroma manifest (\(context.debugDescription))")
+        } catch {
+            throw IOError.corrupt("invalid Chroma manifest (\(error.localizedDescription))")
+        }
+        let version = declaration?.baseVersion ?? minor
         let nativeInks = manifest.inkICC != nil
-        guard minor == 8 || (minor == 4) == nativeInks else { throw IOError.corrupt("invalid native ICC version") }
+        guard version == 8 || (version == 4) == nativeInks else { throw IOError.corrupt("invalid native ICC version") }
         // A 1.8 Lab manifest can name its system profile instead of carrying the bytes.
         let namesProfile = manifest.workingICC == nil && manifest.colorProfile != nil
-        guard minor >= 5 && !nativeInks
-            ? (manifest.workingICC != nil && manifest.colorProfile == nil) || (minor == 8 && manifest.colorMode == .lab && namesProfile)
+        guard version >= 5 && !nativeInks
+            ? (manifest.workingICC != nil && manifest.colorProfile == nil) || (version == 8 && manifest.colorMode == .lab && namesProfile)
             : namesProfile else {
             throw IOError.corrupt("invalid working ICC version")
         }
         let chunks = try NativeChunks.Reader(directory: &reader, count: count, preview: preview,
-                                             payloads: headerSize..<manifestOffset, version: minor,
+                                             payloads: headerSize..<manifestOffset, version: version,
                                              promotesAdditiveSixteen: manifest.promotesAdditiveSixteen)
-        let document = try manifest.document(read: chunks, version: minor)
+        let document = try manifest.document(read: chunks, version: version,
+                                             allowsCubicShapes: declaration?.features.contains(cubicShapesFeature) == true)
         try chunks.finish()
         return document
     }
@@ -151,8 +189,13 @@ private struct Manifest: Codable {
     let workPath: VectorPath?
     let paths: [VectorPath]?
     let activePathID: UUID?
+    let features: [String]?
+    let baseVersion: Int?
 
-    init(_ document: Document, extended: Bool, storesWorkingICC: Bool, write: NativeChunks.Writer) throws {
+    init(_ document: Document, extended: Bool, storesWorkingICC: Bool, features: [String]?, baseVersion: Int,
+         write: NativeChunks.Writer) throws {
+        self.features = features
+        self.baseVersion = features == nil ? nil : baseVersion
         size = document.size
         resolution = document.resolution
         workingICC = storesWorkingICC ? document.colorProfile : nil
@@ -185,10 +228,10 @@ private struct Manifest: Codable {
         storedDepth == .sixteen && (colorMode == nil || colorMode == .rgb || colorMode == .grayscale)
     }
 
-    func document(read: NativeChunks.Reader, version: Int) throws -> Document {
+    func document(read: NativeChunks.Reader, version: Int, allowsCubicShapes: Bool) throws -> Document {
         guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
         if workPath != nil || paths != nil { try validatePaths() }
-        let restored = try layers.map { try $0.layer(read: read) }
+        let restored = try layers.map { try $0.layer(read: read, allowsCubicShapes: allowsCubicShapes) }
         try NativeDocument.validateArtboards(restored)
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
             throw IOError.corrupt("missing working color profile")
@@ -283,7 +326,9 @@ private struct StoredLayer: Codable {
             case .inks(let raster): self = .inks(try StoredInks(raster, write: write))
             case .pixels(let raster): self = .pixels(try StoredRaster(raster, write: write))
             case .text(let text, let raster): self = .text(text, try StoredRaster(raster, write: write))
-            case .shape(let shape, let raster): self = .shape(shape, try StoredRaster(raster, write: write))
+            case .shape(let shape, let raster):
+                try Self.validateCubicShape(shape)
+                self = .shape(shape, try StoredRaster(raster, write: write))
             case .group(let group):
                 self = .group(try group.children.map { try StoredLayer($0, write: write) }, isExpanded: group.isExpanded)
             case .adjustment(let adjustment): self = .adjustment(adjustment)
@@ -291,16 +336,35 @@ private struct StoredLayer: Codable {
             }
         }
 
-        func content(read: NativeChunks.Reader) throws -> LayerContent {
+        private static func validateCubicShape(_ shape: ShapeContent) throws {
+            guard shape.kind.isCubicPath else { return }
+            let t = shape.transform
+            let r = shape.rect
+            guard [t.a, t.b, t.c, t.d, t.tx, t.ty, r.origin.x, r.origin.y, r.width, r.height, shape.strokeWidth]
+                .allSatisfy({ abs($0) <= 1e9 }),
+                  [shape.fill, shape.stroke].compactMap({ $0 }).allSatisfy({
+                      $0.r.isFinite && $0.g.isFinite && $0.b.isFinite && $0.a.isFinite
+                  }) else {
+                throw IOError.corrupt("invalid cubic shape geometry or style")
+            }
+        }
+
+        func content(read: NativeChunks.Reader, allowsCubicShapes: Bool) throws -> LayerContent {
             switch self {
-            case .inks(let raster): .inks(try raster.restore(read))
-            case .pixels(let raster): .pixels(try raster.raster(read: read))
-            case .text(let text, let raster): .text(text, rendered: try raster.raster(read: read))
-            case .shape(let shape, let raster): .shape(shape, rendered: try raster.raster(read: read))
+            case .inks(let raster): return .inks(try raster.restore(read))
+            case .pixels(let raster): return .pixels(try raster.raster(read: read))
+            case .text(let text, let raster): return .text(text, rendered: try raster.raster(read: read))
+            case .shape(let shape, let raster):
+                guard allowsCubicShapes || !shape.kind.isCubicPath else {
+                    throw IOError.corrupt("cubic shape layers require the cubic-shapes feature")
+                }
+                try Self.validateCubicShape(shape)
+                return .shape(shape, rendered: try raster.raster(read: read))
             case .group(let layers, let expanded):
-                .group(GroupContent(children: try layers.map { try $0.layer(read: read) }, isExpanded: expanded))
-            case .adjustment(let adjustment): .adjustment(adjustment)
-            case .solidColor(let color): .solidColor(color)
+                let children = try layers.map { try $0.layer(read: read, allowsCubicShapes: allowsCubicShapes) }
+                return .group(GroupContent(children: children, isExpanded: expanded))
+            case .adjustment(let adjustment): return .adjustment(adjustment)
+            case .solidColor(let color): return .solidColor(color)
             }
         }
     }
@@ -333,8 +397,8 @@ private struct StoredLayer: Codable {
         artboard = layer.artboard
     }
 
-    func layer(read: NativeChunks.Reader) throws -> Layer {
-        var layer = Layer(id: id, name: name, content: try content.content(read: read))
+    func layer(read: NativeChunks.Reader, allowsCubicShapes: Bool) throws -> Layer {
+        var layer = Layer(id: id, name: name, content: try content.content(read: read, allowsCubicShapes: allowsCubicShapes))
         layer.isVisible = isVisible
         layer.opacity = opacity
         layer.fillOpacity = fillOpacity

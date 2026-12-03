@@ -240,8 +240,15 @@ private struct ShapeEditorFields: View {
             }
             Group {
                 NumericSliderRow(label: "Stroke width", value: $shape.strokeWidth, range: 0...288, precision: 1, unit: "px", scale: .power(2), onCommit: onCommit)
-                ChromaSegmented("Stroke alignment", selection: Binding(get: { shape.strokeAlignment }, set: { shape.strokeAlignment = $0; onCommit() }),
+                let openOutline = if case .cubicPath(let outline) = shape.kind {
+                    !outline.subpaths.contains { $0.isClosed && $0.anchors.count > 1 }
+                } else { false }
+                ChromaSegmented("Stroke alignment",
+                                selection: Binding(get: { openOutline ? .center : shape.strokeAlignment },
+                                                   set: { shape.strokeAlignment = $0; onCommit() }),
                                 options: [(StrokeAlignment.inside, "Inside"), (.center, "Center"), (.outside, "Outside")])
+                    .help("Choose stroke alignment for closed contours")
+                    .disabled(because: openOutline ? "Open contours use a centered stroke." : nil)
             }
             .disabled(because: shape.stroke == nil ? "Turn on Stroke first." : nil)
             Toggle("Smooth edges", isOn: Binding(get: { shape.antialiased }, set: { shape.antialiased = $0; onCommit() })).toggleStyle(.chroma)
@@ -262,7 +269,7 @@ private struct ShapeEditorFields: View {
             case .line(let a, let b):
                 Toggle("Arrow at start", isOn: Binding(get: { a }, set: { shape.kind = .line(arrowStart: $0, arrowEnd: b); onCommit() })).toggleStyle(.chroma)
                 Toggle("Arrow at end", isOn: Binding(get: { b }, set: { shape.kind = .line(arrowStart: a, arrowEnd: $0); onCommit() })).toggleStyle(.chroma)
-            case .ellipse, .path:
+            case .ellipse, .path, .cubicPath:
                 EmptyView()
             }
         }

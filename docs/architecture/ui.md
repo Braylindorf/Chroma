@@ -325,7 +325,8 @@ A shape's X, Y, W and H in Properties (`ShapeFrameFields`) show `ShapeContent.fr
 layer's transform and without the stroke, and for a line the box between its ends. They use the ruler unit and the
 Canvas section's link. `settingFrame` works out each value from the shape the edit started with, so the digits on the
 way to a number don't change its proportions or corners. It changes `rect`, which keeps the stroke and corner sizes,
-unless the shape is turned or slanted; then it stretches `transform`, as Free Transform does.
+unless the shape is turned, slanted or cubic; then it stretches `transform`, as Free Transform does.
+Cubic shapes show bounds, fill, stroke and smoothing in Properties.
 `Layer.place` moves a linked mask along and reuses the pixels of a shape moved by whole pixels. A position lock
 disables the fields, and `EditorSession.updateShape` refuses the change (`shapeLockReason`).
 
@@ -414,6 +415,8 @@ Save Path does), and saved paths drag to reorder. The footer and the panel menu 
 pixels or a layer mask and are refused in native CMYK. Load as Selection, Make Work Path and the list
 commands work in every mode. ⌥-click on Fill, Stroke, Load
 as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`, `DialogRequest.path`).
+The Pen and path selection options bars offer Make ▸ Shape. `PathsSummary` keeps the active path's fill and
+stroke availability for the control, which also reads the current shape options and document mode.
 
 The Swatches panel (`Panels/SwatchesPanel.swift`) shows the groups of `AppModel.swatchStore`. A new swatch joins the
 last group, and `AppModel.swatches` reads and writes the colors of every group in order. The panel observes only the

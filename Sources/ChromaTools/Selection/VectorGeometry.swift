@@ -16,14 +16,19 @@ enum VectorGeometry {
             layer.content = .text(text, rendered: rendered)
         case .shape(var shape, var rendered):
             let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
-            shape.rect.origin = shape.rect.origin + delta.cgPoint
-            shape.transform = shift.inverted().concatenating(shape.transform).concatenating(shift)
-            if case .path(let points, let closed) = shape.kind {
-                shape.kind = .path(points.map { $0 + delta.cgPoint }, closed: closed)
-            }
-            if renderCache {
-                if rendered.surface.format == .rgba16u { rendered.offset = rendered.offset + delta }
-                else { rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format) }
+            if shape.kind.isCubicPath {
+                shape.transform = shape.transform.concatenating(shift)
+                if renderCache { rendered.offset = rendered.offset + delta }
+            } else {
+                shape.rect.origin = shape.rect.origin + delta.cgPoint
+                shape.transform = shift.inverted().concatenating(shape.transform).concatenating(shift)
+                if case .path(let points, let closed) = shape.kind {
+                    shape.kind = .path(points.map { $0 + delta.cgPoint }, closed: closed)
+                }
+                if renderCache {
+                    if rendered.surface.format == .rgba16u { rendered.offset = rendered.offset + delta }
+                    else { rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format) }
+                }
             }
             layer.content = .shape(shape, rendered: rendered)
         default:
@@ -56,10 +61,11 @@ enum VectorGeometry {
             if renderCache {
                 if preserveCache, let mapped = rendered.permuting(ImageMapping(affine)) {
                     rendered = mapped
-                } else if rendered.surface.format == .rgba16u {
+                } else if rendered.surface.format == .rgba16u, !shape.kind.isCubicPath {
                     rendered = resamplingExactCache(rendered, by: affine, interpolation: interpolation, area: false) ?? rendered
                 } else {
-                    rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
+                    let destination = format == .rgba16u && !shape.kind.isCubicPath ? rendered.surface.format : format
+                    rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: destination)
                 }
             }
             layer.content = .shape(shape, rendered: rendered)
@@ -86,6 +92,11 @@ enum VectorGeometry {
                 ?? TextRenderer.render(text, colorSpace: colorSpace, format: format == .rgba16u ? rendered.surface.format : format)
             layer.content = .text(text, rendered: raster)
         case .shape(var shape, let rendered):
+            if shape.kind.isCubicPath {
+                shape.transform = shape.transform.concatenating(documentScale)
+                layer.content = .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: colorSpace, format: format))
+                return
+            }
             shape.rect = CGRect(x: shape.rect.origin.x * sx, y: shape.rect.origin.y * sy,
                                 width: shape.rect.size.width * sx, height: shape.rect.size.height * sy)
             shape.strokeWidth *= scalar

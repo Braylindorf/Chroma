@@ -243,6 +243,14 @@ extended-range RGB space so authored components and antialiased coverage reach t
 Float32 precision. Rasterizing the editable layer keeps these tiles. Vector shapes have solid fills
 and strokes. Gradient overlays use the shared layer-effect pipeline.
 
+A cubic shape's `CubicOutline` stores subpaths and their handles in untransformed document pixels.
+`ShapeContent.transform` maps that outline to the canvas. Its `rect` does not define the outline.
+`CubicShapeDrawing` fills by nonzero winding, including the implicit closing edge of open contours,
+matching Fill Path and Make Selection. Holes have the opposite winding. Open contours always get a
+centered stroke. Closed contours use their combined winding region for inside and outside alignment.
+Move and discrete pixel permutations can reuse cached samples. Affine scaling redraws the Béziers
+in the document format, including exact UInt16.
+
 RGB-backed precise readback and export render in chunks, including the halo each effect needs across chunk edges. See [LayerStyleChunkingTests](../../Tests/ChromaRenderTests/LayerStyleChunkingTests.swift).
 
 | Consumer | Entry point and result |

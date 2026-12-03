@@ -51,6 +51,7 @@ public extension ShapeContent {
     func isPlaced(like other: ShapeContent) -> Bool {
         guard rect == other.rect, transform == other.transform else { return false }
         if case .path(let a, _) = kind, case .path(let b, _) = other.kind { return a == b }
+        if kind.isCubicPath || other.kind.isCubicPath { return kind == other.kind }
         return true
     }
 }
@@ -83,6 +84,10 @@ extension ShapeContent {
         let move = Self.mapping(from, to: target)
         // The same change in the shape's own coordinates.
         let local = t.concatenating(move).concatenating(t.inverted())
+        if kind.isCubicPath {
+            result.transform = t.concatenating(move)
+            return result
+        }
         if case .path(let points, let closed) = kind {
             let moved = points.map { Self.settled($0.applying(local)) }
             let xs = moved.map(\.x), ys = moved.map(\.y)

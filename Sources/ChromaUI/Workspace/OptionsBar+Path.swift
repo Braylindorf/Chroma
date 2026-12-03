@@ -52,9 +52,14 @@ struct PathFamilyControls: View {
             Button("Mask") {}
                 .buttonStyle(OptionButtonStyle())
                 .disabled(because: "Vector masks are unavailable.")
-            Button("Shape") {}
-                .buttonStyle(OptionButtonStyle())
-                .disabled(because: "Creating a shape from a path is unavailable.")
+            Button("Shape") {
+                session.makeShapeFromActivePath()
+                CanvasFocus.restore()
+            }
+            .buttonStyle(OptionButtonStyle())
+            .accessibilityLabel("Make shape")
+            .help("Create a shape layer from the active path")
+            .disabled(because: session.makePathShapeReason)
         }
     }
 

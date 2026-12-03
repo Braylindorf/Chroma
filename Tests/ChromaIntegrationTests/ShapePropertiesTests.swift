@@ -69,6 +69,30 @@ import Testing
         #expect(p.reads("Shape height", 24))
     }
 
+    @Test func cubicOutlineShowsBoundsAndStyleAndCanBeResized() throws {
+        _ = NSApplication.shared
+        let subpath = Subpath(anchors: [
+            PathAnchor(CGPoint(x: 20, y: 30), out: CGPoint(x: 40, y: 20)),
+            PathAnchor(CGPoint(x: 80, y: 30), in: CGPoint(x: 60, y: 20)),
+            PathAnchor(CGPoint(x: 80, y: 70)), PathAnchor(CGPoint(x: 20, y: 70))
+        ], isClosed: true)
+        let outline = try #require(CubicOutline(subpaths: [subpath]))
+        let shape = ShapeContent(kind: .cubicPath(outline), rect: .zero, fill: .white, stroke: .black, strokeWidth: 3)
+        let p = try Panel(shape)
+        defer { p.close() }
+        p.prefs.canvasAspectLocked = false
+        #expect(p.reads("Shape X", 20))
+        #expect(p.reads("Shape width", 60))
+        #expect(p.panel.field("Stroke width") != nil)
+        #expect(p.panel.field("Corner radius") == nil)
+        #expect(p.type("90", into: "Shape width"))
+        #expect(p.reads("Shape width", 90))
+        #expect(p.shape.kind == shape.kind)
+        #expect(p.ink == p.freshInk)
+        p.session.undo()
+        #expect(p.shape == shape)
+    }
+
     nonisolated static let modes: [(ColorMode, BitDepth)] = [(.rgb, .eight), (.rgb, .sixteen), (.rgb, .thirtyTwo),
                                                  (.grayscale, .eight), (.grayscale, .sixteen), (.lab, .eight), (.lab, .sixteen)]
 

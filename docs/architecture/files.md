@@ -66,6 +66,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 
 | Version emitted | First matching condition in [`NativeDocument.write`](../../Sources/ChromaIO/NativeDocument.swift) |
 | --- | --- |
+| 1.9 | Editable cubic shapes require the manifest feature `cubic-shapes`. |
 | 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
 | 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
@@ -91,7 +92,14 @@ The manifest stores selection coverage, active and selected layer IDs, guides an
 no saved paths or no active path respectively. A UUID without a matching path is cleared. The reader
 rejects duplicate path IDs and nonfinite coordinates. Finite coordinates outside the canvas are retained.
 
-[`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.8. Versions 1.0 and 1.1
+Version 1.9 declares a `features` list and a `baseVersion` for the existing storage layout (2–8).
+The reader rejects unknown feature names before decoding layer content and applies the base version's
+ICC, tile and mask checks. Cubic shapes use the `cubicPath` kind and require `cubic-shapes`, even in nested
+groups. Each outline is limited to 65,536 subpaths and 65,536 total anchors. Its coordinates and handles
+must be finite with magnitude at most one billion document pixels. Documents without cubic shapes use
+the corresponding base version and omit both feature fields.
+
+[`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and
 banded masks. Missing fields default to RGBA16F storage, RGB mode, the stored format's depth, square aspect and
 default global light. An empty saved tree stays empty.
