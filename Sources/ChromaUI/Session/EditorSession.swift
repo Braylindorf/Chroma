@@ -105,9 +105,9 @@ public final class EditorSession: Identifiable, ToolContext {
     public var activeDialog: DialogRequest? {
         get { presentedDialog }
         set {
-            if let request = newValue {
-                if let op = request.inkOperation, !allows(op) { return }
-            }
+            if case .filter(let kind) = newValue {
+                if let reason = filterReason(kind) { showMessage(reason); return }
+            } else if let op = newValue?.inkOperation, !allows(op) { return }
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {
                 pickerInk = paintInk(format: format, background: target == .background)
             } else { pickerInk = nil }

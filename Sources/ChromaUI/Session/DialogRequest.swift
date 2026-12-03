@@ -48,12 +48,13 @@ public enum DialogRequest: Identifiable, Hashable, Sendable {
 }
 
 extension DialogRequest {
+    /// The capability the session checks before presenting the dialog. Filters have none here: support depends
+    /// on the kind, so `EditorSession.filterReason` decides for the menu and the dialog alike.
     var inkOperation: InkOperation? {
         switch self {
         case .imageSize: .imageSize
         case .rotateCanvas: .rotate
-        case .canvasSize: .transform
-        case .filter: .filter
+        case .canvasSize: .canvasSize
         case .adjustment(let k): .adjustment(k)
         case .stroke: .stroke
         case .colorRange: .colorSelection
