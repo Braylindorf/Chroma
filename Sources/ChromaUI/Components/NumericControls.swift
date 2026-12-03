@@ -1,0 +1,376 @@
+// Slider, numeric field, scrubbable label and the slider row that combines them. Every control reports live
+// changes through its binding and calls `onCommit` once per gesture (release, Return, focus loss, or a pause
+// after keyboard steps), so history gets one step per edit.
+import AppKit
+import ChromaCore
+import SwiftUI
+
+/// Maps a slider position (0…1) to a value. `power` gives fine control near the low end.
+enum SliderScale: Equatable {
+    case linear
+    case power(Double)
+
+    func value(at t: Double, in r: ClosedRange<Double>) -> Double {
+        let t = clamp(t, 0, 1)
+        switch self {
+        case .linear: return r.lowerBound + t * (r.upperBound - r.lowerBound)
+        case .power(let e): return r.lowerBound + pow(t, e) * (r.upperBound - r.lowerBound)
+        }
+    }
+    func position(of v: Double, in r: ClosedRange<Double>) -> Double {
+        let span = r.upperBound - r.lowerBound
+        guard span > 0 else { return 0 }
+        let t = clamp((v - r.lowerBound) / span, 0, 1)
+        switch self {
+        case .linear: return t
+        case .power(let e): return pow(t, 1 / e)
+        }
+    }
+}
+
+/// Formats numbers for fields: fixed decimals, trailing zeros trimmed.
+enum NumberText {
+    static func format(_ v: Double, precision: Int) -> String {
+        if precision <= 0 { return String(Int(v.rounded())) }
+        var s = String(format: "%.\(precision)f", v)
+        while s.contains("."), s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        if s == "-0" { s = "0" }
+        return s
+    }
+    static func parse(_ text: String) -> Double? {
+        var t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        t = t.replacingOccurrences(of: "−", with: "-")
+        while let last = t.last, !(last.isNumber || last == ".") { t.removeLast() }
+        t = t.trimmingCharacters(in: .whitespaces)
+        return Double(t)
+    }
+    static func quantize(_ v: Double, precision: Int) -> Double {
+        let q = pow(10, Double(max(precision, 0)))
+        return (v * q).rounded() / q
+    }
+}
+
+// MARK: - Slider
+
+/// Aurora slider: 4pt track, accent fill from the origin, knob grows to 1.3× while held.
+/// Keyboard: ←/→ (or ↓/↑) step, ⇧ for 10 steps.
+struct ChromaSlider: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var step: Double = 1
+    var scale: SliderScale = .linear
+    /// Optional gradient drawn in the track (hue, color balance…).
+    var track: [Color]? = nil
+    var accessibilityName: String
+    var onEditingChanged: (Bool) -> Void = { _ in }
+
+    @State private var dragging = false
+    @State private var hovering = false
+    @State private var keyTask: Task<Void, Never>?
+    @State private var keyEditing = false
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let knob: CGFloat = 14
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width - knob, 1)
+            let t = scale.position(of: value, in: range)
+            let origin = scale.position(of: clamp(0, range.lowerBound, range.upperBound), in: range)
+            let x = knob / 2 + CGFloat(t) * w
+            let ox = knob / 2 + CGFloat(origin) * w
+            ZStack(alignment: .leading) {
+                Group {
+                    if let track {
+                        Capsule().fill(LinearGradient(colors: track, startPoint: .leading, endPoint: .trailing))
+                            .frame(height: 6)
+                            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                    } else {
+                        Capsule().fill(Theme.lineStrong).frame(height: 4)
+                        Capsule().fill(isEnabled ? Theme.accent : Theme.muted.opacity(0.5))
+                            .frame(width: abs(x - ox), height: 4)
+                            .offset(x: min(x, ox))
+                    }
+                }
+                .padding(.horizontal, track == nil ? 0 : knob / 2 - 3)
+                Circle()
+                    .fill(isEnabled ? Theme.surface : Theme.stage)
+                    .overlay(Circle().strokeBorder(hovering || dragging ? Theme.muted : Theme.lineStrong, lineWidth: 1))
+                    .shadow(color: .black.opacity(isEnabled ? 0.18 : 0), radius: 1.5, y: 0.5)
+                    .frame(width: knob, height: knob)
+                    .scaleEffect(dragging && !reduceMotion ? 1.3 : 1)
+                    .animation(Theme.ease(Theme.dur1), value: dragging)
+                    .focusRing(focused, radius: knob / 2)
+                    .offset(x: x - knob / 2)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        guard isEnabled else { return }
+                        if !dragging { dragging = true; onEditingChanged(true) }
+                        let nt = Double((g.location.x - knob / 2) / w)
+                        value = clamp(scale.value(at: nt, in: range), range.lowerBound, range.upperBound)
+                    }
+                    .onEnded { _ in
+                        guard dragging else { return }
+                        dragging = false
+                        onEditingChanged(false)
+                    }
+            )
+        }
+        .frame(height: 20)
+        .onHover { hovering = $0 }
+        .focusable(isEnabled)
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+            let up = press.key == .rightArrow || press.key == .upArrow
+            nudge((up ? 1 : -1) * (press.modifiers.contains(.shift) ? 10 : 1))
+            return .handled
+        }
+        .accessibilityElement()
+        .accessibilityLabel(accessibilityName)
+        .accessibilityValue(NumberText.format(value, precision: 2))
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: nudge(1)
+            case .decrement: nudge(-1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func nudge(_ steps: Double) {
+        guard isEnabled else { return }
+        if !keyEditing { keyEditing = true; onEditingChanged(true) }
+        value = clamp(value + steps * step, range.lowerBound, range.upperBound)
+        keyTask?.cancel()
+        keyTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            keyEditing = false
+            onEditingChanged(false)
+        }
+    }
+}
+
+// MARK: - Numeric field
+
+/// Editable number with a unit inside the field. Errors show inside the field, which keeps its size.
+/// ↑/↓ step (⇧ ×10). Typing applies live once the text parses; Return or leaving the field commits.
+struct NumericField: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var precision: Int = 0
+    var unit: String = ""
+    var step: Double = 1
+    var width: CGFloat = 64
+    /// Where the number sits in the field. Trailing (the default) lines up digits in panels; dialogs whose
+    /// text fields read left-aligned (File ▸ New) pass `.leading`.
+    var alignment: SwiftUI.TextAlignment = .trailing
+    var accessibilityName: String
+    var onCommit: () -> Void = {}
+
+    @State private var text = ""
+    @State private var invalid = false
+    @State private var keyTask: Task<Void, Never>?
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if invalid {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.danger)
+                    .font(.system(size: 10))
+                    .help("Enter a number from \(NumberText.format(range.lowerBound, precision: precision)) to \(NumberText.format(range.upperBound, precision: precision))")
+            }
+            TextField(accessibilityName, text: $text)
+                .textFieldStyle(.plain)
+                .font(Theme.textData)
+                .monospacedDigit()
+                .multilineTextAlignment(alignment)
+                .focused($focused)
+                .onSubmit { finish() }
+                .onChange(of: text) { _, t in liveParse(t) }
+            if !unit.isEmpty {
+                Text(unit).font(Theme.textLabel).foregroundStyle(Theme.muted).fixedSize()
+            }
+        }
+        .padding(.horizontal, Theme.space1 + 2)
+        .frame(width: width, height: 22)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(isEnabled ? Theme.stage : Theme.bg))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusSmall)
+                .strokeBorder(invalid ? Theme.danger : (focused ? Theme.accent : Theme.line), lineWidth: focused || invalid ? 1.5 : 1)
+        )
+        .foregroundStyle(isEnabled ? Theme.fg : Theme.muted)
+        .onAppear { text = NumberText.format(value, precision: precision) }
+        .onChange(of: value) { _, v in if !focused { text = NumberText.format(v, precision: precision); invalid = false } }
+        .onChange(of: focused) { _, f in if !f { finish() } }
+        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+            stepBy((press.key == .upArrow ? 1 : -1) * (press.modifiers.contains(.shift) ? 10 : 1))
+            return .handled
+        }
+        .onExitCommand {
+            text = NumberText.format(value, precision: precision); invalid = false
+        }
+        .accessibilityValue("\(text) \(unit)")
+    }
+
+    private func liveParse(_ t: String) {
+        guard focused else { return }
+        if let v = NumberText.parse(t), range.contains(v) {
+            invalid = false
+            let q = NumberText.quantize(v, precision: precision)
+            if q != value { value = q }
+        }
+        // A bad value is reported when the person leaves the field; once shown, it clears as they fix it.
+    }
+
+    private func finish() {
+        if let v = NumberText.parse(text) {
+            let q = NumberText.quantize(clamp(v, range.lowerBound, range.upperBound), precision: precision)
+            if q != value { value = q }
+            text = NumberText.format(q, precision: precision)
+            invalid = false
+            onCommit()
+        } else {
+            invalid = true
+        }
+    }
+
+    private func stepBy(_ steps: Double) {
+        let base = NumberText.parse(text) ?? value
+        let v = NumberText.quantize(clamp(base + steps * step, range.lowerBound, range.upperBound), precision: precision)
+        value = v
+        text = NumberText.format(v, precision: precision)
+        invalid = false
+        keyTask?.cancel()
+        keyTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            onCommit()
+        }
+    }
+}
+
+// MARK: - Scrubbable label
+
+/// A label you can drag left/right to change its value (cursor shows ↔). Commits on release.
+struct ScrubLabel: View {
+    var title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    /// Value change per point dragged.
+    var perPoint: Double
+    var precision: Int
+    var onCommit: () -> Void = {}
+    @State private var start: Double?
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Text(title)
+            .font(Theme.textLabel)
+            .foregroundStyle(isEnabled ? (hovering || start != nil ? Theme.fg : Theme.muted) : Theme.muted.opacity(0.7))
+            .lineLimit(1)
+            .contentShape(Rectangle())
+            .onHover { h in
+                let now = h && isEnabled
+                if now && !hovering { NSCursor.resizeLeftRight.push() } else if !now && hovering { NSCursor.pop() }
+                hovering = now
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { g in
+                        guard isEnabled else { return }
+                        if start == nil { start = value }
+                        let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : (NSEvent.modifierFlags.contains(.shift) ? 10 : 1)
+                        let v = (start ?? value) + Double(g.translation.width) * perPoint * fine
+                        value = NumberText.quantize(clamp(v, range.lowerBound, range.upperBound), precision: precision)
+                    }
+                    .onEnded { _ in
+                        guard start != nil else { return }
+                        start = nil
+                        onCommit()
+                    }
+            )
+            .help("Drag to change \(title.lowercased()). ⇧ for bigger steps, ⌥ for finer.")
+    }
+}
+
+// MARK: - Slider row
+
+/// Label (drag to scrub) and numeric field on one line, slider underneath.
+/// The binding receives every live value; `onCommit` fires once when an edit finishes.
+struct NumericSliderRow: View {
+    var label: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var precision: Int = 0
+    var unit: String = ""
+    var step: Double? = nil
+    var scale: SliderScale = .linear
+    var track: [Color]? = nil
+    var fieldWidth: CGFloat = 64
+    var onCommit: () -> Void = {}
+
+    var body: some View {
+        let s = step ?? pow(10, -Double(precision))
+        let quantized = Binding<Double>(
+            get: { value },
+            set: { value = NumberText.quantize($0, precision: precision) })
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                ScrubLabel(title: label, value: quantized, range: range,
+                           perPoint: max((range.upperBound - range.lowerBound) / 300, s), precision: precision, onCommit: onCommit)
+                Spacer(minLength: Theme.space2)
+                NumericField(value: quantized, range: range, precision: precision, unit: unit, step: s,
+                             width: fieldWidth, accessibilityName: label, onCommit: onCommit)
+            }
+            ChromaSlider(value: quantized, range: range, step: s, scale: scale, track: track,
+                         accessibilityName: label) { editing in if !editing { onCommit() } }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension NumericSliderRow {
+    /// Float-backed convenience (model parameters are Float).
+    init(label: String, float: Binding<Float>, range: ClosedRange<Double>, precision: Int = 0, unit: String = "",
+         step: Double? = nil, scale: SliderScale = .linear, track: [Color]? = nil, onCommit: @escaping () -> Void = {}) {
+        self.init(label: label, value: Binding(get: { Double(float.wrappedValue) }, set: { float.wrappedValue = Float($0) }),
+                  range: range, precision: precision, unit: unit, step: step, scale: scale, track: track, onCommit: onCommit)
+    }
+    /// Int-backed convenience.
+    init(label: String, int: Binding<Int>, range: ClosedRange<Int>, unit: String = "", scale: SliderScale = .linear,
+         onCommit: @escaping () -> Void = {}) {
+        self.init(label: label, value: Binding(get: { Double(int.wrappedValue) }, set: { int.wrappedValue = Int($0.rounded()) }),
+                  range: Double(range.lowerBound)...Double(range.upperBound), precision: 0, unit: unit, scale: scale, onCommit: onCommit)
+    }
+}
+
+/// A labelled numeric field without a slider (dialogs: width, height, resolution).
+struct LabeledNumberField: View {
+    var label: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var precision: Int = 0
+    var unit: String = ""
+    var width: CGFloat = 96
+    var onCommit: () -> Void = {}
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
+            ScrubLabel(title: label, value: $value, range: range,
+                       perPoint: precision > 0 ? pow(10, -Double(precision)) : 1, precision: precision, onCommit: onCommit)
+                .frame(minWidth: 72, alignment: .leading)
+            NumericField(value: $value, range: range, precision: precision, unit: unit,
+                         step: precision > 0 ? pow(10, -Double(precision)) : 1, width: width, accessibilityName: label, onCommit: onCommit)
+        }
+    }
+}

@@ -1,0 +1,96 @@
+// Options-bar controls for the Pen and path selection tools, bound to `session.options`.
+import ChromaCore
+import ChromaTools
+import SwiftUI
+
+struct PathFamilyControls: View {
+    let tool: ToolID
+    @Environment(EditorSession.self) private var session
+    @State private var showsSelection = false
+
+    var body: some View {
+        switch tool {
+        case .pen, .freeformPen, .curvaturePen:
+            Text("Path")
+                .font(Theme.textLabel)
+                .foregroundStyle(Theme.fg)
+                .help("Draw an editable document path")
+            Button("Shape") {}
+                .buttonStyle(OptionButtonStyle())
+                .disabled(because: "The Pen tools currently draw paths.")
+            OptionDivider()
+            makeControls
+            if tool == .pen {
+                OptionToggle(title: "Auto Add/Delete", isOn: bind(\.path.autoAddDelete),
+                             help: "Click an existing segment to add an anchor or an existing anchor to delete it")
+            }
+            if tool == .freeformPen {
+                ScrubField(label: "Curve Fit", value: bind(\.path.curveFit), range: 0.2...10, unit: "px", precision: 1,
+                           help: "Maximum deviation between the trace and the fitted curve")
+                OptionToggle(title: "Magnetic", isOn: .constant(false), help: "Magnetic edge tracing is unavailable.")
+                    .disabled(true)
+            }
+        case .addAnchorPoint, .deleteAnchorPoint, .convertPoint, .pathSelection, .directSelection:
+            makeControls
+        default:
+            EmptyView()
+        }
+    }
+
+    private var makeControls: some View {
+        let path = session.snapshot.activePath
+        return Group {
+            Text("Make").font(Theme.textLabel).foregroundStyle(Theme.muted)
+            Button("Selection…") { showsSelection = true }
+                .buttonStyle(OptionButtonStyle())
+                .disabled(because: path == nil || path?.isEmpty == true ? "Draw or select a path first." : nil)
+                .popover(isPresented: $showsSelection) {
+                    if let path {
+                        MakePathSelectionControls(path: path) { showsSelection = false }
+                    }
+                }
+            Button("Mask") {}
+                .buttonStyle(OptionButtonStyle())
+                .disabled(because: "Vector masks are unavailable.")
+            Button("Shape") {}
+                .buttonStyle(OptionButtonStyle())
+                .disabled(because: "Creating a shape from a path is unavailable.")
+        }
+    }
+
+    private func bind<T>(_ kp: WritableKeyPath<ToolOptions, T>) -> Binding<T> {
+        let session = session
+        return Binding(get: { session.options[keyPath: kp] }, set: { session.options[keyPath: kp] = $0 })
+    }
+}
+
+private struct MakePathSelectionControls: View {
+    let path: VectorPath
+    let dismiss: () -> Void
+    @Environment(EditorSession.self) private var session
+    @State private var feather = 0.0
+    @State private var antiAlias = true
+    @State private var mode = SelectionMode.replace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space2) {
+            Text("Make Selection").font(Theme.textLabel)
+            ScrubField(label: "Feather", value: $feather, range: 0...250, unit: "px", precision: 1,
+                       help: "Soften the selection edge")
+            OptionToggle(title: "Anti-alias", isOn: $antiAlias, help: "Smooth the selection boundary")
+            OptionMenu(label: "Operation", selection: $mode, options: SelectionMode.allCases,
+                       title: { $0.rawValue.capitalized }, help: "Combine the path with the current selection", width: 118)
+            HStack(spacing: Theme.space2) {
+                Button("Cancel", action: dismiss)
+                    .keyboardShortcut(.cancelAction)
+                Button("OK") {
+                    session.makeSelection(fromPath: path.id, feather: feather, antiAlias: antiAlias, mode: mode)
+                    dismiss()
+                    CanvasFocus.restore()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(Theme.space3)
+    }
+}

@@ -1,0 +1,15 @@
+.build/
+.build-*/
+build/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+.DS_Store
+# Gate output of each local run (scripts/bench.sh); the accepted numbers live in Benchmarks/baseline.json
+Benchmarks/results/
+# Files that stay on this machine, such as documents saved by other applications for local checks
+Local/
+# Private notes for agents on this Mac
+AGENTS.md
+CLAUDE.md

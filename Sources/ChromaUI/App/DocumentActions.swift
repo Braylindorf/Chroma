@@ -1,0 +1,418 @@
+// File-menu flows: open, save, save as, export, close with unsaved changes. Writes run off the main thread on a
+// value copy of the document so typing stays responsive.
+import AppKit
+import ChromaCore
+import ChromaIO
+import ChromaRender
+import UniformTypeIdentifiers
+
+/// Error and confirmation alerts (sheets on a window when there is one).
+@MainActor
+enum ShellAlerts {
+    static func show(_ error: any Error, title: String, in window: NSWindow?) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = (error as? IOError)?.description ?? error.localizedDescription
+        alert.addButton(withTitle: "OK")
+        if let window, window.attachedSheet == nil { alert.beginSheetModal(for: window) } else { alert.runModal() }
+    }
+}
+
+/// Windows showing each session (the close guard and save sheets need them).
+@MainActor
+final class SessionWindows {
+    static let shared = SessionWindows()
+    private var windows: [UUID: WeakWindow] = [:]
+    private var guards: [ObjectIdentifier: WindowCloseGuard] = [:]
+    private struct WeakWindow { weak var window: NSWindow? }
+
+    private var observers: [ObjectIdentifier: [any NSObjectProtocol]] = [:]
+
+    func register(_ window: NSWindow, for session: EditorSession) {
+        windows[session.id] = WeakWindow(window: window)
+        let key = ObjectIdentifier(window)
+        if guards[key] == nil || window.delegate !== guards[key] {
+            let g = WindowCloseGuard(window: window, session: session)
+            guards[key] = g
+        }
+        if observers[key] == nil {
+            let nc = NotificationCenter.default
+            let sid = session.id
+            observers[key] = [
+                nc.addObserver(forName: NSWindow.didBecomeMainNotification, object: window, queue: .main) { _ in
+                    MainActor.assumeIsolated { if let s = AppModel.shared.session(sid) { AppModel.shared.activeSession = s } }
+                },
+                nc.addObserver(forName: NSWindow.didResignMainNotification, object: window, queue: .main) { _ in
+                    MainActor.assumeIsolated { if AppModel.shared.activeSession?.id == sid { AppModel.shared.activeSession = nil } }
+                },
+            ]
+        }
+        if window.isMainWindow { AppModel.shared.activeSession = session }
+    }
+    func unregister(_ window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        guards[key] = nil
+        observers.removeValue(forKey: key)?.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+    func window(for session: EditorSession) -> NSWindow? { windows[session.id]?.window }
+    var documentWindows: [(EditorSession, NSWindow)] {
+        AppModel.shared.sessions.compactMap { s in window(for: s).map { (s, $0) } }
+    }
+}
+
+public enum SaveFormat: String, CaseIterable, Sendable {
+    case chroma, psd
+    var type: UTType { self == .chroma ? DocumentIO.chromaType : (UTType(filenameExtension: "psd") ?? .data) }
+    var title: String { self == .chroma ? "Chroma Document" : "PSD Document" }
+    init?(url: URL) {
+        switch url.pathExtension.lowercased() {
+        case "chroma": self = .chroma
+        case "psd": self = .psd
+        default: return nil
+        }
+    }
+}
+
+@MainActor
+public enum DocumentActions {
+    // MARK: Open
+
+    public static func showOpenPanel(_ app: AppModel) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = DocumentIO.readableTypes
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.message = "Choose images or Chroma documents to open."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls { open(url, app: app) }
+    }
+
+    @discardableResult
+    public static func open(_ url: URL, app: AppModel) -> Bool {
+        do {
+            let s = try app.open(url)
+            RecentDocuments.shared.add(url)
+            app.closeStartWindow?()
+            s.showMessage("Opened “\(url.lastPathComponent)”")
+            return true
+        } catch {
+            RecentDocuments.shared.removeIfMissing(url)
+            ShellAlerts.show(error, title: "Couldn't open “\(url.lastPathComponent)”", in: NSApp.keyWindow)
+            return false
+        }
+    }
+
+    // MARK: Save
+
+    /// Atomic replacement addresses a directory entry, including when the file is new.
+    private struct SaveDestination: Hashable, Sendable {
+        let device: dev_t
+        let directory: ino_t
+        let name: String
+
+        nonisolated init?(_ url: URL) {
+            let parent = url.deletingLastPathComponent()
+            var metadata = stat()
+            guard stat(parent.path, &metadata) == 0,
+                  let sensitive = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+                    .volumeSupportsCaseSensitiveNames else { return nil }
+            device = metadata.st_dev
+            directory = metadata.st_ino
+            let filename = url.lastPathComponent
+            name = sensitive ? filename : filename.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        }
+    }
+
+    private struct PendingSave {
+        let id: UUID
+        let url: URL
+        let format: SaveFormat
+        let destination: Task<SaveDestination?, Never>
+        let task: Task<Void, Never>
+    }
+    // Two windows may name the same file, and Save As can change one window's target.
+    // Link each write to both predecessors before yielding the main actor.
+    private static var writes: [UUID: PendingSave] = [:]
+    static var hasPendingWrites: Bool { !writes.isEmpty }
+
+    static func waitForWrites() async {
+        while let pending = writes.values.first { await pending.task.value }
+    }
+    private static var sessionWrites: [UUID: PendingSave] = [:]
+
+    /// File ▸ Save. Documents from flat formats (or never saved) go through Save As.
+    public static func save(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
+        if let pending = sessionWrites[s.id] {
+            write(s, to: pending.url, format: pending.format, completion: completion)
+            return
+        }
+        guard s.canSaveInPlace, let url = s.fileURL, let format = SaveFormat(url: url) else {
+            saveAs(s, completion: completion); return
+        }
+        write(s, to: url, format: format, completion: completion)
+    }
+
+    /// File ▸ Save As: Chroma or PSD.
+    public static func saveAs(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
+        let panel = NSSavePanel()
+        let initial = s.fileURL.flatMap(SaveFormat.init(url:)) ?? .chroma
+        panel.allowedContentTypes = [initial.type]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = s.displayName
+        if let dir = s.fileURL?.deletingLastPathComponent() { panel.directoryURL = dir }
+        let picker = FormatPicker(panel: panel, selected: initial)
+        panel.accessoryView = picker.view
+
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { completion?(false); return }
+            write(s, to: url, format: picker.selected, completion: completion)
+        }
+        if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: finish) }
+        else { finish(panel.runModal()) }
+    }
+
+    /// Writes the committed document in the background, then marks the session saved.
+    static func write(_ s: EditorSession, to url: URL, format: SaveFormat,
+                      writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
+                      completion: ((Bool) -> Void)?) {
+        s.endPendingToolEdits()
+        let doc = s.committedDocument, entry = s.history.current.id
+        let labConversion = s.app.colorSettings.conversion
+        s.isSaving = true
+        s.showMessage("Saving “\(url.lastPathComponent)”…")
+        let id = UUID()
+        let destination = Task.detached(priority: .userInitiated) { SaveDestination(url) }
+        let predecessors = Array(writes.values)
+        let previousSession = sessionWrites[s.id]?.id
+        let task = Task {
+            let key = await destination.value
+            for prior in predecessors {
+                let priorKey = await prior.destination.value
+                // If a provider cannot identify its volume, conservatively preserve submission order.
+                if prior.id == previousSession || key == nil || priorKey == nil || key == priorKey {
+                    await prior.task.value
+                }
+            }
+            let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    if let writer { try writer(doc, format, url) }
+                    else { try writeSnapshot(doc, format, url, labConversion: labConversion) }
+                    return .success(())
+                } catch { return .failure(error) }
+            }.value
+            writes[id] = nil
+            if sessionWrites[s.id]?.id == id { sessionWrites[s.id] = nil }
+            s.isSaving = sessionWrites[s.id] != nil
+            switch result {
+            case .success:
+                s.markSaved(to: url, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
+                RecentDocuments.shared.add(url)
+                s.showMessage("Saved “\(url.lastPathComponent)”")
+                completion?(true)
+            case .failure(let error):
+                s.showMessage("Couldn't save “\(url.lastPathComponent)”")
+                ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
+                completion?(false)
+            }
+        }
+        let pending = PendingSave(id: id, url: url, format: format, destination: destination, task: task)
+        sessionWrites[s.id] = pending
+        writes[id] = pending
+    }
+
+    nonisolated private static func writeSnapshot(_ doc: Document, _ format: SaveFormat, _ url: URL,
+                                                   labConversion: InkConversionSettings) throws {
+        switch format {
+        case .psd:
+            var options = ExportOptions()
+            options.labConversion = labConversion
+            try exportDocument(doc, format: .psd, options: options, to: url)
+        case .chroma: try DocumentIO.writeNative(doc, to: url)
+        }
+    }
+
+    // MARK: Export
+
+    /// File ▸ Export ▸ Quick Export as PNG.
+    public static func quickExportPNG(_ s: EditorSession) {
+        if let reason = s.quickPNGReason {
+            s.showMessage(reason)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = s.displayName + ".png"
+        let run: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            s.endPendingToolEdits()
+            let doc = s.committedDocument
+            s.showMessage("Exporting “\(url.lastPathComponent)”…")
+            Task {
+                let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
+                    do {
+                        var options = ExportOptions()
+                        options.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
+                        try exportDocument(doc, format: .png, options: options, to: url)
+                        return .success(())
+                    } catch { return .failure(error) }
+                }.value
+                switch result {
+                case .success: s.showMessage("Exported “\(url.lastPathComponent)”")
+                case .failure(let error):
+                    s.showMessage("Couldn't export “\(url.lastPathComponent)”")
+                    ShellAlerts.show(error, title: "Couldn't export “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
+                }
+            }
+        }
+        if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: run) } else { run(panel.runModal()) }
+    }
+
+    /// Runs on the file worker with the snapshot captured by the initiating action.
+    nonisolated static func exportDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
+                                           to url: URL) throws {
+        if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
+            return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
+        }
+        if document.colorMode == .cmyk {
+            return try DocumentIO.exportInks(document, format: format, options: options, to: url)
+        }
+        switch format {
+        case .chroma:
+            try DocumentIO.writeNative(document, to: url)
+        case .psd:
+            let composite = try Compositor.exportSource(for: document)
+            try DocumentIO.writePSD(document, composite: composite, options: options, to: url)
+        default:
+            let composite = try Compositor.exportSource(for: document)
+            try DocumentIO.export(document: document, composite: composite, format: format, options: options, to: url)
+        }
+    }
+
+    // MARK: Close
+
+    /// Asks to save `s` if it has unsaved changes. `proceed(true)` means the window may close.
+    static func confirmClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
+        s.endPendingToolEdits()
+        if !s.isDirty, let pending = sessionWrites[s.id] {
+            Task {
+                await pending.task.value
+                confirmClose(s, in: window, proceed: proceed)
+            }
+            return
+        }
+        guard s.isDirty else { proceed(true); return }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes made to “\(s.displayName)”?"
+        alert.informativeText = "Your changes will be lost if you don't save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let dontSave = alert.addButton(withTitle: "Don't Save")
+        dontSave.keyEquivalent = "d"
+        dontSave.keyEquivalentModifierMask = .command
+        alert.beginSheetModal(for: window) { response in
+            switch response {
+            case .alertFirstButtonReturn:
+                save(s) { ok in
+                    guard ok else { proceed(false); return }
+                    confirmClose(s, in: window, proceed: proceed)
+                }
+            case .alertThirdButtonReturn: proceed(true)
+            default: proceed(false)
+            }
+        }
+    }
+
+    /// File ▸ Close All.
+    public static func closeAll() {
+        for (_, w) in SessionWindows.shared.documentWindows { w.performClose(nil) }
+    }
+}
+
+/// The format menu in the Save As panel.
+@MainActor
+private final class FormatPicker: NSObject {
+    let view: NSView
+    private let popup: NSPopUpButton
+    private weak var panel: NSSavePanel?
+    private(set) var selected: SaveFormat
+
+    init(panel: NSSavePanel, selected: SaveFormat) {
+        self.panel = panel
+        self.selected = selected
+        popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.addItems(withTitles: SaveFormat.allCases.map(\.title))
+        popup.selectItem(at: SaveFormat.allCases.firstIndex(of: selected) ?? 0)
+        let label = NSTextField(labelWithString: "Format:")
+        let stack = NSStackView(views: [label, popup])
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        view = stack
+        super.init()
+        popup.target = self
+        popup.action = #selector(changed)
+    }
+
+    @objc private func changed() {
+        selected = SaveFormat.allCases[max(popup.indexOfSelectedItem, 0)]
+        panel?.allowedContentTypes = [selected.type]
+    }
+}
+
+/// Keeps SwiftUI's window delegate but asks before closing a window with unsaved changes.
+@MainActor
+final class WindowCloseGuard: NSObject, NSWindowDelegate {
+    // Read from responds(to:)/forwardingTarget(for:), which AppKit calls on the main thread.
+    nonisolated(unsafe) private let original: (any NSWindowDelegate)?
+    private weak var window: NSWindow?
+    private weak var session: EditorSession?
+    private var confirmed = false
+
+    init(window: NSWindow, session: EditorSession) {
+        original = window.delegate
+        self.window = window
+        self.session = session
+        super.init()
+        window.delegate = self
+    }
+
+    nonisolated override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || (original?.responds(to: aSelector) ?? false)
+    }
+    nonisolated override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        (original?.responds(to: aSelector) ?? false) ? original : nil
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if confirmed { return original?.windowShouldClose?(sender) ?? true }
+        // A pending transform commits first, so closing asks to save it instead of dropping it silently.
+        session?.endPendingToolEdits()
+        guard let s = session, s.isDirty || s.isSaving else { return original?.windowShouldClose?(sender) ?? true }
+        DocumentActions.confirmClose(s, in: sender) { [weak self, weak sender] ok in
+            guard ok, let self, let sender else { return }
+            confirmed = true
+            sender.close()
+        }
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        original?.windowWillClose?(notification)
+        if let s = session {
+            if s.activeDialog != nil { s.activeDialog = nil }
+            AppModel.shared.close(s)
+        }
+        if let w = window { SessionWindows.shared.unregister(w) }
+    }
+}
+
+extension EditorSession {
+    /// Marks the state at history entry `entry` (when the save started) as the one on disk.
+    func markSaved(to url: URL, at entry: UUID, pixelAspectRatio: PixelAspectRatio) {
+        fileURL = url
+        displayName = url.deletingPathExtension().lastPathComponent
+        setSavedEntry(entry, pixelAspectRatio: pixelAspectRatio)
+    }
+}

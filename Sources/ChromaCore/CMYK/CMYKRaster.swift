@@ -1,0 +1,174 @@
+import Foundation
+import simd
+
+/// Sparse process raster with independent opacity and integer document placement.
+public struct CMYKRaster: Sendable {
+    public let format: CMYKFormat
+    public var offset: IntPoint
+    public private(set) var revision: UInt64 = 0
+    public private(set) var tiles: [TileCoord: CMYKTile] = [:]
+
+    public init(format: CMYKFormat, at offset: IntPoint = .zero) {
+        self.format = format
+        self.offset = offset
+    }
+
+    public func sample(at point: IntPoint) -> CMYKSample {
+        let local = point - offset
+        let coord = TileCoord(x: floorDiv(local.x, Tile.size), y: floorDiv(local.y, Tile.size))
+        guard let tile = tiles[coord] else { return .clear }
+        let origin = TiledSurface.tileRect(coord).origin
+        return tile.sample(at: (local.y-origin.y)*Tile.size + local.x-origin.x)
+    }
+
+    public mutating func setTile(_ tile: CMYKTile, at coordinate: TileCoord) {
+        precondition(tile.format == format)
+        tiles[coordinate] = tile
+        revision = Revision.next()
+    }
+
+    /// Edits only intersecting tiles. The callback receives document coordinates and exact native codes.
+    public mutating func edit(_ rect: IntRect, _ body: (IntPoint, CMYKSample) -> CMYKSample) {
+        guard !rect.isEmpty else { return }
+        revision = Revision.next()
+        let local = rect.offsetBy(dx: -offset.x, dy: -offset.y)
+        for coord in TiledSurface.tileCoords(covering: local) {
+            let tileRect = TiledSurface.tileRect(coord).offset(by: offset)
+            let overlap = rect.intersection(tileRect)
+            var tile = tiles.removeValue(forKey: coord) ?? CMYKTile(format: format)
+            tile.editPlanes { inks, alphas in
+                switch format {
+                case .cmyk8: Self.editRows(UInt8.self, inks, alphas, tileRect, overlap, body)
+                case .cmyk16: Self.editRows(UInt16.self, inks, alphas, tileRect, overlap, body)
+                }
+            }
+            tiles[coord] = tile
+        }
+    }
+
+    private static func editRows<T: FixedWidthInteger & UnsignedInteger & SIMDScalar>(
+        _ type: T.Type, _ inks: UnsafeMutableRawBufferPointer, _ alphas: UnsafeMutableRawBufferPointer,
+        _ tile: IntRect, _ rect: IntRect, _ body: (IntPoint, CMYKSample) -> CMYKSample
+    ) {
+        let ink = inks.bindMemory(to: SIMD4<T>.self)
+        let alpha = alphas.bindMemory(to: T.self)
+        for y in rect.minY..<rect.maxY {
+            var i = (y-tile.y)*Tile.size + rect.x-tile.x
+            for x in rect.minX..<rect.maxX {
+                let sample = body(IntPoint(x: x, y: y), CMYKSample(ink: SIMD4(truncatingIfNeeded: ink[i]), alpha: UInt16(alpha[i])))
+                ink[i] = SIMD4(clamping: sample.ink)
+                alpha[i] = T(clamping: sample.alpha)
+                i += 1
+            }
+        }
+    }
+
+    public var allocatedBounds: IntRect? {
+        tiles.keys.reduce(nil as IntRect?) { $0.union(TiledSurface.tileRect($1).offset(by: offset)) }
+    }
+
+    /// Reuses a constant tile for all aligned interior tiles, including during new-document creation.
+    public mutating func fill(_ rect: IntRect, with sample: CMYKSample) {
+        guard !rect.isEmpty else { return }
+        revision = Revision.next()
+        let local = rect.offsetBy(dx: -offset.x, dy: -offset.y)
+        let uniform = CMYKTile(format: format, filledWith: sample)
+        for coord in TiledSurface.tileCoords(covering: local) {
+            let tile = TiledSurface.tileRect(coord).offset(by: offset)
+            if rect.contains(tile) { tiles[coord] = sample == .clear ? nil : uniform }
+            else { edit(tile.intersection(rect)) { _, _ in sample } }
+        }
+    }
+}
+
+public extension Layer {
+    /// Native CMYK raster for process-color tools, file writers and the compositor.
+    var inkRaster: CMYKRaster? {
+        if case .inks(let raster) = content { return raster }
+        return nil
+    }
+
+    @discardableResult
+    mutating func withInks<T>(_ body: (inout CMYKRaster) throws -> T) rethrows -> T? {
+        guard case .inks(var raster) = content else { return nil }
+        content = .solidColor(.clear)
+        defer { content = .inks(raster) }
+        return try body(&raster)
+    }
+}
+
+public extension Document {
+    /// Creates native process layers and records the ICC interpretation of their ink numbers.
+    init(size: IntSize, resolution: Double = 72, inkFormat: CMYKFormat, profile: CMYKProfile,
+         background: CMYKSample? = nil) {
+        var raster = CMYKRaster(format: inkFormat)
+        if let background { raster.fill(IntRect(size: size), with: background) }
+        var layer = Layer(name: background == nil ? "Layer 1" : "Background", content: .inks(raster))
+        if background != nil { layer.locks = [.position] }
+        self.init(size: size, resolution: resolution, pixelFormat: ColorMode.cmyk.pixelFormat(for: inkFormat.depth), layers: [layer])
+        colorMode = .cmyk
+        cmykProfile = profile
+        foregroundInk = .black(inkFormat)
+        backgroundInk = .paper(inkFormat)
+    }
+
+    var inkFormat: CMYKFormat? {
+        guard colorMode == .cmyk else { return nil }
+        switch bitDepth {
+        case .eight: return .cmyk8
+        case .sixteen: return .cmyk16
+        default: return nil
+        }
+    }
+}
+
+public extension CMYKRaster {
+    /// PSD layer extents include hidden inks. Skip only pixels with all five samples zero.
+    func losslessBounds() -> IntRect? {
+        var bounds: IntRect?
+        for (coord,tile) in tiles {
+            let rect = TiledSurface.tileRect(coord).offset(by: offset)
+            var x0 = Tile.size, x1 = -1, y0 = Tile.size, y1 = -1
+            for y in 0..<Tile.size {
+                for x in 0..<Tile.size where tile.sample(at: y*Tile.size+x) != .clear {
+                    x0 = min(x0,x); x1 = max(x1,x); y0 = min(y0,y); y1 = max(y1,y)
+                }
+            }
+            if x0 <= x1 { bounds = bounds.union(IntRect(x: rect.x+x0,y: rect.y+y0,width: x1-x0+1,height: y1-y0+1)) }
+        }
+        return bounds
+    }
+}
+
+extension CMYKRaster {
+    /// Each lane owns a disjoint tile value during the edit. Tile plane access still performs
+    /// COW against history, the original stroke backdrop and any Metal texture views.
+    package mutating func editIndependentTiles(in rect: IntRect,
+        _ edit: @escaping @Sendable (TileCoord, IntRect, inout CMYKTile?) -> Bool) {
+        let origin = offset
+        let coords = TiledSurface.tileCoords(covering: rect.offset(by: .zero - origin))
+        struct Job {
+            var coord: TileCoord
+            var tile: CMYKTile?
+            var changed = false
+        }
+        var jobs = coords.map { Job(coord: $0, tile: tiles.removeValue(forKey: $0)) }
+        jobs.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let output = buffer
+            let run: @Sendable (Int) -> Void = { index in
+                let coord = output[index].coord
+                let tileRect = TiledSurface.tileRect(coord).offset(by: origin)
+                output[index].changed = edit(coord, tileRect, &output[index].tile)
+            }
+            if rect.area >= Tile.size * Tile.size && output.count > 1 {
+                DispatchQueue.concurrentPerform(iterations: output.count, execute: run)
+            } else {
+                for index in output.indices { run(index) }
+            }
+        }
+        for job in jobs {
+            if let tile = job.tile { tiles[job.coord] = tile }
+        }
+        if jobs.contains(where: { $0.changed }) { revision = Revision.next() }
+    }
+}

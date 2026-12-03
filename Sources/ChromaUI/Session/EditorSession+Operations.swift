@@ -1,0 +1,714 @@
+// Document operations used by menus, panels and dialogs.
+import AppKit
+import ChromaCore
+import ChromaIO
+import ChromaRender
+import ChromaTools
+import Foundation
+
+public enum MaskInit: Sendable { case revealAll, hideAll, revealSelection, hideSelection }
+
+public extension EditorSession {
+    // MARK: Layer selection
+
+    func selectLayer(_ id: LayerID, extend: Bool = false) {
+        changeLayerFocus { d in
+            if extend {
+                if d.selectedLayerIDs.contains(id), d.selectedLayerIDs.count > 1 {
+                    d.selectedLayerIDs.remove(id)
+                    if d.activeLayerID == id { d.activeLayerID = d.selectedLayerIDs.first }
+                } else {
+                    d.selectedLayerIDs.insert(id); d.activeLayerID = id
+                }
+            } else {
+                d.setActiveLayer(id)
+            }
+        }
+    }
+
+    // MARK: Create
+
+    func addLayer(_ layer: Layer, name: String) {
+        addLayer(layer, name: name, generatedName: nil)
+    }
+
+    private func addLayer(_ layer: Layer, name: String, generatedName: String?, clipToBelow: Bool = false) {
+        if document.colorMode == .cmyk {
+            var candidate = document
+            candidate.layers = [layer]
+            do { try candidate.validateInkStack() } catch { showMessage(error.localizedDescription); return }
+        }
+        perform(name) { d in
+            var layer = layer
+            if let generatedName { layer.name = d.nextLayerName(prefix: generatedName) }
+            Self.insertNewLayer(layer, into: &d)
+            if clipToBelow, Self.clippingMaskUnavailableReason(in: d, for: layer.id) == nil {
+                d.updateLayer(layer.id) { $0.isClippingMask = true }
+            }
+        }
+    }
+
+    nonisolated internal static func insertNewLayer(_ layer: Layer, into document: inout Document) {
+        let anchor = document.activeLayerID
+        if layer.artboard != nil {
+            document.layers.append(layer)
+        } else if let active = anchor, document.layer(active)?.isGroup == true,
+                  document.layer(active)?.children?.isEmpty == true {
+            document.insert(layer, intoGroup: active)
+        } else {
+            document.insertNewContent(layer, above: anchor)
+        }
+        document.setActiveLayer(layer.id)
+    }
+
+    func newLayer() {
+        if let format = document.inkFormat {
+            addLayer(Layer(name: "Layer", content: .inks(CMYKRaster(format: format))), name: "New Layer", generatedName: "Layer")
+            return
+        }
+        addLayer(.pixels(document.nextLayerName(), format: document.pixelFormat), name: "New Layer")
+    }
+
+    func newGroup() {
+        addLayer(.group("Group"), name: "New Group", generatedName: "Group")
+    }
+
+    /// Adds an adjustment, optionally starting a clipping mask in the same history step.
+    func addAdjustmentLayer(_ adjustment: Adjustment, clipToBelow: Bool = false) {
+        guard allows(.adjustmentLayer) else { return }
+        var l = Layer(name: adjustment.kind.displayName + " 1", content: .adjustment(adjustment))
+        l.mask = newEffectLayerMask()
+        addLayer(l, name: "New \(adjustment.kind.displayName) Layer", generatedName: nil, clipToBelow: clipToBelow)
+    }
+
+    func addSolidColorLayer(_ color: RGBA) {
+        guard allows(.adjustmentLayer) else { return }
+        var l = Layer(name: "Color Fill 1", content: .solidColor(document.constrainColor(color)))
+        l.mask = newEffectLayerMask()
+        addLayer(l, name: "New Fill Layer")
+    }
+
+    private func newEffectLayerMask() -> LayerMask {
+        guard document.exact16BitEditingUnavailableReason != nil else { return LayerMask(size: document.size) }
+        var mask = LayerMask(size: .zero)
+        mask.setWordBuffer(GrayMask16(size: document.size, value: .max))
+        return mask
+    }
+
+    func duplicateActiveLayer() {
+        guard let id = document.activeLayerID else { return }
+        duplicateLayer(id)
+    }
+
+    private func duplicateLayer(_ id: LayerID) {
+        endPendingToolEdits()
+        guard let l = document.layer(id) else { return }
+        var copy = Self.reidentified(l)
+        copy.name = l.name + " copy"
+        if document.exact16BitEditingUnavailableReason == nil { copy.convertRasters(to: document.pixelFormat) }
+        perform("Duplicate Layer") { d in
+            d.insert(copy, above: l.id)
+            d.setActiveLayer(copy.id)
+        }
+    }
+
+    /// Fresh ids for a layer subtree (duplicates must not share ids).
+    static func reidentified(_ l: Layer) -> Layer {
+        var c = l
+        c.id = LayerID()
+        c.withChildren { kids in kids = kids.map { reidentified($0) } }
+        return c
+    }
+
+    // MARK: Delete / reorder
+
+    func deleteSelectedLayers() {
+        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
+        deleteLayers(ids)
+    }
+
+    func deleteLayers(_ ids: Set<LayerID>) {
+        guard !ids.isEmpty else { return }
+        // A pending transform or move of a layer being deleted is dropped, not applied first.
+        endPendingToolEdits(removing: ids)
+        perform(ids.count > 1 ? "Delete Layers" : "Delete Layer") { d in
+            var below: LayerID?
+            if let first = ids.first, let sib = d.siblings(of: first) {
+                below = sib.index > 0 ? sib.layers[sib.index - 1].id : (sib.layers.count > 1 ? sib.layers[1].id : d.parentID(of: first))
+            }
+            for id in ids { d.removeLayer(id) }
+            guard d.activeLayerID == nil else { return }
+            let next = below.flatMap { d.layer($0) != nil ? $0 : nil } ?? d.layers.last?.id
+            d.setActiveLayer(next)
+        }
+    }
+
+    func moveLayer(_ id: LayerID, by delta: Int) {
+        perform(delta > 0 ? "Bring Forward" : "Send Backward") { d in d.moveLayer(id, by: delta) }
+    }
+
+    /// Moves a layer to `index` (bottom-to-top) inside `parent` (nil = root). Used by drag-reorder.
+    func moveLayer(_ id: LayerID, toParent parent: LayerID?, index: Int) {
+        guard id != parent else { return }
+        if let p = parent, isDescendant(p, of: id) { return }
+        if parent != nil, document.layer(id)?.artboard != nil {
+            showMessage("Artboards must stay at the top level.")
+            return
+        }
+        perform("Move Layer") { d in
+            guard let l = d.removeLayer(id) else { return }
+            if let p = parent {
+                d.updateLayer(p) { g in g.withChildren { $0.insert(l, at: clamp(index, 0, $0.count)) } }
+            } else {
+                d.layers.insert(l, at: clamp(index, 0, d.layers.count))
+            }
+            d.setActiveLayer(id)
+        }
+    }
+
+    func isDescendant(_ candidate: LayerID, of ancestor: LayerID) -> Bool {
+        var cur = document.parentID(of: candidate)
+        while let c = cur { if c == ancestor { return true }; cur = document.parentID(of: c) }
+        return false
+    }
+
+    // MARK: Properties
+
+    func setVisibility(_ id: LayerID, _ visible: Bool) {
+        perform(visible ? "Show Layer" : "Hide Layer") { d in d.updateLayer(id) { $0.isVisible = visible } }
+    }
+
+    /// Live property change. Pass `commit: false` while a slider drags and `true` on release.
+    func setOpacity(_ id: LayerID, _ value: Float, commit: Bool) {
+        endPendingToolEdits()
+        document.updateLayer(id) { $0.opacity = clamp(value, 0, 1) }
+        onInvalidate?(nil)
+        if commit { self.commit("Opacity") }
+    }
+
+    func setFillOpacity(_ id: LayerID, _ value: Float, commit: Bool) {
+        endPendingToolEdits()
+        document.updateLayer(id) { $0.fillOpacity = clamp(value, 0, 1) }
+        onInvalidate?(nil)
+        if commit { self.commit("Fill Opacity") }
+    }
+
+    func setBlendMode(_ id: LayerID, _ mode: BlendMode) {
+        if document.colorMode == .cmyk, mode != .normal, !(mode == .passThrough && document.layer(id)?.isGroup == true) {
+            showMessage("CMYK layers support Normal blending. Groups also support Pass Through.")
+            return
+        }
+        perform("Blending Change") { d in d.updateLayer(id) { $0.blendMode = mode } }
+    }
+
+    func renameLayer(_ id: LayerID, _ name: String) {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        perform("Rename Layer") { d in d.updateLayer(id) { $0.name = n } }
+    }
+
+    func setLocks(_ id: LayerID, _ locks: LayerLocks) {
+        perform(locks.isEmpty ? "Unlock Layer" : "Lock Layer") { d in d.updateLayer(id) { $0.locks = locks } }
+    }
+
+    func toggleClippingMask(_ id: LayerID) {
+        if let reason = Self.clippingMaskUnavailableReason(in: document, for: id) {
+            showMessage(reason)
+            return
+        }
+        perform("Clipping Mask") { d in d.updateLayer(id) { $0.isClippingMask.toggle() } }
+    }
+
+    func setGroupExpanded(_ id: LayerID, _ expanded: Bool) {
+        setGroupDisclosure(id, expanded: expanded)
+    }
+
+    /// Live adjustment-layer edit (Properties panel). `commit: true` records history.
+    func updateAdjustment(_ id: LayerID, _ adjustment: Adjustment, commit: Bool) {
+        endPendingToolEdits()
+        document.updateLayer(id) { $0.content = .adjustment(adjustment) }
+        onInvalidate?(nil)
+        if commit { self.commit("Modify \(adjustment.kind.displayName) Layer") }
+    }
+
+    func updateSolidColor(_ id: LayerID, _ color: RGBA, commit: Bool) {
+        endPendingToolEdits()
+        document.updateLayer(id) { $0.content = .solidColor(color) }
+        onInvalidate?(nil)
+        if commit { self.commit("Modify Fill Layer") }
+    }
+
+    /// Text/shape edits: re-renders the layer's raster cache.
+    func updateText(_ id: LayerID, _ text: TextContent, commit name: String?) {
+        if let reason = toolUnavailableReason(.text) { showMessage(reason); return }
+        // The open editor follows its layer, so editing that layer's text keeps the edit going.
+        endPendingToolEdits(sparing: id == textEditingLayerID ? .text : nil)
+        var text = text
+        text.color = document.constrainColor(text.color)
+        let baseline = committedDocument.layer(id)?.raster
+        let raster = TextRenderer.render(text, colorSpace: document.colorSpace, format: vectorRasterFormat(id), retaining: baseline)
+        document.updateLayer(id) { $0.content = .text(text, rendered: raster) }
+        onInvalidate?(nil)
+        if let name { commit(name) }
+    }
+
+    func updateShape(_ id: LayerID, _ shape: ShapeContent, commit name: String?) {
+        if let reason = toolUnavailableReason(.rectangle) { showMessage(reason); return }
+        endPendingToolEdits()
+        var shape = shape
+        shape.fill = shape.fill.map(document.constrainColor)
+        shape.stroke = shape.stroke.map(document.constrainColor)
+        let baseline = committedDocument.layer(id)?.raster
+        let raster = ShapeRenderer.render(shape, colorSpace: document.colorSpace, format: vectorRasterFormat(id), retaining: baseline)
+        document.updateLayer(id) { $0.content = .shape(shape, rendered: raster) }
+        onInvalidate?(nil)
+        if let name { commit(name) }
+    }
+
+    func vectorRasterFormat(_ id: LayerID) -> PixelFormat {
+        if let format = document.layer(id)?.raster?.surface.format,
+           format == .rgba16u || document.pixelFormat == .rgba16u { return format }
+        return document.pixelFormat
+    }
+
+    /// Converts a text/shape/fill layer to plain pixels.
+    func rasterizeLayer(_ id: LayerID) {
+        endPendingToolEdits()
+        guard let l = document.layer(id) else { return }
+        if let reason = Self.rasterizeReason(l, in: document) { showMessage(reason); return }
+        if l.raster?.surface.format == .rgba16u, l.style?.hasVisibleEffects == true {
+            do {
+                let raster = try compositor.bakingExactStyle(for: l, in: document)
+                performImmediately("Rasterize Layer Style") { d in
+                    d.updateLayer(id) { layer in
+                        layer.content = .pixels(raster)
+                        layer.style = nil
+                        layer.mask = nil
+                        layer.opacity = 1
+                        layer.fillOpacity = 1
+                    }
+                }
+                if document.activeLayerID == id { paintTarget = .pixels }
+            } catch { showMessage(error.localizedDescription) }
+            return
+        }
+        perform("Rasterize Layer") { d in
+            let size = d.size
+            let format = d.pixelFormat
+            d.updateLayer(id) { layer in
+                switch l.content {
+                case .text(_, var raster), .shape(_, var raster):
+                    if raster.surface.format != .rgba16u, format != .rgba16u {
+                        raster.surface = raster.surface.converted(to: format)
+                    }
+                    layer.content = .pixels(raster)
+                case .solidColor(let color) where format == .rgba16u:
+                    var raster = RasterContent(format: format)
+                    raster.surface.fill(premultiplied: color.premultiplied, in: IntRect(size: size))
+                    layer.content = .pixels(raster)
+                case .solidColor(let color):
+                    layer.content = .pixels(RasterContent(buffer: PixelBuffer(width: size.width, height: size.height, fill: color),
+                                                          format: format))
+                default: break
+                }
+            }
+        }
+    }
+
+    // MARK: Layer styles
+
+    /// Live style edit (Layer Style dialog). `commit` records one history step.
+    func setLayerStyle(_ id: LayerID, _ style: LayerStyle?, commit name: String?) {
+        guard allows(.layerEffects) else { return }
+        endPendingToolEdits()
+        document.updateLayer(id) { $0.style = (style?.isEmpty ?? true) ? nil : style }
+        onInvalidate?(nil)
+        if let name { self.commit(name) }
+    }
+
+    func setGlobalLight(_ light: GlobalLight, commit name: String?) {
+        endPendingToolEdits()
+        document.globalLight = light
+        onInvalidate?(nil)
+        if let name { self.commit(name) }
+    }
+
+    /// Layer ▸ Layer Style ▸ Copy / Paste / Clear.
+    func copyLayerStyle() {
+        app.copiedLayerStyle = document.activeLayer?.style
+        app.copiedLayerStyleGrayProfile = document.usesGrayProfile ? document.colorProfile : nil
+    }
+    func pasteLayerStyle() {
+        guard allows(.layerEffects) else { return }
+        endPendingToolEdits()
+        guard var style = app.copiedLayerStyle else { return }
+        if document.usesGrayProfile, app.copiedLayerStyleGrayProfile?.digest != document.colorProfile.digest {
+            let source = app.copiedLayerStyleGrayProfile?.graySpace
+            style = style.mappingColors { color in
+                let srgb = source.map { $0.previewInChrome($0.constrain(color)) } ?? color
+                return document.grayCodeFromInterface(srgb)
+            }
+        }
+        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
+        perform("Paste Layer Style") { d in for id in ids { d.updateLayer(id) { $0.style = style } } }
+    }
+    func clearLayerStyle() {
+        endPendingToolEdits()
+        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
+        perform("Clear Layer Style") { d in for id in ids { d.updateLayer(id) { $0.style = nil } } }
+    }
+
+    // MARK: Masks
+
+    func addMask(_ id: LayerID, _ kind: MaskInit) {
+        let size = document.size
+        let sel = document.selection
+        perform("Add Layer Mask") { d in
+            let exact = d.pixelFormat == .rgba16u
+            d.updateLayer(id) { l in
+                switch kind {
+                case .revealAll: l.mask = LayerMask(size: size, fill: 255)
+                case .hideAll: l.mask = LayerMask(size: size, fill: 0)
+                case .revealSelection:
+                    var m = LayerMask(size: size, fill: 0)
+                    if let s = sel { m.buffer = s.mask } else { m = LayerMask(size: size, fill: 255) }
+                    l.mask = m
+                case .hideSelection:
+                    var m = LayerMask(size: size, fill: 255)
+                    if let s = sel { m.buffer = s.mask.inverted() }
+                    l.mask = m
+                }
+                if exact || l.raster?.surface.format == .rgba16u { l.mask?.promoteTo16Bit() }
+            }
+        }
+    }
+
+    func deleteMask(_ id: LayerID) { perform("Delete Layer Mask") { d in d.updateLayer(id) { $0.mask = nil } } }
+
+    func setMaskEnabled(_ id: LayerID, _ enabled: Bool) {
+        perform(enabled ? "Enable Layer Mask" : "Disable Layer Mask") { d in d.updateLayer(id) { $0.mask?.isEnabled = enabled; $0.mask?.touch() } }
+    }
+
+    /// Bakes the mask into the layer's alpha.
+    func applyMask(_ id: LayerID) {
+        guard document.colorMode != .cmyk || allows(.maskApplication) else { return }
+        endPendingToolEdits()
+        guard let l = document.layer(id), let m = l.mask, l.kind == .pixels else { return }
+        if let reason = Self.exactAlphaLockReason(l) { showMessage(reason); return }
+        perform("Apply Layer Mask") { d in
+            d.updateLayer(id) { layer in
+                layer.withPixels { r in
+                    if r.surface.format == .rgba16u {
+                        PixelOps.applyExact16Mask(m, to: &r)
+                        return
+                    }
+                    guard let b = r.contentBounds() else { return }
+                    r.modify(documentRect: b) { buf in
+                        for y in 0..<buf.height { for x in 0..<buf.width {
+                            let k = m.coverage(atDocument: IntPoint(x: x + b.x, y: y + b.y))
+                            buf.setPixel(x, y, buf.pixel(x, y) * k)
+                        } }
+                    }
+                }
+                layer.mask = nil
+            }
+        }
+    }
+
+    // MARK: Merge / group
+
+    func mergeDown() {
+        guard allows(.merge) else { return }
+        endPendingToolEdits()
+        guard let id = document.activeLayerID, let sib = document.siblings(of: id), sib.index > 0 else { return }
+        let below = sib.layers[sib.index - 1]
+        guard below.kind == .pixels else { showMessage("Merge Down needs a pixel layer below."); return }
+        mergeLayers([below.id, id], into: below.id, name: "Merge Down")
+    }
+
+    func mergeVisible() {
+        guard allows(.merge) else { return }
+        endPendingToolEdits()
+        let ids = Set(document.layers.filter(\.isVisible).map(\.id))
+        if document.exact16BitEditingUnavailableReason != nil, ids.count < 2 {
+            showMessage("Only one layer is visible.")
+            return
+        }
+        guard let target = document.layers.first(where: \.isVisible)?.id else { return }
+        mergeLayers(ids, into: target, name: "Merge Visible")
+    }
+
+    func flattenImage() {
+        if let reason = InkOperation.merge.reason(mode: document.colorMode, depth: document.bitDepth) {
+            showMessage(reason)
+            return
+        }
+        endPendingToolEdits()
+        let raster: RasterContent
+        if document.exact16BitEditingUnavailableReason != nil {
+            do {
+                raster = try compositor.rasterizingExact16(document, whiteMatte: true)
+            } catch {
+                showMessage("\(error)")
+                return
+            }
+        } else {
+            let flat = compositor.flatten(document)
+            // Flatten onto a white background.
+            var bg = PixelBuffer(width: flat.width, height: flat.height, fill: .white)
+            bg.composite(flat, at: .zero)
+            raster = document.makeRaster(bg)
+        }
+        perform("Flatten Image") { d in
+            var l = Layer(name: "Background", content: .pixels(raster))
+            l.locks = [.position]
+            d.layers = [l]
+            d.setActiveLayer(l.id)
+        }
+    }
+
+    /// Composites `ids` and replaces `target` with the result; other merged layers are removed.
+    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String) {
+        guard allows(.merge) else { return }
+        endPendingToolEdits()
+        let raster: RasterContent
+        if document.exact16BitEditingUnavailableReason != nil {
+            let previous = document.layer(target)?.raster
+            let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: document.bounds) : nil
+            do {
+                raster = try compositor.rasterizingExact16(document, only: ids, retaining: baseline)
+            } catch {
+                showMessage("\(error)")
+                return
+            }
+        } else {
+            raster = document.makeRaster(compositor.flatten(document, only: ids))
+        }
+        perform(name) { d in
+            for id in ids where id != target { d.removeLayer(id) }
+            d.updateLayer(target) { l in
+                l.content = .pixels(raster)
+                // The flatten baked opacity, mask, clipping and effects into the pixels; reset them so
+                // nothing is applied twice.
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.isClippingMask = false
+                l.style = nil
+            }
+            d.setActiveLayer(target)
+        }
+    }
+
+    func groupSelectedLayers() {
+        let ids = document.selectedLayerIDs.isEmpty ? Set(document.activeLayerID.map { [$0] } ?? []) : document.selectedLayerIDs
+        groupLayers(ids)
+    }
+
+    private func groupLayers(_ ids: Set<LayerID>) {
+        endPendingToolEdits()
+        guard !document.layers.contains(where: { ids.contains($0.id) && $0.artboard != nil }) else {
+            showMessage("Artboards must stay at the top level.")
+            return
+        }
+        guard let anchor = ids.compactMap({ document.indexPath(of: $0) }).max(by: { $0.lexicographicallyPrecedes($1) }),
+              let anchorID = document.layer(at: anchor)?.id else { return }
+        perform("Group Layers") { d in
+            // Keep panel order: collect bottom-to-top.
+            let ordered = d.allLayers.filter { ids.contains($0.id) }
+            var group = Layer.group(d.nextLayerName(prefix: "Group"))
+            let placeholder = Layer.pixels("_", format: d.pixelFormat)
+            d.insert(placeholder, above: anchorID)
+            var kids: [Layer] = []
+            for l in ordered { if let r = d.removeLayer(l.id) { kids.append(r) } }
+            group.withChildren { $0 = kids }
+            d.insert(group, above: placeholder.id)
+            d.removeLayer(placeholder.id)
+            d.setActiveLayer(group.id)
+        }
+    }
+
+    func ungroup(_ id: LayerID) {
+        endPendingToolEdits()
+        guard let g = document.layer(id), let kids = g.children else { return }
+        perform("Ungroup Layers") { d in
+            var anchor = id
+            for k in kids { d.insert(k, above: anchor); anchor = k.id }
+            d.removeLayer(id)
+            d.setActiveLayer(kids.last?.id)
+        }
+    }
+
+    // MARK: Selection
+
+    func selectAll() { perform("Select All") { d in d.selection = .all(d.size) } }
+    func deselect() {
+        endPendingToolEdits()
+        guard document.selection != nil else { return }
+        perform("Deselect") { d in d.selection = nil }
+    }
+    func invertSelection() {
+        perform("Inverse") { d in d.selection = (d.selection ?? Selection(size: d.size)).inverted() }
+    }
+    func setSelection(_ s: Selection?, name: String) {
+        perform(name) { d in d.selection = (s?.isEmpty ?? true) ? nil : s }
+    }
+    /// ⌘-click on a layer thumbnail.
+    func selectLayerPixels(_ id: LayerID) {
+        endPendingToolEdits()
+        guard let r = document.layer(id)?.raster else { return }
+        setSelection(SelectionOps.fromAlpha(of: r, canvas: document.size), name: "Load Selection")
+    }
+
+    // MARK: Pixel edits on the active layer
+
+    /// Runs `body` on the active pixel layer's raster, or explains why it can't.
+    func editActivePixels(_ name: String, allowsExact16: Bool = false,
+                          _ body: (inout RasterContent, Document) throws -> Void) rethrows {
+        guard allowsExact16 || allowsExact16BitEditing() else { return }
+        guard document.colorMode != .cmyk else { showMessage("\(name) requires native CMYK pixel support."); return }
+        endPendingToolEdits()
+        guard let id = document.activeLayerID, let l = document.layer(id) else { showMessage("Select a layer first."); return }
+        guard l.kind == .pixels else { showMessage("“\(l.name)” isn't a pixel layer. Rasterize it first."); return }
+        guard !l.locks.contains(.pixels) else { showMessage("“\(l.name)” is locked."); return }
+        let snapshot = document
+        try performImmediately(name) { d in try d.updateLayer(id) { layer in try layer.withPixels { try body(&$0, snapshot) } } }
+    }
+
+    func fillSelection(with color: RGBA, opacity: Float = 1, blendMode: BlendMode = .normal, preserveTransparency: Bool = false) {
+        editActivePixels("Fill", allowsExact16: true) { r, d in
+            PixelOps.fill(&r, canvas: d.size, selection: d.selection, color: d.constrainColor(color), opacity: opacity,
+                          blendMode: blendMode, preserveTransparency: preserveTransparency || (r.surface.format == .rgba16u
+                               && d.activeLayer?.locks.contains(.transparency) == true))
+        }
+    }
+
+    func clearSelectedPixels() {
+        if document.colorMode == .cmyk { fillInks(.clear, erase: true); return }
+        endPendingToolEdits()
+        if let reason = Self.exactAlphaLockReason(document.activeLayer) { showMessage(reason); return }
+        editActivePixels("Clear", allowsExact16: true) { r, d in
+            PixelOps.clear(&r, canvas: d.size, selection: d.selection)
+        }
+    }
+
+    func strokeSelection(width: Int, color: RGBA, location: StrokeLocation) {
+        strokeSelection(width: width, color: color, location: location, blendMode: .normal, opacity: 1)
+    }
+
+    func applyFilter(_ filter: Filter) {
+        if let reason = filterReason(filter.kind) { showMessage(reason); return }
+        recordLastFilter(filter)
+        let engine = filterEngine
+        do {
+            try editActivePixels(filter.kind.displayName, allowsExact16: true) { r, d in
+                try engine.apply(filter, to: &r, canvas: d.size, selection: d.selection, mode: d.colorMode)
+                if d.exact16BitEditingUnavailableReason == nil { r.surface = r.surface.converted(to: d.pixelFormat) }
+            }
+        } catch { showMessage("\(error)") }
+    }
+
+    func applyAdjustment(_ adjustment: Adjustment) {
+        if document.colorMode == .cmyk { applyInkAdjustment(adjustment); return }
+        if let reason = adjustmentReason(adjustment.kind) { showMessage(reason); return }
+        let engine = filterEngine
+        do {
+            try editActivePixels(adjustment.kind.displayName, allowsExact16: true) { r, d in
+                try engine.applyAdjustment(adjustment.resolved(for: d.colorProfile), to: &r, canvas: d.size, selection: d.selection, mode: d.colorMode)
+                if d.exact16BitEditingUnavailableReason == nil { r.surface = r.surface.converted(to: d.pixelFormat) }
+            }
+        } catch { showMessage("\(error)") }
+    }
+
+    /// Image-menu operations that return a new document (ImageOps).
+    func transformDocument(_ name: String, exactPermutation: Bool = false, operation: InkOperation = .transform,
+                           _ op: (Document) -> Document) {
+        guard (exactPermutation && document.colorMode != .cmyk) || allows(operation) else { return }
+        performImmediately(name) { d in d = op(d) }
+    }
+
+    func resizeImage(to size: IntSize, interpolation: Interpolation, resolution: Double) {
+        guard allows(.imageSize) else { return }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard size != document.size || resolution != document.resolution else { return }
+        let resized = ImageOps.resizeImage(document, to: size, interpolation: interpolation, resolution: resolution)
+        guard resized.size == size else {
+            showMessage("Image Size exceeds the supported raster or mask dimensions.")
+            return
+        }
+        performImmediately("Image Size") { $0 = resized }
+    }
+
+    /// Sets the document's channel depth as one undoable image operation.
+    func convertMode(to format: PixelFormat) {
+        convertMode(to: document.colorMode, depth: format.bitDepth)
+    }
+
+    // MARK: Clipboard
+
+    func copy(merged: Bool = false) { copy(merged: merged, to: .general) }
+
+    func copy(merged: Bool = false, to pasteboard: NSPasteboard) {
+        endPendingToolEdits()
+        if !merged, document.activeLayer?.raster?.surface.format == .rgba16u {
+            copyExact16(cut: false, to: pasteboard)
+            return
+        }
+        guard allows(merged ? .copyMerged : .clipboard) else { return }
+        if merged, document.exact16BitEditingUnavailableReason != nil {
+            copyExact16Merged(to: pasteboard)
+            return
+        }
+        if document.pixelFormat == .rgba32f || (!merged && document.activeLayer?.raster?.surface.format == .rgba32f) {
+            _ = copyFloat32(merged: merged, to: pasteboard)
+            return
+        }
+        let d = document
+        let source: RasterContent?
+        if merged { source = d.makeRaster(compositeImage()) } else { source = d.activeLayer?.raster }
+        guard let r = source, let (buf, _) = PixelOps.copy(r, canvas: d.size, selection: d.selection),
+              let png = DocumentIO.encodePNG(buf, workingProfile: d.colorProfile) else { NSSound.beep(); return }
+        pasteboard.clearContents()
+        pasteboard.setData(png, forType: .png)
+        if pasteboard.name == .general { app.imageClipboardRevision &+= 1 }
+    }
+
+    func cut() { cut(to: .general) }
+
+    func cut(to pasteboard: NSPasteboard) {
+        endPendingToolEdits()
+        if document.activeLayer?.raster?.surface.format == .rgba16u {
+            copyExact16(cut: true, to: pasteboard)
+            return
+        }
+        guard allows(.clipboard) else { return }
+        if document.activeLayer?.raster?.surface.format == .rgba32f {
+            guard copyFloat32(merged: false, to: pasteboard) else { return }
+            clearSelectedPixels()
+        } else {
+            copy(to: pasteboard)
+            clearSelectedPixels()
+        }
+    }
+
+    /// Layer via Copy (⌘J) / Layer via Cut (⇧⌘J).
+    func layerVia(cut: Bool) {
+        endPendingToolEdits()
+        guard let src = document.activeLayer, let r = src.raster else { return }
+        if r.surface.format == .rgba16u {
+            layerViaExact16(src, raster: r, cut: cut)
+            return
+        }
+        guard allows(.clipboard) else { return }
+        guard let (buf, origin) = PixelOps.copy(r, canvas: document.size, selection: document.selection) else {
+            duplicateActiveLayer(); return
+        }
+        let l = Layer.pixels(document.nextLayerName(), buffer: buf, at: origin, format: document.pixelFormat)
+        perform(cut ? "Layer Via Cut" : "Layer Via Copy") { d in
+            if cut, src.kind == .pixels {
+                let size = d.size, sel = d.selection
+                d.updateLayer(src.id) { layer in layer.withPixels { PixelOps.clear(&$0, canvas: size, selection: sel) } }
+            }
+            d.insert(l, above: src.id)
+            d.setActiveLayer(l.id)
+        }
+    }
+}

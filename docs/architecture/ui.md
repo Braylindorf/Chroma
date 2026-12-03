@@ -1,0 +1,348 @@
+# Interface
+
+Read this before changing anything in `Sources/ChromaUI` outside the tool and commit path: scenes, menus,
+panels, dialogs, the workspace chrome, preferences, or the look of a control. It does not cover how tools and
+commands edit the document ([Editing](editing.md)) or how the canvas image is drawn ([Rendering](rendering.md)).
+
+`ChromaUI` and `ChromaApp` are main-actor by default (`Package.swift`, `.defaultIsolation(MainActor.self)`).
+
+## Where things are
+
+| Folder in `Sources/ChromaUI` | Holds |
+| --- | --- |
+| `App/` | Scenes (`ChromaScenes.swift`), the app delegate, File-menu flows (`DocumentActions.swift`), the Start window (`StartView.swift`, `StartProjects.swift`, `ProjectLibrary.swift`, `RecentDocuments.swift`), the debug self-test |
+| `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`) |
+| `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
+| `Session/` | `AppModel`, `EditorSession` and its core extensions, `DialogRequest`, the profile library, gate and Color Settings (see [Color profiles](#color-profiles)) |
+| `Canvas/` | `CanvasNSView` (input and the Metal view), the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
+| `Workspace/` | A document window's layout: options bar, tool palette, panel dock, status bar |
+| `Panels/` | Every dock panel, the AppKit Layers list and Properties host, preset stores, and the session extensions panels need |
+| `Dialogs/` | Sheets for New Document, image and canvas size, filters and adjustments, Layer Style, Assign and Convert to Profile, ink colors and export. Also document templates and the Grid & Guides and Color Settings windows |
+| `Components/` | Shared controls (numeric fields, sliders, color pickers, the profile picker, curves, levels, gradient editor), `InterfaceColors`, `Units`, image sampling for thumbnails |
+| `TextEditing/` | The inline text editor the Type tool opens |
+| `Theme/` | Aurora tokens and button styles |
+
+The Type options and the Character panel share `FontFamilyPicker`. The picker prefetches a shared Core Text
+catalog and its specimens off the main actor and refreshes on font registration changes. The popover uses
+dock-style tabs and flyout rows. Tab navigation shows focus outlines, and pointer input clears them.
+The macOS tab lists faces from the system library, including Apple's supplemental fonts. Installed lists
+faces registered from other locations. Rows preview an upright face closest to regular weight, and the style
+control selects the specific PostScript face.
+
+`EditorSession` is split across `EditorSession+*.swift` files in `Session/`, `Panels/` and `TextEditing/`.
+Search `extension EditorSession` across the whole module before deciding an operation does not exist.
+
+## Scenes, sessions and the app model
+
+- `ChromaScenes` declares two scenes: the Start window (`Window`, shown when no document is open) and one
+  `WindowGroup` window per document, addressed by the session's UUID. Native window tabs work.
+- `AppModel` is the app-wide state: open `sessions`, the `activeSession` menus act on, the active tool, tool
+  options, colors and swatches. The active tool ID is shared. Read options through `EditorSession.options` so
+  native CMYK gets its session-specific settings.
+- `EditorSession` is one open document and is what views read. It is put in the SwiftUI environment; panels
+  take it with `@Environment(EditorSession.self)`.
+- A document-less `AppModel.startSession` hosts dialogs shown from the Start window (File ▸ New with nothing
+  open). It is never in `sessions`.
+
+## The observation rule
+
+`EditorSession.document` is deliberately not observed: tools write it on every brush dab. A SwiftUI `body`
+must never read `session.document`. Read the narrowest observable that answers the view's question:
+
+| The view shows… | Read | Notes |
+| --- | --- | --- |
+| A Layers-panel row, or the active layer's summary | `session.layerRows` (`LayerRowsModel`) | One observable `LayerRowModel` per row holding an `Equatable` `LayerRowState`; a commit rewrites only rows that changed. AppKit views take changes from `addListener`. |
+| A Paths-panel row, or what the Paths footer, menu and dialogs enable | `session.pathRows` (`PathRowsModel`) for rows; `session.pathAvailability` for reasons | `pathRows` refreshes with `layerRows` and returns at once when the paths, active path and canvas size are unchanged, so a stroke costs one comparison. SwiftUI reads its `summary`; the AppKit list takes changes from `addListener`. |
+| The zoom percentage | `session.viewSummary.zoom` | `viewport` changes on every pan frame. `ViewSummary` holds zoom, whether the view is rotated, and the zoom limits; it has no view size or angle. |
+| Whether a View-menu item or zoom button is enabled | `session.viewLimits` | Changes only at the zoom limits or when rotation starts or ends. |
+| Whether a command is available, and why not | `session.availability` | Answers from the live document but observes only `menuFacts`, which is written when an answer changes. The reason string is the disabled control's help tag. |
+| Whether a layer can align or distribute | `session.layerAlignmentReason` | Reads the selected reference and `menuFacts.layerAlignment`, which records content presence and position locks on structural changes. The action measures exact raster bounds. |
+| Undo / Redo enabled | `session.undoRedo` | Titles ("Undo Brush") are set on the AppKit menu items by `UndoMenuTitles`, so a commit does not rebuild the menu bar. `historySummary` has the names; `historyRevision` drives the History panel's list. |
+| The pointer position | `session.pointerLocation` in SwiftUI; `session.pointerFeed` in AppKit | `pointerLocation` is throttled to at most 30 Hz during movement, deduplicated by pixel, and cleared immediately on exit (`PointerPublisher`). `pointerFeed` is unobserved and gets every position; the status bar's AppKit readout draws from it. |
+| Whole-document structure (dialogs, rarely) | `session.snapshot` | Observes `structureRevision`: refreshes on commits, undo/redo and layer changes. |
+| The document's profile, where it came from, and what color controls mean | `session.layerRows.document.profile` (`DocumentProfileFacts`) | Part of the `Equatable` `DocumentSummary` (with size and resolution), written only when it changes: a new profile, mode or depth, or a familiar name once the catalog publishes. Its `interface` value previews control colors. |
+| The catalog profiles a picker lists | `app.profileLibrary` (`ProfileLibrary`) | Resolved once off the main thread; `options` and `isReady` change when resolution finishes, `options` when a file is located. |
+| The Ruler's measurement, Slice Select's selected slice | `RulerTool.readout`, `SliceSelectTool.selection` (through `session.rulerTool`, `session.sliceSelectTool`) | Written when a gesture ends and at most 30 times a second during a ruler drag. |
+| A picture of the document (Navigator, Histogram) | `CompositeRevision(session)` with `CompositeSampler` | Refreshes use `CompositeRevision` (session, pixel and structure revisions). The sampler debounces updates and calls `Compositor.panelPreview` off the main thread, keeping the encoded sample buffer (`preview`) beside the display image. |
+| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). |
+| The window's edited dot | `session.isDirty` | Written only when it flips. |
+
+Zoom controls report device pixels per document pixel. `CanvasNSView` updates the session's backing scale
+when the window or display changes, and `ViewSummary` converts the point-space viewport for display. Actual
+Pixels sets the corresponding 1:1 scale. A trackpad rotation within half a degree of level snaps level after
+the gesture settles, around the same document point.
+
+The Navigator's view rectangle legitimately reads `viewport`, and the Info panel legitimately follows the
+pointer; the rule is to keep event-rate state out of *unrelated* view bodies. For feedback that must track
+every event, use an AppKit view or layer fed outside observation, as the status-bar readout, the canvas
+overlay (`session.onOverlayInvalidate`) and the grid do.
+
+**Why some panels are AppKit.** The Layers list (`LayersList.swift`, an `NSTableView` with hand-laid-out cells
+in `LayersListCells.swift`), its header (`LayersHeaderBar.swift`), its context menus (`LayerMenus.swift`) and
+the Properties panel's frame (`PropertiesPanelAppKit.swift`) and the Paths list (`PathsPanelList.swift`,
+`PathsPanelCells.swift`) are AppKit because selecting a layer or finishing
+a stroke through SwiftUI costs main-thread layout work on a large document. Their SwiftUI wrappers
+(`LayersPanel.swift`, `PropertiesPanel.swift`, `PathsPanel.swift`) observe nothing. Shared AppKit controls are in
+`PanelControlsAppKit.swift` and `LayersListControls.swift`. Both versions of a control read the same
+tokens to stay visually identical.
+
+Wrap new main-thread work in the `PerfSignpost` categories (`input`, `commit`, `panels`, `overlay`) and check
+it with View ▸ Show Performance HUD. `CommitObservationTests` and `ResponsivenessTests` assert which models a
+commit writes.
+
+## Menus, commands and dialogs
+
+- `ChromaCommands` builds the menu bar. Items act on `AppModel.activeSession`. An item
+  that cannot apply is disabled; its reason comes from `EditorSession.Availability`
+  (`Session/EditorSession+Availability.swift`), which is also where a color-mode gate becomes visible
+  (`InkOperation.reason`).
+- SwiftUI re-evaluates `Commands` lazily, so `MenuRefresher` keeps items current for keyboard shortcuts, and
+  `TextEditingKeys` lets ⌘A ⌘C ⌘X ⌘V ⌘Z reach a focused text field first.
+- A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
+  The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
+  live-preview plumbing is in `DialogChrome.swift`.
+- File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
+  the main thread on a value copy of the document; see [Files](files.md).
+- Status messages have one place: `session.showMessage(_:)`, shown in the status bar. Failures that need a
+  decision use sheets and alerts from `DocumentActions`. A running profile or mode conversion shows a spinner
+  there; when it runs on the cancellable conversion worker the status bar offers Cancel and Esc on the canvas
+  cancels it (`EditorSession.cancelRunningConversion`).
+- App-wide settings windows (Grid & Guides, Color Settings) are single `NSWindow`s opened from menus, applied
+  live, with a frame autosave name.
+
+## Color profiles
+
+The interface for the profiles in PrismColor's catalog (`PrismColorCatalog`). Read
+[Pixels and color](pixels-and-color.md) for what the engine does with them.
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `ProfileLibrary` | `Session/ProfileLibrary.swift` | Builds one `CatalogResolver` and resolves every catalog entry, plus each generated entry's linear-light variant, off the main thread, once (`load()`), searching only ColorSync's profile folders, and adds the press profiles Chroma ships. Publishing sets `options` (`[ProfileOption]`, with the Chroma profile values the commands take) and `isReady`, and refreshes every open session's `layerRows` so documents show familiar names. Before then `optionNow(_:)` resolves one entry synchronously: a generated, macOS or included profile, or a press entry through the file Color Settings remembers. `locate(_:at:)` checks a file the person chose, remembers it and replaces the entry in `options`; Forget in Color Settings calls `reload()`. `load(file:)` and `adopt(_:)` list profiles outside the catalog (a loaded file, a saved template's own profile) under Other Files. |
+| `IncludedPress` | `Session/IncludedPress.swift`, `Resources/PressProfiles/` | Four CMYK press profiles in the app bundle: coated (FOGRA39), uncoated (FOGRA47), web coated (FOGRA45) and newspaper (IFRA26). They are basICColor's public files, byte for byte, under the zlib/libpng license in the same folder, which must stay with them. Their `included.…` IDs are permanent and work as Color Settings defaults. |
+| `ProfileGate` | `Session/ProfileGate.swift` | The single decision (`decide`) for New Document (`create`), Assign and Convert: the mode route the session supports, then `profileCapability` with the resolution, then the `WorkingColorProfile.requireRGB`/`requireGray` checks the session and document run. Assign is checked at the document's mode and depth; Convert at the profile's mode and the closest depth it supports (`destination`, so CMYK clamps 32 bits before the capability check). Returns `allowed` or a short row reason with the engine's full reason. `isCurrent` matches mode and ICC digest. |
+| `ProfilePicker`, `ProfileListModel` | `Components/` | A pop-up button that opens a searchable, sectioned list. Every entry for the mode is listed, except a press profile that only other software installs (`installedOnly`) when this Mac lacks it and no located file was remembered; a disabled row shows its short reason, with the full reason as help and VoiceOver hint. Within each color model, sections with a usable profile come first; press profiles group by printing condition, and a condition with one profile joins Other Presses unless it is a standard `pressTitle` names. Rows that need a file offer Locate… or Choose File. Up and Down move from the search field, Return chooses or locates. |
+| Assign / Convert dialog | `Dialogs/ProfileDialogs.swift` (`DialogRequest.colorProfile`, also `.inkProfile`) | One dialog for RGB, Grayscale and CMYK. Assign opens on the entry whose bytes match the document. Convert lists all three models with the document's first, opens on the Color Settings default for the document's model (its linear-light variant at 32 bits), offers the four intents and black point compensation preselected from Color Settings, and says when the mode or depth changes. OK is disabled with the gate's reason or when the selection is the current profile, and reads the selection when pressed: a `.defaultAction` shortcut can keep the action closure it was first given, so an action must not capture values computed in `body`. |
+| Dispatch | `Session/EditorSession+ProfileCommands.swift` | `profileCommandReason` disables Assign and Convert in the Edit menu, the status-bar menu and Properties while a conversion runs and for Bitmap, Lab and 32-bit Grayscale (`ProfileGate.unmanagedReason`). `assignProfile` and `convertProfile` decide again on the live document, return when the option `isCurrent`, then call the existing session commands (`assignRGBProfile`, `convertGrayMode`, `convertInks`, …). `changeMode` (Image ▸ Mode, Properties) supplies the Color Settings profile and options when a mode change needs a destination. |
+| Color Settings | `Session/ColorSettings.swift`, `Dialogs/ColorSettingsWindow.swift` (Edit ▸ Color Settings…, ⇧⌘K) | Default catalog entry or included press per model (`factoryProfiles`: sRGB, Generic Gray Gamma 2.2, Generic CMYK), intent (Relative Colorimetric by default), black point compensation (on by default), and located files. Its pickers list catalog entries and included presses only, with no Load Profile File…. |
+| Document facts | `DocumentProfileFacts` in `Panels/LayerRowModels.swift` | The profile's familiar catalog name when its bytes match an entry (`ProfileLibrary.familiarName`), else its ICC description. The status bar's profile name (a menu with Assign, Convert and Color Settings) and the Properties Canvas section's Profile pull-down, with an Assumed or Untagged note. |
+
+Open (`AppModel.open`) reads a file with the reader's own assumptions ([Files](files.md)), then
+`AppModel.assumingColorSettings` substitutes the Color Settings default for the mode only when the profile is
+assumed, its digest matches that mode's reader default (sRGB, Generic Gray Gamma 2.2, Generic CMYK), and the
+default is available and passes the open check. Device codes stay; embedded profiles are never replaced. Paste and
+Place keep the source's reader assumptions ([Paste, Place and clipboard
+precision](files.md#paste-place-and-clipboard-precision)) and take intent and black point compensation from Color
+Settings.
+
+New Document keeps its selection valid: `NewDocumentProfileChoice` tries the current choice, its linear-light
+variant, the Color Settings default, that default's linear-light variant, then the first entry the gate allows at
+the new mode and depth. Leaving 32 bits returns to the encoded profile. 32-bit Grayscale, Bitmap and Lab show the
+profile control disabled with the reason.
+
+What a color control's numbers mean is `InterfaceColors` (`Components/InterfaceColors.swift`): numbers in the
+working profile in RGB documents; sRGB in managed Grayscale, encoded into gray codes where they enter the document;
+working numbers projected into the mode in Lab, Bitmap and 32-bit Grayscale; sRGB with no document and in CMYK
+pickers. Its `stored` form displays existing device codes and carrier values.
+
+Managed Grayscale encodes at each entry point with `Document.grayCodeFromInterface`.
+`EditorSession.foregroundColor` and `backgroundColor` encode the app's picks on read and turn sampled device colors
+back into picker values on write. Fill, Stroke, Fill Path, Color Range, shape colors, Solid Color layers, the canvas
+fill and new artboard colors encode where they run. `GradientPaint` (`GradientTool`) encodes custom stops before
+interpolation and takes the session's encoded foreground and background. `StoredColorPicker`
+(`Components/ColorPickers.swift`) holds an sRGB draft while a well edits a stored color, writes only changed colors
+as gray codes, and keeps the device channels on an alpha-only edit. The ICC policy is in [Grayscale working
+profiles](pixels-and-color.md#grayscale-working-profiles).
+
+A surface that shows a document's color presents the numbers as the canvas does, through `InterfaceColors.preview`,
+`previewCGColor` (the AppKit chips) or `previewImage`: tagged with the profile when the canvas tags it, through the
+canvas's display conversion otherwise (`WorkingColorProfile.displayColor` and `displayImage` in
+[`ProfileDisplayColor.swift`](../../Sources/ChromaCore/Foundation/ProfileDisplayColor.swift); see [RGB and Grayscale
+presentation](rendering.md#rgb-and-grayscale-presentation)). Pattern previews (`PatternPresetStore.preview`) tag
+their profile-free samples directly when `taggedSpace` allows. In a native CMYK pixel target, paint chips show the
+ink recipe's press preview. Stored colors keep their numbers when another document becomes active; only how they
+are shown follows it.
+
+SwiftUI wells and pickers read the `documentColors` environment value. Its host sets it: the Properties editors,
+document dialogs (`DialogHost`) and panels to the `stored` form; the Fill, Stroke, Fill Path and Color Range
+dialogs, the Color Picker and the shape tool's options to the paint form; New Document to the mode and profile
+chosen in the dialog. Chrome colors (grid, guides) keep the sRGB default. `PickerImages` caches managed picker
+squares by `InterfaceColors` and hue and hue strips by `InterfaceColors` and orientation, so a drag inside the
+square draws no new image; an `isSRGB` document uses SwiftUI's own drawing. When the engine cannot present a
+profile, previews fall back to the system conversion of its RGB space and the failure is logged once per profile
+(`InterfaceColors.failedProfiles`).
+
+A Swatches panel swatch is an sRGB color: an RGB document converts it into the working profile when used
+(relative colorimetric with compensation) and back to sRGB when added (`InterfaceColors.fromSwatch`, `toSwatch`). In
+a native CMYK pixel target, using one separates it into an ink recipe (`EditorSession.setInk(separating:target:)`)
+and adding one stores the recipe's press preview (`Panels/SmallPanels.swift`).
+
+CMYK paint colors are edited as inks. For a native recipe, `DialogHost` presents `SampledInkDialog`, which resolves
+a pending sample off the main thread before showing `InkColorDialog` (`Dialogs/InkDialogs.swift`). That dialog
+edits plate percentages; Convert sRGB separates a hex color through the document's profile and reports
+`CMYKProfile.gamutDistance` for the quantized recipe. The threshold and policy are in [Native inks and ICC
+profiles](pixels-and-color.md#native-inks-and-icc-profiles).
+
+### Sampler and Info readouts
+
+Color Samplers and the Info panel's pointer read different sources.
+
+- `ColorSamplerReadings` (`Panels/ColorSamplerReadings.swift`) refreshes off the main thread when the composite
+  revision, the sampler positions, Sample Size or Sample All Layers change; a newer request discards an older
+  result. `SamplerReading.read` averages the square around each sampler: merged native inks as C M Y K percentages
+  in CMYK; straight UInt16 codes and alpha from an exact 16-bit active raster, or from the full-resolution
+  composite (`Compositor.meanCompositeColor`) when an exact 16-bit document samples all layers; otherwise a
+  full-resolution regional composite (`samplePrecise`) as R G B (0–255, four decimals at 32 bits) or K % for
+  Grayscale and Bitmap.
+- `InfoPanel` (`Panels/ViewPanels.swift`) reads the live pointer: exact codes from the active layer when it has
+  them, else RGB bytes and hex from `CompositeSampler`'s encoded preview.
+- Both add a PrismColor Lab readout (`SamplerReading.labTransform`, `pointerLab`), except in Bitmap; in a
+  Lab document Lab is a sampler's primary channels. [Pixels and color](pixels-and-color.md) owns the Lab readout
+  policy.
+
+### Artboard controls and labels
+
+`ArtboardControls` uses the options bar's menus and numeric fields for board dimensions. For the fill, it uses a
+square `ColorWell` followed by a White, Black, Transparent or Other menu. Choosing Other opens the well's picker
+(`isPresented`), and a color committed from the well makes the fill a custom color, so the menu reads Other.
+The Layers panel uses the Artboard tool icon on board groups. `CanvasOverlayView` draws the visible board
+outlines and names in AppKit for every tool. The Artboard tool adds handles using the same canvas overlay.
+
+### Layer bounds on hover
+
+The Move tool's gear menu (`Workspace/OptionsBar+MoveSettings.swift`) holds three app-wide settings in
+`MovePreferences` (`Canvas/MovePreferences.swift`). Show Layer Bounds on Hover outlines, while the Move tool
+waits for a click with Auto-Select on, what that click would select. It is hidden during a drag, a pan, a guide
+drag, type editing and a pending transform. Show Hover Bounds from Layers outlines the layer under the pointer in
+the Layers panel (`LayersListController` calls `CanvasNSView.setLayersPanelHover`) with any tool. A group's outline
+is the union of its visible descendants' content bounds; an artboard's is the board.
+
+`CanvasHoverBounds` runs on every pointer move. It returns at once unless the document pixel under the pointer,
+`documentRevision`, the Layer/Group choice or a setting changed. A target's bounds are scanned off the main
+thread (`MoveTargeting.contentBounds`) the first time it is hovered in a document revision, and the outline
+appears when they arrive; later hovers read the cache. The overlay updates only when the outline moves, and
+draws it on its own shape layers (`BoundsMark`: an accent line in a light halo, half-point aligned when
+unrotated), so hovering never repaints the overlay. Expand Layer Group on Click is in
+[Editing](editing.md#move-tool-targeting).
+
+### Adjustment layer clipping
+
+The Layers list toggles the upper sibling when Option is held at a boundary between layer rows
+([`LayersListController.clippingLayer`](../../Sources/ChromaUI/Panels/LayersList.swift)).
+The row context menu and Layer ▸ Create/Release Clipping Mask (⌥⌘G) perform the same edit. An
+adjustment’s Properties header shows its clipping state and the reason when clipping is unavailable. Holding Option when choosing an adjustment in the Layer menu, Adjustments panel
+or Layers footer requests a clipped layer in the same history step as creation.
+[`EditorSession.addAdjustmentLayer`](../../Sources/ChromaUI/Session/EditorSession+Operations.swift) uses the
+new layer’s sibling scope after insertion. Without a usable base there, it creates an unclipped adjustment.
+[`EditorSession.clippingMaskUnavailableReason`](../../Sources/ChromaUI/Session/EditorSession+Availability.swift)
+supplies the guard and `MenuFacts` publishes active-layer availability.
+
+## Panels and the dock
+
+`PanelKind` (`Panels/Panels.swift`) is the registry: add a case, a title, an SF Symbol and the view in
+`makeView()`. The dock's tab groups, split positions and collapsed state are a `WorkspaceLayout` shared by
+every window and persisted. Adding a panel must reconcile layouts already saved on users' machines (see the
+migration in `WorkspaceLayout.swift` and `DockWorkspaceTests`): a missing panel joins its default group, Gradients
+and Patterns go beside Swatches, and Paths goes beside Layers wherever the user keeps Layers.
+
+The Paths panel (`Panels/PathsPanel*.swift`) lists saved paths, then the Work Path in italics; the selected row is
+`Document.activePathID`. Click selects, a click on empty space deselects, ⌘-click on a thumbnail loads the path
+as a selection (⇧ adds, ⌥ subtracts, ⇧⌥ intersects), double-click renames (on the Work Path it saves it, as
+Save Path does), and saved paths drag to reorder. The footer and the panel menu run the commands in
+`Panels/EditorSession+PathsPanel.swift`; `PathAvailability` uses the engine's observed
+`PathOps.PaintAvailability` for Fill Path and Stroke Path. These commands need visible, unlocked layer
+pixels or a layer mask and are refused in native CMYK. Load as Selection, Make Work Path and the list
+commands work in every mode. ⌥-click on Fill, Stroke, Load
+as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`, `DialogRequest.path`).
+
+## Persisted user state
+
+Everything here is app-wide and outlives a document. Keys and stored raw values are permanent: keep reading
+the old ones, and version a key (`.v2`) when its shape changes.
+
+| State | Where it is stored | Owner |
+| --- | --- | --- |
+| Dock layout | `UserDefaults` `chroma.workspaceLayout.v2` (migrates `.v1`) | `Workspace/WorkspaceLayout.swift` |
+| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*` | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift` |
+| Rulers, grid, guides, units | `chroma.rulerUnit`, `chroma.resolutionUnit`, `chroma.gridSettings`, `chroma.guideAppearance`, `chroma.showRulers`, `chroma.showGrid`, `chroma.showPixelGrid` | `Canvas/CanvasPreferences.swift`, `EditorSession` |
+| Properties aspect lock and open sections | `chroma.properties.canvasAspectLocked`, `chroma.properties.open.<section>` | `Canvas/CanvasPreferences.swift` |
+| Document window tabs and sizing | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen` | `App/ChromaScenes.swift` |
+| Grid & Guides window frame | AppKit frame autosave name `chroma.gridGuidesSettings` | `Dialogs/GridGuidesPreferences.swift` |
+| Color Settings: default profiles (catalog entry or included press IDs), intent, black point compensation, located files (path and bookmark per entry ID) | `chroma.colorSettings.rgbProfile`, `.grayProfile`, `.cmykProfile`, `.intent`, `.blackPointCompensation`, `.locatedProfiles`; frame autosave name `chroma.colorSettingsWindow` | `Session/ColorSettings.swift`, `Dialogs/ColorSettingsWindow.swift` |
+| Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
+| Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
+| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
+| Layer-style defaults | `chroma.layerStyleDefaults` | `Panels/EditorSession+Styles.swift` |
+| Recent documents, Start window layout | `chroma.recentDocuments`, `chroma.start.*` | `App/RecentDocuments.swift`, `StartView.swift` |
+| Projects (Start window) | `Application Support/<bundle id>/Projects.json` | `App/ProjectLibrary.swift` |
+| Performance HUD, forced appearance | `chroma.showPerformanceHUD`, `ChromaAppearance` | `Canvas/PerformanceHUD.swift`, `App/ChromaAppDelegate.swift` |
+
+Projects keep files as bookmarks plus a last known path, so a renamed or moved document still opens and a
+missing one can be located again. Removing anything from a project or from Recent never touches the file on
+disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
+Guide positions belong to the `Document`, guide appearance is an app preference, and
+`EditorSession.showGuides` controls visibility per window.
+
+Tests must not write the real defaults: use `TestDefaults.make(_:)` in `Tests/ChromaIntegrationTests`.
+
+The ruler unit does not affect pointer coordinates in the Info panel (`Panels/ViewPanels.swift`) or the
+status bar (`Workspace/StatusBar.swift`). Both use document pixels. The Ruler's options-bar readout
+(`Workspace/OptionsBar+Annotation.swift`) does use it. File ▸ New
+(`Dialogs/NewDocumentDialog.swift`) offers a Transparent background even in Bitmap mode.
+
+Saved RGB and managed Grayscale templates carry their working ICC bytes, and CMYK templates their ink ICC,
+through [`DocumentTemplate`](../../Sources/ChromaUI/Dialogs/DocumentTemplates.swift). New Document selects the
+catalog entry with the same bytes, or lists the template's profile under Other Files.
+
+## Aurora on macOS
+
+Aurora is Chroma's design system. These are its rules.
+
+- **Tokens.** `Theme` (`Theme/Theme.swift`) for SwiftUI and `Theme.NS` for AppKit; the SwiftUI colors are
+  defined from the `NS` ones, so there is one source of truth. Chrome uses roles from it: colors, type roles,
+  the spacing scale (4, 8, 12, 16, 24, 40, 64), radii and motion durations. No literal colors, type sizes or
+  durations in chrome. Neutral grays, one accent, status colors only for problems. Geometry that belongs to a
+  feature (a thumbnail's raster size, a brush diameter, a one-device-pixel grid line) stays with the feature.
+- **Keyboard focus rests on the canvas.** A document window opens with the canvas as first responder and gets
+  it back whenever focus falls to the window (`Canvas/CanvasKeyFocus.swift`), so no panel control shows a
+  focus ring until the user Tabs to it or clicks a field. A SwiftUI control made `.focusable()` joins the
+  window's key-view loop; nothing else is needed to keep it from taking focus when a window opens.
+- **A press outside a text field commits it.** AppKit ends field editing only when another view takes focus,
+  and most dock surfaces never do. `CanvasNSView.pressInWindow` sees every press in its window first and
+  `TextEditingClicks.endFieldEditing` moves focus back to the canvas when the press lands outside the field
+  being edited (a layer rename, a panel or options-bar field), so the field commits as on any focus loss.
+- **Controls and accessibility.** Keyboard focus is visible. Text reaches 4.5:1 and icons 3:1 in light and dark.
+  A labelled button darkens and shrinks to 97% when pressed (`ChromaButtonStyle`); an icon button shrinks to
+  90% (`ChromaIconButtonStyle`); rows and tiles tint and keep their size. Reduced motion keeps the state
+  change and drops the scale and travel. A disabled control is flat and says why in its help tag. Controls
+  keep their footprint in every state. Everything draggable is also reachable by keyboard or menu.
+- **For a working tool.** Calm neutral chrome so it does not tint color judgment; the canvas leads; rarely used
+  controls live in menus.
+- **Canvas chrome** (overlay lines, handles, rulers) sits on arbitrary image content, so it uses a light line
+  inside a dark halo instead of theme grays (`Canvas/CanvasStyle.swift`).
+- **Icons and panel sizing.** Interface icons are SF Symbols. Dense panels use 28 pt rows and controls
+  (`Theme.rowHeight`, `Theme.hitMin`). Extend the hit area with `.contentShape` where neighbours allow.
+  Use the system font at macOS sizes (13 pt body).
+- **App icon and brand artwork.** Use one recognizable form with depth from material and light.
+  The [shipping icon guide](../../Design/AppIcon/final/README.md) identifies the Icon Composer
+  document used by the bundler and explains how to export a preview.
+
+Static reading of the code does not prove a screen meets the contrast, focus and keyboard rules. Use the
+opt-in snapshot suites to check a changed screen in light and dark, and exercise keyboard focus and actions in
+the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
+
+## Tests that guard this
+
+| Test | Catches |
+| --- | --- |
+| `Tests/ChromaIntegrationTests/CommitObservationTests.swift`, `ResponsivenessTests.swift` | A commit or pointer move writing an observable it should leave alone |
+| `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
+| `DockWorkspaceTests.swift` | Dock layout persistence and migration |
+| `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
+| `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; presses outside a layer rename committing it |
+| `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
+| `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
+| `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
+| `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
+| `LabReadoutTests.swift` | Sampler and pointer Lab readouts drifting from the native samples |
+| `ColorProfileInterfaceTests.swift` | Every picker row against the engine's checks for every catalog entry at every depth; Assign and Convert in RGB, Grayscale and CMYK through the dispatch; cancelling; Color Settings persistence and located files; untagged files; swatch conversion |
+| `PanelSnapshots.swift`, `PathsPanelSnapshots.swift`, `StartSnapshots.swift` (opt-in) | Visual before/after in light and dark |

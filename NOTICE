@@ -1,0 +1,27 @@
+Chroma
+Copyright 2026 Braylin
+
+This software was originally created by Braylin.
+If you redistribute or fork Chroma, please retain this NOTICE file
+and credit the original author as required by the Apache License 2.0.
+
+Chroma includes software and data from these projects.
+
+PrismColor    https://github.com/Braylindorf/PrismColor
+  Copyright 2026 Braylin
+  Licensed under the Apache License, Version 2.0, the license in the LICENSE file.
+
+ACES 2.0      part of PrismColor, rewritten in Swift and Metal
+  https://github.com/aces-aswf/aces-core
+  https://github.com/aces-aswf/aces-output
+  Copyright Contributors to the ACES Project.
+  Licensed under the Apache License, Version 2.0, the license in the LICENSE file.
+
+OKLab         part of PrismColor
+  The matrices of Björn Ottosson's "A perceptual color space for image processing"
+  (https://bottosson.github.io/posts/oklab/), which the author placed in the public domain.
+
+CMYK press profiles    four ICC profiles, unchanged
+  Copyright (c) 2007-2010, basICColor GmbH
+  Licensed under the zlib/libpng License. The license text is in LICENSE.txt beside the profiles,
+  in Sources/ChromaUI/Resources/PressProfiles.

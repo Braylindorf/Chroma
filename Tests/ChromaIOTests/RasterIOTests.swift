@@ -1,0 +1,146 @@
+import ChromaCore
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import ChromaIO
+
+@Suite struct RasterIOTests {
+    @Test(arguments: [ExportFormat.png, .jpeg, .tiff, .bmp, .gif])
+    func exportThenImport(format: ExportFormat) throws {
+        let color = RGBA(r: 0.18, g: 0.52, b: 0.81)
+        let pixels = PixelBuffer(width: 32, height: 24, fill: color)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("raster.\(format.fileExtension)")
+            var options = ExportOptions()
+            options.scale = 0.5
+            options.quality = 1
+            try DocumentIO.export(pixels, colorProfile: .sRGB, resolution: 144,
+                                  format: format, options: options, to: url)
+            let document = try DocumentIO.read(from: url)
+            #expect(document.size == IntSize(width: 16, height: 12))
+            let layer = try #require(document.activeLayer)
+            #expect(layer.name == "Background")
+            #expect(layer.locks == [.position])
+            let raster = try #require(layer.raster)
+            expectPixel(raster.pixel(atDocument: IntPoint(x: 4, y: 6)), color.premultiplied, tolerance: 0.035)
+            if [.png, .jpeg, .tiff].contains(format) {
+                #expect(abs(document.resolution - 144) < 0.1)
+            }
+        }
+    }
+
+
+    @Test func heicRoundTripWhenEncoderIsAvailable() throws {
+        // A working HEIC destination also depends on the machine's HEVC encoder access.
+        let pixels = PixelBuffer(width: 96, height: 72, fill: RGBA(r: 0.72, g: 0.34, b: 0.13))
+        let source = try #require(pixels.makeCGImage(colorSpace: ColorProfile.sRGB.cgColorSpace))
+        let data = try #require(CFDataCreateMutable(nil, 0))
+        guard let encoder = CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(encoder, source, nil)
+        guard CGImageDestinationFinalize(encoder) else { return }
+
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("image.heic")
+            try DocumentIO.export(pixels, colorProfile: .sRGB, resolution: 72, format: .heic, options: .init(), to: url)
+            let doc = try DocumentIO.read(from: url)
+            #expect(doc.size == pixels.size)
+            expectPixel(try #require(doc.activeLayer?.raster).pixel(atDocument: .zero), pixels.pixel(0, 0), tolerance: 0.035)
+        }
+    }
+
+    @Test func webpWriterChecksImageIOSupport() throws {
+        let types = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
+        let pixels = PixelBuffer(width: 32, height: 24, fill: .white)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("image.webp")
+            if types.contains(UTType.webP.identifier) {
+                try DocumentIO.export(pixels, colorProfile: .sRGB, resolution: 72, format: .webp, options: .init(), to: url)
+                #expect(try DocumentIO.read(from: url).size == pixels.size)
+            } else {
+                do {
+                    try DocumentIO.export(pixels, colorProfile: .sRGB, resolution: 72, format: .webp, options: .init(), to: url)
+                    Issue.record("Exported WebP without a registered encoder")
+                } catch IOError.unsupportedFormat(let format) {
+                    #expect(format.contains("WebP"))
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [ExportFormat.png, .tiff])
+    func sixteenBitAndAlpha(format: ExportFormat) throws {
+        let color = RGBA(r: 0.5432, g: 0.3579, b: 0.1786, a: 0.7312)
+        let pixels = PixelBuffer(width: 3, height: 2, fill: color)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("precision.\(format.fileExtension)")
+            var options = ExportOptions()
+            options.sixteenBit = true
+            try DocumentIO.export(pixels, colorProfile: .sRGB, resolution: 72,
+                                  format: format, options: options, to: url)
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(image.bitsPerComponent == 16)
+            let doc = try DocumentIO.read(from: url)
+            let read = try #require(doc.activeLayer?.raster)
+            expectPixel(read.pixel(atDocument: .zero), pixels.pixel(0, 0), tolerance: 0.0006)
+            if format == .tiff {
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                let tiff = properties?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+                #expect(tiff?[kCGImagePropertyTIFFCompression] as? Int == 5)
+            }
+        }
+    }
+
+    @Test func jpegWhiteMatte() throws {
+        let pixels = PixelBuffer(width: 24, height: 24, fill: RGBA(r: 0.2, g: 0.4, b: 0.8, a: 0.25))
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("matte.jpg")
+            try DocumentIO.export(pixels, colorProfile: .sRGB, resolution: 72, format: .jpeg, options: .init(), to: url)
+            let doc = try DocumentIO.read(from: url)
+            let pixel = try #require(doc.activeLayer?.raster).pixel(atDocument: .zero)
+            expectPixel(pixel, SIMD4(0.80, 0.85, 0.95, 1), tolerance: 0.025)
+        }
+    }
+
+    @Test func exifOrientationRotatesPixels() throws {
+        var pixels = PixelBuffer(width: 32, height: 16, fill: RGBA(r: 0, g: 0, b: 1))
+        pixels.paste(PixelBuffer(width: 32, height: 8, fill: RGBA(r: 1, g: 0, b: 0)), at: .zero)
+        try withIOTestDirectory { directory in
+            let path = directory.appendingPathComponent("orientation.jpg")
+            let image = try #require(pixels.makeCGImage(colorSpace: ColorProfile.sRGB.cgColorSpace))
+            let jpeg = try #require(CGImageDestinationCreateWithURL(path as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(jpeg, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
+            #expect(CGImageDestinationFinalize(jpeg))
+            let doc = try DocumentIO.read(from: path)
+            #expect(doc.size == IntSize(width: 16, height: 32))
+            let raster = try #require(doc.activeLayer?.raster)
+            expectPixel(raster.pixel(atDocument: IntPoint(x: 2, y: 12)), SIMD4(0, 0, 1, 1), tolerance: 0.03)
+            expectPixel(raster.pixel(atDocument: IntPoint(x: 13, y: 12)), SIMD4(1, 0, 0, 1), tolerance: 0.03)
+        }
+    }
+
+    @Test(arguments: [ColorProfile.displayP3, .adobeRGB])
+    func embeddedICCAndClipboard(profile: ColorProfile) throws {
+        let pixels = PixelBuffer(width: 4, height: 3, fill: RGBA(r: 0.76, g: 0.42, b: 0.34, a: 1))
+        let encoded = try #require(DocumentIO.encodePNG(pixels, colorProfile: profile))
+        #expect(encoded.range(of: Data("iCCP".utf8)) != nil)
+        try withIOTestDirectory { directory in
+            let path = directory.appendingPathComponent("icc.png")
+            try encoded.write(to: path)
+            let doc = try DocumentIO.read(from: path)
+            #expect(doc.colorProfile.digest == WorkingColorProfile.system(profile).digest)
+            let raster = try #require(doc.activeLayer?.raster)
+            expectPixel(raster.pixel(atDocument: .zero), pixels.pixel(0, 0))
+            let converted = try #require(DocumentIO.decodeImage(data: encoded, colorProfile: .sRGB))
+            #expect(abs(converted.pixel(0, 0).x - pixels.pixel(0, 0).x) > 0.02)
+
+            var options = ExportOptions()
+            options.embedColorProfile = false
+            try DocumentIO.export(pixels, colorProfile: profile, resolution: 72, format: .png, options: options, to: path)
+            let untagged = try Data(contentsOf: path)
+            #expect(untagged.range(of: Data("iCCP".utf8)) == nil)
+        }
+    }
+}

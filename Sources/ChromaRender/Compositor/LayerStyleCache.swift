@@ -1,0 +1,232 @@
+import ChromaCore
+import Metal
+
+/// Per-compositor state. Geometry tiles are independent of the canvas target and can
+/// be reused when the backdrop, viewport, or a layer outside their halo changes.
+final class LayerStyleCache {
+    struct Dependency: Equatable {
+        let layer: LayerSignature
+        let versions: [TileCoord: UInt64]
+        let maskRevision: UInt64?
+        let transformRevision: UInt64?
+        let alignment: IntRect?
+    }
+
+    struct TileKey: Hashable {
+        let layer: LayerID
+        let rect: IntRect
+    }
+
+    struct Geometry {
+        let source: CompositePlane
+        let masks: (any MTLTexture)?
+        var residency: [Metal4Residency.Lease] = []
+        var bytes: Int { source.texture.allocatedSize + (masks?.allocatedSize ?? 0) }
+    }
+
+    private struct Entry {
+        let dependencies: [Dependency]
+        let geometry: Geometry
+        var touched: UInt64
+    }
+
+    private struct TileBounds {
+        let version: UInt64
+        let bounds: IntRect?
+    }
+
+    private var entries: [TileKey: Entry] = [:]
+    private var boundsCache: [LayerID: [TileCoord: TileBounds]] = [:]
+    private(set) var parameters: [LayerID: LayerStyleParameters] = [:]
+    private(set) var alignments: [LayerID: IntRect] = [:]
+    private(set) var dirtyPadding = 0
+    private(set) var canvas: IntRect = .zero
+    private(set) var domain: IntRect = .zero
+    private var effectBounds: IntRect?
+    private(set) var grid = DisplayGrid.full
+    private(set) var documentBounds: IntRect = .zero
+    var effectTiles: DisplayGrid { DisplayGrid(factor: grid.factor == 1 ? 1 : 2) }
+    private var frame: UInt64 = 0
+    private var bytes = 0
+    private let budget: Int
+
+    init(budget: Int = 192 * 1024 * 1024) { self.budget = budget }
+
+    func removeAll() {
+        entries.removeAll()
+        parameters.removeAll()
+        boundsCache.removeAll()
+        alignments.removeAll()
+        bytes = 0
+        dirtyPadding = 0
+        canvas = .zero
+        domain = .zero
+    }
+
+    /// Returns true if an aligned gradient's coordinate system moved. Pixels far
+    /// from the changed tile can then have a different color.
+    func prepare(_ plan: [RenderLayer], canvas documentBounds: IntRect, light: GlobalLight, scopeChanged: Bool,
+                 grid: DisplayGrid = .full, effectDomain: IntRect? = nil) -> Bool {
+        frame &+= 1
+        if self.documentBounds != documentBounds || self.grid != grid || effectBounds != effectDomain || scopeChanged {
+            removeAll()
+        }
+        self.documentBounds = documentBounds
+        effectBounds = effectDomain
+        self.grid = grid
+        let canvas = grid.covering(documentBounds)
+        self.canvas = canvas
+        var active = Set<LayerID>()
+        var compositionPadding = 0
+        dirtyPadding = 0
+
+        func visit(_ nodes: [RenderLayer], ancestorPadding: Int) {
+            for node in nodes where node.isDrawn {
+                let layer = node.layer
+                var padding = 0
+                if node.includesLayer, layer.kind != .adjustment, let style = layer.style, style.hasVisibleEffects {
+                    let id = layer.id
+                    if parameters[id]?.style != style || parameters[id]?.light != light {
+                        parameters[id] = LayerStyleParameters(style, light: light, factor: grid.factor)
+                        for key in entries.keys where key.layer == id { remove(key) }
+                    }
+                    active.insert(id)
+                    padding = parameters[id]?.padding ?? 0
+                }
+                dirtyPadding = max(dirtyPadding, ancestorPadding + padding)
+                compositionPadding = max(compositionPadding, ancestorPadding)
+                visit(node.children, ancestorPadding: ancestorPadding + padding)
+            }
+        }
+        visit(plan, ancestorPadding: 0)
+        domain = (effectDomain.map(grid.covering) ?? canvas).insetBy(dx: -compositionPadding, dy: -compositionPadding)
+        for id in parameters.keys where !active.contains(id) { parameters[id] = nil }
+        for key in entries.keys where !active.contains(key.layer) { remove(key) }
+
+        let previous = alignments
+        alignments.removeAll(keepingCapacity: true)
+        var measured = Set<LayerID>()
+        func align(_ nodes: [RenderLayer]) {
+            for node in nodes where node.isDrawn {
+                if parameters[node.layer.id]?.needsAlignedBounds == true {
+                    alignments[node.layer.id] = contentBounds(node, measured: &measured).map(grid.covering) ?? canvas
+                }
+                align(node.children)
+            }
+        }
+        align(plan)
+        for id in boundsCache.keys where !measured.contains(id) { boundsCache[id] = nil }
+        return alignments != previous
+    }
+
+    /// A styled layer draws its own content over full effect tiles with a halo.
+    /// Sibling layers only need source textures for the rectangle actually being composited.
+    func contentRegion(for layer: LayerID, drawnIn region: IntRect) -> IntRect {
+        guard let style = parameters[layer], !style.effects.isEmpty else { return region }
+        let clipped = region.intersection(domain)
+        guard !clipped.isEmpty else { return .zero }
+        let side = Tile.size / effectTiles.factor
+        let x = floorDiv(clipped.minX, side) * side
+        let y = floorDiv(clipped.minY, side) * side
+        let right = -floorDiv(-clipped.maxX, side) * side
+        let bottom = -floorDiv(-clipped.maxY, side) * side
+        return IntRect(x: x, y: y, width: right - x, height: bottom - y)
+            .intersection(domain).insetBy(dx: -style.padding, dy: -style.padding).union(region)
+    }
+
+    private func contentBounds(_ node: RenderLayer, measured: inout Set<LayerID>) -> IntRect? {
+        let layer = node.layer
+        if let transform = node.transform {
+            let remainder = transform.source.remainder
+            return transform.bounds.union(remainder?.surface.allocatedBounds?.offset(by: remainder?.offset ?? .zero) ?? .zero)
+        }
+        if let raster = layer.raster {
+            measured.insert(layer.id)
+            var local = boundsCache[layer.id] ?? [:]
+            for coord in local.keys where raster.surface.tiles[coord] == nil { local[coord] = nil }
+            var bounds: IntRect?
+            for (coord, tile) in raster.surface.tiles {
+                if local[coord]?.version != tile.version {
+                    local[coord] = TileBounds(version: tile.version, bounds: Self.opaqueBounds(tile))
+                }
+                if let rect = local[coord]?.bounds {
+                    bounds = bounds.union(rect.offset(by: TiledSurface.tileRect(coord).origin + raster.offset))
+                }
+            }
+            boundsCache[layer.id] = local
+            return bounds
+        }
+
+        if case .solidColor(let color) = layer.content, color.a > 0 { return documentBounds }
+        if let board = layer.artboard, board.background.color.a > 0 { return board.rect.intersection(documentBounds) }
+        var bounds: IntRect?
+        var base: IntRect?
+        for child in node.children {
+            var childBounds: IntRect?
+            if child.isDrawn && (child.layer.opacity > 0 || !child.includesLayer) {
+                childBounds = contentBounds(child, measured: &measured)
+                if let extent = parameters[child.layer.id].map({ LayerStyleParameters.extent($0.style) }), extent > 0 {
+                    childBounds = childBounds?.insetBy(dx: -extent, dy: -extent)
+                }
+            }
+            if child.clipsToBase {
+                childBounds = childBounds.flatMap { rect in base.map { $0.intersection(rect) } }
+            } else {
+                base = childBounds
+            }
+            bounds = bounds.union(childBounds)
+        }
+        if let board = layer.artboard { return bounds?.intersection(board.rect).intersection(documentBounds) }
+        return bounds
+    }
+
+    func dependencies(_ node: RenderLayer, region: IntRect) -> [Dependency] {
+        var result: [Dependency] = []
+        func visit(_ node: RenderLayer, region: IntRect, root: Bool) {
+            let layer = node.layer
+            let halo = root ? 0 : parameters[layer.id]?.padding ?? 0
+            let sampled = region.insetBy(dx: -halo, dy: -halo)
+            var versions: [TileCoord: UInt64] = [:]
+            if let raster = layer.raster {
+                let local = grid.documentRect(sampled).offsetBy(dx: -raster.offset.x, dy: -raster.offset.y)
+                for coord in TiledSurface.tileCoords(covering: local) {
+                    versions[coord] = raster.surface.tiles[coord]?.version
+                }
+            }
+            result.append(Dependency(layer: LayerSignature(layer), versions: versions,
+                                     maskRevision: root ? nil : layer.mask?.revision,
+                                     transformRevision: node.transform?.revision,
+                                     alignment: root ? nil : alignments[layer.id]))
+            for child in node.children where child.isDrawn { visit(child, region: sampled, root: false) }
+        }
+        visit(node, region: region, root: true)
+        return result
+    }
+
+    func lookup(_ key: TileKey, dependencies: [Dependency]) -> Geometry? {
+        guard var entry = entries[key], entry.dependencies == dependencies else { return nil }
+        entry.touched = frame
+        entries[key] = entry
+        return entry.geometry
+    }
+
+    func store(_ geometry: Geometry, for key: TileKey, dependencies: [Dependency]) {
+        remove(key)
+        entries[key] = Entry(dependencies: dependencies, geometry: geometry, touched: frame)
+        bytes += geometry.bytes
+    }
+
+    func trim() {
+        guard bytes > budget else { return }
+        for (key, _) in entries.sorted(by: { $0.value.touched < $1.value.touched }) {
+            remove(key)
+            if bytes <= budget { break }
+        }
+    }
+
+    private func remove(_ key: TileKey) {
+        if let old = entries.removeValue(forKey: key) { bytes -= old.geometry.bytes }
+    }
+
+    private static func opaqueBounds(_ tile: Tile) -> IntRect? { tile.opaqueBounds() }
+}

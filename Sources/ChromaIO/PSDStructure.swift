@@ -1,0 +1,71 @@
+import ChromaCore
+import Foundation
+
+enum PSDStructure {
+    static let keys = [
+        "pass", "norm", "diss", "dark", "mul ", "idiv", "lbrn", "dkCl",
+        "lite", "scrn", "div ", "lddg", "lgCl", "over", "sLit", "hLit", "vLit",
+        "lLit", "pLit", "hMix", "diff", "smud", "fsub", "fdiv", "hue ", "sat ", "colr", "lum "
+    ]
+    static let blendModes = Dictionary(uniqueKeysWithValues: BlendMode.allCases.map { (key($0), $0) })
+
+    static func key(_ mode: BlendMode) -> String { keys[Int(mode.shaderIndex)] }
+
+    static func rect(_ reader: inout ByteReader) throws -> IntRect {
+        let top = try reader.i32(), left = try reader.i32()
+        let bottom = try reader.i32(), right = try reader.i32()
+        guard bottom >= top, right >= left else { throw IOError.corrupt("invalid PSD layer bounds") }
+        return IntRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    static func appendRect(_ rect: IntRect, to data: inout Data) throws {
+        for value in [rect.minY, rect.minX, rect.maxY, rect.maxX] {
+            guard let field = Int32(exactly: value) else { throw IOError.writeFailed("PSD layer bounds exceed 32 bits") }
+            data.appendBE(field)
+        }
+    }
+
+    static func alphaByte(_ opacity: Float) -> UInt8 { UInt8((RasterIO.unit(opacity) * 255).rounded()) }
+
+    static func transparencyKey(depth: Int) -> String {
+        switch depth {
+        case 16: "Mt16"
+        case 32: "Mt32"
+        default: "Mtrn"
+        }
+    }
+
+    static func nextTaggedBlock(_ source: inout ByteReader, large: Bool, alignment: Int) throws -> (String, ByteReader)? {
+        // Short remainder is padding. Several writers also leave four-byte zero placeholders.
+        while source.remaining >= 4 {
+            let signature = try source.tag()
+            guard signature != "\0\0\0\0" else { continue }
+            guard signature == "8BIM" || signature == "8B64" else {
+                throw IOError.corrupt("invalid PSD tagged block signature")
+            }
+            let key = try source.tag()
+            let longKeys: Set<String> = ["LMsk", "Lr16", "Lr32", "Layr", "Mt16", "Mt32", "Mtrn", "Alph",
+                                         "FMsk", "lnk2", "FEid", "FXid", "PxSD", "lnk3", "lnkE"]
+            let length = try signature == "8B64" || large && longKeys.contains(key) ? source.u64() : source.u32()
+            let block = try source.section(length)
+            try source.skip((alignment - length % alignment) % alignment)
+            return (key, block)
+        }
+        return nil
+    }
+
+    static func appendLength(_ length: Int, large: Bool, to data: inout Data) throws {
+        if large { data.appendBE(UInt64(length)) }
+        else if let length = UInt32(exactly: length) { data.appendBE(length) }
+        else { throw IOError.writeFailed("PSD section exceeds 4 GiB") }
+    }
+
+    static func appendTaggedBlock(_ key: String, _ body: Data, to data: inout Data, alignment: Int = 2,
+                                  large: Bool = false) throws {
+        data.appendTag(large ? "8B64" : "8BIM")
+        data.appendTag(key)
+        try appendLength(body.count, large: large, to: &data)
+        data.append(body)
+        data.append(contentsOf: repeatElement(0, count: (alignment - body.count % alignment) % alignment))
+    }
+}

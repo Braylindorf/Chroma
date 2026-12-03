@@ -1,0 +1,233 @@
+// CONTRACT. Layer effects ("fx"). The compositor renders them,
+// the Layer Style dialog edits them, ChromaIO persists them (.chroma and PSD `lfx2`).
+// Units: sizes/distances in document pixels, angles in degrees (0 = light from
+// the right, counter-clockwise, 120 = upper left), percentages as 0…1 fractions.
+
+/// Contour shape used by glows, shadows and bevels (the "Contour" presets).
+public enum EffectContour: String, Codable, Sendable, CaseIterable {
+    case linear, cone, coneInverted, cove, gaussian, halfRound, ring, rollingSlope, sawtooth
+}
+
+public enum GlowTechnique: String, Codable, Sendable, CaseIterable { case softer, precise }
+public enum GlowSource: String, Codable, Sendable, CaseIterable { case center, edge }
+public enum BevelStyle: String, Codable, Sendable, CaseIterable { case outerBevel, innerBevel, emboss, pillowEmboss, strokeEmboss }
+public enum BevelTechnique: String, Codable, Sendable, CaseIterable { case smooth, chiselHard, chiselSoft }
+public enum BevelDirection: String, Codable, Sendable, CaseIterable { case up, down }
+
+public struct DropShadowEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .multiply
+    public var color = RGBA.black
+    public var opacity: Float = 0.75
+    public var angle: Double = 120
+    public var useGlobalLight = true
+    public var distance: Double = 5
+    /// 0…1 ("Spread" %).
+    public var spread: Double = 0
+    public var size: Double = 5
+    public var contour: EffectContour = .linear
+    public var antiAliased = false
+    /// 0…1.
+    public var noise: Double = 0
+    /// Layer knocks out its own drop shadow (shadow hidden under transparent fill).
+    public var layerKnocksOut = true
+    public init() {}
+}
+
+public struct InnerShadowEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .multiply
+    public var color = RGBA.black
+    public var opacity: Float = 0.75
+    public var angle: Double = 120
+    public var useGlobalLight = true
+    public var distance: Double = 5
+    /// 0…1 ("Choke" %).
+    public var choke: Double = 0
+    public var size: Double = 5
+    public var contour: EffectContour = .linear
+    public var antiAliased = false
+    public var noise: Double = 0
+    public init() {}
+}
+
+public struct OuterGlowEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .screen
+    public var color = RGBA(r: 1, g: 1, b: 190.0 / 255)
+    /// When set, the glow uses this gradient instead of `color`.
+    public var gradient: Gradient? = nil
+    public var opacity: Float = 0.75
+    public var noise: Double = 0
+    public var technique: GlowTechnique = .softer
+    public var spread: Double = 0
+    public var size: Double = 5
+    public var contour: EffectContour = .linear
+    public var antiAliased = false
+    /// 0…1.
+    public var range: Double = 0.5
+    public var jitter: Double = 0
+    public init() {}
+}
+
+public struct InnerGlowEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .screen
+    public var color = RGBA(r: 1, g: 1, b: 190.0 / 255)
+    public var gradient: Gradient? = nil
+    public var opacity: Float = 0.75
+    public var noise: Double = 0
+    public var technique: GlowTechnique = .softer
+    public var source: GlowSource = .edge
+    public var choke: Double = 0
+    public var size: Double = 5
+    public var contour: EffectContour = .linear
+    public var antiAliased = false
+    public var range: Double = 0.5
+    public var jitter: Double = 0
+    public init() {}
+}
+
+public struct BevelEmbossEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var style: BevelStyle = .innerBevel
+    public var technique: BevelTechnique = .smooth
+    /// 0.01…10 ("Depth" 1…1000 %).
+    public var depth: Double = 1
+    public var direction: BevelDirection = .up
+    public var size: Double = 5
+    public var soften: Double = 0
+    public var angle: Double = 120
+    public var altitude: Double = 30
+    public var useGlobalLight = true
+    public var glossContour: EffectContour = .linear
+    public var antiAliased = false
+    public var highlightMode: BlendMode = .screen
+    public var highlightColor = RGBA.white
+    public var highlightOpacity: Float = 0.75
+    public var shadowMode: BlendMode = .multiply
+    public var shadowColor = RGBA.black
+    public var shadowOpacity: Float = 0.75
+    public init() {}
+}
+
+public struct SatinEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .multiply
+    public var color = RGBA.black
+    public var opacity: Float = 0.5
+    public var angle: Double = 19
+    public var distance: Double = 11
+    public var size: Double = 14
+    public var contour: EffectContour = .gaussian
+    public var antiAliased = true
+    public var invert = true
+    public init() {}
+}
+
+public struct ColorOverlayEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .normal
+    public var color = RGBA(r: 1, g: 0, b: 0)
+    public var opacity: Float = 1
+    public init() {}
+}
+
+public struct GradientOverlayEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .normal
+    public var opacity: Float = 1
+    public var gradient = Gradient.blackWhite
+    public var reverse = false
+    public var style: GradientStyle = .linear
+    public var alignWithLayer = true
+    public var angle: Double = 90
+    /// 0.1…1.5 ("Scale" 10…150 %).
+    public var scale: Double = 1
+    public var dither = false
+    public init() {}
+}
+
+public struct StrokeEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var size: Double = 3
+    public var position: StrokeAlignment = .outside
+    public var blendMode: BlendMode = .normal
+    public var opacity: Float = 1
+    public var color = RGBA.black
+    /// When set, the stroke is filled with this gradient instead of `color`.
+    public var gradient: Gradient? = nil
+    public var gradientStyle: GradientStyle = .linear
+    public var gradientAngle: Double = 90
+    public init() {}
+}
+
+/// All effects on one layer. A nil effect is absent; a present one can be toggled with `isEnabled`.
+public struct LayerStyle: Codable, Sendable, Equatable {
+    /// Master switch (eye next to "Effects" in the Layers panel).
+    public var isEnabled = true
+    public var dropShadow: DropShadowEffect?
+    public var innerShadow: InnerShadowEffect?
+    public var outerGlow: OuterGlowEffect?
+    public var innerGlow: InnerGlowEffect?
+    public var bevelEmboss: BevelEmbossEffect?
+    public var satin: SatinEffect?
+    public var colorOverlay: ColorOverlayEffect?
+    public var gradientOverlay: GradientOverlayEffect?
+    public var stroke: StrokeEffect?
+
+    public init() {}
+
+    /// True when no effect is present.
+    public var isEmpty: Bool {
+        dropShadow == nil && innerShadow == nil && outerGlow == nil && innerGlow == nil && bevelEmboss == nil
+            && satin == nil && colorOverlay == nil && gradientOverlay == nil && stroke == nil
+    }
+    /// True when at least one present effect is enabled and the master switch is on.
+    public var hasVisibleEffects: Bool {
+        guard isEnabled else { return false }
+        return dropShadow?.isEnabled == true || innerShadow?.isEnabled == true || outerGlow?.isEnabled == true
+            || innerGlow?.isEnabled == true || bevelEmboss?.isEnabled == true || satin?.isEnabled == true
+            || colorOverlay?.isEnabled == true || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true
+    }
+
+    package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> LayerStyle {
+        var style = self
+        func apply<Effect, Value>(_ effect: inout Effect?, _ field: WritableKeyPath<Effect, Value>,
+                                  _ convert: (Value) throws -> Value) rethrows {
+            if let value = effect?[keyPath: field] { effect?[keyPath: field] = try convert(value) }
+        }
+
+        try apply(&style.dropShadow, \.color, color)
+        try apply(&style.innerShadow, \.color, color)
+        try apply(&style.outerGlow, \.color, color)
+        try apply(&style.outerGlow, \.gradient) { try $0.map { try $0.mappingColors(color) } }
+        try apply(&style.innerGlow, \.color, color)
+        try apply(&style.innerGlow, \.gradient) { try $0.map { try $0.mappingColors(color) } }
+        try apply(&style.bevelEmboss, \.highlightColor, color)
+        try apply(&style.bevelEmboss, \.shadowColor, color)
+        try apply(&style.satin, \.color, color)
+        try apply(&style.colorOverlay, \.color, color)
+        try apply(&style.gradientOverlay, \.gradient) { try $0.mappingColors(color) }
+        try apply(&style.stroke, \.color, color)
+        try apply(&style.stroke, \.gradient) { try $0.map { try $0.mappingColors(color) } }
+        return style
+    }
+
+    /// How far (px) effects can paint outside the layer's own pixels — the compositor pads by this.
+    public var maxExtent: Double {
+        var e = 0.0
+        if let d = dropShadow, d.isEnabled { e = max(e, d.distance + d.size * (1 + d.spread)) }
+        if let g = outerGlow, g.isEnabled { e = max(e, g.size * (1 + g.spread)) }
+        if let s = stroke, s.isEnabled, s.position != .inside { e = max(e, s.size) }
+        if let b = bevelEmboss, b.isEnabled, b.style == .outerBevel || b.style == .emboss || b.style == .pillowEmboss { e = max(e, b.size) }
+        return e.rounded(.up) + 2
+    }
+}
+
+/// Document-wide light used by effects whose `useGlobalLight` is on.
+public struct GlobalLight: Codable, Sendable, Equatable {
+    public var angle: Double = 120
+    public var altitude: Double = 30
+    public init() {}
+}

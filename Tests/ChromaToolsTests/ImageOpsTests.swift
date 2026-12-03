@@ -1,0 +1,153 @@
+import ChromaCore
+@testable import ChromaTools
+import CoreGraphics
+import Metal
+import Testing
+
+@Suite struct ImageOpsTests {
+    @Test func nearestResizePreservesPremultipliedPixelsAndMovesMasks() throws {
+        let halfRed = RGBA(r: 1, g: 0, b: 0, a: 0.5)
+        var pixels = PixelBuffer(width: 2, height: 2, fill: halfRed)
+        pixels.setPixel(1, 0, selectionBlue.premultiplied)
+        var layer = Layer.pixels("Photo", buffer: pixels)
+        var mask = LayerMask(size: pixels.size)
+        mask.buffer[0, 1] = 0
+        layer.mask = mask
+        var doc = Document(size: pixels.size, pixelFormat: .rgba16f, layers: [layer])
+        doc.selection = Selection(rect: IntRect(x: 1, y: 0, width: 1, height: 1), canvas: doc.size)
+        let out = ImageOps.resizeImage(doc, to: IntSize(width: 4, height: 6), interpolation: .nearestNeighbor, resolution: 300)
+        #expect(out.size == IntSize(width: 4, height: 6))
+        #expect(out.resolution == 300)
+        let result = try #require(out.activeLayer?.raster).read(documentRect: out.bounds)
+        #expect(result.pixel(0, 0) == halfRed.premultiplied)
+        #expect(result.pixel(3, 2) == selectionBlue.premultiplied)
+        #expect(result.pixel(1, 5) == halfRed.premultiplied)
+        #expect(out.activeLayer?.mask?.value(atDocument: IntPoint(x: 0, y: 5)) == 0)
+        #expect(out.selection?.bounds == IntRect(x: 2, y: 0, width: 2, height: 3))
+    }
+
+    @Test func bicubicDownscaleAreaAveragesAndBilinearIsPremultiplied() throws {
+        var pixels = PixelBuffer(width: 4, height: 4)
+        for y in 0..<4 {
+            for x in 0..<4 where (x + y).isMultiple(of: 2) {
+                pixels.setPixel(x, y, selectionRed.premultiplied)
+            }
+        }
+        let doc = Document(size: pixels.size, pixelFormat: .rgba16f, layers: [Layer.pixels("Checker", buffer: pixels)])
+        let tiny = ImageOps.resizeImage(doc, to: IntSize(width: 1, height: 1), interpolation: .bicubic)
+        #expect(tiny.activeLayer?.raster?.pixel(atDocument: .zero) == SIMD4(0.5, 0, 0, 0.5))
+
+        let result = ImageOps.resizeImage(doc, to: IntSize(width: 8, height: 8), interpolation: .bilinear)
+        let blended = try #require(result.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 1, y: 0)))
+        #expect(blended == SIMD4(0.75, 0, 0, 0.75))
+    }
+
+    @Test func exactQuarterTurnsReturnPixelsSelectionAndGuidesToIdentity() throws {
+        var pixels = PixelBuffer(width: 5, height: 3)
+        pixels.setPixel(0, 0, selectionRed.premultiplied)
+        pixels.setPixel(4, 1, selectionBlue.premultiplied)
+        var doc = Document(size: pixels.size, layers: [Layer.pixels("Asymmetric", buffer: pixels)])
+        doc.selection = Selection(rect: IntRect(x: 1, y: 1, width: 3, height: 2), canvas: doc.size)
+        doc.guides = [Guide(orientation: .horizontal, position: 1)]
+        var rotated = ImageOps.rotateCanvas(doc, .clockwise90)
+        #expect(rotated.size == IntSize(width: 3, height: 5))
+        #expect(rotated.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 2, y: 0)) == selectionRed.premultiplied)
+        #expect(rotated.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 1, y: 4)) == selectionBlue.premultiplied)
+        #expect(rotated.guides.first?.orientation == .vertical)
+        #expect(rotated.guides.first?.position == 2)
+        for _ in 1..<4 { rotated = ImageOps.rotateCanvas(rotated, .clockwise90) }
+        let final = try #require(rotated.activeLayer?.raster)
+        #expect(rotated.size == doc.size)
+        #expect(final.read(documentRect: doc.bounds) == pixels)
+        #expect(rotated.selection?.mask == doc.selection?.mask)
+        #expect(rotated.guides == doc.guides)
+    }
+
+    @Test func arbitraryRotationExpandsAndHasTransparentCorners() {
+        let size = IntSize(width: 8, height: 6)
+        let doc = Document(size: size, layers: [Layer(name: "Fill", content: .solidColor(.white))])
+        let turned = ImageOps.rotateCanvas(doc, .arbitrary(degrees: 45))
+        #expect(turned.size == IntSize(width: 10, height: 10))
+        #expect(turned.activeLayer?.raster?.pixel(atDocument: .zero) == .zero)
+        #expect(turned.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 5, y: 5)) == RGBA.white.premultiplied)
+    }
+
+    @Test func cropKeepsOrDiscardsOutsidePixelsAndMask() throws {
+        let size = IntSize(width: 8, height: 6)
+        var layer = Layer.pixels("Photo", buffer: PixelBuffer(width: size.width, height: size.height, fill: selectionRed))
+        var mask = LayerMask(size: size, fill: 255)
+        mask.buffer[0, 0] = 0
+        layer.mask = mask
+        let doc = Document(size: size, layers: [layer])
+        let rect = IntRect(x: 2, y: 1, width: 4, height: 4)
+        let kept = ImageOps.crop(doc, to: rect, deletePixels: false)
+        let deleted = ImageOps.crop(doc, to: rect, deletePixels: true)
+        let k = try #require(kept.activeLayer?.raster), d = try #require(deleted.activeLayer?.raster)
+        #expect(k.offset == IntPoint(x: -2, y: -1))
+        #expect(k.contentBounds() == IntRect(x: -2, y: -1, width: 8, height: 6))
+        #expect(d.contentBounds() == deleted.bounds)
+        #expect(k.read(documentRect: kept.bounds) == d.read(documentRect: deleted.bounds))
+        #expect(kept.activeLayer?.mask?.value(atDocument: IntPoint(x: -2, y: -1)) == 0)
+        #expect(deleted.activeLayer?.mask?.value(atDocument: IntPoint(x: -2, y: -1)) == 255)
+        let restored = ImageOps.resizeCanvas(kept, to: size, anchor: .center, fill: nil)
+        #expect(restored.activeLayer?.raster?.contentBounds() == doc.bounds)
+    }
+
+    @Test func resizeCanvasAnchorsFillAroundExistingPixelsAndFlipsLayer() {
+        let doc = Document(size: IntSize(width: 2, height: 3), background: selectionRed)
+        let bigger = ImageOps.resizeCanvas(doc, to: IntSize(width: 5, height: 4), anchor: .bottomRight, fill: selectionBlue)
+        #expect(bigger.activeLayer?.raster?.pixel(atDocument: .zero) == selectionBlue.premultiplied)
+        #expect(bigger.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 3, y: 1)) == selectionRed.premultiplied)
+        let flipped = ImageOps.flipCanvas(bigger, horizontal: true)
+        #expect(flipped.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 0, y: 1)) == selectionRed.premultiplied)
+        #expect(flipped.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 4, y: 1)) == selectionBlue.premultiplied)
+    }
+
+    @Test func trimUsesVisibleCompositeAndFlipLayerMovesLinkedMask() throws {
+        let size = IntSize(width: 8, height: 6)
+        let rect = IntRect(x: 2, y: 1, width: 3, height: 2)
+        let hideRect = IntRect(x: 0, y: 0, width: 8, height: 6)
+        var foreground = Layer.pixels("Foreground", buffer: PixelBuffer(width: 3, height: 2, fill: selectionRed), at: rect.origin)
+        var hidden = Layer.pixels("Hidden", buffer: PixelBuffer(width: 8, height: 6, fill: selectionBlue), at: hideRect.origin)
+        hidden.isVisible = false
+        var mask = LayerMask(size: size)
+        mask.buffer[2, 1] = 0
+        foreground.mask = mask
+        let doc = Document(size: size, layers: [hidden, foreground])
+        let trimmed = ImageOps.trim(doc)
+        #expect(trimmed.size == rect.size)
+        #expect(trimmed.activeLayer?.raster?.contentBounds() == trimmed.bounds)
+        let flipped = ImageOps.flipLayer(doc, foreground.id, horizontal: true)
+        let mirrored = try #require(flipped.activeLayer?.raster)
+        #expect(mirrored.contentBounds() == IntRect(x: 3, y: 1, width: 3, height: 2))
+        #expect(flipped.activeLayer?.mask?.value(atDocument: IntPoint(x: 5, y: 1)) == 0)
+    }
+
+    @Test func resizeMovesEditableTextAndShapeGeometry() throws {
+        let size = IntSize(width: 40, height: 30)
+        let text = TextContent(string: "Chroma", fontSize: 10, origin: CGPoint(x: 8, y: 7))
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 4, y: 5, width: 6, height: 8), strokeWidth: 2)
+        let doc = Document(size: size, layers: [
+            Layer(name: "Type", content: .text(text, rendered: RasterContent())),
+            Layer(name: "Shape", content: .shape(shape, rendered: RasterContent()))
+        ])
+        let result = ImageOps.resizeImage(doc, to: IntSize(width: 80, height: 60), interpolation: .bicubic)
+        guard case .text(let t, _) = result.layers[0].content, case .shape(let s, _) = result.layers[1].content
+        else { Issue.record("Layer should remain editable"); return }
+        #expect(t.fontSize == 20)
+        #expect(t.origin == CGPoint(x: 16, y: 14))
+        #expect(s.rect == CGRect(x: 8, y: 10, width: 12, height: 16))
+        #expect(s.strokeWidth == 4)
+    }
+
+    @Test func metalImageSamplerCompilesAndRunsOnAppleSilicon() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let gpu = try #require(MetalImageResampler.shared)
+        let input = PixelBuffer(width: 2, height: 2, fill: selectionRed)
+        let output = IntRect(x: 0, y: 0, width: 4, height: 4)
+        let rendered = try #require(gpu.render(input, source: input.bounds, output: output,
+                                               mapping: ImageMapping(CGAffineTransform(scaleX: 2, y: 2)),
+                                               interpolation: .bicubic, area: false))
+        #expect(rendered == PixelBuffer(width: 4, height: 4, fill: selectionRed))
+    }
+}

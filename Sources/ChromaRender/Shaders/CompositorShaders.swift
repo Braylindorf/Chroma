@@ -1,0 +1,249 @@
+// Blend-mode formulas mirror ChromaCore's BlendMath.
+extension ShaderSources {
+    static let compositor = """
+    kernel void chroma_encode_exact16_composite(texture2d<float, access::read> source [[texture(0)]],
+                                                device ushort4 *output [[buffer(0)]],
+                                                constant uint2 &args [[buffer(1)]],
+                                                device const uchar *coverage [[buffer(2)]],
+                                                uint2 p [[thread_position_in_grid]]) {
+        float4 value = source.read(p);
+        if (args.y & 1) value = float4(value.rgb + (1.0f - value.a), 1.0f);
+        float4 straight = chroma_unpremultiply(value);
+        uint index = p.y * args.x + p.x;
+        if (args.y & 2) straight.a *= float(coverage[index]) / 255.0f;
+        ushort4 encoded = chroma_encode_words(straight);
+        output[index] = encoded.a == 0 ? ushort4(0) : encoded;
+    }
+
+    inline float chroma_burn(float b, float s) {
+        if (b >= 1.0) return 1.0;
+        if (s <= 0.0) return 0.0;
+        return 1.0 - min((1.0 - b) / s, 1.0);
+    }
+
+    inline float chroma_dodge(float b, float s) {
+        if (b <= 0.0) return 0.0;
+        if (s >= 1.0) return 1.0;
+        return min(b / (1.0 - s), 1.0);
+    }
+
+    inline float chroma_hard_light(float b, float s) {
+        return s <= 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
+    }
+
+    inline float chroma_blend_channel(float b, float s, int mode) {
+        switch (mode) {
+            case 5: return chroma_burn(b, s);
+            case 10: return chroma_dodge(b, s);
+            case 13: return chroma_hard_light(s, b);
+            case 14: return s <= 0.5 ? b - (1.0 - 2.0 * s) * b * (1.0 - b)
+                                    : b + (2.0 * s - 1.0) * (sqrt(b) - b);
+            case 15: return chroma_hard_light(b, s);
+            case 16: return s <= 0.5 ? chroma_burn(b, 2.0 * s) : chroma_dodge(b, 2.0 * s - 1.0);
+            case 18: return s <= 0.5 ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0);
+            case 19: return b + s >= 1.0 ? 1.0 : 0.0;
+            case 23: return s <= 0.0 ? 1.0 : min(b / s, 1.0);
+            default: return s;
+        }
+    }
+
+    inline float chroma_blend_lum(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
+    inline float chroma_sat(float3 c) { return max(c.x, max(c.y, c.z)) - min(c.x, min(c.y, c.z)); }
+
+    inline float3 chroma_set_sat(float3 c, float value) {
+        float lo = min(c.x, min(c.y, c.z)), hi = max(c.x, max(c.y, c.z));
+        return hi == lo ? float3(0.0) : (c - lo) * value / (hi - lo);
+    }
+
+    inline float3 chroma_set_lum(float3 c, float l) {
+        float3 result = c + (l - chroma_blend_lum(c));
+        float lo = min(result.x, min(result.y, result.z));
+        if (lo < 0.0) result = l + (result - l) * l / (l - lo);
+        float hi = max(result.x, max(result.y, result.z));
+        if (hi > 1.0) result = l + (result - l) * (1.0 - l) / (hi - l);
+        return result;
+    }
+
+    inline float3 chroma_blend_color(float3 b, float3 s, int mode) {
+        switch (mode) {
+            case 3: return min(b, s);
+            case 4: return b * s;
+            case 6: return max(b + s - 1.0, 0.0);
+            case 7: return chroma_luma(s) < chroma_luma(b) ? s : b;
+            case 8: return max(b, s);
+            case 9: return b + s - b * s;
+            case 11: return min(b + s, 1.0);
+            case 12: return chroma_luma(s) > chroma_luma(b) ? s : b;
+            case 17: return saturate(b + 2.0 * s - 1.0);
+            case 20: return abs(b - s);
+            case 21: return b + s - 2.0 * b * s;
+            case 22: return max(b - s, 0.0);
+            case 24: return chroma_set_lum(chroma_set_sat(s, chroma_sat(b)), chroma_blend_lum(b));
+            case 25: return chroma_set_lum(chroma_set_sat(b, chroma_sat(s)), chroma_blend_lum(b));
+            case 26: return chroma_set_lum(s, chroma_blend_lum(b));
+            case 27: return chroma_set_lum(b, chroma_blend_lum(s));
+            default: return float3(chroma_blend_channel(b.r, s.r, mode), chroma_blend_channel(b.g, s.g, mode),
+                                   chroma_blend_channel(b.b, s.b, mode));
+        }
+    }
+
+    inline float chroma_dissolve_noise(uint2 p, uint seed) {
+        uint h = p.x * 0x9e3779b9u ^ p.y * 0x85ebca6bu ^ seed;
+        h ^= h >> 16; h *= 0x7feb352du;
+        h ^= h >> 15; h *= 0x846ca68bu;
+        h ^= h >> 16;
+        return float(h >> 8) * (1.0 / 16777216.0);
+    }
+
+    inline float chroma_dissolve_coverage(uint2 p, uint factor, uint seed, float weight) {
+        if (weight >= 1.0 || factor > 8) return weight;
+        uint hits = 0;
+        uint2 base = p * factor;
+        for (uint y = 0; y < factor; ++y) {
+            for (uint x = 0; x < factor; ++x) {
+                hits += chroma_dissolve_noise(base + uint2(x, y), seed) < weight;
+            }
+        }
+        return float(hits) / float(factor * factor);
+    }
+
+    inline float4 chroma_composite_pixel(float4 s, float4 d, int mode, float opacity, float noise) {
+        s *= opacity;
+        if (s.a <= 0.0) return d;
+        if (mode <= 1) return s + d * (1.0 - s.a);
+        if (mode == 2) return s.a >= 1.0 || noise < s.a ? float4(s.rgb / s.a, 1.0) : d;
+        if (d.a <= 0.0) return s;
+        float3 blended = chroma_blend_color(d.rgb / d.a, s.rgb / s.a, mode);
+        return float4(s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a) + (s.a * d.a) * blended,
+                      s.a + d.a * (1.0 - s.a));
+    }
+
+    // All origins are in document coordinates. The dispatch is restricted to their overlap
+    // by the encoder, except for the mask which can have a constant outside value.
+    struct CompositeUniforms {
+        float4 color;
+        int2 origin;
+        int2 targetOrigin;
+        int2 sourceOrigin;
+        int2 maskOrigin;
+        int2 coverageOrigin;
+        float opacity;
+        float maskDefault;
+        int blendMode;
+        uint operation;
+        uint flags;
+        uint dissolveSeed;
+        uint gridFactor;
+    };
+
+    template<typename MaskSample>
+    inline void chroma_composite_at(
+        texture2d<float, access::read_write> target,
+        texture2d<float, access::read> source,
+        texture2d<MaskSample, access::read> mask,
+        texture2d<float, access::read> coverage,
+        constant CompositeUniforms &u, uint2 tid) {
+        const int2 p = u.origin + int2(tid);
+        const uint2 targetPixel = uint2(p - u.targetOrigin);
+        if (u.operation == 4 || u.operation == 5) {
+            float4 value = target.read(targetPixel);
+            if (u.operation == 4 && value.r == value.g && value.g == value.b) return;
+            float luma = dot(value.rgb, float3(0.299, 0.587, 0.114));
+            if (u.operation == 5 && u.gridFactor == 1) luma = luma >= 0.5 * value.a ? value.a : 0.0;
+            target.write(float4(float3(luma), value.a), targetPixel);
+            return;
+        }
+        uint2 sourcePixel = (u.flags & 32) ? uint2(0) : uint2(p - u.sourceOrigin);
+        float4 s = (u.flags & 1) ? source.read(sourcePixel) : u.color;
+        if (u.flags & 16) s = float4(half4(chroma_premultiply(s)));
+        if (u.flags & 64) s = chroma_premultiply(s);
+
+        if (u.operation == 1) { // Direct replacement, including transparent clear.
+            target.write(s, targetPixel);
+            return;
+        }
+        if (u.operation == 2) { // Opaque colors used inside a clipping chain.
+            target.write(float4(chroma_unpremultiply(s).rgb, 1.0), targetPixel);
+            return;
+        }
+
+        float weight = u.opacity;
+        if (u.flags & 2) {
+            int2 m = p - u.maskOrigin;
+            bool inside = all(m >= 0) && m.x < int(mask.get_width()) && m.y < int(mask.get_height());
+            weight *= (inside && (u.flags & 4)) ? float(mask.read(uint2(m)).r) : u.maskDefault;
+        }
+        if (weight <= 0.0) return;
+
+        const float4 d = float4(target.read(targetPixel));
+        if (u.operation == 3) { // Interpolate pass-through groups and adjustment results.
+            // An adjustment changes the backdrop color while preserving its alpha.
+            if (u.blendMode > 1 && d.a > 0.0) {
+                if (u.blendMode == 2) {
+                    weight = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, weight);
+                } else {
+                    s = float4(chroma_blend_color(d.rgb / d.a, s.rgb / d.a, u.blendMode) * d.a, d.a);
+                }
+            }
+            target.write(mix(d, s, weight), targetPixel);
+            return;
+        }
+        if (u.flags & 8) { // Impose the original clipping base coverage.
+            s = float4(chroma_unpremultiply(s).rgb, 1.0) * float(coverage.read(uint2(p - u.coverageOrigin)).a);
+        }
+        if (s.a <= 0.0) return;
+        if (u.blendMode == 2 && u.gridFactor > 1) {
+            // Integrate the dissolve pattern in document coordinates. Very large boxes
+            // converge to expected coverage, avoiding a loop of thousands of hashes.
+            float alpha = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, saturate(weight * s.a));
+            target.write(float4(s.rgb / s.a, 1.0) * alpha + d * (1.0 - alpha), targetPixel);
+            return;
+        }
+        float noise = u.blendMode == 2 ? chroma_dissolve_noise(uint2(p), u.dissolveSeed) : 0.0;
+        target.write(chroma_composite_pixel(s, d, u.blendMode, weight, noise), targetPixel);
+    }
+
+    kernel void chroma_composite(
+        texture2d<float, access::read_write> target [[texture(0)]],
+        texture2d<float, access::read> source [[texture(1)]],
+        texture2d<half, access::read> mask [[texture(2)]],
+        texture2d<float, access::read> coverage [[texture(3)]],
+        constant CompositeUniforms &u [[buffer(0)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        chroma_composite_at(target, source, mask, coverage, u, tid);
+    }
+
+    kernel void chroma_composite_word_mask(
+        texture2d<float, access::read_write> target [[texture(0)]],
+        texture2d<float, access::read> source [[texture(1)]],
+        texture2d<float, access::read> mask [[texture(2)]],
+        texture2d<float, access::read> coverage [[texture(3)]],
+        constant CompositeUniforms &u [[buffer(0)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        chroma_composite_at(target, source, mask, coverage, u, tid);
+    }
+
+    // Area-weighted box downsample, including odd texture dimensions. A destination
+    // pixel spans between one and three input pixels along each axis.
+    kernel void chroma_downsample(texture2d<half, access::read> source [[texture(0)]],
+                                 texture2d<half, access::write> target [[texture(1)]],
+                                 constant uint2 &origin [[buffer(0)]],
+                                 uint2 tid [[thread_position_in_grid]]) {
+        uint2 p = origin + tid;
+        uint2 srcSize = uint2(source.get_width(), source.get_height());
+        uint2 dstSize = uint2(target.get_width(), target.get_height());
+        // Express footprint coordinates as integer numerators to avoid rounding seams.
+        uint2 lo = p * srcSize, hi = (p + 1) * srcSize;
+        uint2 start = lo / dstSize, end = (hi + dstSize - 1) / dstSize;
+        float4 value(0.0);
+        for (uint y = start.y; y < end.y; ++y) {
+            uint wy = min(hi.y, (y + 1) * dstSize.y) - max(lo.y, y * dstSize.y);
+            for (uint x = start.x; x < end.x; ++x) {
+                uint wx = min(hi.x, (x + 1) * dstSize.x) - max(lo.x, x * dstSize.x);
+                value += float4(source.read(uint2(x, y))) * float(wx * wy);
+            }
+        }
+        target.write(half4(value / float(srcSize.x * srcSize.y)), p);
+    }
+    """
+}

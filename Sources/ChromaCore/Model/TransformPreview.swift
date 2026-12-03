@@ -1,0 +1,72 @@
+import CoreGraphics
+import simd
+
+/// An immutable, display-only Free Transform sample. The editor keeps the source document
+/// available for history and runs the final resampler only when the gesture is accepted.
+public struct TransformPreview: Sendable {
+    public struct Source: Sendable {
+        public let id = Revision.next()
+        public let layerID: LayerID
+        public let raster: RasterContent
+        public let bounds: IntRect
+        public let remainder: RasterContent?
+        public let selection: Selection?
+        /// Vector geometry from the same snapshot as the raster cache.
+        public let vectorContent: LayerContent?
+
+        public init(layerID: LayerID, raster: RasterContent, bounds: IntRect,
+                    remainder: RasterContent?, selection: Selection?, vectorContent: LayerContent? = nil) {
+            self.layerID = layerID
+            self.raster = raster
+            self.bounds = bounds
+            self.remainder = remainder
+            self.selection = selection
+            self.vectorContent = vectorContent
+        }
+    }
+
+    public let revision = Revision.next()
+    public let source: Source
+    public let quad: [CGPoint]
+    public let inverse: simd_double3x3
+    /// Document-space transform for vector geometry that is redrawn during the preview.
+    public let vectorAffine: CGAffineTransform?
+    public private(set) var bounds: IntRect
+    public let linkedMaskBounds: IntRect?
+    public let nearest: Bool
+    public let isIdentity: Bool
+
+    public init(source: Source, quad: [CGPoint], inverse: simd_double3x3, bounds: IntRect,
+                linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil) {
+        self.source = source
+        self.quad = quad
+        self.inverse = inverse
+        self.vectorAffine = vectorAffine
+        self.bounds = bounds
+        self.linkedMaskBounds = linkedMaskBounds
+        self.nearest = nearest
+        self.isIdentity = isIdentity
+    }
+
+    /// Expands display damage for vector ink beyond the stored raster. The gesture's quad
+    /// and sample revision still identify the same interaction and presented handles.
+    package func includingDrawingBounds(_ drawingBounds: IntRect) -> Self {
+        var result = self
+        result.bounds = bounds.union(drawingBounds)
+        return result
+    }
+
+    /// The rotation control sits a fixed number of view points beyond the top edge.
+    public static func rotationHandle(for quad: [CGPoint], zoom: Double) -> CGPoint {
+        guard quad.count == 4 else { return .zero }
+        let top = simd_double2((quad[0].x + quad[1].x) / 2, (quad[0].y + quad[1].y) / 2)
+        let bottom = simd_double2((quad[2].x + quad[3].x) / 2, (quad[2].y + quad[3].y) / 2)
+        let outside = top - bottom
+        let handle = top + outside * (24 / (zoom * max(simd_length(outside), 0.002)))
+        return CGPoint(x: handle.x, y: handle.y)
+    }
+
+    /// The stationary remainder is identical across drag samples. On entering or leaving
+    /// preview, the source region must also be replaced to show or remove the lifted hole.
+    public var damage: IntRect { source.bounds.union(bounds) }
+}

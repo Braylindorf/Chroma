@@ -1,0 +1,173 @@
+// The Paths panel's dialogs: Make Selection…, Make Work Path…, Fill Path… and Stroke Path….
+// Each acts on the active path (or, for Make Work Path, the selection) and records one step.
+import ChromaCore
+import ChromaTools
+import SwiftUI
+
+struct PathDialog: View {
+    var kind: PathDialogKind
+
+    var body: some View {
+        switch kind {
+        case .makeSelection: MakeSelectionFromPathDialog()
+        case .makeWorkPath: MakeWorkPathDialog()
+        case .fill: FillPathDialog()
+        case .stroke: StrokePathDialog()
+        }
+    }
+}
+
+// MARK: - Make Selection
+
+struct MakeSelectionFromPathDialog: View {
+    @Environment(EditorSession.self) private var session
+    @Environment(\.closeDialog) private var close
+    @State private var feather = 0.0
+    @State private var antiAlias = true
+    @State private var mode: SelectionMode = .replace
+
+    var body: some View {
+        let problem = session.pathAvailability.makeSelection
+        let hasSelection = session.availability.needsSelection == nil
+        DialogFrame(title: "Make Selection", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                if let problem { InlineError(text: problem) }
+                Text("Rendering").font(Theme.textHeading).foregroundStyle(Theme.fg)
+                LabeledNumberField(label: "Feather radius", value: $feather, range: 0...1000, precision: 1, unit: "px", width: 90)
+                Toggle("Anti-aliased", isOn: $antiAlias).toggleStyle(.chroma)
+                ChromaMenuPicker(label: "Operation", selection: $mode) {
+                    Text("New Selection").tag(SelectionMode.replace)
+                    if hasSelection {
+                        Text("Add to Selection").tag(SelectionMode.add)
+                        Text("Subtract from Selection").tag(SelectionMode.subtract)
+                        Text("Intersect with Selection").tag(SelectionMode.intersect)
+                    }
+                }
+                if !hasSelection {
+                    Text("No selection: the path makes a new one.").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                }
+            }
+        }
+    }
+
+    private func ok() {
+        session.loadActivePathAsSelection(mode: mode, feather: feather, antiAlias: antiAlias)
+        close()
+    }
+}
+
+// MARK: - Make Work Path
+
+struct MakeWorkPathDialog: View {
+    @Environment(EditorSession.self) private var session
+    @Environment(\.closeDialog) private var close
+    @State private var tolerance = 2.0
+
+    var body: some View {
+        let problem = session.pathAvailability.makeWorkPath
+        DialogFrame(title: "Make Work Path", okDisabledReason: problem, width: 320, onOK: ok, onCancel: { close() }) {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                if let problem { InlineError(text: problem) }
+                LabeledNumberField(label: "Tolerance", value: $tolerance, range: 0.5...10, precision: 1, unit: "px", width: 90)
+                Text("Lower values follow the selection's edge more closely with more anchor points.")
+                    .font(Theme.textLabel).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func ok() {
+        session.makeWorkPathFromSelection(tolerance: tolerance)
+        close()
+    }
+}
+
+// MARK: - Fill Path
+
+struct FillPathDialog: View {
+    @Environment(EditorSession.self) private var session
+    @Environment(AppModel.self) private var app
+    @Environment(\.closeDialog) private var close
+    @State private var contents: FillDialog.Contents = .foreground
+    @State private var custom = RGBA(r: 0.5, g: 0.5, b: 0.5)
+    @State private var mode: LayerBlendMode = .normal
+    @State private var opacity = 100.0
+
+    var body: some View {
+        let problem = session.pathAvailability.fill
+        DialogFrame(title: "Fill Path", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                if let problem { InlineError(text: problem) }
+                HStack {
+                    ChromaMenuPicker(label: "Contents", selection: $contents) {
+                        Text("Foreground color").tag(FillDialog.Contents.foreground)
+                        Text("Background color").tag(FillDialog.Contents.background)
+                        Text("Color…").tag(FillDialog.Contents.color)
+                        Divider()
+                        Text("Black").tag(FillDialog.Contents.black)
+                        Text("50% gray").tag(FillDialog.Contents.gray)
+                        Text("White").tag(FillDialog.Contents.white)
+                    }
+                    if contents == .color {
+                        ColorWell(label: "Fill color", color: $custom)
+                            .environment(\.documentColors, session.layerRows.document.profile.interface)
+                    }
+                }
+                HStack {
+                    Text("Mode").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                    BlendModePicker(mode: $mode)
+                }
+                NumericSliderRow(label: "Opacity", value: $opacity, range: 0...100, unit: "%")
+            }
+        }
+    }
+
+    private func ok() {
+        guard contents != .contentAware else { return }
+        let color: RGBA = switch contents {
+        case .foreground: app.foregroundColor
+        case .background: app.backgroundColor
+        case .color: custom
+        case .black: .black
+        case .gray: RGBA(white: 0.5)
+        case .white: .white
+        case .contentAware: .clear
+        }
+        session.endPendingToolEdits()
+        if let problem = session.pathAvailability.fill { session.showMessage(problem) }
+        else { session.fillPath(color: session.document.grayCodeFromInterface(color), opacity: opacity / 100, blendMode: mode) }
+        close()
+    }
+}
+
+// MARK: - Stroke Path
+
+struct StrokePathDialog: View {
+    @Environment(EditorSession.self) private var session
+    @Environment(\.closeDialog) private var close
+    @State private var tool: ToolID?
+
+    var body: some View {
+        let a = session.pathAvailability
+        let choice = tool ?? session.pathStrokeTool
+        let problem = a.strokeDialog ?? a.stroke(with: choice)
+        DialogFrame(title: "Stroke Path", okDisabledReason: problem, width: 320, onOK: ok, onCancel: { close() }) {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                if let problem { InlineError(text: problem) }
+                ChromaMenuPicker(label: "Tool", selection: Binding(get: { choice }, set: { tool = $0 })) {
+                    ForEach(PathAvailability.strokeTools, id: \.self) { t in
+                        Text(t.displayName).tag(t)
+                    }
+                }
+                Text("Strokes the path with the tool's current brush and options.")
+                    .font(Theme.textLabel).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func ok() {
+        session.strokeActivePath(with: tool ?? session.pathStrokeTool)
+        close()
+    }
+}

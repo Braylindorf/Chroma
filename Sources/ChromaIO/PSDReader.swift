@@ -1,0 +1,808 @@
+import ChromaCore
+import CoreGraphics
+import Foundation
+import OSLog
+import PrismColorApple
+import PrismColorCore
+
+enum PSDReader {
+    private static let log = Logger(subsystem: "com.bsuite.chroma", category: "PSD")
+
+    private enum ColorMode: Int, Sendable {
+        case bitmap = 0, grayscale = 1, rgb = 3, cmyk = 4, lab = 9
+        var channels: Int {
+            switch self {
+            case .bitmap, .grayscale: 1
+            case .rgb, .lab: 3
+            case .cmyk: 4
+            }
+        }
+    }
+
+    private struct Header: Sendable {
+        let large: Bool
+        let size: IntSize
+        let channels: Int
+        let depth: Int
+        let mode: ColorMode
+        let bitDepth: BitDepth
+        let exact16: Bool
+        var format: PixelFormat { documentMode.pixelFormat(for: bitDepth) }
+        var documentMode: ChromaCore.ColorMode { Self.documentMode(for: mode) }
+        private static func documentMode(for mode: ColorMode) -> ChromaCore.ColorMode {
+            switch mode {
+            case .bitmap: .bitmap
+            case .grayscale: .grayscale
+            case .rgb: .rgb
+            case .cmyk: .cmyk
+            case .lab: .lab
+            }
+        }
+
+        init(_ source: inout ByteReader) throws {
+            guard try source.tag() == "8BPS" else { throw IOError.corrupt("missing PSD signature") }
+            let version = try source.u16()
+            guard version == 1 || version == 2 else { throw IOError.unsupportedFormat("PSD version \(version)") }
+            large = version == 2
+            try source.skip(6)
+            channels = try source.u16()
+            let height = try source.u32(), width = try source.u32()
+            let limit = large ? 300_000 : 30_000
+            guard (1...limit).contains(width), (1...limit).contains(height), (1...56).contains(channels) else {
+                throw IOError.corrupt("invalid PSD dimensions or channel count")
+            }
+            size = IntSize(width: width, height: height)
+            let depth = try source.u16()
+            guard let bitDepth = BitDepth(rawValue: depth) else {
+                throw IOError.unsupportedFormat("\(depth)-bit PSD documents")
+            }
+            self.depth = depth
+            self.bitDepth = bitDepth
+            let modeID = try source.u16()
+            guard let mode = ColorMode(rawValue: modeID) else { throw IOError.unsupportedFormat("PSD color mode \(modeID)") }
+            guard (mode == .cmyk ? [.eight, .sixteen] : Self.documentMode(for: mode).supportedDepths).contains(bitDepth) else {
+                throw IOError.unsupportedFormat("\(depth)-bit PSD color mode \(modeID)")
+            }
+            self.mode = mode
+            self.exact16 = bitDepth == .sixteen && (mode == .rgb || mode == .grayscale)
+            guard channels >= mode.channels else { throw IOError.corrupt("missing PSD color channels") }
+        }
+
+        func length(_ source: inout ByteReader) throws -> Int { try large ? source.u64() : source.u32() }
+    }
+
+    private struct Resources {
+        var resolution = 72.0
+        var profile: CGColorSpace? { profileData.flatMap { CGColorSpace(iccData: $0 as CFData) } }
+        var intentionallyUntagged = false
+        var profileData: Data?
+        var globalLight = GlobalLight()
+        var effectsVisible = true
+        var pixelAspectRatio = PixelAspectRatio.square
+        var workPath: VectorPath?
+        var savedPaths: [VectorPath?] = []
+        var pathSelection: PSDPathResources.Selection?
+        var slices: [Slice] = []
+        var samplers: [ColorSampler]?
+        var legacySamplers: [ColorSampler]?
+
+        init(_ source: inout ByteReader, size: IntSize) throws {
+            var savedPathIDs: Set<Int> = []
+            while source.remaining > 0 {
+                let signature = try source.tag()
+                guard ["8BIM", "MeSa", "PHUT", "AgHg", "DCSR"].contains(signature) else {
+                    throw IOError.corrupt("invalid PSD image resource signature")
+                }
+                let id = try source.u16()
+                let nameLength = Int(try source.u8())
+                let name = try source.section(nameLength)
+                try source.skip((nameLength + 1) % 2)
+                let count = try source.u32()
+                var body = try source.section(count)
+                try source.skip(count % 2)
+                switch id {
+                case 0x03ED:
+                    let horizontal = try body.u32()
+                    try body.skip(4)
+                    let vertical = try body.u32()
+                    if max(horizontal, vertical) > 0 { resolution = Double(horizontal > 0 ? horizontal : vertical) / 65536 }
+                case 1037: globalLight.angle = Double(try body.i32())
+                case 1042: effectsVisible = try body.u8() != 0
+                case 1049: globalLight.altitude = Double(try body.i32())
+                case 1064:
+                    guard count >= 12 else { break }
+                    let version = try body.u32()
+                    guard version == 1 || version == 2 else { break }
+                    let ratio = Double(bitPattern: try body.number(UInt64.self))
+                    let preset = PixelAspectRatio.presets.first { abs($0.ratio - ratio) < 1e-9 }
+                    let value = preset ?? PixelAspectRatio(name: "Custom (\(ratio.formatted()))", ratio: ratio)
+                    if value.isValid { pixelAspectRatio = value }
+                case 0x040F:
+                    profileData = Data(try body.bytes(count))
+                case 1041:
+                    intentionallyUntagged = try body.u8() != 0
+                case PSDPathResources.workPathID where signature == "8BIM":
+                    workPath = (try? PSDPathResources.read(&body, name: "Work Path", size: size)) ?? workPath
+                case PSDPathResources.savedPathIDs where signature == "8BIM":
+                    guard savedPathIDs.insert(id).inserted else { break }
+                    let decoded = PSDPathResources.readName(name.data[name.offset..<name.end])
+                    savedPaths.append(try? PSDPathResources.read(&body, name: decoded, size: size))
+                case PSDPathResources.selectionID where signature == "8BIM":
+                    pathSelection = (try? PSDPathResources.Selection.read(&body)) ?? pathSelection
+                case PSDAnnotationResources.slicesID where signature == "8BIM":
+                    if let group = try? PSDAnnotationResources.readSlices(&body) { slices.append(contentsOf: group) }
+                case PSDAnnotationResources.samplersID where signature == "8BIM":
+                    samplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: false, canvas: IntRect(size: size).cgRect)) ?? samplers
+                case PSDAnnotationResources.legacySamplersID where signature == "8BIM":
+                    legacySamplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: true, canvas: IntRect(size: size).cgRect)) ?? legacySamplers
+                default: break
+                }
+            }
+        }
+    }
+
+    private struct MaskInfo: Sendable {
+        var bounds: IntRect
+        let outside: UInt8
+        let flags: UInt8
+
+        var linked: Bool { flags & 1 != 0 }
+        var enabled: Bool { flags & 2 == 0 }
+        var inverted: Bool { flags & 4 != 0 }
+
+        static func read(_ body: inout ByteReader) throws -> (MaskInfo?, MaskInfo?) {
+            guard body.remaining > 0 else { return (nil, nil) }
+            let bounds = try PSDStructure.rect(&body)
+            let outside = try body.u8(), flags = try body.u8()
+            let primary = MaskInfo(bounds: bounds, outside: outside, flags: flags)
+            if flags & 16 != 0 {
+                let parameters = try body.u8()
+                for (bit, length) in [(1, 1), (2, 8), (4, 1), (8, 8)] where Int(parameters) & bit != 0 {
+                    try body.skip(length)
+                }
+            }
+            if body.remaining >= 18 {
+                let flags = try body.u8(), outside = try body.u8()
+                let bounds = try PSDStructure.rect(&body)
+                return (primary, MaskInfo(bounds: bounds, outside: outside, flags: flags))
+            }
+            return (primary, nil)
+        }
+    }
+
+    private struct Record: Sendable {
+        let bounds: IntRect
+        let channels: [(id: Int, length: Int)]
+        var blend: BlendMode
+        let opacity: Float
+        let clipping: Bool
+        let flags: UInt8
+        let mask: MaskInfo?
+        let realMask: MaskInfo?
+        var name: String
+        var fillOpacity: Float = 1
+        var divider = 0
+        var locks: LayerLocks = []
+        var content: LayerContent?
+        var style: LayerStyle?
+        var usesCachedShape = false
+
+        init(_ source: inout ByteReader, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?) throws {
+            bounds = try PSDStructure.rect(&source)
+            let count = try source.u16()
+            guard count <= 56 else { throw IOError.corrupt("invalid PSD layer channel count") }
+            channels = try (0..<count).map { _ in
+                let id = try source.i16()
+                return (id, try large ? source.u64() : source.u32())
+            }
+            guard try source.tag() == "8BIM" else { throw IOError.corrupt("missing PSD layer blend signature") }
+            let blendKey = try source.tag()
+            if nativeInks, PSDStructure.blendModes[blendKey] == nil { throw IOError.unsupportedFormat("CMYK blend key “\(blendKey)”") }
+            blend = PSDStructure.blendModes[blendKey] ?? .normal
+            opacity = Float(try source.u8()) / 255
+            clipping = try source.u8() != 0
+            flags = try source.u8()
+            try source.skip(1)
+            var extra = try source.section(source.u32())
+            var maskData = try extra.section(extra.u32())
+            (mask, realMask) = try MaskInfo.read(&maskData)
+            let rangeSize = try extra.u32()
+            let ranges = try extra.bytes(rangeSize)
+            if nativeInks, !ranges.isEmpty {
+                let identity: [UInt8] = [0,0,255,255]
+                guard ranges.count.isMultiple(of: 8), ranges.enumerated().allSatisfy({ $0.element == identity[$0.offset % 4] })
+                else { throw IOError.unsupportedFormat("custom CMYK layer blending ranges") }
+            }
+            let nameLength = Int(try extra.u8())
+            let nameBytes = try extra.bytes(nameLength)
+            name = String(data: nameBytes, encoding: .macOSRoman) ?? String(decoding: nameBytes, as: UTF8.self)
+            try extra.skip((4 - (nameLength + 1) % 4) % 4)
+
+            var effectBlocks: [String: ByteReader] = [:]
+            var hasVectorMask = false
+            while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
+                var block = block
+                if nativeInks, !["luni", "iOpa", "lsct", "lsdk", "lspf", "lyid", "lclr", "fxrp", "lyvr",
+                                 "clbl", "infx", "knko", "shmd", "lnsr", "lmgm", "vmgm"].contains(key) {
+                    throw IOError.unsupportedFormat("editable CMYK layer feature “\(key)”")
+                }
+                if nativeInks, ["knko","infx"].contains(key), block.remaining > 0, try block.u8() != 0 {
+                    throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”")
+                }
+                switch key {
+                case "luni":
+                    let unicode = try block.unicode()
+                    name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
+                case "lfx2", "lmfx", "lfxs", "lrFX": effectBlocks[key] = block
+                case "vmsk", "vsms": hasVectorMask = true
+                case "iOpa": fillOpacity = Float(try block.u8()) / 255
+                case "lsct", "lsdk":
+                    divider = try block.u32()
+                    if block.remaining >= 8, try block.tag() == "8BIM" {
+                        let key = try block.tag()
+                        if nativeInks, PSDStructure.blendModes[key] == nil { throw IOError.unsupportedFormat("CMYK group blending “\(key)”") }
+                        blend = PSDStructure.blendModes[key] ?? blend
+                    }
+                case "lspf":
+                    let value = try block.u32()
+                    locks = LayerLocks(rawValue: value & LayerLocks.all.rawValue)
+                default:
+                    if PSDAdjustments.keys.contains(key) {
+                        do {
+                            if let value = try PSDAdjustments.read(key, from: &block) {
+                                if let gray, case .solidColor(let color) = value {
+                                    content = .solidColor(gray.chromeColor(color))
+                                } else {
+                                    content = value
+                                }
+                            } else {
+                                PSDReader.log.warning("Skipped PSD adjustment \(key, privacy: .public)")
+                            }
+                        } catch {
+                            PSDReader.log.warning("Skipped unreadable PSD adjustment \(key, privacy: .public)")
+                        }
+                    }
+                }
+            }
+            // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
+            if hasVectorMask, case .solidColor = content {
+                usesCachedShape = true
+                content = nil
+            }
+            if let key = ["lmfx", "lfxs", "lfx2", "lrFX"].first(where: { effectBlocks[$0] != nil }),
+               var block = effectBlocks[key] {
+                do {
+                    if key == "lrFX" {
+                        style = try PSDLegacyEffects.read(&block, gray: gray)
+                    } else {
+                        let decoded = try PSDEffects.read(&block)
+                        style = gray.map { decoded.mappingColors($0.chromeColor) } ?? decoded
+                    }
+                } catch {
+                    PSDReader.log.warning("Skipped unreadable PSD effects \(key, privacy: .public)")
+                }
+            }
+            if flags & 1 != 0 { locks.insert(.transparency) }
+        }
+    }
+
+    static func read(_ data: Data, labTransfer: LabImageTransfer? = nil,
+                     labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
+                     labConversion: InkConversionSettings = .init()) throws -> Document {
+        var source = ByteReader(data)
+        let header = try Header(&source)
+        try source.skip(source.u32()) // Mode-specific data. Supported modes have no palette.
+        var resources = try source.section(source.u32())
+        let settings = try Resources(&resources, size: header.size)
+        let profile: WorkingColorProfile
+        if header.mode == .lab {
+            profile = labProfile(header.bitDepth)
+            try profile.requireRGB(.openPreserving, depth: header.bitDepth)
+        } else if header.mode == .rgb {
+            profile = try .fileRGB(settings.profileData, depth: header.bitDepth,
+                                   intentionallyUntagged: settings.intentionallyUntagged)
+        } else if header.mode == .grayscale, header.bitDepth != .thirtyTwo {
+            profile = try .fileGray(settings.profileData, depth: header.bitDepth,
+                                    intentionallyUntagged: settings.intentionallyUntagged)
+        } else {
+            profile = .system(RasterIO.workingProfile(settings.profile))
+        }
+        let lab = try header.mode == .lab
+            ? LabConversion(profile: profile.apple, direction: .labToDevice, options: labConversion.options()) : nil
+        var section = try source.section(header.length(&source))
+        var mainLayers: ByteReader?
+        var alternate: ByteReader?
+        var unicodePathNames: [String?] = []
+        var markedTransparency = false
+        // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
+        if section.remaining > 0, header.mode != .bitmap || !settings.savedPaths.isEmpty {
+            let layerInfo = try section.section(header.length(&section))
+            if header.mode != .bitmap { mainLayers = layerInfo }
+            if section.remaining > 0 {
+                // The global mask record and the `LMsk` and `FMsk` blocks hold only the color
+                // mask overlays show with. They can appear in any file and carry no samples.
+                try section.skip(section.u32())
+            }
+            while let (key, block) = try PSDStructure.nextTaggedBlock(&section, large: header.large, alignment: 4) {
+                if key == "pths", !settings.savedPaths.isEmpty {
+                    var body = block
+                    unicodePathNames = (try? PSDPathResources.unicodeNames(&body)) ?? unicodePathNames
+                }
+                guard header.mode != .bitmap else { continue }
+                if key == PSDStructure.transparencyKey(depth: header.depth), block.remaining == 0 {
+                    markedTransparency = true
+                }
+                if (key == "Lr16" && header.depth == 16) || (key == "Lr32" && header.depth == 32)
+                    || (key == "Layr" && header.depth == 8) {
+                    alternate = block
+                }
+            }
+        }
+        if header.mode == .lab, let labTransfer {
+            var layerData = alternate ?? mainLayers
+            let layerCount = try layerData?.i16() ?? 0
+            let hasMergedAlpha = markedTransparency || layerCount < 0
+            let planes = try PSDChannels.decode(&source, width: header.size.width, height: header.size.height,
+                                                count: header.channels, depth: header.depth, large: header.large)
+            let encoding = LabEncoding.psd
+            return try labTransfer.document(size: header.size) { x, y in
+                let i = y * header.size.width + x
+                let lab: Lab
+                if header.depth == 8 {
+                    lab = encoding.decode(SIMD3(planes[0][planes[0].startIndex + i], planes[1][planes[1].startIndex + i],
+                                                planes[2][planes[2].startIndex + i]))
+                } else {
+                    func word(_ plane: Data) -> UInt16 {
+                        let start = plane.startIndex + i * 2
+                        return UInt16(plane[start]) << 8 | UInt16(plane[start + 1])
+                    }
+                    lab = encoding.decode(SIMD3(word(planes[0]), word(planes[1]), word(planes[2])))
+                }
+                let a = header.channels > 3 && (hasMergedAlpha || layerData == nil)
+                    ? PSDChannels.sample(planes[3], at: i, depth: header.depth) : 1
+                return SIMD4(lab, Double(a))
+            }
+        }
+        var layers: [Layer] = []
+        var mergedAlpha = false
+        var explicitEmptyTree = false
+        if var layerData = alternate ?? mainLayers, layerData.remaining > 0 {
+            var countField = layerData
+            if markedTransparency, countField.remaining == 2 {
+                explicitEmptyTree = try countField.i16() == 0
+            }
+            (layers, mergedAlpha) = try readLayers(&layerData, header: header, lab: lab, gray: profile.graySpace,
+                                                   effectsVisible: settings.effectsVisible)
+        }
+        mergedAlpha = mergedAlpha || markedTransparency
+        if header.mode == .cmyk, header.channels > 4 + (mergedAlpha ? 1 : 0) {
+            throw IOError.unsupportedFormat("extra CMYK PSD channels without a supported spot or saved-selection representation")
+        }
+        if layers.isEmpty {
+            let planes = try PSDChannels.decode(&source, width: header.size.width, height: header.size.height,
+                                                count: header.channels, depth: header.depth, large: header.large)
+            var color: [Int: Data] = [:]
+            for i in 0..<header.mode.channels { color[i] = planes[i] }
+            if header.channels > header.mode.channels { color[-1] = planes[header.mode.channels] }
+            let emptyPreview = explicitEmptyTree && color[-1]?.allSatisfy { $0 == 0 } == true
+            let hasHiddenInks = emptyPreview && header.mode == .cmyk &&
+                (0..<4).contains { color[$0]?.contains { $0 != 255 } == true }
+            if !emptyPreview || hasHiddenInks {
+                let content: LayerContent
+                if header.mode == .cmyk {
+                    content = .inks(try PSDInkChannels.raster(planes: color, bounds: IntRect(size: header.size), depth: header.depth))
+                } else {
+                    let surface = try makeSurface(color, size: header.size, header: header, lab: lab, unmatte: mergedAlpha)
+                    content = .pixels(RasterContent(surface: surface))
+                }
+                var background = Layer(name: "Background", content: content)
+                background.locks = [.position]
+                layers = [background]
+            }
+        } else {
+            try validateComposite(&source, header: header)
+        }
+        var document = Document(size: header.size, resolution: settings.resolution, workingProfile: profile, pixelFormat: header.format, layers: layers)
+        if layers.isEmpty {
+            document.layers = []
+            document.setActiveLayer(nil)
+        }
+        document.colorMode = header.documentMode
+        document.bitDepth = header.bitDepth
+        document.pixelAspectRatio = settings.pixelAspectRatio
+        document.globalLight = settings.globalLight
+        document.workPath = settings.workPath
+        document.paths = settings.savedPaths.enumerated().compactMap { index, path in
+            guard var path else { return nil }
+            if index < unicodePathNames.count, let name = unicodePathNames[index] { path.name = name }
+            return path
+        }
+        document.activePathID = settings.pathSelection?.resolve(in: document)
+        document.colorSamplers = settings.samplers ?? settings.legacySamplers ?? []
+        document.slices = settings.slices
+        if !document.colorSamplers.isEmpty || !document.slices.isEmpty { document.validateAnnotations() }
+        if header.mode == .cmyk {
+            document.cmykProfile = try settings.profileData.map { try CMYKProfile(bytes: $0, origin: .embedded) } ?? .generic()
+            try document.validateInkStack()
+        }
+        return document
+    }
+
+    private static func validateComposite(_ source: inout ByteReader, header: Header) throws {
+        let compression = try source.u16()
+        switch compression {
+        case 0:
+            try source.skip(PSDChannels.rowBytes(width: header.size.width, depth: header.depth) * header.size.height * header.channels)
+        case 1:
+            var total = 0
+            for _ in 0..<(header.size.height * header.channels) {
+                let count = try header.large ? source.u32() : source.u16()
+                total += count
+                guard total <= source.remaining else { throw IOError.corrupt("truncated PSD composite") }
+            }
+            try source.skip(total)
+        case 2, 3:
+            guard source.remaining >= 8 else { throw IOError.corrupt("truncated PSD ZIP composite") }
+        default: throw IOError.corrupt("unknown PSD composite compression")
+        }
+    }
+
+    private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
+                                   gray: GrayWorkingSpace?, effectsVisible: Bool) throws -> ([Layer], Bool) {
+        let signedCount = try source.i16()
+        let count = abs(signedCount)
+        guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
+        let records = try (0..<count).map { _ in
+            try Record(&source, large: header.large, nativeInks: header.mode == .cmyk, gray: gray)
+        }
+        // PSD uses bottom-to-top records with a group terminator before its children.
+        // Earlier Chroma exports used the reverse order, detectable in files with groups.
+        let firstDivider = records.first { (1...3).contains($0.divider) }?.divider
+        let legacyOrder = firstDivider.map { $0 != 3 } ?? false
+        var decoded: [(divider: Int, layer: Layer)] = []
+        for record in records {
+            var layer = try readLayer(record, from: &source, header: header, lab: lab,
+                                      legacyMaskCoordinates: legacyOrder)
+            if !effectsVisible { layer.style?.isEnabled = false }
+            decoded.append((record.divider, layer))
+        }
+
+        if legacyOrder { decoded.reverse() }
+        var stack: [[Layer]] = [[]]
+        for (divider, var layer) in decoded {
+            switch divider {
+            case 3:
+                guard stack.count < 256 else { throw IOError.corrupt("PSD groups are nested too deeply") }
+                stack.append([])
+            case 1, 2:
+                if stack.count > 1, let children = stack.popLast(), case .group(var group) = layer.content {
+                    group.children = children
+                    layer.content = .group(group)
+                }
+                stack[stack.count - 1].append(layer)
+            default:
+                stack[stack.count - 1].append(layer)
+            }
+        }
+        // Retain layers after malformed, unmatched group terminators.
+        while stack.count > 1, let children = stack.popLast() {
+            stack[stack.count - 1].append(contentsOf: children)
+        }
+        return (stack[0], signedCount < 0)
+    }
+
+    private static func readLayer(_ record: Record, from source: inout ByteReader, header: Header,
+                                  lab: LabConversion?,
+                                  legacyMaskCoordinates: Bool) throws -> Layer {
+        if header.mode == .cmyk {
+            let ids = record.channels.map(\.id)
+            guard Set(ids).count == ids.count, ids.allSatisfy({ (-2...3).contains($0) }),
+                  (record.mask?.flags ?? 0) < 8, record.realMask == nil else {
+                throw IOError.unsupportedFormat("additional CMYK layer channels or mask features")
+            }
+        }
+        let decodePixels = record.divider == 0 && record.content == nil && !record.bounds.isEmpty
+        if decodePixels, record.channels.contains(where: { (-1..<header.mode.channels).contains($0.id) }) {
+            _ = try FileIO.rasterByteCount(width: record.bounds.width, height: record.bounds.height, stride: header.format.bytesPerPixel)
+        }
+        var colorChannels: [(id: Int, section: ByteReader)] = []
+        // A PSD can store the rendered vector shape in both alpha and a generated mask.
+        let generatedShapeMask = record.usesCachedShape && (record.mask?.flags ?? 0) & 8 != 0
+        func maskInfo(_ info: MaskInfo?) -> MaskInfo? {
+            guard var info else { return nil }
+            // The link bit governs movement, but PSD stores both rectangles in document space.
+            if legacyMaskCoordinates, info.linked { info.bounds = info.bounds.offset(by: record.bounds.origin) }
+            return info
+        }
+        let primary = maskInfo(record.mask)
+        let real = maskInfo(record.realMask)
+        var userMask: LayerMask?
+        var realMask: LayerMask?
+        for channel in record.channels {
+            var contents = try source.section(channel.length)
+            switch channel.id {
+            case -2:
+                if !generatedShapeMask, let mask = primary { userMask = try readMask(mask, from: &contents, header: header) }
+            case -3:
+                if let mask = real { realMask = try readMask(mask, from: &contents, header: header) }
+            case -1, 0..<header.mode.channels:
+                if decodePixels {
+                    colorChannels.append((channel.id, contents))
+                }
+            default: break
+            }
+        }
+        let jobs = colorChannels
+        let bandedSurface = (header.exact16 || lab != nil) && record.bounds.height > Tile.size
+            ? try readLayerBands(jobs, size: record.bounds.size, header: header, lab: lab) : nil
+        let records = try ParallelIO.tryCollect(count: bandedSurface == nil ? jobs.count : 0) { i -> (Int, Data) in
+            var input = jobs[i].section
+            let planes = try PSDChannels.decode(&input, width: record.bounds.width, height: record.bounds.height,
+                                                count: 1, depth: header.depth, large: header.large, parallel: jobs.count == 1)
+            return (jobs[i].id, planes[0])
+        }
+        var color: [Int: Data] = [:]
+        for (id, plane) in records { color[id] = plane }
+        let content: LayerContent
+        if record.divider == 1 || record.divider == 2 {
+            content = .group(GroupContent(isExpanded: record.divider == 1))
+        } else if let adjustment = record.content {
+            content = adjustment
+        } else if header.mode == .cmyk {
+            content = .inks(try PSDInkChannels.raster(planes: color, bounds: record.bounds, depth: header.depth))
+        } else {
+            let surface = try bandedSurface ?? (color.isEmpty ? TiledSurface(format: header.format)
+                : makeSurface(color, size: record.bounds.size, header: header, lab: lab))
+            let declared = header.format == .rgba16u ? IntRect(size: record.bounds.size) : nil
+            content = .pixels(RasterContent(surface: surface, offset: record.bounds.origin, declaredExtent: declared))
+        }
+        var layer = Layer(name: record.name, content: content)
+        layer.blendMode = record.blend
+        layer.opacity = record.opacity
+        layer.fillOpacity = record.fillOpacity
+        layer.isClippingMask = record.clipping
+        layer.isVisible = record.flags & 2 == 0
+        layer.locks = record.locks
+        layer.style = record.style
+        if let mask = userMask ?? realMask {
+            layer.mask = mask
+        } else if !generatedShapeMask, let mask = primary {
+            layer.mask = emptyMask(mask, wordCoverage: header.format == .rgba16u)
+        }
+        return layer
+    }
+
+    private static func readLayerBands(_ channels: [(id: Int, section: ByteReader)], size: IntSize,
+                                       header: Header, lab: LabConversion?) throws -> TiledSurface? {
+        guard !channels.isEmpty else { return nil }
+        let rowBytes = PSDChannels.rowBytes(width: size.width, depth: header.depth)
+        var planes: [(id: Int, rows: PSDChannels.LayerRows)] = []
+        for channel in channels {
+            guard let rows = try PSDChannels.LayerRows(channel.section, rowBytes: rowBytes,
+                                                       rows: size.height, large: header.large) else { return nil }
+            planes.append((channel.id, rows))
+        }
+        let inputs = planes
+        var surface = TiledSurface(format: header.format)
+        for first in stride(from: 0, to: size.height, by: Tile.size) {
+            let range = first..<min(first + Tile.size, size.height)
+            try autoreleasepool {
+                let decoded = try ParallelIO.tryCollect(count: inputs.count) { i in
+                    let input = inputs[i]
+                    return (input.id, try input.rows.decode(range, parallel: inputs.count == 1))
+                }
+                var color: [Int: Data] = [:]
+                for (id, data) in decoded { color[id] = data }
+                let bandSize = IntSize(width: size.width, height: range.count)
+                let band = if let lab {
+                    try makeLabSurface(color, size: bandSize, format: header.format, transform: lab)
+                } else {
+                    makeExactSurface(color, size: bandSize, grayscale: header.mode == .grayscale, unmatte: false)
+                }
+                for (coord, tile) in band.tiles {
+                    surface.setTile(tile, at: TileCoord(x: coord.x, y: coord.y + first / Tile.size))
+                }
+            }
+        }
+        return surface
+    }
+
+    private static func emptyMask(_ info: MaskInfo, wordCoverage: Bool = false) -> LayerMask {
+        let fill = info.inverted ? 255 - info.outside : info.outside
+        var result = LayerMask(size: .zero, fill: fill, origin: info.bounds.origin)
+        result.isLinked = info.linked
+        result.isEnabled = info.enabled
+        if wordCoverage {
+            result.psdInverted = info.inverted
+            result.promoteTo16Bit()
+        }
+        return result
+    }
+
+    private static func readMask(_ info: MaskInfo, from source: inout ByteReader, header: Header) throws -> LayerMask {
+        let bounds = info.bounds
+        guard !bounds.isEmpty else { return emptyMask(info, wordCoverage: header.format == .rgba16u) }
+        var result = emptyMask(info)
+        if header.format == .rgba16u { result.psdInverted = info.inverted }
+        var depth = header.depth
+        var decode = source
+        let planes: [Data]
+        func decodePlane(_ input: inout ByteReader, depth: Int) throws -> [Data] {
+            let planes = try PSDChannels.decode(&input, width: bounds.width, height: bounds.height,
+                                                count: 1, depth: depth, large: header.large)
+            return planes
+        }
+        do {
+            planes = try decodePlane(&decode, depth: depth)
+        } catch where header.mode != .cmyk && (depth == 16 || depth == 32) {
+            // Some writers store user masks at 8 bits in 16-bit documents.
+            depth = 8
+            decode = source
+            planes = try decodePlane(&decode, depth: depth)
+        }
+        let data = planes[0]
+        let hasWordCoverage = depth == 16 && ((header.format == .rgba16u) || (header.mode == .cmyk &&
+            stride(from: data.startIndex, to: data.endIndex, by: 2).contains { data[$0] != data[$0 + 1] }))
+        if hasWordCoverage {
+            let words = data.withUnsafeBytes { raw in
+                (0..<bounds.area).map { i in
+                    let value = UInt16(bigEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
+                    return info.inverted ? ~value : value
+                }
+            }
+            result.psdInverted = info.inverted
+            result.setWordBuffer(GrayMask16(size: bounds.size, data: words))
+            return result
+        }
+        let bytes: [UInt8]
+        if depth == 8 { bytes = Array(data) }
+        else { bytes = (0..<bounds.area).map { PSDStructure.alphaByte(PSDChannels.sample(data, at: $0, depth: depth)) } }
+        result.buffer = GrayBuffer(width: bounds.width, height: bounds.height,
+                                   data: info.inverted ? bytes.map { 255 - $0 } : bytes)
+        if header.format == .rgba16u { result.promoteTo16Bit() }
+        return result
+    }
+
+    private static func makeSurface(_ planes: [Int: Data], size: IntSize, header: Header,
+                                    lab: LabConversion?,
+                                    unmatte: Bool = false) throws -> TiledSurface {
+        guard header.mode != .cmyk else { throw IOError.unsupportedFormat("CMYK plates require a native ink raster") }
+        let format = header.format
+        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: format.bytesPerPixel)
+        if header.exact16 {
+            return makeExactSurface(planes, size: size, grayscale: header.mode == .grayscale, unmatte: unmatte)
+        }
+        if let lab {
+            return try makeLabSurface(planes, size: size, format: format, transform: lab)
+        }
+        if header.depth == 32 || header.mode == .bitmap {
+            return makeModeSurface(planes, size: size, header: header, unmatte: unmatte)
+        }
+        let r = planes[0], g = planes[1], b = planes[2], a = planes[-1]
+        let needsUnmatte = unmatte && (header.mode == .rgb || header.mode == .grayscale) && a != nil
+        return ImageTiles.makeSurface(size: size, format: format, keepHiddenColor: header.mode == .rgb && format == .rgba8) { rect, output in
+            withPlane(r) { red in withPlane(g) { green in withPlane(b) { blue in
+                withPlane(a) { transparency in
+                    let dst = output.bindMemory(to: UInt8.self).baseAddress!
+                    for y in 0..<rect.height {
+                        let start = (rect.y + y) * size.width + rect.x
+                        let row = dst + y * Tile.size * 4
+                        for x in 0..<rect.width {
+                            let i = start + x
+                            let alpha = transparency?[i] ?? 255
+                            let redValue = red?[i] ?? 0
+                            var rgb: SIMD3<UInt8>
+                            switch header.mode {
+                            case .rgb:
+                                rgb = SIMD3(redValue, green?[i] ?? 0, blue?[i] ?? 0)
+                                if needsUnmatte {
+                                    rgb = SIMD3(unmatteByte(rgb.x, alpha), unmatteByte(rgb.y, alpha), unmatteByte(rgb.z, alpha))
+                                }
+                            case .grayscale:
+                                rgb = SIMD3(repeating: needsUnmatte ? unmatteByte(redValue, alpha) : redValue)
+                            case .cmyk, .lab, .bitmap: preconditionFailure("Handled by mode-specific readers")
+                            }
+                            row[x * 4] = rgb.x
+                            row[x * 4 + 1] = rgb.y
+                            row[x * 4 + 2] = rgb.z
+                            row[x * 4 + 3] = alpha
+                        }
+                    }
+                }
+            } } }
+        }
+    }
+
+    private static func makeExactSurface(_ planes: [Int: Data], size: IntSize, grayscale: Bool, unmatte: Bool) -> TiledSurface {
+        let r = planes[0], g = grayscale ? r : planes[1], b = grayscale ? r : planes[2], a = planes[-1]
+        return ImageTiles.makeSurface(size: size, format: .rgba16u, keepHiddenColor: true) { rect, bytes in
+            withPlane(r) { red in withPlane(g) { green in withPlane(b) { blue in withPlane(a) { alpha in
+                let output = bytes.bindMemory(to: SIMD4<UInt16>.self)
+                for y in 0..<rect.height {
+                    let start = (rect.y + y) * size.width + rect.x
+                    for x in 0..<rect.width {
+                        let offset = (start + x) * 2
+                        @inline(__always) func word(_ plane: UnsafePointer<UInt8>?, fallback: UInt16 = 0) -> UInt16 {
+                            guard let plane else { return fallback }
+                            return UInt16(plane[offset]) << 8 | UInt16(plane[offset + 1])
+                        }
+                        let coverage = word(alpha, fallback: .max)
+                        @inline(__always) func straight(_ sample: UInt16) -> UInt16 {
+                            guard unmatte else { return sample }
+                            guard coverage > 0 else { return 0 }
+                            let a = Int(coverage)
+                            return UInt16((max(0, Int(sample) + a - 65535) * 65535 + a / 2) / a)
+                        }
+                        output[y * Tile.size + x] = SIMD4(straight(word(red)), straight(word(green)),
+                                                         straight(word(blue)), coverage)
+                    }
+                }
+            } } } }
+        }
+    }
+
+    private static func makeLabSurface(_ planes: [Int: Data], size: IntSize, format: PixelFormat,
+                                       transform: LabConversion) throws -> TiledSurface {
+        let l = planes[0], a = planes[1], b = planes[2], alpha = planes[-1]
+        if format == .rgba8 {
+            return try LabFileSamples.surface(size: size, format: format, samples: { x, y in
+                let i = y * size.width + x
+                func byte(_ plane: Data?, _ fallback: UInt8) -> UInt8 {
+                    plane.map { $0[$0.startIndex + i] } ?? fallback
+                }
+                return SIMD4(byte(l, 0), byte(a, 128), byte(b, 128), byte(alpha, .max))
+            }, convert: { codes, _ in try transform.convert8(codes, encoding: .psd) })
+        }
+        return try LabFileSamples.surface(size: size, format: format, samples: { x, y in
+            let i = (y * size.width + x) * 2
+            func word(_ plane: Data?, _ fallback: UInt16) -> UInt16 {
+                guard let plane else { return fallback }
+                let j = plane.startIndex + i
+                return UInt16(plane[j]) << 8 | UInt16(plane[j + 1])
+            }
+            return SIMD4(word(l, 0), word(a, 32768), word(b, 32768), word(alpha, .max))
+        }, convert: { codes, _ in try transform.convert16(codes, encoding: .psd) })
+    }
+
+    private static func makeModeSurface(_ planes: [Int: Data], size: IntSize, header: Header,
+                                        unmatte: Bool) -> TiledSurface {
+        let color = planes[0], green = planes[1], blue = planes[2], alphaPlane = planes[-1]
+        let rowBytes = PSDChannels.rowBytes(width: size.width, depth: header.depth)
+        return ImageTiles.makeSurface(size: size, format: header.format) { rect, bytes in
+            guard let output = bytes.baseAddress else { return }
+            for y in 0..<rect.height {
+                for x in 0..<rect.width {
+                    let dx = rect.x + x, dy = rect.y + y
+                    let index = dy * size.width + dx
+                    func sample(_ plane: Data?, fallback: Float = 0) -> Float {
+                        plane.map { PSDChannels.sample($0, at: index, depth: header.depth) } ?? fallback
+                    }
+                    let rgb: RGBA
+                    if header.mode == .bitmap {
+                        let byte = color.map { $0[$0.startIndex + dy * rowBytes + dx / 8] } ?? 0
+                        rgb = (byte & UInt8(0x80 >> (dx % 8))) == 0 ? .white : .black
+                    } else {
+                        let alpha = RasterIO.unit(sample(alphaPlane, fallback: 1))
+                        let r = sample(color), g = sample(green), b = sample(blue)
+                        var values = header.mode == .grayscale ? SIMD3<Float>(repeating: r) : SIMD3(r, g, b)
+                        if unmatte, alphaPlane != nil, alpha > 0 { values = (values - (1 - alpha)) / alpha }
+                        rgb = RGBA(r: values.x, g: values.y, b: values.z, a: alpha)
+                    }
+                    PixelConversion.write(rgb.premultiplied, to: output, at: y * Tile.size + x, format: header.format)
+                }
+            }
+        }
+    }
+
+    private static func withPlane(_ data: Data?, _ body: (UnsafePointer<UInt8>?) -> Void) {
+        guard let data else { return body(nil) }
+        data.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress) }
+    }
+
+    private static func unmatteByte(_ sample: UInt8, _ alpha: UInt8) -> UInt8 {
+        guard alpha > 0 else { return 0 }
+        let a = Int(alpha)
+        return UInt8((max(0, Int(sample) + a - 255) * 255 + a / 2) / a)
+    }
+
+}

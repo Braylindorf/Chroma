@@ -1,0 +1,416 @@
+import ChromaCore
+import Foundation
+import Metal
+
+struct CompositePlane {
+    let texture: any MTLTexture
+    let origin: IntPoint
+    var isConstant = false
+    /// Raw tile samples use their storage association. Derived textures are premultiplied.
+    var tileFormat: PixelFormat? = nil
+    var residency: Metal4Residency.Lease? = nil
+}
+
+/// Encodes one dirty region at a time. Temporary group and adjustment textures are bounded
+/// to a chunk of that region and returned to the pool as their sibling scopes complete.
+final class CompositePass {
+    private let context: MetalContext
+    private let command: FrameCommand
+    private let cache: LayerTextureCache
+    private let pipeline: any MTLComputePipelineState
+    private let dummy: any MTLTexture
+    private let adjustments: AdjustmentGPU
+    private let styles: LayerStyleCache
+    private let stylePass: LayerStylePass
+    private lazy var exactStylePass = LayerStylePass(context: context, command: command, exactOutput: true)
+    private let exactOutput: Bool
+    private var encoder: (FrameComputeEncoder)?
+    private var scratchFormat: MTLPixelFormat = .rgba16Float
+    private struct ScratchKey: Hashable {
+        let size: IntSize
+        let format: MTLPixelFormat
+    }
+    private var scratch: [ScratchKey: [any MTLTexture]] = [:]
+
+    init(context: MetalContext, command: FrameCommand, cache: LayerTextureCache,
+         styles: LayerStyleCache, exactOutput: Bool = false) throws {
+        self.context = context
+        self.command = command
+        self.cache = cache
+        self.styles = styles
+        self.exactOutput = exactOutput
+        stylePass = LayerStylePass(context: context, command: command, exactOutput: exactOutput)
+        pipeline = try context.computePipeline("chroma_composite")
+        dummy = try context.compositeDummy()
+        adjustments = AdjustmentGPU(context: context)
+    }
+
+    func encode(_ plan: [RenderLayer], into output: CompositePlane, region: IntRect,
+                backdrop: CompositePlane? = nil, outputMode: ColorMode = .rgb) throws {
+        if output.texture.pixelFormat != scratchFormat {
+            scratchFormat = output.texture.pixelFormat
+            scratch.removeAll()
+        }
+        let chunk = 2048
+        for y in stride(from: region.minY, to: region.maxY, by: chunk) {
+            for x in stride(from: region.minX, to: region.maxX, by: chunk) {
+                let rect = IntRect(x: x, y: y, width: min(chunk, region.maxX - x), height: min(chunk, region.maxY - y))
+                try apply(.replace, from: backdrop, to: output, region: rect)
+                try composite(plan, into: output, region: rect)
+                if outputMode == .grayscale || outputMode == .bitmap {
+                    try apply(outputMode == .bitmap ? .bitmap : .neutral, to: output, region: rect)
+                }
+            }
+        }
+    }
+
+    func finish() {
+        encoder?.endEncoding()
+        encoder = nil
+    }
+
+    private func computeEncoder() throws -> FrameComputeEncoder {
+        if let encoder { return encoder }
+        guard let result = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        result.setComputePipelineState(pipeline)
+        encoder = result
+        return result
+    }
+
+    private func composite(_ list: [RenderLayer], into target: CompositePlane, region: IntRect) throws {
+        var index = 0
+        while index < list.count {
+            let base = list[index]
+            index += 1
+            // The first sibling has no base below it, even if it retains a clipping flag.
+            let firstClip = index
+            while index < list.count && list[index].clipsToBase { index += 1 }
+            guard base.isDrawn else { continue }
+
+            // An adjustment modifies its backdrop and has no standalone content alpha.
+            if firstClip == index || !base.includesLayer || base.layer.kind == .adjustment {
+                try composite(base, into: target, region: region)
+            } else {
+                let clips = list[firstClip..<index].filter(\.isDrawn)
+                if clips.isEmpty {
+                    try composite(base, into: target, region: region)
+                } else {
+                    try compositeClippingChain(base, clips: clips, into: target, region: region)
+                }
+            }
+        }
+    }
+
+    private func composite(_ node: RenderLayer, into target: CompositePlane, region: IntRect,
+                           targetIsRegionScratch: Bool = false) throws {
+        let layer = node.layer
+        if !node.includesLayer {
+            if let board = layer.artboard {
+                let clip = artboardRegion(board, in: region)
+                guard !clip.isEmpty else { return }
+                try withScratch(clip) { group in
+                    try apply(.replace, to: group, region: clip)
+                    try composite(node.children, into: group, region: clip)
+                    try apply(.blend, from: group, to: target, region: clip)
+                }
+            } else {
+                try composite(node.children, into: target, region: region)
+            }
+            return
+        }
+
+        if let style = styles.parameters[layer.id], !style.effects.isEmpty {
+            guard layer.opacity > 0 else { return }
+            try compositeStyled(node, style: style, into: target, region: region)
+            return
+        }
+
+        let opacity = layer.opacity * layer.fillOpacity
+        guard opacity > 0 else { return }
+        let mask = cache.masks[layer.id]
+        switch layer.content {
+        case .group(let group) where group.artboard != nil:
+            guard let board = group.artboard else { return }
+            let clip = artboardRegion(board, in: region)
+            guard !clip.isEmpty else { return }
+            try withScratch(clip) { scratch in
+                try drawContent(node, into: scratch, region: clip)
+                try apply(.blend, from: scratch, to: target, region: clip, layer: layer)
+            }
+        case .group where layer.blendMode == .passThrough:
+            if opacity >= 1 && mask == nil {
+                try composite(node.children, into: target, region: region)
+            } else {
+                try withScratch(region) { backdrop in
+                    try apply(.replace, from: target, to: backdrop, region: region)
+                    try composite(node.children, into: backdrop, region: region)
+                    try apply(.mix, from: backdrop, to: target, region: region, layer: layer)
+                }
+            }
+        case .group:
+            try withScratch(region) { group in
+                try drawContent(node, into: group, region: region)
+                try apply(.blend, from: group, to: target, region: region, layer: layer)
+            }
+        case .adjustment(let adjustment):
+            // Exact readback already starts each chunk at texture coordinate (0, 0).
+            if targetIsRegionScratch || (exactOutput && target.origin == region.origin) {
+                try compositeAdjustment(adjustment, layer: layer, from: target, into: target, region: region)
+            } else {
+                try withScratch(region) { input in
+                    try apply(.replace, from: target, to: input, region: region)
+                    try compositeAdjustment(adjustment, layer: layer, from: input, into: target, region: region)
+                }
+            }
+        default:
+            try drawContent(node, into: target, region: region, styled: true)
+        }
+    }
+
+    private func compositeAdjustment(_ adjustment: Adjustment, layer: Layer, from input: CompositePlane,
+                                     into target: CompositePlane, region: IntRect) throws {
+        try withScratch(region) { adjusted in
+            // AdjustmentGPU owns its encoder and reads a texture local to this region.
+            finish()
+            try adjustments.encode(adjustment, input: input.texture, output: adjusted.texture,
+                                   origin: region.origin, frameCommand: command)
+            try apply(.mix, from: adjusted, to: target, region: region, layer: layer)
+        }
+    }
+
+    private func compositeClippingChain(_ base: RenderLayer, clips: [RenderLayer],
+                                        into target: CompositePlane, region: IntRect) throws {
+        let style = styles.parameters[base.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
+        guard base.layer.opacity > 0, style != nil || base.layer.fillOpacity > 0 else { return }
+        try withScratch(region) { coverage in
+            try drawContent(base, into: coverage, region: region)
+            try withScratch(region) { colors in
+                // Blend the clipped colors against the base's straight RGB, then apply its
+                // coverage, opacity, mask and blend mode once to the combined clipping stack.
+                try apply(.opaque, from: coverage, to: colors, region: region)
+                for clip in clips {
+                    try composite(clip, into: colors, region: region, targetIsRegionScratch: true)
+                }
+                if let style {
+                    try compositeStyled(base, style: style, into: target, region: region, clippedColors: colors)
+                } else {
+                    try apply(.blend, from: colors, to: target, region: region, layer: base.layer, coverage: coverage)
+                }
+            }
+        }
+    }
+
+    private func compositeStyled(_ node: RenderLayer, style: LayerStyleParameters, into target: CompositePlane,
+                                 region: IntRect, clippedColors: CompositePlane? = nil) throws {
+        let layer = node.layer
+        let exact = exactOutput || layer.containsExact16BitRaster || layer.contains16BitLayerMask
+        let pass = exact && !exactOutput ? exactStylePass : stylePass
+        let format: MTLPixelFormat? = exact ? .rgba32Float : nil
+        var appearance = layer
+        appearance.fillOpacity = 1 // The style shader has already applied fill to content.
+        let region = region.intersection(styles.domain)
+        for coord in TiledSurface.tileCoords(covering: styles.effectTiles.documentRect(region)) {
+            // Exact readback consumes this rectangle once. Keep the source halo but
+            // build effect geometry only for the portion the readback will use.
+            let core = styles.effectTiles.covering(TiledSurface.tileRect(coord))
+                .intersection(exactOutput ? region : styles.domain)
+            let pad = style.padding
+            let sampled = core.insetBy(dx: -pad, dy: -pad)
+            let key = LayerStyleCache.TileKey(layer: layer.id, rect: core)
+            let dependencies = styles.dependencies(node, region: sampled)
+            if node.transform != nil {
+                guard cache.transformedRaster?.bounds.intersects(sampled) == true else { continue }
+            } else if layer.raster != nil, dependencies.first?.versions.isEmpty == true {
+                continue
+            }
+            if case .solidColor(let color) = layer.content, color.a <= 0 { continue }
+
+            let geometry: LayerStyleCache.Geometry
+            if let cached = styles.lookup(key, dependencies: dependencies) {
+                geometry = cached
+            } else {
+                let source = CompositePlane(texture: try pass.sourceTexture(core.size), origin: core.origin)
+                var masks: (any MTLTexture)?
+                try withScratch(sampled, format: format) { raw in
+                    try drawContent(node, into: raw, region: sampled)
+                    try apply(.replace, from: raw, to: source, region: core)
+                    finish()
+                    masks = try pass.masks(source: raw, region: core, style: style)
+                }
+                let residency = [command.registerDisplayResource(source.texture),
+                                 masks.flatMap(command.registerDisplayResource)].compactMap { $0 }
+                geometry = LayerStyleCache.Geometry(source: source, masks: masks, residency: residency)
+                styles.store(geometry, for: key, dependencies: dependencies)
+            }
+
+            let overlap = core.intersection(region)
+            try withScratch(overlap, format: format) { styled in
+                finish()
+                try pass.composite(geometry, style: style, layer: layer, over: target, into: styled,
+                                        region: overlap, bounds: styles.canvas,
+                                        alignment: styles.alignments[layer.id] ?? styles.canvas,
+                                        clippedColors: clippedColors)
+                try apply(.blend, from: styled, to: target, region: overlap, layer: appearance)
+            }
+        }
+    }
+
+    private func drawContent(_ node: RenderLayer, into target: CompositePlane, region: IntRect,
+                             styled: Bool = false) throws {
+        let layer = node.layer
+        switch layer.content {
+        case .group(let group):
+            if let board = group.artboard {
+                let clip = artboardRegion(board, in: region)
+                if clip != region { try apply(.replace, to: target, region: region) }
+                if !clip.isEmpty {
+                    try apply(.replace, to: target, region: clip, color: board.background.color.premultiplied)
+                    try composite(node.children, into: target, region: clip)
+                }
+            } else {
+                try apply(.replace, to: target, region: region)
+                try composite(node.children, into: target, region: region)
+            }
+        case .solidColor(let color):
+            if !styled && !styles.canvas.contains(region) { try apply(.replace, to: target, region: region) }
+            let fill = region.intersection(styles.canvas)
+            if !fill.isEmpty {
+                try apply(styled ? .blend : .replace, to: target, region: fill,
+                          color: color.premultiplied, layer: styled ? layer : nil)
+            }
+        default:
+            if !styled { try apply(.replace, to: target, region: region) }
+            if node.transform != nil {
+                if let warped = cache.transformedRaster {
+                    let overlap = region.intersection(warped.bounds)
+                    if !overlap.isEmpty {
+                        try apply(styled ? .blend : .replace, from: warped.plane, to: target, region: overlap,
+                                  layer: styled ? layer : nil)
+                    }
+                }
+                return
+            }
+            guard let raster = layer.raster, let cached = cache.rasters[layer.id], !cached.tiles.isEmpty else { return }
+            let grid = cache.grid
+            let local = grid.documentRect(region).offsetBy(dx: -raster.offset.x, dy: -raster.offset.y)
+            let possibleX = floorDiv(local.maxX - 1, Tile.size) - floorDiv(local.x, Tile.size) + 1
+            let possibleY = floorDiv(local.maxY - 1, Tile.size) - floorDiv(local.y, Tile.size) + 1
+            let coords = possibleX * possibleY < cached.tiles.count
+                ? TiledSurface.tileCoords(covering: local) : Array(cached.tiles.keys)
+            for coord in coords {
+                guard let tile = cached.tiles[coord] else { continue }
+                let tileRect = grid.tileRect(coord, offset: raster.offset)
+                let overlap = region.intersection(tileRect)
+                guard !overlap.isEmpty else { continue }
+                try apply(styled ? .blend : .replace, from: tile, to: target, region: overlap,
+                          layer: styled ? layer : nil, barrier: false)
+            }
+            encoder?.textureBarrier()
+        }
+    }
+
+    private func artboardRegion(_ board: Artboard, in region: IntRect) -> IntRect {
+        cache.grid.covering(board.rect.intersection(styles.documentBounds)).intersection(region)
+    }
+
+    private func withScratch(_ region: IntRect, format requested: MTLPixelFormat? = nil,
+                             _ body: (CompositePlane) throws -> Void) throws {
+        let size = region.size
+        let format = requested ?? scratchFormat
+        let key = ScratchKey(size: size, format: format)
+        let texture: any MTLTexture
+        if let cached = scratch[key]?.popLast() {
+            texture = cached
+        } else {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format,
+                width: size.width, height: size.height, mipmapped: false)
+            descriptor.usage = [.shaderRead, .shaderWrite]
+            descriptor.storageMode = .private
+            let output: (any MTLTexture)?
+            if case .metal4 = command { output = context.makeDisplayTexture(descriptor, usage: .scratch) }
+            else { output = context.device.makeTexture(descriptor: descriptor) }
+            guard let created = output else { throw RenderError.textureAllocation(size) }
+            texture = created
+        }
+        defer { scratch[key, default: []].append(texture) }
+        try body(CompositePlane(texture: texture, origin: region.origin))
+    }
+
+    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap }
+
+    private func apply(_ operation: Operation, from source: CompositePlane? = nil,
+                       to target: CompositePlane, region: IntRect, color: SIMD4<Float> = .zero,
+                       layer: Layer? = nil, coverage: CompositePlane? = nil, barrier: Bool = true) throws {
+        let mask = layer.flatMap { cache.masks[$0.id] }
+        let mode = layer?.blendMode ?? .normal
+        let byteSource = source?.tileFormat == .rgba8
+        let fullAssociation = source?.tileFormat == .rgba16u || (byteSource && exactOutput)
+        var uniforms = CompositeUniforms(
+            color: color, origin: vector(region.origin), targetOrigin: vector(target.origin),
+            sourceOrigin: vector(source?.origin ?? .zero),
+            maskOrigin: vector(mask?.texture == nil ? .zero : mask?.rect.origin ?? .zero),
+            coverageOrigin: vector(coverage?.origin ?? .zero),
+            opacity: clamp(layer.map { $0.opacity * $0.fillOpacity } ?? 1, 0, 1),
+            maskDefault: mask?.defaultValue ?? 1,
+            blendMode: mode.shaderIndex, operation: operation.rawValue,
+            flags: (source == nil ? 0 : 1) | (mask == nil ? 0 : 2) | (mask?.texture == nil ? 0 : 4)
+                | (coverage == nil ? 0 : 8) | (byteSource && !exactOutput ? 16 : 0)
+                | (source?.isConstant == true ? 32 : 0) | (fullAssociation ? 64 : 0),
+            dissolveSeed: mode == .dissolve ? layer.map { BlendMath.dissolveSeed($0.id) } ?? 0 : 0,
+            gridFactor: UInt32(cache.grid.factor))
+        let compute = try computeEncoder()
+        var dispatchPipeline = pipeline
+        let wordMask = mask?.is16Bit == true && mask?.texture != nil
+        if wordMask {
+            dispatchPipeline = try context.computePipeline("chroma_composite_word_mask")
+            compute.setComputePipelineState(dispatchPipeline)
+        }
+        compute.setTexture(target.texture, index: 0, residency: target.residency)
+        compute.setTexture(source?.texture ?? dummy, index: 1, residency: source?.residency)
+        compute.setTexture(mask?.texture ?? dummy, index: 2, residency: mask?.residency)
+        compute.setTexture(coverage?.texture ?? dummy, index: 3, residency: coverage?.residency)
+        try compute.setBytes(&uniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
+        dispatch(compute, pipeline: dispatchPipeline, size: region.size)
+        if barrier { compute.textureBarrier() }
+        if wordMask { compute.setComputePipelineState(pipeline) }
+    }
+
+    func updateMipmaps(_ levels: [any MTLTexture], dirty: IntRect) throws {
+        guard levels.count > 1 else { return }
+        let pipeline = try context.computePipeline("chroma_downsample")
+        let compute = try computeEncoder()
+        compute.setComputePipelineState(pipeline)
+        var rect = dirty
+        for index in 1..<levels.count {
+            let input = levels[index - 1], output = levels[index]
+            let x = rect.minX * output.width / input.width, y = rect.minY * output.height / input.height
+            let right = (rect.maxX * output.width + input.width - 1) / input.width
+            let bottom = (rect.maxY * output.height + input.height - 1) / input.height
+            rect = IntRect(x: x, y: y, width: right - x, height: bottom - y)
+            var origin = SIMD2(UInt32(x), UInt32(y))
+            compute.setTexture(input, index: 0)
+            compute.setTexture(output, index: 1)
+            try compute.setBytes(&origin, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+            dispatch(compute, pipeline: pipeline, size: rect.size)
+            compute.textureBarrier()
+        }
+    }
+}
+
+private struct CompositeUniforms {
+    var color: SIMD4<Float>
+    var origin: SIMD2<Int32>
+    var targetOrigin: SIMD2<Int32>
+    var sourceOrigin: SIMD2<Int32>
+    var maskOrigin: SIMD2<Int32>
+    var coverageOrigin: SIMD2<Int32>
+    var opacity: Float
+    var maskDefault: Float
+    var blendMode: Int32
+    var operation: UInt32
+    var flags: UInt32
+    var dissolveSeed: UInt32
+    var gridFactor: UInt32
+}
+
+private func vector(_ origin: IntPoint) -> SIMD2<Int32> { SIMD2(Int32(origin.x), Int32(origin.y)) }

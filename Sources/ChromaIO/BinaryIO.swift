@@ -1,0 +1,160 @@
+import Compression
+import Darwin
+import Foundation
+
+/// A bounded view into a file. Sections keep the original storage and their own read limit.
+struct ByteReader: Sendable {
+    let data: Data
+    private(set) var offset: Int
+    let end: Int
+    var remaining: Int { end - offset }
+
+    init(_ data: Data) {
+        self.data = data
+        offset = data.startIndex
+        end = data.endIndex
+    }
+
+    private init(data: Data, start: Int, end: Int) {
+        self.data = data
+        offset = start
+        self.end = end
+    }
+
+    mutating func skip(_ count: Int) throws {
+        guard count >= 0, count <= remaining else { throw IOError.corrupt("truncated binary section") }
+        offset += count
+    }
+
+    mutating func section(_ count: Int) throws -> ByteReader {
+        let start = offset
+        try skip(count)
+        return ByteReader(data: data, start: start, end: offset)
+    }
+
+    mutating func bytes(_ count: Int) throws -> Data {
+        let section = try section(count)
+        return data[section.offset..<section.end]
+    }
+
+    mutating func number<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+        let start = offset
+        try skip(MemoryLayout<T>.size)
+        return data.withUnsafeBytes { T(bigEndian: $0.loadUnaligned(fromByteOffset: start - data.startIndex, as: T.self)) }
+    }
+
+    mutating func u8() throws -> UInt8 { try number(UInt8.self) }
+    mutating func u16() throws -> Int { Int(try number(UInt16.self)) }
+    mutating func i16() throws -> Int { Int(try number(Int16.self)) }
+    mutating func u32() throws -> Int { Int(try number(UInt32.self)) }
+    mutating func i32() throws -> Int { Int(try number(Int32.self)) }
+    mutating func u64() throws -> Int {
+        guard let value = Int(exactly: try number(UInt64.self)) else { throw IOError.corrupt("section length overflow") }
+        return value
+    }
+
+    mutating func tag() throws -> String { String(decoding: try bytes(4), as: UTF8.self) }
+
+    mutating func unicode() throws -> String {
+        let count = try u32()
+        return String(decoding: try (0..<checkedUnicodeCount(count)).map { _ in try number(UInt16.self) }, as: UTF16.self)
+    }
+
+    private func checkedUnicodeCount(_ count: Int) throws -> Int {
+        guard count <= remaining / 2 else { throw IOError.corrupt("truncated Unicode string") }
+        return count
+    }
+}
+
+extension Data {
+    mutating func appendBE<T: FixedWidthInteger>(_ value: T) {
+        Swift.withUnsafeBytes(of: value.bigEndian) { append(contentsOf: $0) }
+    }
+
+    mutating func appendTag(_ value: String) { append(contentsOf: value.utf8) }
+
+    mutating func appendSized(_ value: Data) throws {
+        guard let count = UInt32(exactly: value.count) else { throw IOError.writeFailed("section exceeds 4 GiB") }
+        appendBE(count)
+        append(value)
+    }
+
+    mutating func appendUnicode(_ value: String) {
+        appendBE(UInt32(value.utf16.count))
+        for unit in value.utf16 { appendBE(unit) }
+    }
+}
+
+enum FileIO {
+    /// Cap allocations from a single raster or channel while allowing much larger sparse documents.
+    static let maximumRasterBytes = 1 << 30
+
+    static func rasterByteCount(width: Int, height: Int, stride: Int) throws -> Int {
+        let (area, areaOverflow) = width.multipliedReportingOverflow(by: height)
+        let (bytes, bytesOverflow) = area.multipliedReportingOverflow(by: stride)
+        guard width >= 0, height >= 0, !areaOverflow, !bytesOverflow, bytes <= maximumRasterBytes else {
+            throw IOError.corrupt("raster dimensions exceed the supported allocation size")
+        }
+        return bytes
+    }
+
+    static func atomically(to url: URL, _ write: (FileHandle) throws -> Void) throws {
+        try atomically(to: url, withTemporaryURL: { file, _ in try write(file) })
+    }
+
+    static func atomically(to url: URL, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
+        let directory = url.deletingLastPathComponent()
+        let temporary = directory.appendingPathComponent(".chroma-save-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        do {
+            guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+                throw IOError.writeFailed("cannot create a temporary file")
+            }
+            let file = try FileHandle(forWritingTo: temporary)
+            defer { try? file.close() }
+            try write(file, temporary)
+            try file.synchronize()
+            try file.close()
+            // Both paths are on the same volume. rename replaces an existing file atomically.
+            guard rename(temporary.path, url.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch let error as IOError {
+            throw error
+        } catch {
+            throw IOError.writeFailed(error.localizedDescription)
+        }
+    }
+
+    static func compress(_ input: Data, algorithm: compression_algorithm, capacity: Int? = nil) -> Data? {
+        guard input.count > 1 else { return nil }
+        var output = Data(count: capacity ?? input.count - 1)
+        let written = output.withUnsafeMutableBytes { dst in
+            input.withUnsafeBytes { src in
+                // Both buffers are nonempty.
+                compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, src.count, nil, algorithm)
+            }
+        }
+        guard written > 0 else { return nil }
+        output.count = written
+        return output
+    }
+
+    static func inflate(_ input: Data, length: Int, algorithm: compression_algorithm) throws -> Data {
+        guard !input.isEmpty, length >= 0, length <= maximumRasterBytes else {
+            throw IOError.corrupt("invalid compressed block length")
+        }
+        // One extra byte distinguishes a valid stream from a truncated larger result.
+        var output = Data(count: length + 1)
+        let written = output.withUnsafeMutableBytes { dst in
+            input.withUnsafeBytes { src in
+                compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, src.count, nil, algorithm)
+            }
+        }
+        guard written == length, written > 0 else { throw IOError.corrupt("invalid compressed pixels") }
+        output.count = written
+        return output
+    }
+}

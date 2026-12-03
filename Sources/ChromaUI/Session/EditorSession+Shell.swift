@@ -1,0 +1,389 @@
+// Session operations behind the menus and the canvas host: view control, guides, reselect, last filter,
+// arrange, document duplication and command availability.
+import AppKit
+import ChromaCore
+import ChromaIO
+import ChromaRender
+import ChromaTools
+import Foundation
+
+/// The canvas view that shows a session. Lets menu commands and panels (Navigator) animate the view.
+@MainActor
+public protocol CanvasHosting: AnyObject {
+    /// Moves the view to `viewport`, animating unless `animated` is false or Reduce Motion is on.
+    func setViewport(_ viewport: Viewport, animated: Bool)
+    /// Current canvas size in points.
+    var canvasSize: CGSize { get }
+}
+
+public extension EditorSession {
+    // MARK: View
+
+    /// Sets the viewport through the canvas (animated) or directly when no canvas is attached.
+    func setViewport(_ v: Viewport, animated: Bool = true) {
+        if let host = canvasHost { host.setViewport(v, animated: animated) } else { viewport = v }
+    }
+
+    private var canvasCenter: CGPoint {
+        let s = canvasHost?.canvasSize ?? viewSize
+        return CGPoint(x: s.width / 2, y: s.height / 2)
+    }
+    private var canvasSize: CGSize { canvasHost?.canvasSize ?? viewSize }
+
+    /// Zooms in view points per document pixel, keeping the view-space anchor fixed.
+    func setZoom(_ zoom: Double, anchor: CGPoint? = nil, animated: Bool = true) {
+        var v = viewport
+        v.zoom(to: zoom, anchor: anchor ?? canvasCenter, viewSize: canvasSize)
+        setViewport(v, animated: animated)
+    }
+    /// Zooms in device pixels per document pixel (1 = 100%).
+    func setDisplayZoom(_ zoom: Double, anchor: CGPoint? = nil, animated: Bool = true) {
+        setZoom(zoom / canvasBackingScale, anchor: anchor, animated: animated)
+    }
+
+    func zoomIn() { stepZoom(up: true) }
+    func zoomOut() { stepZoom(up: false) }
+    func stepZoom(up: Bool, anchor: CGPoint? = nil, animated: Bool = true) {
+        setZoom(viewport.nextZoomStep(up: up, backingScale: canvasBackingScale), anchor: anchor, animated: animated)
+    }
+    var canZoomIn: Bool { viewport.zoom < Viewport.maxZoom - 1e-6 }
+    var canZoomOut: Bool { viewport.zoom > Viewport.minZoom + 1e-6 }
+
+    /// View ▸ Fit on Screen (⌘0). Keeps the view rotation.
+    func fitOnScreen(animated: Bool = true) {
+        var v = Viewport.fit(document.size, in: canvasSize, allowUpscale: true,
+                             pixelAspect: document.pixelAspectRatio.ratio)
+        v.rotation = viewport.rotation
+        setViewport(v, animated: animated)
+    }
+    /// View ▸ 100% (⌘1).
+    func actualPixels() { setDisplayZoom(1) }
+    /// View ▸ Reset View: removes rotation, keeping zoom and center.
+    func resetViewRotation() {
+        var v = viewport
+        v.rotation = 0
+        setViewport(v)
+    }
+
+    // MARK: Guides
+
+    func addGuide(_ orientation: Guide.Orientation, at position: Double) {
+        perform("New Guide") { d in d.guides.append(Guide(orientation: orientation, position: position)) }
+    }
+    /// Live guide drag: `commit: false` while dragging, `true` on release.
+    func moveGuide(_ id: UUID, to position: Double, commit: Bool) {
+        endPendingToolEdits()
+        guard let i = document.guides.firstIndex(where: { $0.id == id }) else { return }
+        document.guides[i].position = position
+        onOverlayInvalidate?()
+        if commit { self.commit("Move Guide") }
+    }
+    func removeGuide(_ id: UUID) {
+        perform("Delete Guide") { d in d.guides.removeAll { $0.id == id } }
+    }
+    func clearGuides() {
+        guard !snapshot.guides.isEmpty else { return }
+        perform("Clear Guides") { d in d.guides.removeAll() }
+    }
+
+    // MARK: Selection extras
+
+    /// Select ▸ Subject uses the visible composite and shares Object Selection's request lifetime.
+    func selectSubject() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        SelectionTools.selectSubject(in: self)
+    }
+
+    func foregroundAnalysisSource() -> ForegroundAnalysisSource? {
+        { document, region, maxDimension in
+            try Compositor().foregroundAnalysisImage(document, in: region, maxDimension: maxDimension)
+        }
+    }
+
+    func reselect() {
+        guard let s = lastSelection else { return }
+        setSelection(s, name: "Reselect")
+    }
+
+    /// Select ▸ Grow / Similar (uses the Magic Wand tolerance and the merged image).
+    func growSelection(similar: Bool) {
+        guard allows(.colorSelection) else { return }
+        endPendingToolEdits()
+        guard let s = document.selection else { showMessage("Make a selection first."); return }
+        let tol = options.selection.wandTolerance
+        let result: Selection
+        if let source = exactCompositeSource() {
+            do {
+                let raster = try source(document.bounds)
+                result = SelectionOps.match(s, raster: raster, canvas: document.size, tolerance: tol, contiguous: !similar)
+            } catch { showMessage("Couldn’t sample the composite: \(error)"); return }
+        } else {
+            let image = compositeImage()
+            result = similar ? SelectionOps.similar(s, image: image, tolerance: tol) : SelectionOps.grow(s, image: image, tolerance: tol)
+        }
+        setSelection(result, name: similar ? "Similar" : "Grow")
+    }
+
+    func selectColorRange(_ color: RGBA, fuzziness: Double) -> Bool {
+        guard allows(.colorSelection) else { return false }
+        endPendingToolEdits()
+        let selection: Selection
+        let deviceColor = document.grayCodeFromInterface(color)
+        if let source = exactCompositeSource() {
+            do {
+                let raster = try source(document.bounds)
+                selection = SelectionOps.colorRange(raster: raster, canvas: document.size, color: deviceColor, fuzziness: fuzziness)
+            } catch { showMessage("Couldn’t sample the composite: \(error)"); return false }
+        } else {
+            selection = SelectionOps.colorRange(image: compositeImage(), color: deviceColor, fuzziness: fuzziness)
+        }
+        setSelection(selection, name: "Color Range")
+        return true
+    }
+
+    /// Select ▸ Load Selection: from the active layer's transparency.
+    func loadSelectionFromActiveLayer() {
+        guard let id = document.activeLayerID else { showMessage("Select a layer first."); return }
+        guard document.layer(id)?.raster != nil else { showMessage("This layer has no pixels to load."); return }
+        selectLayerPixels(id)
+    }
+
+    /// The Delete key on the canvas: clears the selected pixels when there is a selection on a pixel layer,
+    /// otherwise deletes the selected layers.
+    func deleteSelectedPixelsIfPossible() -> Bool {
+        // A selection still being built (a released Selection Brush stroke) decides which of the two this is.
+        endPendingToolEdits()
+        if document.selection != nil {
+            guard document.activeLayer?.kind == .pixels else { return false }
+            clearSelectedPixels()
+            return true
+        }
+        guard availability.deleteLayer == nil else { return false }
+        deleteSelectedLayers()
+        return true
+    }
+
+    // MARK: Filters
+
+    /// Remembers `filter` for Filter ▸ Last Filter. Dialogs that apply through preview call this too.
+    func recordLastFilter(_ filter: Filter) { lastFilter = filter }
+
+    func applyLastFilter() {
+        guard let f = lastFilter else { return }
+        applyFilter(f)
+    }
+
+    func filterReason(_ kind: FilterKind?, observed: Bool = false) -> String? {
+        rasterOperationReason(.filter, supportsExact16: kind?.supportsExact16Raster == true, observed: observed)
+    }
+
+    /// Filter menu entry: opens the dialog, or applies directly when the filter has no settings.
+    func runFilter(_ kind: FilterKind) {
+        if let reason = filterReason(kind) { showMessage(reason); return }
+        if kind.isParameterless {
+            applyFilter(kind.defaultValue(foreground: foregroundColor, background: backgroundColor))
+        } else {
+            activeDialog = .filter(kind)
+        }
+    }
+
+    /// Image ▸ Adjustments entry.
+    func runAdjustment(_ kind: AdjustmentKind) {
+        if let reason = adjustmentReason(kind) { showMessage(reason); return }
+        if kind.isParameterless { applyAdjustment(kind.defaultValue) } else { activeDialog = .adjustment(kind) }
+    }
+
+    func adjustmentReason(_ kind: AdjustmentKind, observed: Bool = false) -> String? {
+        let operation = InkOperation.adjustment(kind)
+        return rasterOperationReason(operation, supportsExact16: operation.supportsExact16Raster, observed: observed)
+    }
+
+    private func rasterOperationReason(_ operation: InkOperation, supportsExact16: Bool, observed: Bool) -> String? {
+        let raster = observed ? menuFacts.activeRasterFormat : document.activeLayer?.raster?.surface.format
+        let mode = observed ? menuFacts.colorMode : document.colorMode
+        let depth = observed ? menuFacts.bitDepth : document.bitDepth
+        if raster == .rgba16u, !supportsExact16 { return PixelFormat.exact16BitEditingUnavailableReason }
+        return operation.reason(mode: mode, depth: depth)
+    }
+
+    // MARK: Arrange
+
+    enum ArrangeTarget { case front, forward, backward, back }
+
+    func arrangeActiveLayer(_ target: ArrangeTarget) {
+        guard let id = document.activeLayerID else { return }
+        arrangeLayer(id, target)
+    }
+
+    private func arrangeLayer(_ id: LayerID, _ target: ArrangeTarget) {
+        endPendingToolEdits()
+        guard let sib = document.siblings(of: id) else { return }
+        let parent = document.parentID(of: id)
+        switch target {
+        case .forward: moveLayer(id, by: 1)
+        case .backward: moveLayer(id, by: -1)
+        case .front:
+            guard sib.index < sib.layers.count - 1 else { return }
+            perform("Bring to Front") { d in
+                guard let l = d.removeLayer(id) else { return }
+                if let p = parent { d.updateLayer(p) { g in g.withChildren { $0.append(l) } } } else { d.layers.append(l) }
+                d.setActiveLayer(id)
+            }
+        case .back:
+            guard sib.index > 0 else { return }
+            perform("Send to Back") { d in
+                guard let l = d.removeLayer(id) else { return }
+                if let p = parent { d.updateLayer(p) { g in g.withChildren { $0.insert(l, at: 0) } } } else { d.layers.insert(l, at: 0) }
+                d.setActiveLayer(id)
+            }
+        }
+    }
+
+    // MARK: Image
+
+    func flipActiveLayer(horizontal: Bool) {
+        endPendingToolEdits()
+        guard let id = document.activeLayerID else { showMessage("Select a layer first."); return }
+        guard document.activeLayer?.locks.contains(.pixels) != true else { showMessage("The layer is locked."); return }
+        transformDocument(horizontal ? "Flip Horizontal" : "Flip Vertical", exactPermutation: true) { ImageOps.flipLayer($0, id, horizontal: horizontal) }
+    }
+
+    func cropToSelection() {
+        endPendingToolEdits()
+        guard let r = document.selection?.bounds else { showMessage("Make a selection to crop to."); return }
+        let delete = options.selection.deleteCroppedPixels
+        transformDocument("Crop", exactPermutation: true) { ImageOps.crop($0, to: r, deletePixels: delete) }
+        fitOnScreen(animated: false)
+    }
+
+    func trimTransparent() {
+        transformDocument("Trim") { ImageOps.trim($0, transparent: true) }
+        fitOnScreen(animated: false)
+    }
+
+    func rotateCanvas(_ rotation: CanvasRotation) {
+        let name: String = switch rotation {
+        case .half: "Rotate 180°"
+        case .clockwise90: "Rotate 90° Clockwise"
+        case .counterClockwise90: "Rotate 90° Counter Clockwise"
+        case .arbitrary: "Rotate Canvas"
+        }
+        let interp = options.selection.interpolation
+        transformDocument(name, operation: .rotate) { ImageOps.rotateCanvas($0, rotation, interpolation: interp) }
+        fitOnScreen(animated: false)
+    }
+
+    func flipCanvas(horizontal: Bool) {
+        transformDocument(horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical", exactPermutation: true) { ImageOps.flipCanvas($0, horizontal: horizontal) }
+    }
+
+    /// Image ▸ Duplicate: opens a copy in a new window.
+    func duplicateDocument() {
+        endPendingToolEdits()
+        var copy = committedDocument
+        if copy.exact16BitEditingUnavailableReason == nil { copy.convertPixelFormat(to: copy.pixelFormat) }
+        app.adopt(copy, name: displayName + " copy")
+    }
+
+    /// Places pixels already in the document’s working space.
+    func placeImage(_ buffer: PixelBuffer, named name: String, centeredAt documentPoint: CGPoint) {
+        guard allows(.clipboard) else { return }
+        let origin = IntPoint(x: Int(documentPoint.x) - buffer.width / 2, y: Int(documentPoint.y) - buffer.height / 2)
+        let l = Layer.pixels(name, buffer: buffer, at: origin, format: document.pixelFormat)
+        addLayer(document.constrainedLayer(l), name: "Place")
+    }
+
+    // MARK: Brush keys
+
+    /// The brush settings the `[` / `]` keys adjust for `tool`, if any.
+    static func brushKeyPath(for tool: ToolID) -> WritableKeyPath<ToolOptions, BrushSettings>? {
+        switch tool {
+        case .brush: \.paint.brush
+        case .mixerBrush: \.paint.mixerBrush.brush
+        case .pencil: \.paint.pencil
+        case .eraser: \.paint.eraser
+        case .cloneStamp: \.paint.cloneStamp
+        case .spotHealing: \.paint.healing
+        case .healingBrush: \.paint.healingBrush
+        case .patternStamp: \.paint.patternStamp
+        case .colorReplacement: \.paint.colorReplacement.brush
+        case .backgroundEraser: \.paint.backgroundEraser.brush
+        case .blur, .sharpen, .smudge: \.paint.retouch
+        case .dodge, .burn, .sponge: \.paint.toning
+        default: nil
+        }
+    }
+
+    /// `[` / `]`: the brush size steps.
+    func stepBrushSize(up: Bool) {
+        func step(_ d: Double) -> Double {
+            switch d { case ..<10: 1; case ..<100: 10; case ..<200: 25; case ..<300: 50; case ..<1000: 100; default: 250 }
+        }
+        let diameter: WritableKeyPath<ToolOptions, Double>? = switch activeToolID {
+        case .quickSelection: \.selection.quickSelectionDiameter
+        case .selectionBrush: \.selection.selectionBrushDiameter
+        case .remove: \.contentAware.removeDiameter
+        default: nil
+        }
+        if let key = diameter {
+            let d = options[keyPath: key]
+            options[keyPath: key] = clamp(up ? d + step(d) : d - step(max(d - 1, 1)), 1, 5000)
+        } else if let kp = Self.brushKeyPath(for: activeToolID) {
+            let d = options[keyPath: kp].diameter
+            let next = up ? d + step(d) : d - step(max(d - 1, 1))
+            options[keyPath: kp].diameter = clamp(next.rounded(), 1, 5000)
+        } else { return }
+        invalidateOverlay()
+    }
+
+    /// Shift-`[` / `]`: hardness in 25% steps.
+    func stepBrushHardness(up: Bool) {
+        func step(_ h: Double) -> Double { clamp(((h * 4).rounded() + (up ? 1 : -1)) / 4, 0, 1) }
+        if activeToolID == .selectionBrush {
+            options.selection.selectionBrushHardness = step(options.selection.selectionBrushHardness)
+        } else if let kp = Self.brushKeyPath(for: activeToolID) {
+            options[keyPath: kp].hardness = step(options[keyPath: kp].hardness)
+        }
+    }
+
+    /// Digit keys: the active tool's paint strength or the active layer's opacity.
+    func setQuickOpacity(_ value: Double) {
+        let v = clamp(value, 0, 1)
+        let label = activeToolID == .mixerBrush ? "Flow" : "Opacity"
+        switch activeToolID {
+        case .mixerBrush: options.paint.mixerBrush.brush.flow = v
+        case .paintBucket: options.paint.fillOpacity = v
+        case .magicEraser: options.paint.magicEraserOpacity = v
+        case .gradient: options.paint.gradientOpacity = v
+        case .dodge, .burn: options.paint.toningExposure = v
+        case .blur, .sharpen, .smudge: options.paint.retouchStrength = v
+        default:
+            if let kp = Self.brushKeyPath(for: activeToolID) {
+                options[keyPath: kp].opacity = v
+            } else if let id = document.activeLayerID {
+                setOpacity(id, Float(v), commit: true)
+            }
+        }
+        showMessage("\(label) \(Int((v * 100).rounded()))%")
+    }
+
+    // MARK: Saving
+
+    /// Formats `File ▸ Save` writes in place. Others need Save As.
+    var canSaveInPlace: Bool {
+        guard let ext = fileURL?.pathExtension.lowercased() else { return false }
+        return ext == "chroma" || ext == "psd"
+    }
+}
+
+extension AppModel {
+    /// Creates a new document in the explicitly selected storage mode.
+    @discardableResult
+    func createDocument(_ spec: NewDocumentSpec, pixelFormat: PixelFormat) -> EditorSession {
+        var spec = spec
+        // Legacy callers supplied the storage explicitly and left the spec at its RGB/8 default.
+        if spec.colorMode == .rgb, spec.bitDepth == .eight { spec.bitDepth = pixelFormat.bitDepth }
+        return createDocument(spec)
+    }
+}

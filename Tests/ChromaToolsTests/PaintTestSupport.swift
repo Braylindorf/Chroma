@@ -1,0 +1,84 @@
+import ChromaCore
+import ChromaTools
+import CoreGraphics
+
+@MainActor
+final class MockToolContext: ToolContext {
+    var document: Document
+    private(set) var committedDocument: Document
+    var foregroundColor = RGBA.black
+    var backgroundColor = RGBA.white
+    var options = ToolOptions()
+    var viewport = Viewport()
+    var viewSize = CGSize(width: 600, height: 400)
+    var paintTarget: PaintTarget = .pixels
+    var supportsDeferredBrushCommit = false
+    private(set) var actions: [String] = []
+    private(set) var messages: [String] = []
+    private(set) var dirty: [IntRect?] = []
+    private(set) var overlayInvalidations = 0
+    private(set) var reverts = 0
+    private(set) var composites = 0
+    var merged: PixelBuffer?
+    var mirrorsRenderer = false
+    private var displayedDocument: Document?
+
+    init(_ document: Document) {
+        self.document = document
+        self.committedDocument = document
+    }
+
+    convenience init(width: Int = 64, height: Int = 64, background: RGBA? = nil) {
+        // Exact-value paint math is checked at 16-bit float precision; 8-bit storage has its own tests.
+        self.init(Document(size: IntSize(width: width, height: height), pixelFormat: .rgba16f, background: background))
+    }
+
+    func commit(_ actionName: String) {
+        committedDocument = document
+        actions.append(actionName)
+    }
+
+    func revert() {
+        reverts += 1
+        document = committedDocument
+        invalidate(nil)
+        invalidateOverlay()
+    }
+
+    func invalidate(_ documentRect: IntRect?) {
+        dirty.append(documentRect)
+        if mirrorsRenderer { displayedDocument = document }
+    }
+
+    func invalidateOverlay() { overlayInvalidations += 1 }
+
+    func compositeImage() -> PixelBuffer {
+        composites += 1
+        return merged ?? committedDocument.activeLayer?.raster?.read(documentRect: committedDocument.bounds)
+            ?? PixelBuffer(size: committedDocument.size)
+    }
+
+    func beginTextEditing(layerID: LayerID) {}
+    func showMessage(_ text: String) { messages.append(text) }
+    func selectTool(_ id: ToolID) {}
+
+    func pixel(_ x: Int, _ y: Int) -> SIMD4<Float> {
+        document.activeLayer?.raster?.pixel(atDocument: IntPoint(x: x, y: y)) ?? .zero
+    }
+
+    func color(_ x: Int, _ y: Int) -> RGBA { RGBA(premultiplied: pixel(x, y)) }
+}
+
+func paintEvent(_ x: Double, _ y: Double, _ modifiers: ToolModifiers = [],
+                pressure: Float = 1, tablet: Bool = false) -> ToolEvent {
+    ToolEvent(location: CGPoint(x: x, y: y), pressure: pressure, modifiers: modifiers, isTablet: tablet)
+}
+
+@MainActor
+func click(_ tool: any Tool, _ event: ToolEvent, _ ctx: MockToolContext) {
+    tool.mouseDown(event, ctx)
+    tool.mouseUp(event, ctx)
+}
+
+let paintRed = RGBA(r: 1, g: 0, b: 0)
+let paintBlue = RGBA(r: 0, g: 0, b: 1)

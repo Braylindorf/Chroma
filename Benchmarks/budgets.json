@@ -1,0 +1,738 @@
+{
+  "schema": 1,
+  "machine": "Budgets are for MacBookPro18,3 (Apple M1 Pro, 16 GB). Owner goals are absolute; derived caps are today's numbers with headroom.",
+  "regression": {
+    "time_pct": 10,
+    "memory_pct": 10,
+    "rate_pct": 10,
+    "cpu_pct": 25,
+    "p95_pct": 25,
+    "min_delta_ms": 1.0,
+    "min_delta_s": 0.05,
+    "min_delta_mb": 32,
+    "min_delta_cpu_pct": 1.0,
+    "overrides": {
+      "metal_warmup_ms": {
+        "pct": 25,
+        "min_delta": 15
+      },
+      "fresh_open_chroma_metal_warmup_ms": {
+        "pct": 25,
+        "min_delta": 15
+      },
+      "fresh_open_psd_metal_warmup_ms": {
+        "pct": 25,
+        "min_delta": 15
+      },
+      "history_10_strokes_mb": {
+        "pct": 25,
+        "min_delta": 128
+      },
+      "history_50_strokes_mb": {
+        "pct": 25,
+        "min_delta": 128
+      },
+      "after_build_footprint_mb": {
+        "pct": 15
+      },
+      "after_display_footprint_mb": {
+        "pct": 15
+      },
+      "after_panels_footprint_mb": {
+        "pct": 15
+      },
+      "after_stroke_footprint_mb": {
+        "pct": 15
+      },
+      "after_pan_zoom_footprint_mb": {
+        "pct": 15
+      },
+      "after_property_drags_footprint_mb": {
+        "pct": 15
+      },
+      "after_filter_previews_footprint_mb": {
+        "pct": 15
+      },
+      "after_edits_footprint_mb": {
+        "pct": 15
+      },
+      "after_files_footprint_mb": {
+        "pct": 15
+      },
+      "after_undo_redo_footprint_mb": {
+        "pct": 15
+      },
+      "end_footprint_mb": {
+        "pct": 15
+      },
+      "app_settle_s": {
+        "pct": 50,
+        "min_delta": 3
+      }
+    }
+  },
+  "ignore": [
+    "baseline_footprint_mb",
+    "build_s",
+    "history_10_strokes_mb",
+    "history_50_strokes_mb"
+  ],
+  "headline": [
+    "viewport_fit_paint_frame_median_ms",
+    "viewport_100pct_paint_frame_median_ms",
+    "adjustment_drag_viewport_frame_median_ms",
+    "opacity_drag_frame_median_ms",
+    "pan_zoom_frame_p95_ms",
+    "first_viewport_frame_ms",
+    "fresh_open_chroma_first_frame_ms",
+    "panel_preview_ms",
+    "panel_preview_update_median_ms",
+    "filter_preview_gaussian_median_ms",
+    "stroke_events_per_s",
+    "save_chroma_ms",
+    "open_chroma_ms",
+    "fresh_open_chroma_read_ms",
+    "save_psd_ms",
+    "export_png_ms",
+    "fresh_open_chroma_overhead_mb",
+    "peak_footprint_mb"
+  ],
+  "caps": {
+    "complex/rgba8": {
+      "adjustment_drag_viewport_frame_median_ms": {
+        "max": 16,
+        "source": "goal"
+      },
+      "first_viewport_frame_ms": {
+        "max": 150,
+        "source": "goal: first display"
+      },
+      "fresh_open_chroma_first_frame_ms": {
+        "max": 150,
+        "source": "goal: first display"
+      },
+      "fresh_open_chroma_overhead_mb": {
+        "max": 250,
+        "source": "goal: footprint after open \u2264 CPU tiles + 250 MB"
+      },
+      "fresh_open_chroma_read_ms": {
+        "max": 400,
+        "source": "goal: open"
+      },
+      "open_chroma_ms": {
+        "max": 400,
+        "source": "goal"
+      },
+      "panel_preview_ms": {
+        "max": 10,
+        "source": "goal: panel preview"
+      },
+      "panel_preview_update_median_ms": {
+        "max": 10,
+        "source": "goal: panel preview"
+      },
+      "save_chroma_ms": {
+        "max": 1200,
+        "source": "goal"
+      },
+      "save_psd_ms": {
+        "max": 2000,
+        "source": "goal"
+      },
+      "viewport_100pct_paint_frame_median_ms": {
+        "max": 8,
+        "source": "goal"
+      },
+      "viewport_fit_paint_frame_median_ms": {
+        "max": 4,
+        "source": "goal"
+      },
+      "export_png_ms": {
+        "max": 1900,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_gaussian_median_ms": {
+        "max": 1600,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_unsharp_median_ms": {
+        "max": 1500,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "history_retained_mb": {
+        "max": 550,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "merge_down_ms": {
+        "max": 320,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "opacity_drag_frame_median_ms": {
+        "max": 2200,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_psd_ms": {
+        "max": 7600,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "peak_footprint_mb": {
+        "max": 9300,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "stroke_events_per_s": {
+        "min": 11,
+        "source": "derived: \u00bd \u00d7 first baseline"
+      },
+      "transform_commit_ms": {
+        "max": 25000,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "visibility_toggle_frame_median_ms": {
+        "max": 1600,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "zoom_change_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: zoom never blocks a frame"
+      },
+      "pan_zoom_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "pan_fit_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "pan_100pct_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "pan_300pct_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "zoom_refine_median_ms": {
+        "max": 75,
+        "source": "goal: time to full detail after a zoom"
+      },
+      "first_viewport_refined_ms": {
+        "max": 400,
+        "source": "derived: ~2 x an earlier baseline"
+      },
+      "stroke_event_main_median_ms": {
+        "max": 1,
+        "source": "goal: main thread <= 1 ms per input event"
+      },
+      "stroke_event_main_p99_ms": {
+        "max": 3,
+        "source": "goal: brush event p99 <= 3 ms"
+      },
+      "stroke_finish_main_ms": {
+        "max": 2,
+        "source": "goal: brush share of the 8 ms stroke-commit budget"
+      }
+    },
+    "complex/rgba16u": {
+      "adjustment_drag_viewport_frame_median_ms": {
+        "max": 16,
+        "source": "goal"
+      },
+      "first_viewport_frame_ms": {
+        "max": 150,
+        "source": "goal: first display"
+      },
+      "fresh_open_chroma_first_frame_ms": {
+        "max": 150,
+        "source": "goal: first display"
+      },
+      "fresh_open_chroma_overhead_mb": {
+        "max": 250,
+        "source": "goal: footprint after open \u2264 CPU tiles + 250 MB"
+      },
+      "fresh_open_chroma_read_ms": {
+        "max": 800,
+        "source": "goal \u00d72 for twice the bytes"
+      },
+      "open_chroma_ms": {
+        "max": 800,
+        "source": "goal \u00d72 for twice the bytes"
+      },
+      "panel_preview_ms": {
+        "max": 10,
+        "source": "goal: panel preview"
+      },
+      "panel_preview_update_median_ms": {
+        "max": 10,
+        "source": "goal: panel preview"
+      },
+      "save_chroma_ms": {
+        "max": 2400,
+        "source": "goal \u00d72 for twice the bytes"
+      },
+      "save_psd_ms": {
+        "max": 4000,
+        "source": "goal \u00d72 for twice the bytes"
+      },
+      "viewport_100pct_paint_frame_median_ms": {
+        "max": 8,
+        "source": "goal"
+      },
+      "viewport_fit_paint_frame_median_ms": {
+        "max": 4,
+        "source": "goal"
+      },
+      "export_png_ms": {
+        "max": 1900,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_gaussian_median_ms": {
+        "max": 1000,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_unsharp_median_ms": {
+        "max": 960,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "history_retained_mb": {
+        "max": 1100,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "merge_down_ms": {
+        "max": 240,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "opacity_drag_frame_median_ms": {
+        "max": 1200,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_psd_ms": {
+        "max": 8400,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "peak_footprint_mb": {
+        "max": 11000,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "stroke_events_per_s": {
+        "min": 18,
+        "source": "derived: \u00bd \u00d7 first baseline"
+      },
+      "transform_commit_ms": {
+        "max": 29000,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "visibility_toggle_frame_median_ms": {
+        "max": 940,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "zoom_change_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: zoom never blocks a frame"
+      },
+      "pan_zoom_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "pan_fit_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "pan_100pct_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "pan_300pct_frame_p95_ms": {
+        "max": 16,
+        "source": "goal: pans never miss a 60 Hz frame"
+      },
+      "zoom_refine_median_ms": {
+        "max": 75,
+        "source": "goal: time to full detail after a zoom"
+      },
+      "first_viewport_refined_ms": {
+        "max": 400,
+        "source": "derived: ~2 x an earlier baseline"
+      },
+      "stroke_event_main_median_ms": {
+        "max": 1,
+        "source": "goal: main thread <= 1 ms per input event"
+      },
+      "stroke_event_main_p99_ms": {
+        "max": 3,
+        "source": "goal: brush event p99 <= 3 ms"
+      },
+      "stroke_finish_main_ms": {
+        "max": 2,
+        "source": "goal: brush share of the 8 ms stroke-commit budget"
+      }
+    },
+    "simple/rgba8": {
+      "export_png_ms": {
+        "max": 87,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_gaussian_median_ms": {
+        "max": 24,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_unsharp_median_ms": {
+        "max": 21,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "first_viewport_frame_ms": {
+        "max": 25,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_first_frame_ms": {
+        "max": 52,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_overhead_mb": {
+        "max": 140,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_read_ms": {
+        "max": 26,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "history_retained_mb": {
+        "max": 150,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "merge_down_ms": {
+        "max": 23,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "opacity_drag_frame_median_ms": {
+        "max": 7.6000000000000005,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_chroma_ms": {
+        "max": 22,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_psd_ms": {
+        "max": 220,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_ms": {
+        "max": 30,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_update_median_ms": {
+        "max": 16,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "peak_footprint_mb": {
+        "max": 950,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "save_chroma_ms": {
+        "max": 470,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "save_psd_ms": {
+        "max": 550,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "stroke_events_per_s": {
+        "min": 480,
+        "source": "derived: \u00bd \u00d7 first baseline"
+      },
+      "transform_commit_ms": {
+        "max": 45,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_100pct_paint_frame_median_ms": {
+        "max": 3.8000000000000003,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_fit_paint_frame_median_ms": {
+        "max": 3.3000000000000003,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "visibility_toggle_frame_median_ms": {
+        "max": 6.1000000000000005,
+        "source": "derived: 2 \u00d7 first baseline"
+      }
+    },
+    "simple/rgba16u": {
+      "export_png_ms": {
+        "max": 130,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_gaussian_median_ms": {
+        "max": 29,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_unsharp_median_ms": {
+        "max": 29,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "first_viewport_frame_ms": {
+        "max": 26,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_first_frame_ms": {
+        "max": 69,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_overhead_mb": {
+        "max": 150,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_read_ms": {
+        "max": 30,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "history_retained_mb": {
+        "max": 240,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "merge_down_ms": {
+        "max": 36,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "opacity_drag_frame_median_ms": {
+        "max": 12,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_chroma_ms": {
+        "max": 41,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_psd_ms": {
+        "max": 430,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_ms": {
+        "max": 37,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_update_median_ms": {
+        "max": 27,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "peak_footprint_mb": {
+        "max": 1100,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "save_chroma_ms": {
+        "max": 900,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "save_psd_ms": {
+        "max": 1100,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "stroke_events_per_s": {
+        "min": 420,
+        "source": "derived: \u00bd \u00d7 first baseline"
+      },
+      "transform_commit_ms": {
+        "max": 64,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_100pct_paint_frame_median_ms": {
+        "max": 4.7,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_fit_paint_frame_median_ms": {
+        "max": 3.0,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "visibility_toggle_frame_median_ms": {
+        "max": 13,
+        "source": "derived: 2 \u00d7 first baseline"
+      }
+    },
+    "medium/rgba8": {
+      "adjustment_drag_viewport_frame_median_ms": {
+        "max": 430,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "export_png_ms": {
+        "max": 980,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_gaussian_median_ms": {
+        "max": 360,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_unsharp_median_ms": {
+        "max": 350,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "first_viewport_frame_ms": {
+        "max": 400,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_first_frame_ms": {
+        "max": 280,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_overhead_mb": {
+        "max": 1000,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_read_ms": {
+        "max": 310,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "history_retained_mb": {
+        "max": 350,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "merge_down_ms": {
+        "max": 120,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "opacity_drag_frame_median_ms": {
+        "max": 470,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_chroma_ms": {
+        "max": 320,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_psd_ms": {
+        "max": 1900,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_ms": {
+        "max": 640,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_update_median_ms": {
+        "max": 720,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "peak_footprint_mb": {
+        "max": 4100,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "save_chroma_ms": {
+        "max": 3600,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "save_psd_ms": {
+        "max": 6300,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "stroke_events_per_s": {
+        "min": 34,
+        "source": "derived: \u00bd \u00d7 first baseline"
+      },
+      "transform_commit_ms": {
+        "max": 160,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_100pct_paint_frame_median_ms": {
+        "max": 46,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_fit_paint_frame_median_ms": {
+        "max": 45,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "visibility_toggle_frame_median_ms": {
+        "max": 390,
+        "source": "derived: 2 \u00d7 first baseline"
+      }
+    },
+    "medium/rgba16u": {
+      "adjustment_drag_viewport_frame_median_ms": {
+        "max": 250,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "export_png_ms": {
+        "max": 980,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_gaussian_median_ms": {
+        "max": 240,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "filter_preview_unsharp_median_ms": {
+        "max": 230,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "first_viewport_frame_ms": {
+        "max": 230,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_first_frame_ms": {
+        "max": 330,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_overhead_mb": {
+        "max": 1100,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "fresh_open_chroma_read_ms": {
+        "max": 440,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "history_retained_mb": {
+        "max": 690,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "merge_down_ms": {
+        "max": 110,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "opacity_drag_frame_median_ms": {
+        "max": 240,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_chroma_ms": {
+        "max": 450,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "open_psd_ms": {
+        "max": 1800,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_ms": {
+        "max": 350,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "panel_preview_update_median_ms": {
+        "max": 430,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "peak_footprint_mb": {
+        "max": 4400,
+        "source": "derived: 1.5 \u00d7 first baseline"
+      },
+      "save_chroma_ms": {
+        "max": 5000,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "save_psd_ms": {
+        "max": 4900,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "stroke_events_per_s": {
+        "min": 81,
+        "source": "derived: \u00bd \u00d7 first baseline"
+      },
+      "transform_commit_ms": {
+        "max": 13000,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_100pct_paint_frame_median_ms": {
+        "max": 24,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "viewport_fit_paint_frame_median_ms": {
+        "max": 23,
+        "source": "derived: 2 \u00d7 first baseline"
+      },
+      "visibility_toggle_frame_median_ms": {
+        "max": 210,
+        "source": "derived: 2 \u00d7 first baseline"
+      }
+    }
+  }
+}

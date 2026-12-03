@@ -1,0 +1,223 @@
+import ChromaCore
+import Foundation
+import Testing
+@testable import ChromaIO
+
+func configuredStyle() -> LayerStyle {
+    let color = RGBA(r: 0.125, g: 0.625, b: 0.875)
+    let gradient = Gradient(name: "Brouillard 🎨", stops: [
+        .init(location: 0, color: .black.withAlpha(0.25), midpoint: 0.3),
+        .init(location: 0.375, color: color.withAlpha(0.5), midpoint: 0.66),
+        .init(location: 1, color: .white)
+    ])
+    var drop = DropShadowEffect()
+    drop.isEnabled = false
+    drop.blendMode = .linearBurn
+    drop.color = color
+    drop.opacity = 0.625
+    drop.angle = -32.25
+    drop.useGlobalLight = false
+    drop.distance = 12.75
+    drop.spread = 0.3
+    drop.size = 8.25
+    drop.contour = .coneInverted
+    drop.antiAliased = true
+    drop.noise = 0.375
+    drop.layerKnocksOut = false
+
+    var inner = InnerShadowEffect()
+    inner.isEnabled = false
+    inner.blendMode = .difference
+    inner.color = color
+    inner.opacity = 0.25
+    inner.angle = 134.5
+    inner.useGlobalLight = false
+    inner.distance = 4.25
+    inner.choke = 0.25
+    inner.size = 9.75
+    inner.contour = .halfRound
+    inner.antiAliased = true
+    inner.noise = 0.5
+
+    var outerGlow = OuterGlowEffect()
+    outerGlow.isEnabled = false
+    outerGlow.blendMode = .linearDodge
+    outerGlow.color = color
+    outerGlow.opacity = 0.875
+    outerGlow.noise = 0.375
+    outerGlow.technique = .precise
+    outerGlow.spread = 0.25
+    outerGlow.size = 26.5
+    outerGlow.contour = .cove
+    outerGlow.antiAliased = true
+    outerGlow.range = 0.625
+    outerGlow.jitter = 0.125
+
+    var innerGlow = InnerGlowEffect()
+    innerGlow.isEnabled = false
+    innerGlow.blendMode = .colorDodge
+    innerGlow.gradient = gradient
+    innerGlow.opacity = 0.25
+    innerGlow.noise = 0.125
+    innerGlow.technique = .precise
+    innerGlow.source = .center
+    innerGlow.choke = 0.75
+    innerGlow.size = 11.25
+    innerGlow.contour = .ring
+    innerGlow.antiAliased = true
+    innerGlow.range = 0.875
+    innerGlow.jitter = 0.25
+
+    var bevel = BevelEmbossEffect()
+    bevel.isEnabled = false
+    bevel.style = .pillowEmboss
+    bevel.technique = .chiselSoft
+    bevel.depth = 2.75
+    bevel.direction = .down
+    bevel.size = 19.5
+    bevel.soften = 4.5
+    bevel.angle = -31.25
+    bevel.altitude = 47.5
+    bevel.useGlobalLight = false
+    bevel.glossContour = .rollingSlope
+    bevel.antiAliased = true
+    bevel.highlightMode = .vividLight
+    bevel.highlightColor = color
+    bevel.highlightOpacity = 0.125
+    bevel.shadowMode = .hardMix
+    bevel.shadowColor = color
+    bevel.shadowOpacity = 0.625
+
+    var satin = SatinEffect()
+    satin.isEnabled = false
+    satin.blendMode = .exclusion
+    satin.color = color
+    satin.opacity = 0.875
+    satin.angle = -25.25
+    satin.distance = 6.25
+    satin.size = 19.5
+    satin.contour = .sawtooth
+    satin.antiAliased = false
+    satin.invert = false
+
+    var overlay = ColorOverlayEffect()
+    overlay.isEnabled = false
+    overlay.blendMode = .subtract
+    overlay.color = color
+    overlay.opacity = 0.375
+
+    var gradientOverlay = GradientOverlayEffect()
+    gradientOverlay.isEnabled = false
+    gradientOverlay.blendMode = .divide
+    gradientOverlay.opacity = 0.625
+    gradientOverlay.gradient = gradient
+    gradientOverlay.reverse = true
+    gradientOverlay.style = .diamond
+    gradientOverlay.alignWithLayer = false
+    gradientOverlay.angle = 79.5
+    gradientOverlay.scale = 0.625
+    gradientOverlay.dither = true
+
+    var stroke = StrokeEffect()
+    stroke.isEnabled = false
+    stroke.size = 7.75
+    stroke.position = .center
+    stroke.blendMode = .hardLight
+    stroke.opacity = 0.125
+    stroke.color = color
+    stroke.gradient = gradient
+    stroke.gradientStyle = .reflected
+    stroke.gradientAngle = -59.25
+
+    var style = LayerStyle()
+    style.isEnabled = false
+    (style.dropShadow, style.innerShadow, style.outerGlow, style.innerGlow) = (drop, inner, outerGlow, innerGlow)
+    (style.bevelEmboss, style.satin, style.colorOverlay) = (bevel, satin, overlay)
+    (style.gradientOverlay, style.stroke) = (gradientOverlay, stroke)
+    return style
+}
+
+@Suite struct LayerStyleIOTests {
+    @Test func nativeVersionOneWithoutStyleFields() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("old.chroma")
+            try legacyNativeFixture(minor: 0).write(to: url)
+            let opened = try DocumentIO.read(from: url)
+            #expect(opened.globalLight == GlobalLight())
+            #expect(opened.activeLayer?.style == nil)
+            #expect(opened.activeLayer?.raster?.pixel(atDocument: .zero) == RGBA.white.premultiplied)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func psdStyleAndGlobalLight(sixteenBit: Bool) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("styles.psd")
+            let original = PixelBuffer(width: 3, height: 2, fill: .black)
+            let merged = PixelBuffer(width: 3, height: 2, fill: .white)
+            var layer = Layer.pixels("Styled pixels", buffer: original)
+            layer.style = configuredStyle()
+            var group = Layer(name: "Styled group", content: .group(GroupContent(children: [layer])))
+            var groupStyle = LayerStyle()
+            groupStyle.dropShadow = DropShadowEffect()
+            group.style = groupStyle
+            var document = Document(size: original.size, layers: [group])
+            document.globalLight.angle = 217
+            document.globalLight.altitude = 46
+            var options = ExportOptions()
+            options.sixteenBit = sixteenBit
+            try DocumentIO.writePSD(document, flattened: merged, options: options, to: url)
+            let opened = try DocumentIO.read(from: url)
+            let restored = try #require(opened.layers.first?.children?.first)
+            #expect(restored.style == layer.style)
+            #expect(opened.layers.first?.style == groupStyle)
+            #expect(opened.globalLight == document.globalLight)
+            #expect(restored.raster?.pixel(atDocument: .zero) == RGBA.black.premultiplied)
+
+            var source = ByteReader(try Data(contentsOf: url))
+            try source.skip(26)
+            for _ in 0..<3 { try source.skip(source.u32()) }
+            let depth = sixteenBit ? 16 : 8
+            let planes = try PSDChannels.decode(&source, width: 3, height: 2, count: 3, depth: depth, large: false)
+            #expect(planes.allSatisfy { $0.allSatisfy { $0 == 255 } })
+        }
+    }
+
+    @Test func multipleEffectsAndUnlabeledContour() throws {
+        let cone = PSDDescriptor(type: "ShpC", entries: [("Crv ", .list([(0, 0), (127, 255), (255, 0)].map { x, y in
+            .object(PSDDescriptor(type: "CrPt", entries: [("Hrzn", .number(Double(x))), ("Vrtc", .number(Double(y)))]))
+        }))])
+        let first = PSDDescriptor(type: "DrSh", entries: [
+            ("enab", .boolean(false)), ("Dstn", .unit("#Pxl", 21)), ("TrnS", .object(cone))
+        ])
+        let second = PSDDescriptor(type: "DrSh", entries: [("enab", .boolean(true)), ("Dstn", .unit("#Pxl", 99))])
+        let root = PSDDescriptor(type: "null", entries: [
+            ("DrSh", .object(second)), ("dropShadowMulti", .list([.object(first), .object(second)]))
+        ])
+        var bytes = ByteReader(Data(count: 4) + root.versionedBytes())
+        let style = try PSDEffects.read(&bytes)
+        #expect(style.dropShadow?.isEnabled == false)
+        #expect(style.dropShadow?.distance == 21)
+        #expect(style.dropShadow?.contour == .cone)
+    }
+
+    @Test func legacyShadowBlock() throws {
+        let bytes = Data([
+            0, 0, 0, 2, // Version and count.
+            56, 66, 73, 77, 99, 109, 110, 83, 0, 0, 0, 7, 0, 0, 0, 0, 1, 0, 0,
+            56, 66, 73, 77, 100, 115, 100, 119, 0, 0, 0, 41,
+            0, 0, 0, 0, 0, 4, 128, 0, 0, 0, 0, 0, 255, 234, 0, 0, 0, 9, 0, 0,
+            0, 0, 255, 255, 0, 0, 0, 0, 0, 0,
+            56, 66, 73, 77, 109, 117, 108, 32, 1, 0, 128
+        ])
+        var reader = ByteReader(bytes)
+        let drop = try #require(PSDLegacyEffects.read(&reader).dropShadow)
+        #expect(drop.isEnabled && !drop.useGlobalLight)
+        #expect(drop.size == 4.5)
+        #expect(drop.angle == -22)
+        #expect(drop.distance == 9)
+        #expect(drop.color == RGBA(r: 1, g: 0, b: 0))
+        #expect(drop.blendMode == .multiply)
+        #expect(drop.opacity == 128.0 / 255)
+    }
+}

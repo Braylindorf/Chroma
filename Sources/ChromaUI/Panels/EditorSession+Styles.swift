@@ -1,0 +1,294 @@
+// Session operations behind the Layer Style dialog, the Layers panel's effect rows and the Layer ▸ Layer Style
+// menu, built on `setLayerStyle` / `setGlobalLight`.
+import ChromaCore
+import Foundation
+
+// MARK: - Effect kinds
+
+/// The nine effects, in the order the Layer Style dialog and Layers panel list them.
+enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case bevelEmboss, stroke, innerShadow, innerGlow, satin, colorOverlay, gradientOverlay, outerGlow, dropShadow
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .bevelEmboss: "Bevel & Emboss"
+        case .stroke: "Stroke"
+        case .innerShadow: "Inner Shadow"
+        case .innerGlow: "Inner Glow"
+        case .satin: "Satin"
+        case .colorOverlay: "Color Overlay"
+        case .gradientOverlay: "Gradient Overlay"
+        case .outerGlow: "Outer Glow"
+        case .dropShadow: "Drop Shadow"
+        }
+    }
+
+    func isPresent(in s: LayerStyle) -> Bool {
+        switch self {
+        case .bevelEmboss: s.bevelEmboss != nil
+        case .stroke: s.stroke != nil
+        case .innerShadow: s.innerShadow != nil
+        case .innerGlow: s.innerGlow != nil
+        case .satin: s.satin != nil
+        case .colorOverlay: s.colorOverlay != nil
+        case .gradientOverlay: s.gradientOverlay != nil
+        case .outerGlow: s.outerGlow != nil
+        case .dropShadow: s.dropShadow != nil
+        }
+    }
+
+    /// Present and switched on (ignores the style's master switch).
+    func isEnabled(in s: LayerStyle) -> Bool {
+        switch self {
+        case .bevelEmboss: s.bevelEmboss?.isEnabled == true
+        case .stroke: s.stroke?.isEnabled == true
+        case .innerShadow: s.innerShadow?.isEnabled == true
+        case .innerGlow: s.innerGlow?.isEnabled == true
+        case .satin: s.satin?.isEnabled == true
+        case .colorOverlay: s.colorOverlay?.isEnabled == true
+        case .gradientOverlay: s.gradientOverlay?.isEnabled == true
+        case .outerGlow: s.outerGlow?.isEnabled == true
+        case .dropShadow: s.dropShadow?.isEnabled == true
+        }
+    }
+
+    /// Switches the effect on or off. Turning on an absent effect adds it with `defaults`' settings.
+    func setEnabled(_ on: Bool, in s: inout LayerStyle, defaults: LayerStyle = LayerStyleDefaults.shared.style) {
+        if on, !isPresent(in: s) { copy(from: defaults, into: &s, fallbackToFactory: true) }
+        switch self {
+        case .bevelEmboss: s.bevelEmboss?.isEnabled = on
+        case .stroke: s.stroke?.isEnabled = on
+        case .innerShadow: s.innerShadow?.isEnabled = on
+        case .innerGlow: s.innerGlow?.isEnabled = on
+        case .satin: s.satin?.isEnabled = on
+        case .colorOverlay: s.colorOverlay?.isEnabled = on
+        case .gradientOverlay: s.gradientOverlay?.isEnabled = on
+        case .outerGlow: s.outerGlow?.isEnabled = on
+        case .dropShadow: s.dropShadow?.isEnabled = on
+        }
+    }
+
+    func remove(from s: inout LayerStyle) {
+        switch self {
+        case .bevelEmboss: s.bevelEmboss = nil
+        case .stroke: s.stroke = nil
+        case .innerShadow: s.innerShadow = nil
+        case .innerGlow: s.innerGlow = nil
+        case .satin: s.satin = nil
+        case .colorOverlay: s.colorOverlay = nil
+        case .gradientOverlay: s.gradientOverlay = nil
+        case .outerGlow: s.outerGlow = nil
+        case .dropShadow: s.dropShadow = nil
+        }
+    }
+
+    /// Copies this effect from `src` into `dst` (replacing it). When `src` lacks it, `dst` loses it too,
+    /// unless `fallbackToFactory` is set, in which case the factory settings are used.
+    func copy(from src: LayerStyle, into dst: inout LayerStyle, fallbackToFactory: Bool = false) {
+        let f = fallbackToFactory
+        switch self {
+        case .bevelEmboss: dst.bevelEmboss = src.bevelEmboss ?? (f ? BevelEmbossEffect() : nil)
+        case .stroke: dst.stroke = src.stroke ?? (f ? StrokeEffect() : nil)
+        case .innerShadow: dst.innerShadow = src.innerShadow ?? (f ? InnerShadowEffect() : nil)
+        case .innerGlow: dst.innerGlow = src.innerGlow ?? (f ? InnerGlowEffect() : nil)
+        case .satin: dst.satin = src.satin ?? (f ? SatinEffect() : nil)
+        case .colorOverlay: dst.colorOverlay = src.colorOverlay ?? (f ? ColorOverlayEffect() : nil)
+        case .gradientOverlay: dst.gradientOverlay = src.gradientOverlay ?? (f ? GradientOverlayEffect() : nil)
+        case .outerGlow: dst.outerGlow = src.outerGlow ?? (f ? OuterGlowEffect() : nil)
+        case .dropShadow: dst.dropShadow = src.dropShadow ?? (f ? DropShadowEffect() : nil)
+        }
+    }
+
+    /// Effects present in `s`, in list order.
+    static func present(in s: LayerStyle) -> [LayerEffectKind] { allCases.filter { $0.isPresent(in: s) } }
+}
+
+/// A page of the Layer Style dialog.
+enum LayerStylePage: Hashable, Sendable {
+    case blending
+    case effect(LayerEffectKind)
+
+    var title: String {
+        switch self {
+        case .blending: "Blending Options"
+        case .effect(let k): k.displayName
+        }
+    }
+}
+
+// MARK: - Make Default / Reset to Default
+
+/// Per-effect defaults saved with "Make Default" (UserDefaults, JSON). New effects start from these.
+@MainActor
+final class LayerStyleDefaults {
+    static let shared = LayerStyleDefaults(store: .standard)
+    private let store: UserDefaults
+    private let key = "chroma.layerStyleDefaults"
+
+    init(store: UserDefaults) { self.store = store }
+
+    /// Every effect present, with the saved settings where there are any and factory settings otherwise.
+    var style: LayerStyle {
+        var s = saved
+        for k in LayerEffectKind.allCases where !k.isPresent(in: s) { k.copy(from: LayerStyle(), into: &s, fallbackToFactory: true) }
+        return s
+    }
+
+    private var saved: LayerStyle {
+        guard let data = store.data(forKey: key), let s = try? JSONDecoder().decode(LayerStyle.self, from: data) else { return LayerStyle() }
+        return s
+    }
+
+    /// Saves `kind`'s settings from `style` as its default.
+    func makeDefault(_ kind: LayerEffectKind, from style: LayerStyle) {
+        var s = saved
+        kind.copy(from: style, into: &s)
+        kind.setEnabled(true, in: &s, defaults: s)
+        if let data = try? JSONEncoder().encode(s) { store.set(data, forKey: key) }
+    }
+
+    /// Replaces `kind` in `style` with its default, keeping whether it was on.
+    func resetToDefault(_ kind: LayerEffectKind, in style: inout LayerStyle, using defaults: LayerStyle? = nil) {
+        let wasOn = kind.isEnabled(in: style) || !kind.isPresent(in: style)
+        kind.copy(from: defaults ?? self.style, into: &style, fallbackToFactory: true)
+        kind.setEnabled(wasOn, in: &style)
+    }
+
+    func hasSavedDefault(_ kind: LayerEffectKind) -> Bool { kind.isPresent(in: saved) }
+}
+
+// MARK: - Dialog routing
+
+/// Which page the next Layer Style dialog opens on. `DialogRequest.layerStyle(id)` carries only the layer,
+/// so callers that want a specific page leave it here first (keyed by session).
+@MainActor
+enum LayerStyleRouting {
+    struct Route: Equatable { var page: LayerStylePage; var enable: Bool }
+    static var pending: [UUID: Route] = [:]
+}
+
+// MARK: - Session operations
+
+extension EditorSession {
+    /// Why `layer` can't take effects, or nil when it can.
+    func styleProblem(_ layer: Layer?) -> String? {
+        guard let layer else { return "Select a layer first." }
+        if layer.kind == .adjustment { return "Adjustment layers can't have effects." }
+        return nil
+    }
+
+    /// Opens the Layer Style dialog on `page`. With `enable`, an effect page also switches that effect on
+    /// (as a live edit, so Cancel takes it away again).
+    func openLayerStyle(_ id: LayerID, page: LayerStylePage = .blending, enable: Bool = false) {
+        guard activeDialog == nil else { return }
+        LayerStyleRouting.pending[self.id] = .init(page: page, enable: enable)
+        activeDialog = .layerStyle(id)
+    }
+
+    /// Layer ▸ Layer Style ▸ Global Light…
+    func openGlobalLight() {
+        guard activeDialog == nil else { return }
+        activeDialog = .globalLight
+    }
+
+    /// Eye on one effect row in the Layers panel.
+    func setEffectEnabled(_ id: LayerID, _ kind: LayerEffectKind, _ on: Bool) {
+        endPendingToolEdits()
+        guard var s = document.layer(id)?.style, kind.isPresent(in: s), kind.isEnabled(in: s) != on else { return }
+        kind.setEnabled(on, in: &s)
+        perform(on ? "Show Effect" : "Hide Effect") { d in d.updateLayer(id) { $0.style = s } }
+    }
+
+    /// Eye on the "Effects" row: the style's master switch.
+    func setLayerEffectsEnabled(_ id: LayerID, _ on: Bool) {
+        endPendingToolEdits()
+        guard var s = document.layer(id)?.style, s.isEnabled != on else { return }
+        s.isEnabled = on
+        perform(on ? "Show Effects" : "Hide Effects") { d in d.updateLayer(id) { $0.style = s } }
+    }
+
+    func deleteEffect(_ id: LayerID, _ kind: LayerEffectKind) {
+        endPendingToolEdits()
+        guard var s = document.layer(id)?.style, kind.isPresent(in: s) else { return }
+        kind.remove(from: &s)
+        perform("Delete Effect") { d in d.updateLayer(id) { $0.style = s.isEmpty ? nil : s } }
+    }
+
+    /// Layer ▸ Layer Style ▸ Hide All Effects / Show All Effects.
+    func toggleAllEffects() {
+        endPendingToolEdits()
+        let styled = document.styledLayers
+        guard !styled.isEmpty else { return }
+        let show = document.allEffectsHidden
+        perform(show ? "Show All Effects" : "Hide All Effects") { d in
+            for l in styled { d.updateLayer(l.id) { $0.style?.isEnabled = show } }
+        }
+    }
+
+    /// Drag the fx badge onto another layer: moves the whole style (⌥ copies it).
+    func transferLayerStyle(from source: LayerID, to target: LayerID, copy: Bool) {
+        endPendingToolEdits()
+        guard source != target, let style = document.layer(source)?.style, styleProblem(document.layer(target)) == nil else { return }
+        perform(copy ? "Copy Layer Style" : "Move Layer Style") { d in
+            d.updateLayer(target) { $0.style = style }
+            if !copy { d.updateLayer(source) { $0.style = nil } }
+        }
+    }
+
+    /// Drag one effect row onto another layer: moves that effect (⌥ copies it), replacing the target's own.
+    func transferEffect(_ kind: LayerEffectKind, from source: LayerID, to target: LayerID, copy: Bool) {
+        endPendingToolEdits()
+        guard source != target, var src = document.layer(source)?.style, kind.isPresent(in: src),
+              let targetLayer = document.layer(target), styleProblem(targetLayer) == nil else { return }
+        var dst = targetLayer.style ?? LayerStyle()
+        kind.copy(from: src, into: &dst)
+        if !copy { kind.remove(from: &src) }
+        perform(copy ? "Copy Effect" : "Move Effect") { d in
+            d.updateLayer(target) { $0.style = dst }
+            if !copy { d.updateLayer(source) { $0.style = src.isEmpty ? nil : src } }
+        }
+    }
+
+    /// Live blend mode / opacity / fill change from the dialog's Blending Options (no history step;
+    /// the dialog's OK records one).
+    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode, opacity: Float, fillOpacity: Float) {
+        endPendingToolEdits()
+        document.updateLayer(id) { l in
+            l.blendMode = blendMode
+            l.opacity = min(max(opacity, 0), 1)
+            l.fillOpacity = min(max(fillOpacity, 0), 1)
+        }
+        onInvalidate?(nil)
+    }
+}
+
+extension ChromaDocument {
+    /// Layers that carry a style.
+    var styledLayers: [Layer] { allLayers.filter { $0.style != nil } }
+
+    /// True when at least one layer has effects and every styled layer's effects are hidden.
+    var allEffectsHidden: Bool { styleCensus.styled > 0 && styleCensus.enabled == 0 }
+
+    /// Layer count and styled-layer counts in one walk, without copying the tree (menu facts run this on every
+    /// structural change).
+    var styleCensus: (layers: Int, styled: Int, enabled: Int) {
+        var n = 0, styled = 0, enabled = 0
+        func walk(_ list: [Layer]) {
+            for l in list {
+                n += 1
+                if let s = l.style { styled += 1; if s.isEnabled { enabled += 1 } }
+                if case .group(let g) = l.content { walk(g.children) }
+            }
+        }
+        walk(layers)
+        return (n, styled, enabled)
+    }
+
+    /// The selected layers (or the active one) include one with a style: what Clear Layer Style acts on.
+    var selectionHasStyle: Bool {
+        let ids = selectedLayerIDs.isEmpty ? Set(activeLayerID.map { [$0] } ?? []) : selectedLayerIDs
+        return ids.contains { layer($0)?.style != nil }
+    }
+}

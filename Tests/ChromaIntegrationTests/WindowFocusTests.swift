@@ -1,0 +1,372 @@
+import AppKit
+import ChromaCore
+import ChromaTools
+@testable import ChromaUI
+import Foundation
+import SwiftUI
+import Testing
+
+/// Keyboard focus in a document window, and presses outside the canvas while the Type tool's inline editor is
+/// open. Hosts the real `WorkspaceView` (options bar, palette, canvas, dock, status bar) in an offscreen window
+/// and sends mouse events through `NSApp.sendEvent`, so the canvas's event monitor and the views under the
+/// press both see them.
+@MainActor
+@Suite(.serialized) struct WindowFocusTests {
+    private func spin() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002)) }
+
+    private func pump(_ seconds: Double) async {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            spin()
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private func pump(until done: () -> Bool, timeout: Double = 5) async {
+        let end = Date().addingTimeInterval(timeout)
+        while !done(), Date() < end {
+            spin()
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    @MainActor private final class Workspace {
+        let app: AppModel
+        let session: EditorSession
+        let window: NSWindow
+        let canvas: CanvasNSView
+        init(app: AppModel, session: EditorSession, window: NSWindow, canvas: CanvasNSView) {
+            self.app = app; self.session = session; self.window = window; self.canvas = canvas
+        }
+    }
+
+    private static func find<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
+        (v as? T).map { [$0] } ?? v.subviews.flatMap { find(type, in: $0) }
+    }
+
+    /// A document window with the default dock (Color panel first, as in the report) and two layers.
+    private func openWorkspace(_ body: @MainActor (Workspace) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        let layout = WorkspaceLayout.shared
+        let saved = (layout.groups, layout.hiddenPanels, layout.dockWidth)
+        defer { (layout.groups, layout.hiddenPanels, layout.dockWidth) = saved }
+        layout.reset()
+        layout.show(.color)
+        layout.show(.layers)
+
+        let app = AppModel()
+        app.openWindow = nil
+        app.foregroundColor = .black
+        app.toolOptions.vector.fontSize = 40
+        var d = ChromaCore.Document(size: IntSize(width: 600, height: 400), background: .white)
+        d.layers.append(Layer.pixels("Paint"))
+        d.setActiveLayer(d.layers[1].id)
+        let session = EditorSession(document: d, name: "Focus", app: app)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 1440, height: 900),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: WorkspaceView().environment(session).environment(app))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        var canvas: CanvasNSView?
+        await pump(until: {
+            canvas = window.contentView.flatMap { Self.find(CanvasNSView.self, in: $0).first }
+            return canvas != nil && Self.find(LayersTableView.self, in: window.contentView!).first?.numberOfRows ?? 0 > 0
+        })
+        await pump(0.2)
+        try await body(Workspace(app: app, session: session, window: window, canvas: try #require(canvas)))
+    }
+
+    private func press(_ type: NSEvent.EventType, at p: NSPoint, in w: NSWindow) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                           windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    /// A full click at a window point, through the application's event dispatch (so the canvas's event monitor
+    /// sees it first, as in the app).
+    private func click(at p: NSPoint, in w: NSWindow) async {
+        let down = press(.leftMouseDown, at: p, in: w), up = press(.leftMouseUp, at: p, in: w)
+        NSApp.sendEvent(down)
+        if !w.isKeyWindow, let hit = w.contentView?.superview?.hitTest(p), !hit.acceptsFirstMouse(for: down) {
+            // A test process is never the active app, so its window takes the press as the click that activates it.
+            // Deliver it the way the key window of the active app would.
+            hit.mouseDown(with: down)
+            hit.mouseUp(with: up)
+        } else {
+            NSApp.sendEvent(up)
+        }
+        await pump(0.1)
+    }
+
+    /// Opens a new point-text layer with the Type tool, as a click on the canvas does, and types `string`.
+    private func startTyping(_ ws: Workspace, _ string: String) async throws -> LayerID {
+        ws.session.selectTool(.text)
+        let tool = ws.session.tool(for: .text)
+        let p = CGPoint(x: 60, y: 120)
+        tool.mouseDown(ToolEvent(location: p, viewLocation: p), ws.session)
+        tool.mouseUp(ToolEvent(location: p, viewLocation: p), ws.session)
+        await pump(until: { ws.canvas.textEditor != nil })
+        let editor = try #require(ws.canvas.textEditor)
+        for ch in string { editor.insert(String(ch)) }
+        #expect(ws.window.firstResponder === editor.view)
+        return editor.layerID
+    }
+
+    private func text(_ doc: ChromaCore.Document, _ id: LayerID) -> TextContent? {
+        if case .text(let t, _)? = doc.layer(id)?.content { return t }
+        return nil
+    }
+
+    // MARK: Focus
+
+    /// Bug: a new document window opened with the Color panel's saturation/brightness square focused (its ring
+    /// drawn, Return / Escape / arrows taken from the tools): AppKit gave focus to the first view in the key-view
+    /// loop before the canvas joined the window, and the canvas only claimed focus when nobody held it.
+    @Test func documentWindowOpensWithTheCanvasFocused() async throws {
+        try await openWorkspace { ws in
+            #expect(ws.window.firstResponder === ws.canvas, "first responder: \(String(describing: ws.window.firstResponder))")
+            #expect(ws.window.initialFirstResponder === ws.canvas)
+
+            // Focus falling to the window (the view holding it left) returns to the canvas.
+            ws.window.makeFirstResponder(nil)
+            await pump(until: { ws.window.firstResponder === ws.canvas })
+            #expect(ws.window.firstResponder === ws.canvas)
+
+            // A sheet opening and closing, hiding and showing the panels and switching a dock tab leave it there.
+            ws.session.activeDialog = .imageSize
+            await pump(until: { ws.window.attachedSheet != nil })
+            ws.session.activeDialog = nil
+            await pump(until: { ws.window.attachedSheet == nil })
+            await pump(0.2)
+            #expect(ws.window.firstResponder === ws.canvas)
+            ws.session.panelsHidden = true
+            await pump(0.2)
+            ws.session.panelsHidden = false
+            await pump(0.2)
+            #expect(ws.window.firstResponder === ws.canvas)
+            let layout = WorkspaceLayout.shared
+            if let g = layout.groups.first(where: { $0.panels.contains(PanelKind.color.rawValue) }),
+               let other = layout.visiblePanels(g).first(where: { $0 != .color }) {
+                layout.select(other, in: g.id)
+                await pump(0.2)
+                layout.select(.color, in: g.id)
+                await pump(0.2)
+            }
+            #expect(ws.window.firstResponder === ws.canvas)
+        }
+    }
+
+    // MARK: Presses while editing type
+
+    @Test func fontPickerKeepsEditingAndAppliesTheChosenFamily() async throws {
+        try await openWorkspace { ws in
+            let id = try await startTyping(ws, "Type")
+            let bar = try #require(Self.find(KeepsTextEditingView.self, in: ws.window.contentView!).first)
+            let frame = bar.convert(bar.bounds, to: nil)
+            await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
+            let picker = try #require(ws.window.childWindows?.first)
+            #expect((320...400).contains(picker.frame.height))
+            #expect(picker.alphaValue == 1)
+            #expect(ws.session.textEditingLayerID == id)
+
+            let search = try #require(picker.firstResponder as? NSTextView)
+            search.insertText("Baskerville", replacementRange: NSRange(location: NSNotFound, length: 0))
+            await pump(until: { FontCatalog.shared.isReady })
+            try #require(FontCatalog.shared.isReady)
+            await pump(0.1)
+            let enter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: picker.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            // The offscreen test window is inactive, so deliver Return to its field editor.
+            search.keyDown(with: enter)
+            await pump(until: { ws.window.childWindows?.isEmpty != false })
+            try #require(ws.window.childWindows?.isEmpty != false)
+            #expect(ws.session.textEditingLayerID == id)
+            #expect(text(ws.session.document, id)?.fontName == "Baskerville")
+            #expect(ws.window.firstResponder === ws.canvas.textEditor?.view)
+
+            await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
+            let reopened = try #require(ws.window.childWindows?.first)
+            let content = try #require(reopened.contentView)
+            let input = try #require(Self.find(FontPickerInput.InputView.self, in: content).first)
+            #expect(!input.showsKeyboardFocus)
+            let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: reopened.windowNumber,
+                context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+            NSApp.sendEvent(tab)
+            #expect(input.showsKeyboardFocus)
+            await click(at: CGPoint(x: 90, y: content.bounds.height - 58), in: reopened)
+            #expect(!input.showsKeyboardFocus)
+            #expect(ws.session.textEditingLayerID == id)
+        }
+    }
+
+    /// Bug: a press in the dock left the inline editor open (only Return or a canvas click ended it). A press on
+    /// a layer row now commits the text as one step and then selects that row's layer; nothing is written back.
+    @Test func pressOnALayerRowCommitsTheTextThenSelectsTheLayer() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session
+            let background = s.document.layers[0].id
+            let id = try await startTyping(ws, "Hello")
+            let table = try #require(Self.find(LayersTableView.self, in: ws.window.contentView!).first)
+            await pump(0.2)
+            let controller = try #require(table.controller)
+            // The row the user sees under the pointer while still typing.
+            let row = try #require(controller.items.firstIndex(of: .layer(background)))
+            let r = table.rect(ofRow: row)
+            let p = table.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+
+            await click(at: p, in: ws.window)
+
+            #expect(s.textEditingLayerID == nil)
+            #expect(ws.canvas.textEditor == nil)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+            #expect(text(s.committedDocument, id)?.string == "Hello")
+            #expect(s.document.activeLayerID == background)
+            #expect(s.committedDocument.activeLayerID == background)
+            #expect(text(s.document, id) == text(s.committedDocument, id))
+            // Focus went back to the canvas, not to a panel control.
+            #expect(ws.window.firstResponder === ws.canvas)
+
+            s.undo()
+            #expect(s.document.layer(id) == nil)
+        }
+    }
+
+    /// The dock's empty space, the tool palette and the status bar end editing too; the options bar, the
+    /// canvas and the title bar don't.
+    @Test func whichPressesEndTextEditing() async throws {
+        try await openWorkspace { ws in
+            let w = ws.window
+            let canvasArea = try #require(ws.canvas.container)
+            let canvasFrame = canvasArea.convert(canvasArea.bounds, to: nil)
+            let optionsBar = try #require(Self.find(KeepsTextEditingView.self, in: w.contentView!).first)
+            let barFrame = optionsBar.convert(optionsBar.bounds, to: nil)
+            let content = w.contentLayoutRect
+            @MainActor func ends(_ p: CGPoint) -> Bool { TextEditingClicks.endsEditing(at: p, in: w, canvasArea: canvasArea) }
+
+            #expect(!ends(CGPoint(x: canvasFrame.midX, y: canvasFrame.midY)), "canvas")
+            #expect(!ends(CGPoint(x: barFrame.midX, y: barFrame.midY)), "options bar")
+            #expect(!ends(CGPoint(x: content.midX, y: content.maxY + 4)), "title bar")
+            #expect(ends(CGPoint(x: canvasFrame.maxX + 40, y: content.midY)), "dock")
+            #expect(ends(CGPoint(x: canvasFrame.minX - 10, y: content.midY)), "tool palette")
+            #expect(ends(CGPoint(x: canvasFrame.midX, y: content.minY + 4)), "status bar")
+
+            // Through the real event path: a press on the options bar keeps typing going.
+            let id = try await startTyping(ws, "Hi")
+            await click(at: CGPoint(x: barFrame.minX + 12, y: barFrame.midY), in: w)
+            #expect(ws.session.textEditingLayerID == id)
+            #expect(ws.canvas.textEditor != nil)
+
+            // A press in the dock's tab strip / empty space ends it with one step.
+            await click(at: CGPoint(x: canvasFrame.maxX + 40, y: content.minY + 40), in: w)
+            #expect(ws.session.textEditingLayerID == nil)
+            #expect(ws.session.history.entries.map(\.name) == ["Open", "Type Layer"])
+            #expect(text(ws.session.committedDocument, id)?.string == "Hi")
+        }
+    }
+
+    /// Bug: a layer rename stayed open after a press in the Layers list's empty space or elsewhere in the dock;
+    /// only Return or a canvas click ended it, because those presses don't take keyboard focus from the field.
+    @Test func pressOutsideARenameFieldCommitsIt() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session, w = ws.window
+            let table = try #require(Self.find(LayersTableView.self, in: w.contentView!).first)
+            let controller = try #require(table.controller)
+            let paint = try #require(s.document.activeLayerID)
+
+            @MainActor func rename(to name: String) async throws -> NSTextField {
+                controller.beginRename(paint)
+                await pump(until: { Self.find(RenameFieldBox.self, in: w.contentView!).first != nil })
+                let field = try #require(Self.find(RenameFieldBox.self, in: w.contentView!).first?.field)
+                let editor = try #require(field.currentEditor())
+                #expect(w.firstResponder === editor)
+                editor.string = name
+                return field
+            }
+
+            // A press inside the field keeps editing.
+            let field = try await rename(to: "Sky")
+            let inside = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+            // (Only the canvas's press hook: the field editor's own mouseDown would track until a real mouseUp.)
+            ws.canvas.pressInWindow(press(.leftMouseDown, at: inside, in: w))
+            await pump(0.1)
+            #expect(Self.find(RenameFieldBox.self, in: w.contentView!).first != nil)
+
+            // The empty space under the rows, as in the report, commits it.
+            let below = table.convert(NSPoint(x: table.bounds.midX, y: table.rect(ofRow: table.numberOfRows - 1).maxY + 40), to: nil)
+            await click(at: below, in: w)
+            #expect(Self.find(RenameFieldBox.self, in: w.contentView!).first == nil)
+            #expect(s.document.layer(paint)?.name == "Sky")
+            #expect(s.history.entries.map(\.name) == ["Open", "Rename Layer"])
+            // Focus left the field. (In the app it returns to the canvas; this harness delivers the press outside
+            // AppKit's mouse dispatch, so the list's no-focus-on-click guard doesn't apply here.)
+            #expect(!(w.firstResponder is NSText))
+
+            // So does a press on the tool palette.
+            _ = try await rename(to: "Ground")
+            let canvasFrame = try #require(ws.canvas.container).convert(ws.canvas.container!.bounds, to: nil)
+            await click(at: CGPoint(x: canvasFrame.minX - 10, y: w.contentLayoutRect.midY), in: w)
+            #expect(Self.find(RenameFieldBox.self, in: w.contentView!).first == nil)
+            #expect(s.document.layer(paint)?.name == "Ground")
+        }
+    }
+
+    /// The options bar's Type settings changed while editing apply to the text being edited, keep the editor
+    /// open, and are recorded with the typing in a single step.
+    @Test func optionsBarTypeSettingsApplyToTheTextBeingEdited() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session
+            let id = try await startTyping(ws, "Type")
+            let before = try #require(text(s.document, id))
+            s.options.vector.fontName = "Helvetica-Bold"
+            s.options.vector.fontSize = 72
+            s.options.vector.textAlignment = .center
+            ws.app.foregroundColor = RGBA(r: 1, g: 0, b: 0)
+            await pump(until: { text(s.document, id)?.color == RGBA(r: 1, g: 0, b: 0) })
+
+            #expect(s.textEditingLayerID == id)
+            #expect(ws.canvas.textEditor?.layerID == id)
+            let live = try #require(text(s.document, id))
+            #expect(live.string == before.string)
+            #expect(live.fontName == "Helvetica-Bold")
+            #expect(live.fontSize == 72)
+            #expect(live.alignment == ChromaCore.TextAlignment.center)
+            #expect(live.color == RGBA(r: 1, g: 0, b: 0))
+            #expect(s.history.entries.map(\.name) == ["Open"])
+
+            // Typing continues in the new style.
+            ws.canvas.textEditor?.insert("!")
+            #expect(text(s.document, id)?.string == "Type!")
+            #expect(text(s.document, id)?.fontName == "Helvetica-Bold")
+
+            s.endTextEditing(commit: true)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])
+            #expect(text(s.committedDocument, id)?.fontName == "Helvetica-Bold")
+            #expect(text(s.committedDocument, id)?.string == "Type!")
+        }
+    }
+
+    /// Opening an existing layer set in another font doesn't restyle it: only settings changed while editing apply.
+    @Test func openingALayerKeepsItsOwnStyle() async throws {
+        try await openWorkspace { ws in
+            let s = ws.session
+            let id = try await startTyping(ws, "Keep")
+            s.endTextEditing(commit: true)
+            await pump(0.1)
+            s.options.vector.fontName = "Courier"
+            await pump(0.1)
+            #expect(text(s.document, id)?.fontName != "Courier")
+            s.beginTextEditing(layerID: id)
+            await pump(until: { ws.canvas.textEditor != nil })
+            ws.canvas.textEditor?.insert("s")
+            #expect(text(s.document, id)?.fontName != "Courier")
+            s.options.vector.textAlignment = .right
+            await pump(until: { text(s.document, id)?.alignment == .right })
+            #expect(text(s.document, id)?.alignment == .right)
+            #expect(text(s.document, id)?.fontName != "Courier")
+            s.endTextEditing(commit: true)
+            #expect(s.history.entries.map(\.name) == ["Open", "Type Layer", "Edit Type Layer"])
+        }
+    }
+}

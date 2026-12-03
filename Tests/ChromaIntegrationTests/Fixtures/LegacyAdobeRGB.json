@@ -1,0 +1,27 @@
+{
+  "background" : "backgroundColor",
+  "bitDepth" : 8,
+  "colorMode" : "rgb",
+  "colorProfile" : "adobeRGB",
+  "created" : 817269752.215496,
+  "customBackground" : {
+    "a" : 1,
+    "b" : 0.9372549,
+    "g" : 0.5372549,
+    "r" : 0.06666667
+  },
+  "exactHeight" : 2,
+  "exactWidth" : 2,
+  "height" : 2,
+  "id" : "2F4E7697-76CB-4D03-813B-BEF0794D3D76",
+  "name" : "Legacy Adobe RGB",
+  "pixelAspectRatio" : {
+    "name" : "Square Pixels",
+    "ratio" : 1
+  },
+  "pixelFormat" : "rgba8",
+  "resolution" : 72,
+  "resolutionUnit" : "pixelsPerInch",
+  "unit" : "pixels",
+  "width" : 2
+}

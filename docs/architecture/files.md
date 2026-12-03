@@ -1,0 +1,350 @@
+# Files and interchange
+
+Read this before changing Open, Save, Export, a file-format field or quit-time save handling.
+[Pixels and color](pixels-and-color.md) covers the in-memory representations. [Rendering](rendering.md)
+covers composite production, and [Editing](editing.md) covers the pending-edit boundary.
+
+## Follow a file command
+
+[`DocumentIO.chromaType`](../../Sources/ChromaIO/DocumentIO.swift) exports `com.bsuite.chroma.document`.
+Keep the identifier, extension and document-type registrations in [Info.plist](../../Resources/Info.plist) consistent with the IO entry points.
+
+| User action | Route |
+| --- | --- |
+| Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which tries direct 16-bit rows before ImageIO. |
+| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports and PSB go through Save As. |
+| Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
+| Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExportPNG`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
+| Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
+| Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG or JPEG: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
+
+For `UserDefaults` keys and the Start window’s Projects store, see [Interface](ui.md#persisted-user-state).
+
+### Paste, Place and clipboard precision
+
+[EditorSession+ImageTransfer](../../Sources/ChromaUI/Session/EditorSession+ImageTransfer.swift)
+checks the pasteboard revision around the read and uses the [document conversion worker](editing.md#pending-state-and-the-command-boundary).
+A multi-file drop inserts one layer per file in one history step. Cancel and Undo can discard a pending transfer.
+
+[`DocumentIO.directWorkingRaster`](../../Sources/ChromaIO/DocumentIO+Exact16.swift) accepts a document with one
+visible Normal RGB or Grayscale pixel layer at full opacity and fill, without clipping, a mask or effects.
+[`RasterContent.transferring`](../../Sources/ChromaCore/Pixels/Exact16ColorConversion.swift) skips color conversion
+when ICC digests match and shares the surface only when the storage format also matches. Other RGB-backed sources
+composite in associated Float32 bands through [`CompositeBandSource.rasterizingTransfer`](../../Sources/ChromaCore/Export/CompositeRasterTransfer.swift).
+PrismColor converts straight samples using Color Settings intent and black point compensation. Owned conversions
+to linear RGB Float32 store the unbounded pre-shaper result. Integer storage clamps and rounds at the boundary.
+Straight samples can retain hidden color, which association clears.
+
+Paste and Place use the [reader's assumed profile](#flat-formats-and-memory-use) for untagged input.
+Native CMYK input uses the ink ICC for the proof into the destination. Native CMYK destinations gate both actions.
+`DocumentIO.readForPlacement` and `RasterIO.readTransferImage` use
+[`LabImageTransfer`](../../Sources/ChromaIO/LabImageTransfer.swift) for Lab placement and external Lab TIFF Paste.
+It converts D50 samples from merged PSD/PSB planes or an ImageIO Lab TIFF provider directly to the destination
+profile in associated Float32 and reverses ImageIO's CIELab chroma bias for photometric 8.
+[Lab TIFF Open](#lab-interchange) stores integer carrier codes.
+
+Copy publishes a tagged PNG. Paste prefers the private Float32 image, then PNG, then TIFF.
+`DocumentIO.encodeExact16Clipboard` writes a marked UInt16 PNG for RGB or managed Gray. The PNG retains straight
+words and compresses bounded row bands in parallel when large enough. `decodeExact16Clipboard` uses `Exact16PNG`.
+Unmarked RGB or Gray input can keep associated provider samples in Float32 through `RasterIO.readTransferImage`
+until storage in the destination format. `EditorSession.copyFloat32` publishes a clipped tagged PNG alongside a
+private lossless one-layer image encoded by [`DocumentIO.encodeFloat32Clipboard`](../../Sources/ChromaIO/DocumentIO+Float32Clipboard.swift)
+as `.chroma`. The private image preserves extended values and Float32 coverage for Copy and Copy Merged.
+
+## Native `.chroma` container
+
+[`NativeDocument.write`](../../Sources/ChromaIO/NativeDocument.swift) writes a single file. In byte order it contains a 36-byte
+big-endian header, chunk payloads, a UTF-8 JSON manifest and a directory with a 24-byte entry per chunk.
+The header starts with `CHROMA\r\n`, then major/minor, manifest offset and length, chunk count and preview
+chunk index. The writer reserves header space and patches it after writing the payloads and directory.
+Layer restoration uses the manifest and tiles. [`NativePreview.png`](../../Sources/ChromaIO/NativePreview.swift)
+writes a tagged SDR Display P3 PNG up to 256 pixels on its longest side using built-in conversion settings.
+It proofs merged native inks through `InkColorTransform`, downsamples a supplied size-matched composite or samples
+`CPUComposite`. Only a supplied composite for an RGBA32F document uses the extended resampling space. Owned
+Float32 conversions evaluate linear Display P3 before clipping for SDR.
+
+| Version emitted | First matching condition in [`NativeDocument.write`](../../Sources/ChromaIO/NativeDocument.swift) |
+| --- | --- |
+| 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
+| 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents. |
+| 1.6 | Managed Grayscale uses a Gray `workingICC`. |
+| 1.5 | RGB with any working profile, including named system spaces, or another non-ink mode with a custom RGB profile. `workingICC` stores the bytes, origin and optional intentionally untagged flag. |
+| 1.4 | Native CMYK carries its `inkICC`, origin, swatches and process rasters. Optional `prefersExactInkProof` preserves the direct-proof preference for conversion to RGB or Grayscale. |
+| 1.3 | The extended legacy layout records mode, depth and pixel aspect for modes using a legacy RGB space, such as 32-bit Grayscale, Bitmap and Lab. |
+
+The writer’s extended-format predicate is separate from validity. [`Manifest.document`](../../Sources/ChromaIO/NativeDocument.swift)
+rejects an unsupported mode/depth or a document pixel format inconsistent with the declared depth.
+Each RGB raster records its own format, so a valid document can include mixed layer storage.
+[`StoredLayer.Content`](../../Sources/ChromaIO/NativeDocument.swift) stores text and shape parameters alongside their rendered rasters,
+group children and expansion, adjustment and fill content, and separate RGB and ink raster alternatives.
+The manifest stores selection coverage, active and selected layer IDs, guides and global light. `Manifest` omits
+`colorSamplers` and `slices` when empty. The reader drops samplers off the canvas or past
+`ColorSampler.limit` and clips slices to the canvas (`Document.validateAnnotations`).
+`Manifest` also stores the Work Path (`workPath`), saved paths (`paths`) and the active path's UUID
+(`activePathID`) as optional fields in each existing container version. A missing field means no Work Path,
+no saved paths or no active path respectively. A UUID without a matching path is cleared. The reader
+rejects duplicate path IDs and nonfinite coordinates. Finite coordinates outside the canvas are retained.
+
+[`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.8. Versions 1.0 and 1.1
+use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and
+banded masks. Missing fields default to RGBA16F storage, RGB mode, the stored format's depth, square aspect and
+default global light. An empty saved tree stays empty.
+
+Non-ink 1.5–1.8 manifests store `workingICC` in place of the legacy `colorProfile` name, and the reader requires it,
+except that a 1.8 Lab manifest can carry the name instead. `Manifest.document`
+requires a Gray ICC for 1.6 and for Grayscale in 1.7–1.8. For 8- and 16-bit Grayscale with a legacy RGB profile,
+`WorkingColorProfile.legacyGray` samples its neutral response to derive an assumed Gray profile. Native ink
+manifests use `colorProfile` alongside `inkICC`. An absent ink origin defaults to embedded.
+
+[`NativeChunks.Reader`](../../Sources/ChromaIO/NativeChunks.swift) checks directory extents, flags, expanded sizes and references
+before constructing tiles. [`StoredRaster`](../../Sources/ChromaIO/NativeDocument.swift) checks offset/coordinate arithmetic and
+rejects duplicate coordinates. [`StoredInks`](../../Sources/ChromaIO/NativeDocument.swift) checks coordinates and native plane sizes
+with the chunk reader. The reader requires the ink ICC for minor 4, admits it in 1.8 for native-ink documents, validates the profile and
+ink stack, and rejects unprofiled CMYK or ink content in an incompatible layout.
+
+[`NativeTileCodec.Codec`](../../Sources/ChromaIO/NativeTileCodec.swift) assigns raw 0, LZFSE 1, uniform 2, predicted LZ4 3,
+predicted LZFSE 4, LZ4 5, straight UInt16 predictor plus LZFSE 6 and the UInt16 half-guide codec 7.
+A uniform RGBA tile stores one pixel. Nonuniform RGBA8 and RGBA16F use
+reversible, format-specific predictors with raw fallback. RGBA32F uses LZ4 or raw bytes.
+[`NativeChunks.Writer`](../../Sources/ChromaIO/NativeChunks.swift) shares chunk references for shared tile storage and bounds parallel
+codec batches. Gray bands use uniform, LZ4 or raw. Native ink chunks carry both planes as LZ4 or raw.
+[`NativeChunks.Entry`](../../Sources/ChromaIO/NativeChunks.swift) uses format tags 0 (untyped), 1 (RGBA8), 2 (RGBA16F),
+3 (RGBA32F) and 4 (RGBA16U). Tag 4 begins in 1.7 and permits raw, uniform or either UInt16 codec. Codec 6 decorrelates the
+RGB channels from green (R−G, G, B−G, A), differences each row against its left neighbor starting at zero,
+and splits each channel into high and low byte planes before LZFSE. Calculations wrap modulo 65536.
+Codec 7 prefixes a big-endian UInt32 stream length, encodes a premultiplied binary16 guide using
+`HalfTilePredictor` and LZFSE, then encodes a full tile of wrapping UInt16 residuals with LZ4.
+`UInt16HalfGuide` reconstructs four words from each half guide pixel, by unassociating RGB at Float32
+precision and rounding to 0…65535, and adds the residuals modulo 65536. A zero-alpha guide predicts
+four zero words. `HalfTilePredictor.decode` restores guide samples into scratch before the residuals are applied.
+The encoder selects this path when a sample of covered pixels matches the guide
+closely enough and the residual stream is small. This lets data quantized by half float retain that
+compression structure without losing exact UInt16 codes.
+Chunks that would expand under compression are stored raw. The reader checks format, codec and expanded
+length in the directory and checks each raster reference against its declared format. In 16-bit RGB and
+Grayscale documents, it restores shared tile chunks directly into straight UInt16 storage where needed,
+including hidden layers and vector caches. Half-float samples are unassociated before rounding, with
+zero color where the source alpha is zero. Byte layer-mask bands widen by 257 as they decode. Exact
+tiles keep their samples and word-mask bands decode directly into the word plane. Selections keep their byte representation.
+
+[`FileIO.atomically`](../../Sources/ChromaIO/BinaryIO.swift) creates a temporary sibling, writes, synchronizes and closes it, then
+renames it over the destination. Keep any operation that can fail during encoding inside this transaction
+so a failed save preserves the previous file. The cleanup path removes the temporary file.
+
+`StoredLayer.artboard` in `NativeDocument.swift` optionally stores a root group's rectangle and background. Its name and
+children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects
+invalid geometry or nesting. PSD and PSB retain ordinary groups and children, with artboard metadata preserved
+in the native format.
+
+### Compatibility names and numbers
+
+Keep existing wire values when adding a case. Old manifests, projects, templates, preferences, shaders
+and PSD mappings each have consumers outside the code being edited.
+
+| Contract | Values or mapping to preserve |
+| --- | --- |
+| [`BlendMode`](../../Sources/ChromaCore/Blending/BlendMode.swift) | Native `StoredLayer` encodes the Codable enum with its string raw value. Preserve those names and the distinct `shaderIndex` mapping used by Metal and [`PSDStructure.key`](../../Sources/ChromaIO/PSDStructure.swift) for PSD’s four-character keys. |
+| [`ColorMode`](../../Sources/ChromaCore/Model/ColorMode.swift) and `BitDepth` | The names are bitmap, grayscale, rgb, cmyk and lab. The depth codes are 1, 8, 16 and 32. |
+| [`PixelFormat`](../../Sources/ChromaCore/Pixels/TileStorage.swift), [`CMYKFormat`](../../Sources/ChromaCore/CMYK/CMYKTile.swift) | Preserve rgba8, rgba16f, rgba16u, rgba32f, cmyk8 and cmyk16. The binary directory tags and codec numbers above have separate mappings. |
+| [`ColorProfile`](../../Sources/ChromaCore/Foundation/Color.swift) and [`CMYKProfile.Origin`](../../Sources/ChromaCore/CMYK/CMYKProfile.swift) | Preserve the legacy strings sRGB, displayP3 and adobeRGB and the origins embedded, assigned and assumed. |
+| [`LayerLocks`](../../Sources/ChromaCore/Model/Layer.swift) | Transparency, pixels and position use bits 0, 1 and 2. [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) emits the raw lock flags. |
+| [`LengthUnit`](../../Sources/ChromaUI/Components/Units.swift) and `ResolutionUnit` | Unit identifiers include pixels, percent, inches, centimeters, millimeters, points and picas. Resolution identifiers are pixelsPerInch and pixelsPerCentimeter. Display labels can be localized independently. |
+
+## PSD and PSB fidelity
+
+For RGB and managed 8- or 16-bit Grayscale, [`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift)
+reads exact ICC bytes from resource 1039 and the intentionally untagged flag from 1041 independently.
+`PSDReader.read` attaches the profile to the decoded samples.
+Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses a legacy RGB working space.
+[`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes 1039 when profile embedding is enabled,
+except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
+It writes 1041 whenever the flag is set, so both resources can coexist.
+
+[`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
+for a .psb destination or either side over 30,000 pixels. It checks a matching composite, dimensions up
+to 300,000 per side and a representable signed layer-record count. [`PSDChannels.decode`](../../Sources/ChromaIO/PSDChannels.swift)
+reads raw, RLE, ZIP and ZIP with prediction. [`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB,
+CMYK and Lab to mode IDs 0, 1, 3, 4 and 9 and uses the document depth, with an optional 8→16 export.
+For exact 16-bit RGB and Gray layers and for Lab layers, `PSDReader.readLayerBands` reads raw and PackBits planes
+one tile row at a time. The reader attaches the decoded tiles directly to the layer and releases
+each band's planar scratch before reading the next band. ZIP channels use the full-plane decoder.
+
+| Feature | What survives |
+| --- | --- |
+| Pixel layers, groups and masks | [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) writes positioned channels, names, group dividers, blend keys, visibility, clipping, opacity, fill opacity, supported locks, mask rectangle, default coverage and flags. PSD opacity is quantized to a byte. [`PSDReader.readLayers`](../../Sources/ChromaIO/PSDReader.swift) reconstructs the hierarchy. |
+| Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. A solid fill gets a SoCo descriptor. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
+| Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. The reader maps recognized descriptor fields into Chroma’s model. |
+| Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. On import, a vector-masked solid shape can use its cached pixels so the fill retains its original coverage. |
+| Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |
+| Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions. A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and imports geometry without PSD clipping, Boolean path operations, symmetry or shape origination data. |
+| User slices and color samplers | [`PSDAnnotationResources`](../../Sources/ChromaIO/PSDAnnotationResources.swift) writes version 6 of resource 1050 and reads versions 6, 7 and 8. User slice bounds, names and order survive. Auto and layer slices and web metadata are omitted. Sampler positions and order use resource 1073 (version 3 on write, versions 1–3 on read). The reader also accepts legacy resource 1038 and skips alpha-channel DisplayInfo (1077). Sampler readout settings are outside the document model. [`Document.validateAnnotations`](../../Sources/ChromaCore/Model/Annotations.swift) clips imported slices, drops off-canvas samplers and enforces the sampler limit. |
+| Other document state | [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes resolution, aspect, global light and applicable profile data. The native pixel selection, selected-layer set and guides have no corresponding write path here. |
+
+[`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) skips invalid optional path, slice and sampler
+payloads inside valid resource boundaries. Invalid resource framing can prevent opening the file.
+
+Managed Grayscale PSD solid-fill and layer-style RGB descriptors use sRGB. The reader encodes them into gray
+device codes, and the writer converts stored colors to sRGB for these descriptors. Raster planes carry gray
+codes directly. Native `.chroma` files keep stored colors as written.
+
+[`PSDReader.read`](../../Sources/ChromaIO/PSDReader.swift) restores layer records when present and checks only
+merged compression framing through `validateComposite`. With an empty layer list it decodes the merged planes,
+including the marked empty-tree case. For PSD descriptors with multiple drop shadows,
+[`PSDEffects.read`](../../Sources/ChromaIO/PSDEffects.swift) reads the first into Chroma's single drop-shadow field.
+
+### 16-bit PSD layer planes
+
+`PSDReader.makeExactSurface` interleaves the decompressed RGB or Grayscale layer words. `PSDPixelRows.raster`
+writes those words directly using the declared layer rectangle and any retained samples outside it.
+Layered export retains offsets, color and alpha words, and supported masks.
+PSD text and vector shapes are read as pixel caches when the format supplies them.
+
+Mask planes preserve 16-bit coverage, outside coverage, and inversion, disable and linkage flags.
+Byte mask planes widen by 257. `PSDWriter.write` requires 16-bit output for word masks. Additional PSD
+image and layer channels have no editable slot. In a merged-only document, the first extra image channel supplies
+coverage. Marked merged RGB and Gray transparency reverses PSD's white matte at UInt16 precision, with
+loss of hidden color and possible quantization of straight samples. Lab and CMYK carry coverage separately.
+
+### 16-bit flat files
+
+[`RasterIO.exactRows`](../../Sources/ChromaIO/RasterIO.swift) tries the strict PNG and classic TIFF readers.
+Either reader can use [`Exact16Rows`](../../Sources/ChromaIO/Exact16Rows.swift) to copy words into straight UInt16
+tiles, repeat Gray into RGB, fill absent alpha with 65535 and preserve the file's ICC bytes. If the row path rejects
+the file or throws, import falls through to ImageIO. `FileIO.maximumRasterBytes` bounds the decoded allocation.
+
+- `Exact16PNG` reads static, noninterlaced PNG types 0, 2, 4 and 6 and validates chunk CRCs and
+  Deflate termination. Interlacing and metadata that require ImageIO use its decoded sample provider.
+- [`Exact16TIFF`](../../Sources/ChromaIO/Exact16TIFF.swift) reads unsigned, contiguous RGB or BlackIsZero Gray strips with optional unassociated
+  alpha, in either byte order. It supports raw and Deflate strips, including the horizontal predictor.
+  ImageIO handles other TIFF layouts, including LZW, PackBits, tiles, planar storage and orientation.
+  `ImageTiles.decodedSamples` copies straight provider words directly, including color under zero alpha,
+  and unassociates associated alpha with integer rounding. `Planar16TIFF` decodes the separate alpha
+  blocks that ImageIO omits when it combines the color planes. When the provider layout is unsupported, RGB draws
+  at Float32 in its source profile before rounding to UInt16. Managed Gray rejects unsupported provider layouts.
+- Direct export requires actual size, 16-bit PNG or TIFF, and a [direct working raster](#paste-place-and-clipboard-precision)
+  stored as UInt16 in a 16-bit document. The output covers the canvas at the raster's document offset, with zero
+  words in blank areas. The writer streams
+  PNG scanlines or uncompressed TIFF strips with unassociated alpha, including the original ICC
+  bytes when profile embedding is selected.
+  This route stores the canvas’s decoded sample values, including color under zero alpha.
+- Recomposited flat exports use `MetalCompositeBands` with Float32 exact compositing for every
+  supported format. The selected encoder and PNG depth set the destination quantization.
+  `Exact16ExportBands` applies bilinear pixel-center scaling with clamped edges to the associated
+  samples. It keeps two source rows across band boundaries and bounds the output scratch. The
+  row encoder converts once to the requested samples. Independent PNG and TIFF decoding tests
+  compare the resulting words to a Double reference within one code. Use Chroma or layered PSD
+  to retain layer data outside the canvas.
+- [`SliceExport.write`](../../Sources/ChromaUI/App/SliceExport.swift) and [`ArtboardExport.write`](../../Sources/ChromaUI/App/ArtboardExport.swift)
+  use scoped Float32 bands for exact batches and write 16-bit PNG or 8-bit JPEG.
+  [`Exact16ExportTests`](../../Tests/ChromaIntegrationTests/Exact16ExportTests.swift) compares decoded batch PNGs
+  to a Double reference within one code and checks JPEG depth and dimensions.
+
+### CMYK interchange
+
+[`PSDInkChannels`](../../Sources/ChromaIO/PSDInkChannels.swift) converts between positive native codes and PSD’s complemented
+process channels. Layer transparency has its own channel. [`PSDWriter.writeCMYK`](../../Sources/ChromaIO/PSDWriter.swift) writes the
+merged image from process values with separate coverage. It preserves original ICC bytes in resources.
+Layer extents include hidden inks. [`PSDReader.read`](../../Sources/ChromaIO/PSDReader.swift) restores the embedded profile or assumes
+Generic CMYK if absent. It rejects extra spot/saved-selection channels and unsupported ink-layer features.
+[`PSDReader.readMask`](../../Sources/ChromaIO/PSDReader.swift) keeps byte-expandable CMYK masks in the
+legacy byte storage and stores other 16-bit CMYK mask codes as words.
+
+[`TIFFProfile`](../../Sources/ChromaIO/TIFFProfile.swift) requires classic TIFF with four process channels and at most
+one recognized alpha channel. [`CMYKTIFF.read`](../../Sources/ChromaIO/CMYKTIFF.swift) preserves exact ICC bytes from tag
+34675 or assumes Generic CMYK. It checks the 8- or 16-bit integer layout, handles orientation and byte order, and
+unassociates premultiplied CMYK when possible. The result is one ink raster.
+`CMYKTIFF.write` allocates a flat interleaved CMYK image with straight alpha and the encoded TIFF.
+`TIFFProfile.restore` replaces the ICC bytes and fails if ImageIO omits the ICC field.
+
+### Lab interchange
+
+Lab PSD/PSB uses PrismColor's D50 `.psd` encoding with a separate alpha plane.
+`PSDWriter.makeResources` omits the carrier ICC. [`LabFileSamples`](../../Sources/ChromaIO/LabFileSamples.swift)
+provides `surface` and `tile` for unpacking samples in `PSDReader` and `TIFFLab`, and `encode` for
+writing bands through `PSDMergedChannels` and `TIFFLab`. `PSDWriter` uses the same helper to read straight layer samples.
+
+[`TIFFLab.read`](../../Sources/ChromaIO/TIFFLab.swift) selects CIELab or ICCLab from photometric 8 or 9 and
+rejects JPEG compression. It presents the samples as RGB and hides ICC tag 34675 during ImageIO decompression
+to bypass color matching. `TIFFLab.write` emits uncompressed CIELab strips with unassociated alpha and embeds
+Generic Lab when profile embedding is enabled.
+
+`AppModel.open` uses the compatible Color Settings RGB default as the Lab carrier, with system sRGB as fallback.
+Open and export use the selected intent and black point compensation. Integer carriers clip and quantize RGB,
+which can change Lab codes on export.
+
+## Flat formats and memory use
+
+On the ImageIO path, [`RasterIO.read`](../../Sources/ChromaIO/RasterIO.swift) decodes the primary image, applies
+orientation and chooses storage from the source model and depth. It recognizes fax-compressed bilevel TIFF even when
+ImageIO expands it to Gray. Non-CMYK flat images become one position-locked Background raster.
+Native CMYK flat import requires [TIFF](#cmyk-interchange).
+
+[`RasterICC`](../../Sources/ChromaIO/RasterICC.swift) extracts container ICC bytes without calling
+`CGColorSpace.copyICCData()`. It supports PNG iCCP, segmented JPEG APP2, classic and BigTIFF ICC fields,
+a HEIF primary item's ICC color property, WebP ICCP, BMP V5, JPEG 2000 color boxes and GIF ICC extensions.
+When the ICC is absent, `WorkingColorProfile.fileRGB` and `fileGray` assume system sRGB and Generic Gray Gamma 2.2,
+respectively. CMYK readers assume Generic CMYK. Open can substitute a [Color Settings default](ui.md#color-profiles)
+through `AppModel.assumingColorSettings`. An unsupported container with an ImageIO-reported ICC, a damaged payload
+or a profile for a different model produces an open error. `ImageTiles` copies accessible device samples for managed
+Gray and [16-bit import](#16-bit-flat-files). RGB drawing uses the source profile.
+
+[`RasterICCExport`](../../Sources/ChromaIO/RasterICCExport.swift) repairs tagged RGB and managed Gray output
+after ImageIO using `RasterExportLayout.exportProfile`, which can be a managed Gray document's RGB carrier.
+`RasterIO.write` repairs the profile inside the atomic save. PNG and JPEG can add or replace their profile
+metadata. TIFF and HEIC repair existing fields or properties. WebP, GIF and BMP can omit the tag when the encoder
+leaves it out. Non-TIFF Lab uses its RGB carrier when embedding is enabled, with tagging handled by ImageIO
+on the streamed `RasterIO.write` path.
+
+| Document mode | Flat export available through [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) |
+| --- | --- |
+| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, TIFF, WebP, GIF and BMP are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes managed Gray codes in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
+| CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF as the flat choice. It requires actual size and the embedded working profile for TIFF, PSD and Chroma. Quick Export as PNG is gated too. |
+
+[`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) requests 16-bit channels for PNG/TIFF when selected. TIFF
+also honors document depth and packs Bitmap. JPEG and BMP flatten transparency over white. GIF, HEIC
+and WebP receive premultiplied input. Straight RGB PNG and TIFF convert Float32 composite rows
+directly to the requested integer channel depth. [`RasterIO.destinationType`](../../Sources/ChromaIO/RasterIO.swift) checks encoder availability
+on the host. A format appearing in the menu does not guarantee ImageIO can encode it.
+
+[`Compositor.exportSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) materializes composites up to three million
+pixels when the document uses neither Float32 storage nor the exact 16-bit path. All other composites use
+[`MetalCompositeBands`](../../Sources/ChromaRender/Export/MetalCompositeBands.swift), with two reusable
+readback slots and serial borrowed access. [`RasterIO.write`](../../Sources/ChromaIO/RasterIO.swift) uses a sequential provider for
+actual-size PNG, JPEG and TIFF and a positional provider for the other encoders. The data consumer sends
+encoded chunks to the atomic file transaction. `Exact16ExportBands` scales exact flat exports in bands.
+Other scaled flat exports flatten to a full working buffer for Core Graphics resampling.
+The `PixelBuffer` export overload can also buffer encoded data in memory.
+
+[`PSDMergedChannels`](../../Sources/ChromaIO/PSDMergedChannels.swift) spools merged bands by plane in temporary files
+for PSD plane order. Lab uses this path even with a materialized composite, which `PSDWriter.write` wraps as
+a band source. `DocumentIO.writePSD` can write other materialized RGB-backed composites directly. Native CMYK PSD
+has its own row writer.
+
+## Save ordering, identity and quit
+
+[`DocumentActions.write`](../../Sources/ChromaUI/App/DocumentActions.swift) ends pending tool edits before capturing the committed
+document, current history entry and pixel aspect. It queues a detached write and orders it after the
+previous save from the same session and previous writes to the same destination across windows.
+`SaveDestination` identifies the parent directory by device/inode plus a filename folded only on a
+case-insensitive volume. This works for a new filename. Unknown destination identities conservatively
+serialize. Save during a pending Save As follows its destination.
+
+On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
+compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
+window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/DocumentActions.swift) can await a pending save and reassess.
+[`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
+saves are outstanding, then reevaluates dirty sessions before review. These checks cover queued document
+saves. An ordinary Export is a separate task.
+
+## Tests that guard this
+
+| Test file | What it catches |
+| --- | --- |
+| [NativePathTests.swift](../../Tests/ChromaIOTests/NativePathTests.swift) | Optional path fields, the container version, and round-trip geometry and active path identity. |
+| [NativeAnnotationsTests.swift](../../Tests/ChromaIOTests/NativeAnnotationsTests.swift) | `documentsWithoutAnnotationsWriteNeitherField` and `readKeepsOnlyAnnotationsTheDocumentCanHold` read the manifest through the header and check the optional fields. |
+| [NativeV12Tests.swift](../../Tests/ChromaIOTests/NativeV12Tests.swift) | `readsLegacyContainer` and `predictorRoundTripsRawBits` exercise old containers and lossless tile coding. |
+| [NativeDocumentTests.swift](../../Tests/ChromaIOTests/NativeDocumentTests.swift) | `roundTrip` and `emptyLayerTreeAndSelectionPresence` check native editable state. |
+| [CMYKPSDPlateTests.swift](../../Tests/ChromaIOTests/CMYKPSDPlateTests.swift) | `layerAndMergedChannels` and `maskPrecision` inspect plate encoding and mask limits. |
+| [PSDAnnotationTests.swift](../../Tests/ChromaIOTests/PSDAnnotationTests.swift) | `roundTripDocumentAnnotations` checks the PSD resource layout and editable annotations in RGB and native CMYK PSD and PSB. `ignoresDamagedOptionalResourcePayloads` checks malformed metadata and adjacent resource recovery. |
+| [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
+| [DocumentSaveOrderingTests.swift](../../Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. |

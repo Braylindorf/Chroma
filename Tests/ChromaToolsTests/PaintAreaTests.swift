@@ -1,0 +1,228 @@
+import ChromaCore
+import CoreGraphics
+import Metal
+import Testing
+@testable import ChromaTools
+
+@MainActor
+@Suite struct PaintAreaTests {
+    @Test func bucketToleranceContiguousAndGlobal() throws {
+        var source = PixelBuffer(width: 9, height: 3, fill: .white)
+        for y in 0..<3 {
+            for (x, v) in [(1, Float(0.12)), (2, 0.18), (3, 0.27), (4, 0.3), (7, 0.15)] {
+                source.setPixel(x, y, RGBA(white: v).premultiplied)
+            }
+        }
+        let layer = Layer.pixels("Source", buffer: source)
+        let doc = Document(size: source.size, layers: [layer])
+        let ctx = MockToolContext(doc)
+        let tool = try #require(PaintTools.make(.paintBucket))
+        ctx.foregroundColor = paintRed
+        ctx.options.paint.fillTolerance = 17
+        ctx.options.paint.fillAntiAlias = false
+        click(tool, paintEvent(1.5, 1.5), ctx)
+        #expect(ctx.color(1, 1) == paintRed)
+        #expect(ctx.color(2, 1) == paintRed)
+        #expect(ctx.pixel(3, 1) == source.pixel(3, 1))
+        #expect(ctx.pixel(7, 1) == source.pixel(7, 1))
+
+        let other = MockToolContext(doc)
+        other.foregroundColor = paintBlue
+        other.options.paint.fillTolerance = 17
+        other.options.paint.fillContiguous = false
+        other.options.paint.fillAntiAlias = false
+        click(tool, paintEvent(1.5, 1.5), other)
+        #expect(other.color(7, 1) == paintBlue)
+        #expect(other.pixel(4, 1) == source.pixel(4, 1))
+        #expect(other.actions == ["Paint Bucket Tool"])
+    }
+
+    @Test func bucketSamplesCompositeWithSoftEdgeAndSelection() throws {
+        var merged = PixelBuffer(width: 7, height: 3, fill: .white)
+        for y in 0..<3 {
+            merged.setPixel(1, y, RGBA(white: 0.15).premultiplied)
+            merged.setPixel(2, y, RGBA(white: 0.24).premultiplied)
+            merged.setPixel(3, y, RGBA(white: 0.15).premultiplied)
+        }
+        let ctx = MockToolContext(width: 7, height: 3)
+        ctx.merged = merged
+        ctx.document.selection = Selection(rect: IntRect(x: 1, y: 0, width: 3, height: 2), canvas: merged.size)
+        ctx.foregroundColor = paintBlue
+        ctx.options.paint.fillSampleAllLayers = true
+        ctx.options.paint.fillTolerance = 20
+        ctx.options.paint.fillOpacity = 0.75
+        let tool = try #require(PaintTools.make(.paintBucket))
+        click(tool, paintEvent(1.5, 0.5), ctx)
+        #expect(ctx.composites == 1)
+        #expect(ctx.pixel(1, 0).w == 0.75)
+        #expect(ctx.pixel(2, 0).w > 0 && ctx.pixel(2, 0).w < 0.75)
+        #expect(ctx.pixel(3, 0).w == 0)
+        #expect(ctx.pixel(1, 2).w == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func bucketIncludesExactByteToleranceBoundary(_ contiguous: Bool) throws {
+        var source = PixelBuffer(width: 4, height: 1)
+        for (x, byte) in [143, 144, 145, 144].enumerated() {
+            source.setPixel(x, 0, RGBA(white: Float(byte) / 255).premultiplied)
+        }
+        let layer = Layer.pixels("Byte colors", buffer: source, format: .rgba8)
+        let ctx = MockToolContext(Document(size: source.size, layers: [layer]))
+        ctx.foregroundColor = paintRed
+        ctx.options.paint.fillTolerance = 1
+        ctx.options.paint.fillContiguous = contiguous
+        ctx.options.paint.fillAntiAlias = false
+        let tool = try #require(PaintTools.make(.paintBucket))
+        click(tool, paintEvent(0.5, 0.5), ctx)
+        #expect(ctx.color(1, 0) == paintRed)
+        #expect(ctx.color(2, 0) != paintRed)
+        #expect((ctx.color(3, 0) == paintRed) == !contiguous)
+    }
+
+    @Test(arguments: GradientStyle.allCases)
+    func gradientColorsByStyle(_ style: GradientStyle) throws {
+        let ctx = MockToolContext(width: 40, height: 32)
+        ctx.options.paint.gradientStyle = style
+        ctx.options.paint.gradientDither = false
+        ctx.foregroundColor = paintRed
+        ctx.backgroundColor = paintBlue
+        let tool = try #require(PaintTools.make(.gradient))
+        tool.mouseDown(paintEvent(12.5, 12.5), ctx)
+        tool.mouseDragged(paintEvent(20.5, 12.5), ctx)
+        #expect(ctx.actions.isEmpty)
+        #expect(!tool.overlay(ctx).isEmpty)
+        #expect(ctx.color(12, 12) == paintRed)
+        let sample: (Int, Int, Float)
+        switch style {
+        case .linear:
+            #expect(ctx.color(20, 20) == paintBlue)
+            sample = (16, 20, 0.5)
+        case .radial:
+            #expect(ctx.color(12, 20) == paintBlue)
+            sample = (12, 16, 0.5)
+        case .reflected:
+            #expect(ctx.color(4, 25) == paintBlue)
+            sample = (8, 20, 0.5)
+        case .diamond:
+            #expect(ctx.color(16, 16) == paintBlue)
+            sample = (14, 14, 0.5)
+        case .angle:
+            #expect(ctx.color(20, 12) == paintRed)
+            sample = (12, 16, 0.25)
+        }
+        #expect(abs(ctx.color(sample.0, sample.1).b - sample.2) < 0.001)
+        tool.mouseUp(paintEvent(20.5, 12.5), ctx)
+        #expect(ctx.actions == ["Gradient Tool"])
+        #expect(tool.overlay(ctx).isEmpty)
+    }
+
+    @Test func gradientPreviewResetsBaseAndShiftConstrainsAngle() throws {
+        let ctx = MockToolContext(width: 48, height: 24)
+        ctx.foregroundColor = paintRed
+        ctx.options.paint.gradientPreset = .foregroundToTransparent
+        ctx.options.paint.gradientDither = false
+        let tool = try #require(PaintTools.make(.gradient))
+        tool.mouseDown(paintEvent(4.5, 4.5), ctx)
+        tool.mouseDragged(paintEvent(28.5, 7.5, .shift), ctx)
+        let line = try #require(tool.overlay(ctx).first)
+        if case .line(let origin, let endpoint, .accent) = line {
+            #expect(origin.y == endpoint.y)
+        } else { Issue.record("Expected a gradient line") }
+        #expect(ctx.pixel(19, 4).w > 0)
+        tool.mouseDragged(paintEvent(12.5, 4.5), ctx)
+        #expect(ctx.pixel(19, 4).w == 0)
+        #expect(ctx.pixel(4, 4).w == 1)
+        #expect(tool.keyDown(.escape, modifiers: [], ctx))
+        #expect(ctx.pixel(4, 4).w == 0)
+        #expect(ctx.actions.isEmpty)
+    }
+
+    @Test func gradientPresetReverseOpacityAndCustomMidpoint() throws {
+        let ctx = MockToolContext(width: 32, height: 4)
+        ctx.options.paint.gradientPreset = .custom
+        ctx.options.paint.customGradient = Gradient(stops: [
+            .init(location: 0, color: paintBlue, midpoint: 0.25),
+            .init(location: 1, color: paintRed),
+        ])
+        ctx.options.paint.gradientDither = false
+        ctx.options.paint.gradientOpacity = 0.5
+        ctx.options.paint.gradientReverse = true
+        let tool = try #require(PaintTools.make(.gradient))
+        tool.mouseDown(paintEvent(0.5, 0.5), ctx)
+        tool.mouseUp(paintEvent(16.5, 0.5), ctx)
+        #expect(ctx.color(0, 0) == paintRed.withAlpha(0.5))
+        #expect(ctx.color(16, 0) == paintBlue.withAlpha(0.5))
+        #expect(ctx.pixel(12, 0) == SIMD4(0.25, 0, 0.25, 0.5))
+    }
+
+    @Test(arguments: GradientStyle.allCases)
+    func metalGradientMatchesCPUWithFeatheredSelection(_ style: GradientStyle) throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let ctx = MockToolContext(width: 384, height: 360, background: RGBA(white: 0.25, a: 0.5))
+        let layer = try #require(ctx.document.activeLayerID)
+        ctx.document.updateLayer(layer) { $0.locks = .transparency }
+        var mask = GrayBuffer(size: ctx.document.size, value: 255)
+        mask[198, 205] = 128
+        mask[201, 205] = 0
+        ctx.document.selection = Selection(mask: mask)
+        ctx.options.paint.gradientStyle = style
+        ctx.options.paint.gradientPreset = .foregroundToTransparent
+        ctx.options.paint.gradientOpacity = 0.7
+        ctx.options.paint.gradientReverse = true
+        let destination = try #require(PaintDestination(ctx))
+        let paint = GradientPaint(ctx.options.paint, foreground: paintRed, background: paintBlue)
+        let axis = GradientAxis(start: CGPoint(x: 180.5, y: 180.5), end: CGPoint(x: 240.5, y: 195.5), style: style)
+        let metal = try #require(GradientMetal(destination: destination, paint: paint))
+        let base = try #require(ctx.document.activeLayer)
+        let gpu = try #require(metal.render(axis, from: base))
+        #expect(gpu.dirty != nil)
+        var reference = base
+        #expect(destination.render(into: &reference, in: destination.bounds, mode: paint.mode,
+                                   opacity: paint.opacity, color: { paint.pixel($0, $1, axis: axis) }) != nil)
+        let cpu = try #require(reference.raster)
+        for point in [IntPoint(x: 198, y: 205), IntPoint(x: 201, y: 205),
+                      IntPoint(x: 180, y: 180), IntPoint(x: 140, y: 111),
+                      IntPoint(x: 200, y: 200), IntPoint(x: 340, y: 290)] {
+            let expected = cpu.pixel(atDocument: point)
+            let actual = gpu.image.pixel(point.x, point.y)
+            for channel in 0..<4 { #expect(abs(expected[channel] - actual[channel]) < 0.001) }
+            #expect(actual.w == 0.5)
+        }
+    }
+
+    @Test func eyedropperAveragesSampleSquareAndTargetsBackground() throws {
+        var image = PixelBuffer(width: 5, height: 5, fill: .black)
+        image.setPixel(2, 2, RGBA.white.premultiplied)
+        let ctx = MockToolContext(Document(size: image.size, layers: [.pixels("Sample", buffer: image)]))
+        ctx.options.paint.eyedropperSampleSize = 3
+        ctx.options.paint.eyedropperSampleAllLayers = false
+        let tool = try #require(PaintTools.make(.eyedropper))
+        tool.mouseDown(paintEvent(2.5, 2.5), ctx)
+        #expect(abs(ctx.foregroundColor.r - 1 / 9) < 0.0001)
+        #expect(tool.overlay(ctx).count == 1)
+        tool.mouseDragged(paintEvent(0.5, 0.5, .option), ctx)
+        #expect(ctx.backgroundColor == .black)
+        tool.mouseUp(paintEvent(0.5, 0.5, .option), ctx)
+        #expect(tool.overlay(ctx).isEmpty)
+        #expect(ctx.composites == 0)
+
+        ctx.options.paint.eyedropperSampleAllLayers = true
+        ctx.merged = PixelBuffer(width: 5, height: 5, fill: paintBlue)
+        tool.mouseDown(paintEvent(2.5, 2.5), ctx)
+        #expect(ctx.foregroundColor == paintBlue)
+        #expect(tool.keyDown(.escape, modifiers: [], ctx))
+        #expect(abs(ctx.foregroundColor.r - 1 / 9) < 0.0001)
+        #expect(ctx.composites == 1)
+        #expect(ctx.actions.isEmpty)
+    }
+
+    @Test func factoryRoutesAllPaintTools() throws {
+        for id: ToolID in [.brush, .pencil, .eraser, .cloneStamp, .spotHealing, .blur, .sharpen,
+                           .smudge, .dodge, .burn, .sponge, .paintBucket, .gradient, .eyedropper] {
+            let tool = try #require(PaintTools.make(id))
+            #expect(tool.id == id)
+            #expect(!(ToolFactory.make(id) is PlaceholderTool))
+        }
+        #expect(PaintTools.make(.move) == nil)
+    }
+}

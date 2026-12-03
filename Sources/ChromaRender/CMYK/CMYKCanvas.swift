@@ -1,0 +1,279 @@
+import ChromaCore
+import CoreGraphics
+import Metal
+import PrismColorCore
+
+/// A display tile is a finished, associated linear-P3 composite. Its lower levels never see raw inks.
+final class CMYKCanvas {
+    private struct Dependency: Hashable {
+        let layer: LayerID
+        let depth: Int
+        let opacity, fill: Float
+        let offset: IntPoint
+        let maskVersion: UInt64?
+        let maskOrigin: IntPoint?
+        let outside: UInt8?
+        let versions: [UInt64]
+    }
+    private struct Key: Hashable {
+        let size: IntSize
+        let layers: [Dependency]
+        let width, height, level: Int
+    }
+    private var cache = RenderTextureLRU<Key, any MTLTexture>(budget: 64*1024*1024)
+    private var bindings = RenderTextureLRU<UInt64, CMYKTileBinding>(budget: 32*1024*1024)
+    private var profile: CMYKProfile?
+    private var transform: ProfileDisplayKernel?
+    private var fallback: InkColorTransform?
+    private var linearReference: ICCConversion?
+    private var pending: FrameCommand?
+    private var lastTarget: CanvasTarget?
+    private var lastTexture: (any MTLTexture)?
+    private var lastLayout: [Dependency] = []
+    private var lastRasters: [CMYKRaster] = []
+    private var lastSize = IntSize.zero
+    private var lastKeys: [TileCoord: Key] = [:]
+
+    func render(_ doc: Document, target: CanvasTarget, context: MetalContext, forCanvas: Bool,
+                checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws -> any MTLTexture {
+        try doc.validateInkStack()
+        guard let profile = doc.cmykProfile else { throw CMYKDocumentError.missingProfile }
+        if self.profile?.digest != profile.digest || pending?.failed == true {
+            let next = try ProfileDisplayKernel(profile: profile, device: context.device)
+            let cpu = next == nil ? try ProfileDisplayKernel.preview(profile) : nil
+            linearReference = try cpu?.ownedReference()
+            transform = next
+            fallback = cpu
+            self.profile = profile
+            cache.removeAll()
+            lastTexture = nil
+            lastKeys.removeAll()
+        }
+        let rect = target.grid.covering(target.rect)
+        let level = target.grid.factor.trailingZeroBitCount
+        func command() throws -> FrameCommand {
+            if forCanvas { return try context.makeFrameCommand(label: "CMYK display composite") }
+            guard let cb = context.queue.makeCommandBuffer() else { throw RenderError.commandFailure(nil) }
+            return .legacy(cb)
+        }
+        var batch: FrameCommand?
+        var batchSize = 0
+        // Entries in the current command cannot be reused by another render until its GPU writes finish.
+        var staged: [Key: any MTLTexture] = [:]
+        func finishBatch() throws {
+            guard let command = batch else { return }
+            command.commit()
+            pending = command
+            try command.waitUntilCompleted()
+            for (key, texture) in staged {
+                cache.store(texture, for: key, bytes: texture.width * texture.height * 8)
+            }
+            staged.removeAll(keepingCapacity: true)
+            batch = nil
+            batchSize = 0
+            cache.trim()
+            bindings.trim()
+        }
+        let compatible = lastTarget == target && lastSize == doc.size && lastTexture != nil
+        let layout = dependencies(doc.layers, in: .zero, depth: 0)
+        let rasters = doc.allLayers.compactMap(\.inkRaster)
+        var keys = compatible ? lastKeys : [:]
+        let coords: [TileCoord]
+        if compatible, lastLayout == layout, rasters.count == lastRasters.count {
+            var dirty = Set<TileCoord>()
+            for (old, new) in zip(lastRasters, rasters) where old.revision != new.revision || old.offset != new.offset {
+                func include(_ c: TileCoord, offset: IntPoint) {
+                    let changed = TiledSurface.tileRect(c).offset(by: offset).intersection(target.rect)
+                    if !changed.isEmpty { dirty.formUnion(TiledSurface.tileCoords(covering: changed)) }
+                }
+                for (c, t) in old.tiles where new.offset != old.offset || new.tiles[c]?.version != t.version {
+                    include(c, offset: old.offset)
+                }
+                for (c, t) in new.tiles where new.offset != old.offset || old.tiles[c]?.version != t.version {
+                    include(c, offset: new.offset)
+                }
+            }
+            coords = Array(dirty)
+        } else {
+            coords = Array(TiledSurface.tileCoords(covering: target.rect))
+        }
+        var changed: [(IntRect, IntRect, Key)] = []
+        for coord in coords {
+            let region = TiledSurface.tileRect(coord)
+            let clipped = region.intersection(doc.bounds)
+            let key = Key(size: clipped.size, layers: dependencies(doc.layers, in: clipped, depth: 0),
+                          width: doc.size.width, height: doc.size.height, level: level)
+            keys[coord] = key
+            if !compatible || lastKeys[coord] != key { changed.append((region, clipped, key)) }
+        }
+        if changed.isEmpty, compatible, let lastTexture {
+            lastRasters = rasters
+            lastLayout = layout
+            return lastTexture
+        }
+        let output = try context.makeCompositeTexture(rect.size, storage: .shared)
+        if compatible, changed.count < keys.count, let previous = lastTexture {
+            let cmd = try command()
+            guard let blit = cmd.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }
+            blit.copy(from: previous, origin: MTLOrigin(), size: MTLSize(width: rect.width, height: rect.height, depth: 1),
+                      to: output, origin: MTLOrigin())
+            blit.endEncoding()
+            batch = cmd
+        }
+        // Publish immutable viewport textures. Only damaged tiles need a new display conversion.
+        for (region, clipped, key) in changed {
+            try autoreleasepool {
+                try checkCancellation()
+                if batch == nil { batch = try command() }
+                guard let cmd = batch else { throw RenderError.commandFailure(nil) }
+                let display: any MTLTexture
+                if let existing = staged[key] ?? cache.value(for: key) { display = existing }
+                else {
+                    let side = IntSize(width: Tile.size, height: Tile.size)
+                    let full = try context.makeCompositeTexture(side, storage: .shared, mipmapped: level > 0)
+                    if let transform {
+                        let scratch = try CMYKComposite(size: side, context: context)
+                        try scratch.clear(context: context, command: cmd)
+                        try draw(doc.layers, into: scratch, region: clipped, context: context, command: cmd)
+                        try transform.encode(ink: scratch.ink, alpha: scratch.alpha, into: full, command: cmd)
+                    } else if let fallback {
+                        try cpuTile(doc, rect: clipped, into: full, conversion: fallback)
+                    }
+                    if level == 0 { display = full }
+                    else {
+                        let length = Tile.size >> level
+                        display = try context.makeCompositeTexture(IntSize(width: length, height: length), storage: .shared)
+                        guard let mip = full.makeTextureView(pixelFormat: .rgba16Float, textureType: .type2D,
+                                  levels: level..<level+1, slices: 0..<1),
+                              let blit = cmd.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }
+                        blit.generateMipmaps(for: full)
+                        blit.copy(from: mip, origin: MTLOrigin(), size: MTLSize(width: length, height: length, depth: 1),
+                                  to: display, origin: MTLOrigin())
+                        blit.endEncoding()
+                        if clipped.size != side {
+                            let state = try context.computePipeline("normalizeCMYKEdge")
+                            guard let encoder = cmd.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+                            encoder.setComputePipelineState(state)
+                            encoder.setTexture(display, index: 0)
+                            encoder.setTexture(full, index: 1)
+                            var valid = SIMD4<UInt32>(UInt32(clipped.width), UInt32(clipped.height), UInt32(target.grid.factor), 0)
+                            try encoder.setBytes(&valid, length: MemoryLayout.size(ofValue: valid), index: 0)
+                            dispatch(encoder, pipeline: state, size: IntSize(width: length, height: length))
+                            encoder.textureBarrier()
+                            encoder.endEncoding()
+                        }
+                    }
+                    staged[key] = display
+                }
+                let tile = target.grid.covering(region), overlap = rect.intersection(tile)
+                guard let blit = cmd.makeBlitCommandEncoder()
+                else { throw RenderError.commandFailure(nil) }
+                blit.copy(from: display, origin: MTLOrigin(x: overlap.x-tile.x, y: overlap.y-tile.y, z: 0),
+                          size: MTLSize(width: overlap.width, height: overlap.height, depth: 1), to: output,
+                          origin: MTLOrigin(x: overlap.x-rect.x,y: overlap.y-rect.y,z: 0))
+                blit.endEncoding()
+                batchSize += 1
+                if batchSize == 8 { try finishBatch() }
+            }
+        }
+        // The caller consumes this texture on its own queue (canvas and panel readback may differ).
+        try finishBatch()
+        lastTexture = output
+        lastLayout = layout
+        lastRasters = rasters
+        lastSize = doc.size
+        lastKeys = keys
+        lastTarget = target
+        return output
+    }
+
+    private func dependencies(_ layers: [Layer], in rect: IntRect, depth: Int) -> [Dependency] {
+        var result: [Dependency] = []
+        for l in layers where l.isVisible {
+            let raster = l.inkRaster, offset = raster?.offset ?? .zero
+            let local = rect.offsetBy(dx: -offset.x, dy: -offset.y)
+            let versions = raster.map { r in TiledSurface.tileCoords(covering: local).map { r.tiles[$0]?.version ?? 0 } } ?? []
+            // Aligned document cells may share the very same COW tiles. Key display pixels
+            // by their source phase, coverage and versions, including the mask's local origin.
+            // The empty rectangle requests stack layout only, independently of any viewport.
+            let layoutOnly = rect.isEmpty
+            if !layoutOnly, raster != nil, !versions.contains(where: { $0 != 0 }) { continue }
+            let children = l.children.map { dependencies($0, in: rect, depth: depth+1) }
+            if !layoutOnly, children?.isEmpty == true { continue }
+            let mask = l.mask.flatMap { $0.isEnabled ? $0 : nil }
+            let phase = layoutOnly ? offset : IntPoint(x: offset.x & (Tile.size-1), y: offset.y & (Tile.size-1))
+            result.append(Dependency(layer: l.id, depth: depth, opacity: l.opacity, fill: l.fillOpacity, offset: phase,
+                                     maskVersion: mask?.revision, maskOrigin: mask.map { $0.origin - rect.origin },
+                                     outside: mask?.defaultValue, versions: versions))
+            if let children { result += children }
+        }
+        return result
+    }
+
+    private func draw(_ layers: [Layer], into target: CMYKComposite, region: IntRect, context: MetalContext,
+                      command: FrameCommand) throws {
+        for layer in layers where layer.isVisible && layer.opacity > 0 {
+            let mask = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
+            let maskRect = mask.map { $0.bounds.offset(by: $0.origin).intersection(region) }
+            let maskTex: (any MTLTexture)?
+            if let mask, let maskRect, !maskRect.isEmpty {
+                maskTex = try context.makeMaskTexture(mask, rect: maskRect.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y))
+            } else { maskTex = nil }
+            let outside = Float(mask?.defaultValue ?? 255) / 255
+            let opacity = layer.opacity*layer.fillOpacity*(maskTex == nil ? outside : 1)
+            if let group = layer.children {
+                let scratch = try CMYKComposite(size: IntSize(width: target.ink.width, height: target.ink.height), context: context)
+                try scratch.clear(context: context, command: command)
+                try draw(group, into: scratch, region: region, context: context, command: command)
+                try target.draw(ink: scratch.ink, alpha: scratch.alpha, source: .zero, destination: .zero,
+                                size: region.size, opacity: opacity, associated: true, mask: maskTex,
+                                maskOrigin: region.origin - (maskRect?.origin ?? .zero), outside: outside, command: command)
+            } else if let r = layer.inkRaster {
+                let local = region.offsetBy(dx: -r.offset.x, dy: -r.offset.y)
+                for coord in TiledSurface.tileCoords(covering: local) {
+                    guard let tile = r.tiles[coord] else { continue }
+                    let binding: CMYKTileBinding
+                    if let value = bindings.value(for: tile.version) { binding = value }
+                    else {
+                        binding = try CMYKTileBinding(tile, context: context)
+                        bindings.store(binding, for: tile.version, bytes: tile.format.byteCount)
+                    }
+                    let tileRect = TiledSurface.tileRect(coord).offset(by: r.offset)
+                    let part = region.intersection(tileRect)
+                    try target.draw(ink: binding.ink.texture, alpha: binding.alpha.texture, source: part.origin-tileRect.origin,
+                                    destination: part.origin-region.origin, size: part.size, opacity: opacity, associated: false,
+                                    mask: maskTex, maskOrigin: part.origin - (maskRect?.origin ?? .zero), outside: outside,
+                                    command: command, inkLease: binding.ink.residency, alphaLease: binding.alpha.residency)
+                }
+            }
+        }
+    }
+
+    private func cpuTile(_ doc: Document, rect: IntRect, into texture: any MTLTexture, conversion: InkColorTransform) throws {
+        var pixels = [SIMD4<Float16>](repeating: .zero, count: Tile.size*Tile.size)
+        for y in 0..<rect.height {
+            let samples = doc.mergedInkRow(at: IntPoint(x: rect.x, y: rect.y+y), width: rect.width)
+            if let linearReference {
+                for x in samples.indices {
+                    let a = Double(samples[x].alpha)
+                    let color = try linearReference.linearRGB(SIMD4<Double>(samples[x].straight)) * a
+                    pixels[y*Tile.size+x] = SIMD4<Float16>(SIMD4(color, a))
+                }
+                continue
+            }
+            let rgb = try conversion.convert(samples.flatMap { s in [s.straight.x,s.straight.y,s.straight.z,s.straight.w] })
+            for x in samples.indices {
+                let a = samples[x].alpha
+                func decode(_ encoded: Float) -> Float {
+                    let v = abs(encoded)
+                    return copysign(v <= 0.04045 ? v/12.92 : pow((v+0.055)/1.055, 2.4), encoded)
+                }
+                pixels[y*Tile.size+x] = SIMD4<Float16>(SIMD4(decode(rgb[x*3])*a, decode(rgb[x*3+1])*a, decode(rgb[x*3+2])*a, a))
+            }
+        }
+        pixels.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0,0,Tile.size,Tile.size), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: Tile.size*8)
+        }
+    }
+}

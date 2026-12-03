@@ -1,0 +1,223 @@
+// Why a command can't run right now. `nil` means it can. Menus disable the item; buttons show the reason as
+// their help tag (Aurora: disabled controls say why).
+import ChromaCore
+import ChromaIO
+import ChromaRender
+import ChromaTools
+import Foundation
+
+public extension EditorSession {
+    /// Reads observed state only (safe inside SwiftUI bodies and command builders).
+    struct Availability {
+        let doc: Document
+        let session: EditorSession
+        let exact16Reason: String?
+
+        init(doc: Document, session: EditorSession) {
+            self.doc = doc
+            self.session = session
+            self.exact16Reason = doc.exact16BitEditingUnavailableReason
+        }
+
+        var activeLayer: Layer? { doc.activeLayer }
+
+        public var needsLayer: String? { activeLayer == nil ? "Select a layer first." : nil }
+
+        public var needsPixelLayer: String? { exactPixelEdit }
+
+        var exactPixelEdit: String? {
+            guard let l = activeLayer else { return "Select a layer first." }
+            if l.kind != .pixels { return "“\(l.name)” isn't a pixel layer. Rasterize it first." }
+            if l.locks.contains(.pixels) { return "“\(l.name)” is locked." }
+            return nil
+        }
+
+        var clearPixels: String? { exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) }
+
+        public var needsSelection: String? { doc.selection == nil ? "Make a selection first." : nil }
+
+        public var needsSelectionAndPixels: String? { needsSelection ?? needsPixelLayer }
+
+        var copyPixels: String? {
+            if activeLayer?.raster?.surface.format == .rgba16u {
+                return EditorSession.exact16CopyReason(doc, cut: false)
+            }
+            return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
+        }
+
+        var cutPixels: String? {
+            if activeLayer?.raster?.surface.format == .rgba16u {
+                return EditorSession.exact16CopyReason(doc, cut: true)
+            }
+            return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? needsSelectionAndPixels
+        }
+
+        public var copy: String? {
+            guard let l = activeLayer else { return "Select a layer first." }
+            return l.raster == nil ? "“\(l.name)” has no pixels to copy." : nil
+        }
+
+        public var mergeDown: String? {
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
+            guard let id = doc.activeLayerID, let sib = doc.siblings(of: id) else { return "Select a layer first." }
+            guard sib.index > 0 else { return "There's no layer below to merge into." }
+            return sib.layers[sib.index - 1].kind == .pixels ? nil : "The layer below isn't a pixel layer."
+        }
+
+        public var mergeVisible: String? {
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
+            var visible = 0
+            for l in doc.layers where l.isVisible { visible += 1; if visible > 1 { return nil } }
+            return "Only one layer is visible."
+        }
+
+        public var flatten: String? {
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
+            if doc.layers.count == 1, doc.layers[0].kind == .pixels, doc.layers[0].mask == nil { return "The image is already flat." }
+            return nil
+        }
+
+        public var rasterize: String? {
+            guard let l = activeLayer else { return "Select a layer first." }
+            return EditorSession.rasterizeReason(l, in: doc)
+        }
+
+        public var ungroup: String? { activeLayer?.isGroup == true ? nil : "Select a group to ungroup." }
+
+        public var hasMask: String? { activeLayer?.mask == nil ? "The layer has no mask." : nil }
+
+        public var canAddMask: String? {
+            guard let l = activeLayer else { return "Select a layer first." }
+            return l.mask == nil ? nil : "The layer already has a mask."
+        }
+
+        public var applyMask: String? {
+            if let reason = InkOperation.maskApplication.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
+            guard let l = activeLayer else { return "Select a layer first." }
+            if l.mask == nil { return "The layer has no mask." }
+            return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
+        }
+
+        public var clippingMask: String? {
+            EditorSession.clippingMaskUnavailableReason(in: doc, for: doc.activeLayerID)
+        }
+
+        public func arrange(up: Bool) -> String? {
+            guard let id = doc.activeLayerID, let sib = doc.siblings(of: id) else { return "Select a layer first." }
+            if up { return sib.index < sib.layers.count - 1 ? nil : "The layer is already at the top." }
+            return sib.index > 0 ? nil : "The layer is already at the bottom."
+        }
+
+        public var deleteLayer: String? {
+            guard activeLayer != nil else { return "Select a layer first." }
+            // More than one layer anywhere in the tree (without copying it).
+            return doc.layers.count > 1 || doc.layers.first?.children?.isEmpty == false ? nil : "A document needs at least one layer."
+        }
+
+        public var reselect: String? { session.lastSelection == nil ? "There's no earlier selection." : nil }
+        public var lastFilter: String? { session.lastFilter == nil ? "No filter has been applied yet." : nil }
+        public var clearGuides: String? { doc.guides.isEmpty ? "There are no guides." : nil }
+    }
+
+    /// Observes `menuFacts` rather than every structure change, so menus and help tags re-render only
+    /// when one of these answers changes (selecting another pixel layer usually changes none of them).
+    var availability: Availability { _ = menuFacts; return Availability(doc: document, session: self) }
+}
+
+extension EditorSession {
+    var quickPNGReason: String? { menuFacts.quickPNGReason }
+
+    static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
+        if layer.raster?.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {
+            return Compositor.exactStyleBakeReason(layer)
+        }
+        switch layer.kind {
+        case .text, .shape, .solidColor: return nil
+        default: return "Only type, shape and fill layers can be rasterized."
+        }
+    }
+
+    static func exactAlphaLockReason(_ layer: Layer?) -> String? {
+        guard let layer, layer.raster?.surface.format == .rgba16u,
+              layer.locks.contains(.transparency) || layer.locks.contains(.pixels) else { return nil }
+        return "Unlock pixels and transparency to change exact 16-bit coverage."
+    }
+
+    static func clippingMaskUnavailableReason(in document: Document, for id: LayerID?) -> String? {
+        if let reason = InkOperation.clipping.reason(mode: document.colorMode, depth: document.bitDepth) { return reason }
+        guard let id, let siblings = document.siblings(of: id) else { return "Select a layer first." }
+        // Releasing is always possible, including a flag left on a layer that moved to the bottom of its stack.
+        if siblings.layers[siblings.index].isClippingMask { return nil }
+        guard siblings.index > 0 else { return "There's no layer below to clip to." }
+        let below = siblings.layers[..<siblings.index]
+        let base = below.last { !$0.isClippingMask } ?? below.first
+        return base?.kind == .adjustment ? "Clip the adjustment below to a layer with content first." : nil
+    }
+}
+
+/// Everything the menu bar shows that depends on the document: every `Availability` answer plus the few
+/// titles that name state. `EditorSession` recomputes it after each structural change and writes it only
+/// when it differs; menu bodies read it instead of the document, so most edits don't rebuild the menu bar.
+public struct MenuFacts: Equatable, Sendable {
+    var reasons: [String?] = []
+    /// Layer ▸ Layer Mask ▸ Disable/Enable.
+    public var maskEnabled: Bool?
+    /// Layer ▸ Create/Release Clipping Mask.
+    public var isClippingMask = false
+    var clippingMaskReason: String?
+    var artboardExportReason: String?
+    /// Type ▸ Convert to Paragraph/Point Text (nil: no text layer).
+    public var paragraphText: Bool?
+    public var convertTextReason: String?
+    /// Layer ▸ Layer Style and the Copy/Paste/Clear Layer Style items.
+    public var style = StyleFacts()
+    /// Image ▸ Mode.
+    public var pixelFormat: PixelFormat = .rgba8
+    var activeRasterFormat: PixelFormat?
+    public var colorMode: ColorMode = .rgb
+    public var bitDepth: BitDepth = .eight
+    public var pixelAspectRatio: PixelAspectRatio = .square
+    var exact16Reason: String?
+    var quickPNGReason: String?
+    var layerAlignment: LayerAlignment.Availability?
+
+    /// What the layer-style menu items show for the active layer and the layer selection.
+    public struct StyleFacts: Equatable, Sendable {
+        public var hasActiveLayer = false
+        /// Why effects can't be added to the active layer (nil: they can).
+        public var problem: String? = "Select a layer first."
+        public var activeHasStyle = false
+        public var selectionHasStyle = false
+        public var hasStyledLayers = false
+        public var allEffectsHidden = false
+    }
+
+    @MainActor init() {}
+
+    @MainActor init(_ session: EditorSession) {
+        let a = EditorSession.Availability(doc: session.document, session: session)
+        clippingMaskReason = a.clippingMask
+        reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
+                   a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
+                   a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.copyPixels, a.cutPixels, a.clearPixels]
+        let active = session.document.activeLayer
+        activeRasterFormat = active?.raster?.surface.format
+        maskEnabled = active?.mask?.isEnabled
+        isClippingMask = active?.isClippingMask ?? false
+        paragraphText = session.convertibleTextLayer?.isParagraph
+        convertTextReason = session.convertTextUnavailableReason
+        let doc = session.document
+        layerAlignment = LayerAlignment.Availability(in: doc)
+        artboardExportReason = ArtboardExport.unavailableReason(in: doc)
+        pixelFormat = doc.pixelFormat
+        colorMode = doc.colorMode
+        bitDepth = doc.bitDepth
+        exact16Reason = a.exact16Reason
+        quickPNGReason = ExportFormat.png.unavailableReason(in: doc.colorMode)
+        pixelAspectRatio = doc.pixelAspectRatio
+        let census = doc.styleCensus
+        style = StyleFacts(hasActiveLayer: active != nil, problem: session.styleProblem(active), activeHasStyle: active?.style != nil,
+                           selectionHasStyle: doc.selectionHasStyle, hasStyledLayers: census.styled > 0,
+                           allEffectsHidden: census.styled > 0 && census.enabled == 0)
+    }
+}

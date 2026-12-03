@@ -1,0 +1,240 @@
+// CONTRACT with the UI.
+import ChromaCore
+import Foundation
+import UniformTypeIdentifiers
+
+public enum IOError: LocalizedError, CustomStringConvertible {
+    case unsupportedFormat(String)
+    case corrupt(String)
+    case writeFailed(String)
+    public var errorDescription: String? { description }
+
+    public var description: String {
+        switch self {
+        case .unsupportedFormat(let f): "Chroma doesn't support \(f)."
+        case .corrupt(let why): "The file is damaged: \(why)"
+        case .writeFailed(let why): "Couldn't save: \(why)"
+        }
+    }
+}
+
+public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable {
+    case png, jpeg, heic, tiff, webp, gif, bmp, psd, chroma
+    public func unavailableReason(in mode: ColorMode, exact16Reason _: String? = nil) -> String? {
+        guard mode == .cmyk else { return nil }
+        switch self {
+        case .chroma, .psd, .tiff: return nil
+        default: return "\(displayName) export requires converting this CMYK document to RGB."
+        }
+    }
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .png: "PNG"; case .jpeg: "JPEG"; case .heic: "HEIC"; case .tiff: "TIFF"; case .webp: "WebP"
+        case .gif: "GIF"; case .bmp: "BMP"; case .psd: "PSD"; case .chroma: "Chroma Document"
+        }
+    }
+    public var fileExtension: String {
+        switch self {
+        case .jpeg: "jpg"; case .heic: "heic"; case .tiff: "tiff"; default: rawValue
+        }
+    }
+    /// Whether the format keeps layers.
+    public var isLayered: Bool { self == .psd || self == .chroma }
+    public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp }
+    public var supportsTransparency: Bool { self != .jpeg && self != .bmp }
+}
+
+public struct ExportOptions: Sendable, Equatable {
+    /// 0…1 for lossy formats.
+    public var quality: Double = 0.9
+    /// Embed the document's ICC profile.
+    public var embedColorProfile = true
+    /// Write 16 bits per channel where the format supports it (PNG, TIFF, PSD).
+    public var sixteenBit = false
+    /// Scale factor applied on export (1 = actual size).
+    public var scale: Double = 1
+    /// Intent and black point compensation for Lab file channels.
+    public var labConversion = InkConversionSettings()
+    public init() {}
+}
+
+public enum DocumentIO {
+    /// The Chroma native document type.
+    public static let chromaType = UTType(exportedAs: "com.bsuite.chroma.document", conformingTo: .data)
+
+    /// Types the Open panel accepts.
+    public static var readableTypes: [UTType] {
+        [chromaType, .png, .jpeg, .heic, .heif, .tiff, .gif, .bmp, .webP, UTType(filenameExtension: "psd") ?? .image, .image]
+    }
+
+    /// Opens any supported file. Layered formats (.chroma, .psd) keep layers; others become a
+    /// single "Background" pixel layer. The source profile determines the document working space.
+    public static func read(from url: URL) throws -> Document {
+        try read(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+    }
+
+    /// Opens a file with the designated RGB carrier and conversion policy for Lab channels.
+    public static func read(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
+                            labConversion: InkConversionSettings) throws -> Document {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let signature = try file.read(upToCount: 8) ?? Data()
+        let ext = url.pathExtension.lowercased()
+        if ext == "chroma" || signature == NativeDocument.magic {
+            return try NativeDocument.read(Data(contentsOf: url, options: .mappedIfSafe))
+        }
+        if ext == "psd" || ext == "psb" || signature.starts(with: "8BPS".utf8) {
+            return try PSDReader.read(Data(contentsOf: url, options: .mappedIfSafe),
+                                      labProfile: labProfile, labConversion: labConversion)
+        }
+        return try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion)
+    }
+
+    /// Reads placement files with their native source precision, including Lab composite channels.
+    package static func readForPlacement(from url: URL, into destination: Document,
+                                         settings: InkConversionSettings) throws -> Document {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        if data.starts(with: NativeDocument.magic) { return try NativeDocument.read(data) }
+        let transfer = LabImageTransfer(destination: destination.colorProfile, settings: settings)
+        if data.starts(with: "8BPS".utf8) { return try PSDReader.read(data, labTransfer: transfer) }
+        return try RasterIO.readTransferImage(data, labTransfer: transfer)
+    }
+
+    /// Writes the native layered format (round-trips the editable document state).
+    public static func writeNative(_ document: Document, to url: URL) throws {
+        try NativeDocument.write(document, to: url)
+    }
+
+    /// Writes a layered 8-bit PSD. `flattened` is the document composite.
+    public static func writePSD(_ document: Document, flattened: PixelBuffer, to url: URL) throws {
+        try writePSD(document, flattened: flattened, options: ExportOptions(), to: url)
+    }
+
+    /// Writes a layered PSD, optionally in 16-bit RGB and with an embedded ICC profile.
+    /// Writes PSB when either dimension exceeds 30,000 pixels or the destination uses .psb.
+    public static func writePSD(_ document: Document, flattened: PixelBuffer, options: ExportOptions, to url: URL) throws {
+        guard options.scale == 1 else { throw IOError.writeFailed("PSD export requires actual size") }
+        try PSDWriter.write(document, flattened: flattened, options: options, to: url)
+    }
+
+    /// Writes a layered PSD, reading the merged image in horizontal bands.
+    public static func writePSD(_ document: Document, composite: any CompositeBandSource,
+                                options: ExportOptions = ExportOptions(), to url: URL) throws {
+        guard options.scale == 1 else { throw IOError.writeFailed("PSD export requires actual size") }
+        try autoreleasepool {
+            if let flat = composite.materializedPixels {
+                try PSDWriter.write(document, flattened: flat, options: options, to: url)
+            } else {
+                try PSDWriter.write(document, composite: composite, options: options, to: url)
+            }
+        }
+    }
+
+    /// Writes a flat image format from a serial composite band source.
+    public static func export(_ composite: any CompositeBandSource, colorProfile: ColorProfile, resolution: Double,
+                              format: ExportFormat, options: ExportOptions, to url: URL) throws {
+        try export(composite, workingProfile: WorkingColorProfile.system(colorProfile), resolution: resolution,
+                   format: format, options: options, to: url)
+    }
+
+    /// Writes a composite with its exact working profile from a serial band source.
+    public static func export(_ composite: any CompositeBandSource, workingProfile colorProfile: WorkingColorProfile, resolution: Double,
+                              format: ExportFormat, options: ExportOptions, to url: URL) throws {
+        try autoreleasepool {
+            if let flat = composite.materializedPixels {
+                try export(flat, workingProfile: colorProfile, resolution: resolution, format: format, options: options, to: url)
+            } else {
+                try RasterIO.write(composite, profile: colorProfile, resolution: resolution, format: format,
+                                   options: options, documentMode: colorProfile.graySpace == nil ? .rgb : .grayscale, to: url)
+            }
+        }
+    }
+
+    /// Writes a flat image format. `flattened` comes from `Compositor.flatten`.
+    public static func export(_ flattened: PixelBuffer, colorProfile: ColorProfile, resolution: Double,
+                              format: ExportFormat, options: ExportOptions, to url: URL) throws {
+        try export(flattened, workingProfile: WorkingColorProfile.system(colorProfile), resolution: resolution,
+                   format: format, options: options, to: url)
+    }
+
+    /// Writes a flattened image with its exact working profile.
+    public static func export(_ flattened: PixelBuffer, workingProfile colorProfile: WorkingColorProfile, resolution: Double,
+                              format: ExportFormat, options: ExportOptions, to url: URL) throws {
+        let data = try RasterIO.encode(flattened, profile: colorProfile, resolution: resolution,
+                                       format: format, options: options)
+        try FileIO.atomically(to: url) { try $0.write(contentsOf: data) }
+    }
+
+    /// Writes native inks without materializing an RGB composite or re-separating any plates.
+    public static func exportInks(_ document: Document, format: ExportFormat, options: ExportOptions, to url: URL) throws {
+        guard document.colorMode == .cmyk else { throw CMYKDocumentError.mixedStorage }
+        if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
+        guard options.scale == 1 else { throw IOError.writeFailed("CMYK export requires actual size") }
+        guard options.embedColorProfile else { throw IOError.writeFailed("CMYK export requires its working profile") }
+        switch format {
+        case .chroma: try NativeDocument.write(document, to: url)
+        case .psd: try PSDWriter.writeCMYK(document, options: options, to: url)
+        case .tiff: try CMYKTIFF.write(document, options: options, url: url)
+        default: throw IOError.unsupportedFormat("native CMYK in this file format")
+        }
+    }
+
+    /// Exports a document through the appropriate layered or raster writer.
+    public static func export(document: Document, flattened: PixelBuffer, format: ExportFormat,
+                              options: ExportOptions, to url: URL) throws {
+        if document.colorMode == .cmyk { return try exportInks(document, format: format, options: options, to: url) }
+        switch format {
+        case .chroma:
+            guard options.scale == 1 else { throw IOError.writeFailed("Chroma export requires actual size") }
+            try NativeDocument.write(document, flattened: flattened, to: url)
+        case .psd:
+            try writePSD(document, flattened: flattened, options: options, to: url)
+        default:
+            try export(document: document, composite: BufferCompositeSource(flattened), format: format, options: options, to: url)
+        }
+    }
+
+    /// Exports a document's composite, preserving its native mode and depth where the format supports them.
+    public static func export(document: Document, composite: any CompositeBandSource, format: ExportFormat,
+                              options: ExportOptions, to url: URL) throws {
+        if document.colorMode == .cmyk { return try exportInks(document, format: format, options: options, to: url) }
+        if document.exact16BitEditingUnavailableReason != nil, !format.isLayered {
+            if canExportExact16Rows(document, format: format, options: options) {
+                return try exportExact16(document, format: format, options: options, to: url)
+            }
+            return try exportExact16Composite(composite, document: document, format: format, options: options, to: url)
+        }
+        switch format {
+        case .chroma:
+            guard options.scale == 1 else { throw IOError.writeFailed("Chroma export requires actual size") }
+            try NativeDocument.write(document, to: url)
+        case .psd:
+            try writePSD(document, composite: composite, options: options, to: url)
+        default:
+            try RasterIO.write(composite, profile: document.colorProfile, resolution: document.resolution,
+                               format: format, options: options, documentMode: document.colorMode,
+                               bitDepth: document.bitDepth, to: url)
+        }
+    }
+
+    /// Decodes PNG or TIFF into a buffer in a named working space.
+    public static func decodeImage(data: Data, colorProfile: ColorProfile) -> PixelBuffer? {
+        decodeImage(data: data, workingProfile: .system(colorProfile))
+    }
+
+    /// Decodes a flat image into a buffer in the requested working space.
+    public static func decodeImage(data: Data, workingProfile: WorkingColorProfile) -> PixelBuffer? {
+        RasterIO.decode(data, profile: workingProfile)
+    }
+
+    /// PNG data for the pasteboard (for Copy).
+    public static func encodePNG(_ buffer: PixelBuffer, colorProfile: ColorProfile) -> Data? {
+        encodePNG(buffer, workingProfile: .system(colorProfile))
+    }
+
+    /// Encodes pasteboard samples with the document's exact working profile.
+    public static func encodePNG(_ buffer: PixelBuffer, workingProfile: WorkingColorProfile) -> Data? {
+        try? RasterIO.encode(buffer, profile: workingProfile, resolution: nil, format: .png, options: ExportOptions())
+    }
+}

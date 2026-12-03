@@ -1,0 +1,155 @@
+import ChromaCore
+import CoreGraphics
+import Foundation
+
+/// Document paths in the PSD image resources section.
+enum PSDPathResources {
+    static let workPathID = 1025
+    static let selectionID = 1088
+    static let savedPathIDs = 2000...2997
+    private static let recordBytes = 26
+    private static let scale = 16_777_216.0 // Signed 8.24 fixed point.
+
+    static func read(_ body: inout ByteReader, name: String, size: IntSize) throws -> VectorPath {
+        guard body.remaining % recordBytes == 0 else { throw IOError.corrupt("truncated PSD path record") }
+        var path = VectorPath(name: name)
+        while body.remaining > 0 {
+            var record = try body.section(recordBytes)
+            let selector = try record.u16()
+            switch selector {
+            case 0, 3:
+                let count = try record.u16()
+                guard count <= body.remaining / recordBytes else { throw IOError.corrupt("truncated PSD subpath") }
+                let closed = selector == 0
+                let linked = closed ? 1 : 4
+                var subpath = Subpath(isClosed: closed)
+                subpath.anchors.reserveCapacity(count)
+                for _ in 0..<count {
+                    let knot = try body.u16()
+                    guard knot == linked || knot == linked + 1 else { throw IOError.corrupt("invalid PSD knot selector") }
+                    let incoming = try readPoint(&body, size: size)
+                    let anchor = try readPoint(&body, size: size)
+                    let outgoing = try readPoint(&body, size: size)
+                    subpath.anchors.append(PathAnchor(anchor, in: incoming, out: outgoing,
+                                                      kind: knot == linked ? .smooth : .corner))
+                }
+                path.subpaths.append(subpath)
+            case 1, 2, 4, 5:
+                throw IOError.corrupt("PSD knot without a subpath")
+            default:
+                break // Fill rules, clipboard data and future standalone records.
+            }
+        }
+        return path
+    }
+
+    private static func readPoint(_ body: inout ByteReader, size: IntSize) throws -> CGPoint {
+        let y = Double(try body.i32()) / scale * Double(size.height)
+        let x = Double(try body.i32()) / scale * Double(size.width)
+        return CGPoint(x: x, y: y)
+    }
+
+    static func write(_ path: VectorPath, size: IntSize) throws -> Data {
+        var body = Data()
+        body.appendBE(UInt16(6)) // Path fill rule.
+        body.append(Data(count: 24))
+        body.appendBE(UInt16(8)) // Initial fill starts empty.
+        body.append(Data(count: 24))
+        for (index, subpath) in path.subpaths.enumerated() {
+            guard let count = UInt16(exactly: subpath.anchors.count) else {
+                throw IOError.writeFailed("a PSD subpath can hold at most 65,535 anchors")
+            }
+            body.appendBE(UInt16(subpath.isClosed ? 0 : 3))
+            body.appendBE(count)
+            body.appendBE(Int16(index == 0 ? 1 : -1)) // Combine one component containing all subpaths.
+            body.appendBE(UInt16(2)) // Nonzero winding, as used by PathOps.
+            body.append(Data(count: 18))
+            let linked = subpath.isClosed ? 1 : 4
+            for anchor in subpath.anchors {
+                body.appendBE(UInt16(anchor.kind == .smooth ? linked : linked + 1))
+                for point in [anchor.inHandle, anchor.point, anchor.outHandle] {
+                    try appendCoordinate(point.y, extent: size.height, to: &body)
+                    try appendCoordinate(point.x, extent: size.width, to: &body)
+                }
+            }
+        }
+        return body
+    }
+
+    private static func appendCoordinate(_ value: CGFloat, extent: Int, to body: inout Data) throws {
+        let fixed = (Double(value) / Double(extent) * scale).rounded()
+        guard let encoded = Int32(exactly: fixed) else {
+            throw IOError.writeFailed("a path coordinate is outside the PSD 8.24 fixed-point range")
+        }
+        body.appendBE(encoded)
+    }
+
+    /// Legacy resource name. The document's pths block carries the full Unicode name.
+    static func resourceName(_ name: String) -> Data {
+        Data(name.unicodeScalars.prefix(255).map { $0.isASCII ? UInt8($0.value) : UInt8(ascii: "?") })
+    }
+
+    static func readName(_ bytes: Data) -> String {
+        String(data: bytes, encoding: .utf8) ?? String(data: bytes, encoding: .macOSRoman) ?? ""
+    }
+
+    static func unicodeNames(_ body: inout ByteReader) throws -> [String?] {
+        try PSDDescriptor.readVersioned(&body).objects("pathList").map { $0.text("pathUnicodeName") }
+    }
+
+    static func writeUnicodeNames(_ paths: [VectorPath], large: Bool) throws -> Data {
+        guard !paths.isEmpty else { return Data() }
+        let entries = paths.map { path in
+            PSDDescriptor.Value.object(PSDDescriptor(type: "pathInfoClass", entries: [("pathUnicodeName", .text(path.name))]))
+        }
+        let body = PSDDescriptor(type: "pathsDataClass", entries: [("pathList", .list(entries))]).versionedBytes()
+        var tag = Data()
+        try PSDStructure.appendTaggedBlock("pths", body, to: &tag, alignment: 4, large: large)
+        return tag
+    }
+
+    enum Selection {
+        case workPath
+        case savedPath(String)
+        case target
+
+        static func read(_ body: inout ByteReader) throws -> Selection? {
+            let references = try PSDDescriptor.readVersioned(&body).references("null")
+            guard references.count == 1 else { return nil }
+            switch references[0] {
+            case .property(type: "Path", key: "WrPt"), .enumerated(type: "Path", kind: "Path", id: "WrPt"):
+                return .workPath
+            case .named(type: "Path", name: let name):
+                return .savedPath(name)
+            case .enumerated(type: "Path", kind: "Ordn", id: "Trgt"):
+                return .target
+            default:
+                return nil
+            }
+        }
+
+        func resolve(in document: Document) -> UUID? {
+            switch self {
+            case .workPath: return document.workPath?.id
+            case .savedPath(let name):
+                let matches = document.paths.filter { $0.name == name }
+                return matches.count == 1 ? matches.first?.id : nil
+            case .target:
+                guard document.paths.count + (document.workPath == nil ? 0 : 1) == 1 else { return nil }
+                return document.workPath?.id ?? document.paths.first?.id
+            }
+        }
+    }
+
+    static func writeSelection(_ document: Document) -> Data? {
+        guard let path = document.activePath else { return nil }
+        let reference: PSDDescriptor.Reference
+        if path.id == document.workPath?.id {
+            reference = .property(type: "Path", key: "WrPt")
+        } else {
+            guard document.paths.lazy.filter({ $0.name == path.name }).prefix(2).count == 1 else { return nil }
+            reference = .named(type: "Path", name: path.name)
+        }
+        return PSDDescriptor(type: "null", entries: [("null", .reference([reference]))]).versionedBytes()
+    }
+}

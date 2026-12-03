@@ -1,0 +1,135 @@
+/// A prepared, point-sampled RGB composite for CPU consumers. Layer effects and native inks
+/// have dedicated renderers. Chains and adjustment parameters are resolved once per snapshot.
+package struct CPUComposite: Sendable {
+    private let stack: [Chain]
+    private let mode: ColorMode
+
+    package init(_ document: Document) {
+        stack = Self.prepare(document.layers, profile: document.colorProfile)
+        mode = document.colorMode
+    }
+
+    package func pixel(at point: IntPoint) -> SIMD4<Float> {
+        let color = Self.composite(stack, at: point, over: .zero)
+        guard mode == .grayscale || mode == .bitmap else { return color }
+        var luma = color.x * 0.299 + color.y * 0.587 + color.z * 0.114
+        if mode == .bitmap { luma = luma >= 0.5 * color.w ? color.w : 0 }
+        return SIMD4(luma, luma, luma, color.w)
+    }
+
+    private struct Chain: Sendable {
+        let base: Node
+        let clips: [Node]
+    }
+
+    private struct Node: Sendable {
+        enum Content: Sendable {
+            case raster(RasterContent, IntRect)
+            case solid(SIMD4<Float>)
+            case adjustment(@Sendable (SIMD3<Float>, SIMD2<UInt32>) -> SIMD3<Float>)
+            case group([Chain])
+            case artboard(Artboard, [Chain])
+        }
+
+        let content: Content
+        let opacity: Float
+        let mask: LayerMask?
+        let mode: BlendMode
+        let seed: UInt32
+
+        init?(_ layer: Layer, profile: WorkingColorProfile) {
+            let opacity = clamp(layer.opacity * layer.fillOpacity, 0, 1)
+            guard layer.isVisible, opacity > 0 else { return nil }
+            switch layer.content {
+            case .pixels(let raster), .text(_, let raster), .shape(_, let raster):
+                guard let bounds = raster.surface.allocatedBounds else { return nil }
+                content = .raster(raster, bounds.offset(by: raster.offset))
+            case .solidColor(let color): content = .solid(color.premultiplied)
+            case .adjustment(let adjustment): content = .adjustment(AdjustmentMath.prepare(adjustment.resolved(for: profile)))
+            case .group(let group):
+                let children = CPUComposite.prepare(group.children, profile: profile)
+                if let artboard = group.artboard { content = .artboard(artboard, children) }
+                else { content = .group(children) }
+            case .inks: return nil
+            }
+            self.opacity = opacity
+            mask = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
+            mode = layer.blendMode
+            seed = mode == .dissolve ? BlendMath.dissolveSeed(layer.id) : 0
+        }
+
+        func raw(at point: IntPoint) -> SIMD4<Float> {
+            switch content {
+            case .raster(let raster, let bounds): bounds.contains(point) ? raster.pixel(atDocument: point) : .zero
+            case .solid(let color): color
+            case .group(let children): CPUComposite.composite(children, at: point, over: .zero)
+            case .artboard(let board, let children):
+                board.rect.contains(point)
+                    ? CPUComposite.composite(children, at: point, over: board.background.color.premultiplied) : .zero
+            case .adjustment: .zero
+            }
+        }
+
+        func weight(at point: IntPoint) -> Float {
+            guard let mask else { return opacity }
+            if mask.is16Bit { return opacity * mask.coverage(atDocument: point) }
+            return opacity * Float(mask.value(atDocument: point)) / 255
+        }
+
+        func blend(_ source: SIMD4<Float>, over backdrop: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
+            let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
+            return BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: weight(at: point),
+                                       dissolveNoise: noise)
+        }
+
+        func composite(at point: IntPoint, over backdrop: SIMD4<Float>) -> SIMD4<Float> {
+            switch content {
+            case .adjustment(let adjust):
+                let strength = weight(at: point)
+                guard backdrop.w > 0, strength > 0 else { return backdrop }
+                let color = SIMD3(backdrop.x, backdrop.y, backdrop.z) / backdrop.w
+                let xy = SIMD2(UInt32(truncatingIfNeeded: point.x), UInt32(truncatingIfNeeded: point.y))
+                let corrected = adjust(color, xy)
+                let blended = BlendMath.blendColor(color, corrected, mode)
+                let mix = mode == .dissolve ? (BlendMath.dissolveNoise(at: point, seed: seed) < strength ? 1 : 0) : strength
+                return backdrop + (SIMD4(blended * backdrop.w, backdrop.w) - backdrop) * mix
+            case .group(let children) where mode == .passThrough:
+                let combined = CPUComposite.composite(children, at: point, over: backdrop)
+                return backdrop + (combined - backdrop) * weight(at: point)
+            default:
+                return blend(raw(at: point), over: backdrop, at: point)
+            }
+        }
+    }
+
+    private static func prepare(_ layers: [Layer], profile: WorkingColorProfile) -> [Chain] {
+        var chains: [Chain] = []
+        var index = 0
+        while index < layers.count {
+            let base = layers[index]
+            index += 1
+            let firstClip = index
+            while index < layers.count && layers[index].isClippingMask { index += 1 }
+            guard let node = Node(base, profile: profile) else { continue }
+            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, profile: profile) }
+            chains.append(Chain(base: node, clips: clips))
+        }
+        return chains
+    }
+
+    private static func composite(_ stack: [Chain], at point: IntPoint, over backdrop: SIMD4<Float>) -> SIMD4<Float> {
+        var result = backdrop
+        for chain in stack {
+            if chain.clips.isEmpty {
+                result = chain.base.composite(at: point, over: result)
+                continue
+            }
+            let base = chain.base.raw(at: point)
+            guard base.w > 0 else { continue }
+            var colors = SIMD4(SIMD3(base.x, base.y, base.z) / base.w, 1)
+            for clip in chain.clips { colors = clip.composite(at: point, over: colors) }
+            result = chain.base.blend(colors * base.w, over: result, at: point)
+        }
+        return result
+    }
+}

@@ -1,0 +1,526 @@
+import ChromaCore
+import Foundation
+
+/// CHROMA v1. Big-endian header, ordered payloads, a UTF-8 JSON manifest, then a
+/// 24-byte-per-entry directory. In v1.2 the low byte of the directory flags is
+/// the codec and the next byte tags the tile format (0 for masks and preview).
+/// v1.3 adds mode and depth, v1.4 native inks, v1.5 an exact RGB working profile,
+/// v1.6 an exact grayscale working profile, v1.7 straight UInt16 rasters, and v1.8 word masks.
+enum NativeDocument {
+    static let magic = Data([0x43, 0x48, 0x52, 0x4f, 0x4d, 0x41, 0x0d, 0x0a])
+    private static let headerSize = 36
+
+    static func write(_ document: Document, flattened: PixelBuffer? = nil, to url: URL) throws {
+        guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
+        try validateArtboards(document.layers)
+        if document.colorMode == .cmyk { try document.validateInkStack() }
+        let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
+        if exact { try validateExactStorage(document) }
+        let extended = document.colorMode != .rgb || document.bitDepth != document.pixelFormat.bitDepth
+            || document.pixelAspectRatio != .square || document.pixelFormat == .rgba32f || exact
+            || document.allLayers.contains { $0.raster?.surface.format == .rgba32f }
+        let wordMasks = document.allLayers.contains { $0.mask?.is16Bit == true }
+        let storesGrayICC = document.usesGrayProfile
+        // The reader expects a working ICC in every 1.5–1.8 file without native inks.
+        let storesWorkingICC = storesGrayICC || document.colorMode == .rgb || (exact && document.colorMode == .lab)
+            || (document.colorMode != .cmyk && (wordMasks || document.colorProfile.legacyName == nil))
+        if storesGrayICC { try document.colorProfile.requireGray(.openPreserving, depth: document.bitDepth) }
+        else if storesWorkingICC { try document.colorProfile.requireRGB(.openPreserving, depth: document.bitDepth) }
+        guard !wordMasks || document.bitDepth == .sixteen else {
+            throw IOError.writeFailed("16-bit layer masks require a 16-bit document")
+        }
+        let chunks = NativeChunks.Writer()
+        let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC, write: chunks)
+        let preview = try chunks.preview(NativePreview.png(document, flattened: flattened))
+        let encoder = JSONEncoder()
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
+        let json = try encoder.encode(manifest)
+
+        try FileIO.atomically(to: url) { file in
+            try file.write(contentsOf: Data(count: headerSize))
+            let (manifestOffset, directory) = try chunks.write(to: file, offset: headerSize)
+            try file.write(contentsOf: json)
+            try file.write(contentsOf: directory)
+
+            var header = magic
+            header.appendBE(UInt16(1))
+            header.appendBE(UInt16(wordMasks ? 8 : exact ? 7 : storesGrayICC ? 6 : storesWorkingICC ? 5
+                                   : document.colorMode == .cmyk ? 4 : extended ? 3 : 2))
+            header.appendBE(UInt64(manifestOffset))
+            header.appendBE(UInt64(json.count))
+            header.appendBE(UInt32(chunks.count))
+            header.appendBE(UInt32(preview))
+            try file.seek(toOffset: 0)
+            try file.write(contentsOf: header)
+        }
+    }
+
+    static func validateExactStorage(_ document: Document) throws {
+        guard document.bitDepth == .sixteen, document.pixelFormat.bitDepth == .sixteen,
+              document.colorMode == .rgb || document.colorMode == .grayscale || document.colorMode == .lab,
+              document.cmykProfile == nil, !document.allLayers.contains(where: { $0.inkRaster != nil }) else {
+            throw IOError.corrupt("exact 16-bit tiles require a 16-bit RGB, Grayscale or Lab document")
+        }
+        guard document.colorMode == .grayscale else {
+            try document.colorProfile.requireRGB(.openPreserving, depth: .sixteen)
+            return
+        }
+        try document.colorProfile.requireGray(.openPreserving, depth: .sixteen)
+        var seen: Set<ObjectIdentifier> = []
+        for layer in document.allLayers {
+            guard let surface = layer.raster?.surface, surface.format == .rgba16u else { continue }
+            for tile in surface.tiles.values where seen.insert(ObjectIdentifier(tile.storage)).inserted {
+                let isGray = tile.withUnsafeBytes { bytes in
+                    bytes.bindMemory(to: SIMD4<UInt16>.self).allSatisfy { $0.x == $0.y && $0.x == $0.z }
+                }
+                guard isGray else { throw IOError.corrupt("unequal gray codes in an exact 16-bit tile") }
+            }
+        }
+    }
+
+    fileprivate static func validateArtboards(_ layers: [Layer], isRoot: Bool = true) throws {
+        for layer in layers {
+            if let board = layer.artboard, !isRoot || !board.isValid {
+                throw IOError.corrupt("invalid artboard geometry or placement")
+            }
+            if let children = layer.children { try validateArtboards(children, isRoot: false) }
+        }
+    }
+
+    static func read(_ data: Data) throws -> Document {
+        var reader = ByteReader(data)
+        guard try reader.bytes(magic.count) == magic else { throw IOError.corrupt("missing Chroma signature") }
+        let major = try reader.u16()
+        let minor = try reader.u16()
+        guard major == 1, minor <= 8 else { throw IOError.unsupportedFormat("Chroma document version \(major).\(minor)") }
+        let manifestOffset = try reader.u64()
+        let manifestSize = try reader.u64()
+        let count = try reader.u32()
+        let preview = try reader.u32()
+        guard manifestOffset >= headerSize, manifestOffset <= data.count, preview < count else {
+            throw IOError.corrupt("invalid Chroma header")
+        }
+        try reader.skip(manifestOffset - headerSize)
+        let json = try reader.bytes(manifestSize)
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
+        let manifest: Manifest
+        do { manifest = try decoder.decode(Manifest.self, from: json) }
+        catch { throw IOError.corrupt("invalid Chroma manifest (\(error.localizedDescription))") }
+        let nativeInks = manifest.inkICC != nil
+        guard minor == 8 || (minor == 4) == nativeInks else { throw IOError.corrupt("invalid native ICC version") }
+        // A 1.8 Lab manifest can name its system profile instead of carrying the bytes.
+        let namesProfile = manifest.workingICC == nil && manifest.colorProfile != nil
+        guard minor >= 5 && !nativeInks
+            ? (manifest.workingICC != nil && manifest.colorProfile == nil) || (minor == 8 && manifest.colorMode == .lab && namesProfile)
+            : namesProfile else {
+            throw IOError.corrupt("invalid working ICC version")
+        }
+        let chunks = try NativeChunks.Reader(directory: &reader, count: count, preview: preview,
+                                             payloads: headerSize..<manifestOffset, version: minor,
+                                             promotesAdditiveSixteen: manifest.promotesAdditiveSixteen)
+        let document = try manifest.document(read: chunks, version: minor)
+        try chunks.finish()
+        return document
+    }
+}
+
+private struct Manifest: Codable {
+    let size: IntSize
+    let resolution: Double
+    let colorProfile: ColorProfile?
+    let workingICC: WorkingColorProfile?
+    let pixelFormat: PixelFormat?
+    let inkICC: Data?
+    let inkOrigin: CMYKProfile.Origin?
+    let prefersExactInkProof: Bool?
+    let foregroundInk: CMYKSample?
+    let backgroundInk: CMYKSample?
+    let colorMode: ColorMode?
+    let bitDepth: BitDepth?
+    let pixelAspectRatio: PixelAspectRatio?
+    let layers: [StoredLayer]
+    let selection: StoredGray?
+    let activeLayerID: LayerID?
+    let selectedLayerIDs: Set<LayerID>
+    let guides: [Guide]
+    let globalLight: GlobalLight?
+    /// Absent when the document has none, so such a manifest matches one written before the field existed.
+    let colorSamplers: [ColorSampler]?
+    let slices: [Slice]?
+    let workPath: VectorPath?
+    let paths: [VectorPath]?
+    let activePathID: UUID?
+
+    init(_ document: Document, extended: Bool, storesWorkingICC: Bool, write: NativeChunks.Writer) throws {
+        size = document.size
+        resolution = document.resolution
+        workingICC = storesWorkingICC ? document.colorProfile : nil
+        colorProfile = storesWorkingICC ? nil : document.colorProfile.legacyName ?? .sRGB
+        inkICC = document.cmykProfile?.bytes
+        inkOrigin = document.cmykProfile?.origin
+        prefersExactInkProof = document.colorMode == .cmyk && document.prefersExactInkProof ? true : nil
+        foregroundInk = document.foregroundInk
+        backgroundInk = document.backgroundInk
+        pixelFormat = document.pixelFormat
+        colorMode = extended ? document.colorMode : nil
+        bitDepth = extended ? document.bitDepth : nil
+        pixelAspectRatio = extended ? document.pixelAspectRatio : nil
+        layers = try document.layers.map { try StoredLayer($0, write: write) }
+        selection = try document.selection.map { try StoredGray($0.mask, write: write) }
+        activeLayerID = document.activeLayerID
+        selectedLayerIDs = document.selectedLayerIDs
+        guides = document.guides
+        globalLight = document.globalLight
+        colorSamplers = document.colorSamplers.isEmpty ? nil : document.colorSamplers
+        slices = document.slices.isEmpty ? nil : document.slices
+        workPath = document.workPath
+        paths = document.paths.isEmpty ? nil : document.paths
+        activePathID = document.activePath?.id
+    }
+
+    private var storedFormat: PixelFormat { pixelFormat ?? .rgba16f }
+    private var storedDepth: BitDepth { bitDepth ?? storedFormat.bitDepth }
+    fileprivate var promotesAdditiveSixteen: Bool {
+        storedDepth == .sixteen && (colorMode == nil || colorMode == .rgb || colorMode == .grayscale)
+    }
+
+    func document(read: NativeChunks.Reader, version: Int) throws -> Document {
+        guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
+        if workPath != nil || paths != nil { try validatePaths() }
+        let restored = try layers.map { try $0.layer(read: read) }
+        try NativeDocument.validateArtboards(restored)
+        guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
+            throw IOError.corrupt("missing working color profile")
+        }
+        var document = Document(size: size, resolution: resolution, workingProfile: profile,
+                                pixelFormat: read.promotesAdditiveSixteen ? .rgba16u : storedFormat,
+                                layers: restored, background: nil)
+        // New documents get a default layer. A saved tree can be intentionally empty.
+        document.layers = restored
+        document.colorMode = colorMode ?? .rgb
+        document.bitDepth = storedDepth
+        let exact = storedFormat == .rgba16u || read.hasStoredWordRasters
+        let storageMatchesDepth = document.colorMode.pixelFormat(for: storedDepth) == storedFormat
+            || (storedDepth == .sixteen && storedFormat == .rgba16f)
+        guard document.colorMode.supportedDepths.contains(document.bitDepth),
+              storageMatchesDepth,
+              (version == 7 ? exact : version == 8 || !exact) else {
+            throw IOError.corrupt("the color mode, channel depth and storage format do not agree")
+        }
+        if exact { try NativeDocument.validateExactStorage(document) }
+        let wordMasks = read.hasStoredWordMasks
+        guard (version == 8) == wordMasks, !wordMasks || document.bitDepth == .sixteen else {
+            throw IOError.corrupt("invalid Chroma word-mask version or document depth")
+        }
+        if version == 6 || (version >= 7 && document.colorMode == .grayscale) {
+            guard document.colorMode == .grayscale else { throw IOError.corrupt("a grayscale ICC requires Grayscale mode") }
+            try profile.requireGray(.openPreserving, depth: document.bitDepth)
+        } else {
+            if workingICC != nil { try profile.requireRGB(.openPreserving, depth: document.bitDepth) }
+            if document.colorMode == .grayscale, document.bitDepth != .thirtyTwo {
+                document.colorProfile = try .legacyGray(from: profile)
+            }
+        }
+        if let pixelAspectRatio {
+            guard pixelAspectRatio.isValid else { throw IOError.corrupt("invalid pixel aspect ratio") }
+            document.pixelAspectRatio = pixelAspectRatio
+        }
+        if let inkICC {
+            document.cmykProfile = try CMYKProfile(bytes: inkICC, origin: inkOrigin ?? .embedded)
+            document.prefersExactInkProof = prefersExactInkProof == true
+            document.foregroundInk = foregroundInk
+            document.backgroundInk = backgroundInk
+            try document.validateInkStack()
+        } else if document.colorMode == .cmyk || document.allLayers.contains(where: { $0.inkRaster != nil }) {
+            throw IOError.unsupportedFormat("CMYK data without a native CMYK profile and raster layout")
+        }
+        document.selection = try selection.map { try Selection(mask: $0.buffer(read: read)) }
+        document.activeLayerID = activeLayerID
+        document.selectedLayerIDs = selectedLayerIDs
+        document.guides = guides
+        document.globalLight = globalLight ?? GlobalLight()
+        document.colorSamplers = colorSamplers ?? []
+        document.slices = slices ?? []
+        document.workPath = workPath
+        document.paths = paths ?? []
+        document.activePathID = activePathID.flatMap { document.path($0)?.id }
+        document.validateAnnotations()
+        return document
+    }
+
+    private func validatePaths() throws {
+        var ids: Set<UUID> = []
+        func validate(_ path: VectorPath) throws {
+            guard ids.insert(path.id).inserted else { throw IOError.corrupt("duplicate document path ID") }
+            for subpath in path.subpaths {
+                for anchor in subpath.anchors {
+                    guard anchor.point.x.isFinite, anchor.point.y.isFinite,
+                          anchor.inHandle.x.isFinite, anchor.inHandle.y.isFinite,
+                          anchor.outHandle.x.isFinite, anchor.outHandle.y.isFinite else {
+                        throw IOError.corrupt("non-finite document path coordinates")
+                    }
+                }
+            }
+        }
+        if let workPath { try validate(workPath) }
+        for path in paths ?? [] { try validate(path) }
+    }
+}
+
+private struct StoredLayer: Codable {
+    enum Content: Codable {
+        case pixels(StoredRaster)
+        case inks(StoredInks)
+        case text(TextContent, StoredRaster)
+        case shape(ShapeContent, StoredRaster)
+        case group([StoredLayer], isExpanded: Bool)
+        case adjustment(Adjustment)
+        case solidColor(RGBA)
+
+        init(_ content: LayerContent, write: NativeChunks.Writer) throws {
+            switch content {
+            case .inks(let raster): self = .inks(try StoredInks(raster, write: write))
+            case .pixels(let raster): self = .pixels(try StoredRaster(raster, write: write))
+            case .text(let text, let raster): self = .text(text, try StoredRaster(raster, write: write))
+            case .shape(let shape, let raster): self = .shape(shape, try StoredRaster(raster, write: write))
+            case .group(let group):
+                self = .group(try group.children.map { try StoredLayer($0, write: write) }, isExpanded: group.isExpanded)
+            case .adjustment(let adjustment): self = .adjustment(adjustment)
+            case .solidColor(let color): self = .solidColor(color)
+            }
+        }
+
+        func content(read: NativeChunks.Reader) throws -> LayerContent {
+            switch self {
+            case .inks(let raster): .inks(try raster.restore(read))
+            case .pixels(let raster): .pixels(try raster.raster(read: read))
+            case .text(let text, let raster): .text(text, rendered: try raster.raster(read: read))
+            case .shape(let shape, let raster): .shape(shape, rendered: try raster.raster(read: read))
+            case .group(let layers, let expanded):
+                .group(GroupContent(children: try layers.map { try $0.layer(read: read) }, isExpanded: expanded))
+            case .adjustment(let adjustment): .adjustment(adjustment)
+            case .solidColor(let color): .solidColor(color)
+            }
+        }
+    }
+
+    let id: LayerID
+    let name: String
+    let content: Content
+    let isVisible: Bool
+    let opacity: Float
+    let fillOpacity: Float
+    let blendMode: BlendMode
+    let locks: LayerLocks
+    let mask: StoredMask?
+    let isClippingMask: Bool
+    let style: LayerStyle?
+    let artboard: Artboard?
+
+    init(_ layer: Layer, write: NativeChunks.Writer) throws {
+        id = layer.id
+        name = layer.name
+        content = try Content(layer.content, write: write)
+        isVisible = layer.isVisible
+        opacity = layer.opacity
+        fillOpacity = layer.fillOpacity
+        blendMode = layer.blendMode
+        locks = layer.locks
+        mask = try layer.mask.map { try StoredMask($0, write: write) }
+        isClippingMask = layer.isClippingMask
+        style = layer.style
+        artboard = layer.artboard
+    }
+
+    func layer(read: NativeChunks.Reader) throws -> Layer {
+        var layer = Layer(id: id, name: name, content: try content.content(read: read))
+        layer.isVisible = isVisible
+        layer.opacity = opacity
+        layer.fillOpacity = fillOpacity
+        layer.blendMode = blendMode
+        layer.locks = locks
+        layer.mask = try mask?.mask(read: read)
+        layer.isClippingMask = isClippingMask
+        layer.style = style
+        if let artboard {
+            guard layer.isGroup else { throw IOError.corrupt("artboard on a non-group layer") }
+            layer.artboard = artboard
+        }
+        return layer
+    }
+}
+
+private struct StoredRaster: Codable {
+    struct TileEntry: Codable {
+        let coordinate: TileCoord
+        let chunk: Int
+    }
+
+    let offset: IntPoint
+    let tiles: [TileEntry]
+    let format: PixelFormat?
+    let declaredExtent: IntRect?
+
+    init(_ raster: RasterContent, write: NativeChunks.Writer) throws {
+        offset = raster.offset
+        if raster.surface.format == .rgba16u { try Self.validate(offset: offset) }
+        format = raster.surface.format
+        declaredExtent = raster.declaredExtent
+        try Self.validate(extent: declaredExtent, format: raster.surface.format, offset: offset)
+        tiles = try raster.surface.tiles.sorted {
+            ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x)
+        }.map { coordinate, tile in
+            TileEntry(coordinate: coordinate, chunk: try write.tile(tile))
+        }
+    }
+
+    func raster(read: NativeChunks.Reader) throws -> RasterContent {
+        try Self.validate(offset: offset)
+        let format = format ?? .rgba16f
+        try Self.validate(extent: declaredExtent, format: format, offset: offset)
+        var surface = TiledSurface(format: read.promotesAdditiveSixteen ? .rgba16u : format)
+        var coordinates = Set<TileCoord>()
+        for entry in tiles {
+            let c = entry.coordinate
+            guard coordinates.insert(c).inserted,
+                  Self.valid(coordinate: c.x, offset: offset.x), Self.valid(coordinate: c.y, offset: offset.y) else {
+                throw IOError.corrupt("invalid Chroma tile coordinate")
+            }
+        }
+        try read.loadTiles(tiles.map(\.chunk), format: format)
+        for entry in tiles {
+            surface.setTile(try read.tile(entry.chunk), at: entry.coordinate)
+        }
+        return RasterContent(surface: surface, offset: offset, declaredExtent: declaredExtent)
+    }
+
+    private static func validate(extent: IntRect?, format: PixelFormat, offset: IntPoint) throws {
+        guard let extent else { return }
+        let safe = (Int.min / 4)...(Int.max / 4)
+        guard format == .rgba16u, safe.contains(extent.x), safe.contains(extent.y),
+              (0...Int.max / 4).contains(extent.width), (0...Int.max / 4).contains(extent.height),
+              safe.contains(extent.x + offset.x), safe.contains(extent.y + offset.y),
+              safe.contains(extent.maxX + offset.x), safe.contains(extent.maxY + offset.y) else {
+            throw IOError.corrupt("invalid Chroma declared raster extent")
+        }
+    }
+
+    fileprivate static func validate(offset: IntPoint) throws {
+        guard valid(coordinate: 0, offset: offset.x), valid(coordinate: 0, offset: offset.y) else {
+            throw IOError.corrupt("invalid Chroma raster offset")
+        }
+    }
+
+    fileprivate static func valid(coordinate: Int, offset: Int) -> Bool {
+        let (start, overflow) = coordinate.multipliedReportingOverflow(by: Tile.size)
+        let (translated, translatedOverflow) = start.addingReportingOverflow(offset)
+        // Leave room to form halves, rectangles, and the difference of opposite coordinates.
+        let safe = (Int.min / 4)...(Int.max / 4)
+        return !overflow && !translatedOverflow && safe.contains(start) && safe.contains(translated)
+    }
+}
+
+private struct StoredGray: Codable {
+    let size: IntSize
+    // Legacy manifests reference one contiguous chunk.
+    let chunk: Int?
+    let bands: [Int]?
+
+    init(_ buffer: GrayBuffer, write: NativeChunks.Writer) throws {
+        size = buffer.size
+        chunk = nil
+        bands = try write.gray(buffer.data)
+    }
+
+    init(_ words: GrayMask16, write: NativeChunks.Writer) throws {
+        size = words.size
+        chunk = nil
+        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 2)
+        bands = try words.data.withUnsafeBytes { try write.gray(Array($0)) }
+    }
+
+    func words(read: NativeChunks.Reader) throws -> GrayMask16 {
+        guard read.version >= 8, chunk == nil else { throw IOError.corrupt("invalid Chroma word-mask encoding") }
+        let count = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 2)
+        let data = try read.grayWords(legacy: nil, bands: bands, count: count / 2, sourceStride: 2)
+        return GrayMask16(size: size, data: data)
+    }
+
+    func buffer(read: NativeChunks.Reader) throws -> GrayBuffer {
+        let count = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 1)
+        let bytes = try read.gray(legacy: chunk, bands: bands, count: count)
+        return GrayBuffer(width: size.width, height: size.height, data: bytes)
+    }
+}
+
+private struct StoredMask: Codable {
+    let buffer: StoredGray?
+    let wordBuffer: StoredGray?
+    let origin: IntPoint
+    let defaultValue: UInt8
+    let isEnabled: Bool
+    let isLinked: Bool
+    let psdInverted: Bool?
+
+    init(_ mask: LayerMask, write: NativeChunks.Writer) throws {
+        buffer = mask.is16Bit ? nil : try StoredGray(mask.buffer, write: write)
+        wordBuffer = try mask.wordBuffer.map { try StoredGray($0, write: write) }
+        origin = mask.origin
+        defaultValue = mask.defaultValue
+        isEnabled = mask.isEnabled
+        isLinked = mask.isLinked
+        psdInverted = mask.psdInverted ? true : nil
+    }
+
+    func mask(read: NativeChunks.Reader) throws -> LayerMask {
+        var mask = LayerMask(size: .zero, fill: defaultValue, origin: origin)
+        switch (buffer, wordBuffer) {
+        case (let bytes?, nil):
+            if read.promotesAdditiveSixteen {
+                let count = try FileIO.rasterByteCount(width: bytes.size.width, height: bytes.size.height, stride: 1)
+                let data = try read.grayWords(legacy: bytes.chunk, bands: bytes.bands, count: count, sourceStride: 1)
+                mask.setWordBuffer(GrayMask16(size: bytes.size, data: data))
+            } else {
+                mask.buffer = try bytes.buffer(read: read)
+            }
+        case (nil, let words?):
+            read.hasStoredWordMasks = true
+            mask.setWordBuffer(try words.words(read: read))
+        default: throw IOError.corrupt("invalid Chroma layer mask")
+        }
+        mask.isEnabled = isEnabled
+        mask.isLinked = isLinked
+        mask.psdInverted = psdInverted ?? false
+        return mask
+    }
+}
+
+
+private struct StoredInks: Codable {
+    let format: CMYKFormat
+    let offset: IntPoint
+    let tiles: [StoredRaster.TileEntry]
+
+    init(_ raster: CMYKRaster, write: NativeChunks.Writer) throws {
+        format = raster.format
+        offset = raster.offset
+        tiles = try raster.tiles.sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }.map {
+            try StoredRaster.TileEntry(coordinate: $0.key, chunk: write.inkTile($0.value))
+        }
+    }
+
+    func restore(_ read: NativeChunks.Reader) throws -> CMYKRaster {
+        try StoredRaster.validate(offset: offset)
+        var result = CMYKRaster(format: format, at: offset)
+        for entry in tiles {
+            let coord = entry.coordinate
+            guard result.tiles[coord] == nil, StoredRaster.valid(coordinate: coord.x, offset: offset.x),
+                  StoredRaster.valid(coordinate: coord.y, offset: offset.y) else {
+                throw IOError.corrupt("invalid CMYK tile placement")
+            }
+            result.setTile(try read.inkTile(entry.chunk, format: format), at: coord)
+        }
+        return result
+    }
+}

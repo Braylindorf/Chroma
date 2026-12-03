@@ -1,0 +1,623 @@
+# Editing
+
+Read this before changing a tool, anything that turns input into pixels, a command that edits the document, undo,
+or a dialog's live preview. It does not cover what the pixels are
+([Pixels and color](pixels-and-color.md)), how a changed document reaches the screen
+([Rendering](rendering.md)), how it reaches disk ([Files](files.md)), or the views around the canvas
+([Interface](ui.md)).
+
+## The pieces
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `Tool` | `Sources/ChromaTools/Core/Tool.swift` | A canvas tool. Main-actor. Every method has a default, so a tool implements only what it needs. |
+| `ToolContext` | same file | What a tool can see and change: the live `document`, `committedDocument`, colors, `options`, the viewport, `commit`, `revert`, `invalidate`. The UI's `EditorSession` implements it; tool tests use small mocks. |
+| `ToolID` | `Core/ToolID.swift` | Every tool and its palette `group`. `Group.tools` is a slot's flyout order (the first is its default) and `Group.shortcut` its key; `ToolPalette.clusters` orders the slots. `ToolID.unbuilt` lists tools shown in the palette whose engine isn't written yet: `unavailableReason` refuses them everywhere and the factory makes a `PlaceholderTool`. |
+| `ToolFactory` | `Core/ToolFactory.swift`, `Paint/CMYKTools.swift` | `make(_:)` asks each family (`PaintTools`, `SelectionTools`, `VectorTools`, `AnnotationTools`, `PathTools`, `ContentAwareTools`, `ArtboardTools`); `makeCMYK(_:)` returns the native-ink tool, the shared tool, or one that only explains why it is unavailable. |
+| `ToolOptions` | `Core/ToolOptions.swift` and each family's `*Options.swift` | Options-bar settings. App-wide, not per document. A CMYK document keeps a separate set in the session. |
+| `EditorSession` | `Sources/ChromaUI/Session/EditorSession.swift` | One open document: live and committed documents, `History`, the tool instances, the pending-edit boundary. |
+| `CanvasNSView` | `Sources/ChromaUI/Canvas/CanvasNSView.swift` | Turns `NSEvent`s into `ToolEvent`s and routes them. |
+
+Tool families live in `Sources/ChromaTools/Paint`, `Selection` (which also holds Move, Crop, Free Transform,
+snapping and resampling), `Vector` (shapes and type), `Annotation` (see [Annotations](#annotations)) and
+`Path` (see [Paths](#paths)) and `ContentAware` (see [Content-aware edits](#content-aware-edits)). Tools and the
+session both call the operations in `Ops/` (`PixelOps`, `SelectionOps`, `ImageOps`, `PatternOps`).
+
+`EditorSession.tool(for:)` creates one instance per `ToolID` per session and caches it, so a tool's pending
+state belongs to one document. The cache is dropped when the document enters or leaves CMYK, because the two
+modes use different tool classes.
+
+### 16-bit RGB and Grayscale rasters
+
+16-bit RGB and Grayscale documents use straight UInt16 rasters and word layer masks,
+including raster caches for editable text and shapes. Editing chooses its implementation from the source
+or target raster’s format.
+
+- Brush, Pencil and Eraser use `BrushStroke`’s immutable pre-stroke tile, accumulated coverage and
+  validated worker publication. `Exact16Paint` composites from straight UInt16 words at Float32.
+  Fill and Stroke use the same compositor. The Gray paint destination projects chromatic color
+  through its profile before quantizing and passes neutral device codes through. Channels clamp
+  to 0…1 and round to the nearest integer code, with ties up. The encoded candidate is compared
+  against the current destination, including when it restores a prior preview. Zero coverage
+  skips the pixel. Untouched tiles keep their storage and version.
+- Eraser, Clear and Apply Layer Mask write only alpha, preserving the straight color even when
+  alpha becomes zero. Paint through a transparency lock edits color with the original alpha
+  and skips completely transparent pixels.
+- `Exact16Geometry` permutes whole pixels for flips and canvas quarter turns and uses the original
+  tile grid for crop and integral translation. Nondestructive crop and Canvas Size keep
+  off-canvas samples. Canvas Size translates masks without resampling and composites any
+  extension fill beneath the existing Background pixels in Float32. The fill agrees with
+  a Double reference within one UInt16 code. Pixels outside the extension keep their words.
+  Hard-selection Move derives each preview from the original raster. Its destination uses
+  replacement, including transparent and empty source pixels. Cancellation and zero travel
+  restore the snapshot. Feathered integral Move keeps both pieces’ straight color. For original
+  alpha `a` and selection weight `s`, the lift takes `a*s` and the remainder takes
+  `(a - a*s)/(1 - a*s)`, with a zero remainder when the lift is fully opaque. Compositing the two
+  pieces at the original location recovers the original alpha. Overlaps use both original
+  samples and quantize once. Copy, Cut and Layer via Copy or Cut take the selected pixels or the
+  entire plane, including off-canvas words. A feathered selection splits alpha in proportion to
+  the selection byte, rounding to the nearest word. Both pieces retain straight RGB, including
+  under zero alpha. Cut clears all words at fully selected pixels. The clipboard tests check
+  every output word against a Double reference with zero codes of tolerance.
+- See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision) for source
+  selection and native sample handling.
+- [`Eyedropper.mouseDown`](../../Sources/ChromaTools/Paint/Eyedropper.swift) finishes released paint
+  before capturing its sample source. Sampling an active UInt16 raster averages straight device
+  codes, including hidden color. Sample All Layers composites the sample square in Float32. Composite
+  samples agree with the Double reference within one UInt16 code.
+- Profile conversion passes packed straight device codes to PrismColor and carries coverage separately.
+  Uniform tiles evaluate one sample, and a combined profile and depth change quantizes once to the
+  requested storage. Conversion, separation and proof agree with the scalar ICC evaluator within one
+  destination code, with exact alpha at equal depths.
+  See the [RGB](pixels-and-color.md#rgb-working-profiles) and [Grayscale](pixels-and-color.md#grayscale-working-profiles)
+  profile routes and [Native inks and ICC profiles](pixels-and-color.md#native-inks-and-icc-profiles) for CMYK
+  separation and proofing.
+
+- The Gradient tool evaluates its stops directly in Float32 for exact raster and mask targets. It
+  derives each preview from the immutable base, composites with Float32 coverage and quantizes
+  once. Exact dithering uses one UInt16 code of range. A no-op final gradient restores baseline storage.
+- Destructive Invert blends straight color with the inverse at Float32 using the selection
+  coverage. Alpha and zero-alpha words are conserved. Gaussian Blur expands packed native
+  words to associated Float32 on the GPU, keeps the filter axes and reduction textures in
+  Float32, and quantizes once after blending with the pre-edit sample. Each write band samples
+  the immutable raster with a halo aligned to the full Gaussian grid. Encoded candidates retain
+  hidden color when coverage rounds to zero. Independent Double references cover the gradient, invert,
+  Gaussian blur with and without reduction, and feathered Move within one UInt16 code.
+- Solarize uses the same packed-word filter path. It maps each visible straight color channel
+  to the lesser of its value and its inverse, then weights the edit by the selection. The
+  result agrees with a Double reference within one UInt16 code. Alpha and hidden color are conserved.
+- Box, Motion and Surface Blur, Sharpen, Unsharp Mask, Add and Reduce Noise, Mosaic, Emboss,
+  Find Edges, Clouds, Vignette, High Pass, Minimum, Maximum, Ripple, Wave and Offset use the packed-word Float32
+  band path. Motion Blur and Emboss separate integer displacement from fractional interpolation
+  for precision across the canvas. Box Blur and Mosaic sum bounded blocks. Clouds can generate
+  pixels in empty bands. The tests check a band seam and selection coverage against Double
+  references within one UInt16 code. Ripple and Wave use bounded halos and compute their phase in
+  document coordinates. Offset gathers shifted or wrapped source rows from the native baseline.
+- Radial Blur, Twirl, Pinch and Spherize gather bilinear taps directly from immutable native
+  tiles, with source coordinates evaluated in Double and clamped to the full filter domain.
+  Color Halftone also evaluates its rotated grid in Double, in document coordinates. Output
+  tiles are independent, so scratch does not grow with the distance between a pixel and its
+  source. The references check the results within one UInt16 code.
+- Median selects the middle native sample by associated Rec.601 luma, with row-major order
+  breaking exact ties. Oil Paint compares the exact integer variance numerators of the four
+  associated luma quadrants, taking the first in top-left, top-right, bottom-left, bottom-right
+  order on a tie. It averages associated color in Double before selection blending and
+  encoding. Both retain the same sampling grids as the other formats. The references check
+  the selected colors and the final blend within one UInt16 code.
+- Destructive adjustments read packed native words in bands and blend the straight-color result
+  by the selection in Float32. Modern Brightness/Contrast, Levels, Curves and Exposure use a
+  Float32 lookup table evaluated in Double at each input code. Posterize and Threshold choose bins
+  in integer code space. Grayscale writes one Rec.601 device code to all color words, matching the
+  compositor's neutral output. Alpha and hidden color are conserved. The tests compare each adjustment
+  with a Double reference within one UInt16 code. Destructive filter and adjustment availability
+  follows the active raster’s storage.
+- Exposure raises encoded values to the profile's `WorkingColorProfile.toneGamma`, applies gain and offset, and
+  returns through the gamma correction and that same power. `toneGamma` is one power through the middle of the
+  profile's curve: 2.2 for sRGB, Display P3 and Adobe RGB, 1.8 for ProPhoto RGB, 1 for linear spaces, the curve's
+  own value for dot gain, and 2.2 for lookup-table profiles. [`Adjustment.resolved(for:)`](../../Sources/ChromaCore/Adjustments/Adjustment.swift)
+  supplies it when a filter runs and when `RenderLayer.plan` or `CPUComposite` reads the layers, so assigning a
+  profile changes the composite. It is never saved with the adjustment.
+- New adjustment and solid-color fill layers in an exact document have UInt16 masks. The
+  compositor applies their colors, opacity and masks in Float32 for exact output. The layer
+  creation commands and property edits share the normal history and preview paths. The composite
+  agrees with the Double reference within one UInt16 code.
+- Flatten Image composites exact rasters and word masks in Float32 through group isolation, clipping,
+  layer styles and adjustment layers. It mattes the resulting image onto white and encodes straight
+  words once. The stacked Double reference checks every channel within one UInt16 code.
+- Merge Down and Merge Visible share the Float32 composite. They retain the destination’s native
+  tile grid where it is exact, keep its RGB where merged coverage is zero and retain unchanged
+  tile storage. The merge tests check the resulting straight words within one code of a Double reference.
+- Copy Merged weights composite alpha by the selection in Float32 before the one conversion to
+  straight words. It writes a marked 16-bit PNG and preserves the source tiles. Its Double reference
+  covers straight color and alpha within one code.
+- Magic Wand, Quick Selection, Color Range, Grow and Similar compare the maximum per-channel
+  difference of straight native words. One tolerance unit on the 0…255 scale is 257 codes.
+  Sample All Layers reads the Float32 composite encoded to words once. Color Range converts
+  interface swatches to Gray device codes for matching. Magnetic Lasso averages
+  associated Rec.601 luma from those words before its Float32 Sobel pass. Selection Brush derives
+  coverage from geometry and retains the ordinary byte selection mask.
+- Paint Bucket and Magic Eraser compare associated integer color and alpha, normalized by
+  `65535²` for the existing tolerance and fringe. Background Eraser compares straight Float32
+  values decoded directly from visible native words, using its existing percentage tolerance.
+  The bucket blends from the pre-gesture raster in Float32. The erasers reduce alpha and keep
+  all RGB words. Their write candidates agree with a Double reference within one code.
+- Object Selection and Select Subject use the bounded 8-bit sRGB analysis image for Vision in
+  every storage format. Differences below the analysis image’s resolution may be lost. These tools
+  produce byte selection coverage and leave the source raster and its native words intact.
+- Red Eye reads an immutable native raster and corrects the connected pupil inside its bounded
+  area with Float32 strength and byte selection coverage. Pointer drags change the search box.
+  The worker writes once on completion and keeps alpha and hidden color. Its result agrees with
+  the Double reference within one UInt16 code.
+- Dodge, Burn and Sponge accumulate Float32 dab coverage across revisits. Each result is
+  recomputed from the immutable raster or word-mask baseline, so a preview is never an input
+  to a later dab. Exact raster Dodge and Burn reuse the Float32 tonal result before coverage
+  for up to eight tiles under the current dab. The brush worker keeps at most 32 active coverage
+  tiles and spills evicted tiles to an anonymous temporary file. A scratch failure cancels the stroke and restores
+  any published preview. The final codes agree with a Double reference within one code.
+- Color Replacement matches visible straight native RGB against the pre-stroke sample. It
+  uses the same bounded coverage field and computes its hue, saturation, color or luminosity
+  blend with Float32 from the raw baseline. Its Double reference checks the color and alpha
+  within one UInt16 code.
+- Clone Stamp reads the committed native raster or a bounded eight-tile Float32 cache of
+  the pre-stroke composite and gathers bounded donor windows once per dab. The worker accumulates
+  coverage in the same bounded field and recomputes each preview from the immutable raw destination
+  words. The Double reference checks both sampling modes within one UInt16 code.
+- Blur and Sharpen brush dabs take their 3×3 neighborhood from the pre-stroke native raster
+  or the bounded Float32 composite cache. The worker gathers the dab and its halo into a
+  bounded Float32 window. Larger dabs read their taps directly. Coverage accumulates from
+  the same baseline across revisits. The Double references check the final color and alpha
+  within one UInt16 code.
+- Healing Brush and Spot Healing keep the donor, boundary correction and accumulated dab
+  mixture in associated Float32. They take donor colors from the pre-stroke native raster
+  or the bounded composite cache. Healing Brush gathers a bounded donor window for the
+  per-pixel writeback. The coverage store spills the mixture along with each
+  tile's coverage. The references check the final blend within one UInt16 code.
+- Smudge and Mixer Brush reconstruct the live associated Float32 sample from the original
+  words and the accumulated dab mixture. Smudge snapshots its pickup before writing a dab,
+  staging large pickups in a separate eight-tile cache and spill file. Mixer Brush samples
+  the same live state into its Float32 reservoirs before writeback. Sample All Layers reads
+  the immutable composite through the bounded cache. A terminal pass restores original
+  tile versions and storage when the final encoded words match their baseline. The stroke
+  references keep unquantized state through every revisit and check the final words within one code.
+- Content-Aware Fill, Remove, Patch and Content-Aware Move sample associated Float32 from
+  native tiles and write only the weighted edit. A move keeps the repaired backdrop in Float32
+  through overlap with the drop. Exact clipping uses the word mask’s stored extent and
+  document origin. Writeback retains hidden RGB when coverage rounds to zero and projects
+  edited Gray pixels through the working profile before encoding. The deterministic references
+  check word-mask and raster outputs within one UInt16 code.
+- Image Size maps exact raster planes and word masks with the inverse pixel-center mapping in
+  `ImageResampler`. Nearest neighbor carries the selected straight sample and weights its alpha
+  by the footprint coverage. Bilinear and clamped Catmull–Rom bicubic filter associated Float32
+  color and encode once. Bicubic downsampling integrates a box footprint. Filtered pixels whose
+  alpha rounds to zero are clear. Pixels near a transformed edge use a 4 × 4 coverage estimate.
+  Masks filter coverage directly as words and mix in their outside default at the edges. The
+  Double reference checks RGB, alpha and mask words within one code. Unchanged dimensions retain
+  the original tiles and mask revision.
+- Arbitrary canvas rotation and Straighten Layer use the same sampler for raster planes, cached
+  vector rasters and word masks. Quarter turns with integer grid alignment permute words. The
+  arbitrary rotation test checks bilinear color, alpha and mask results within one UInt16 code.
+  Rotating with the Crop tool resamples once and clips the resulting native plane. Byte and word
+  mask maps share a 67,108,864-sample limit. A geometry edit requiring a larger word mask stops
+  before publication so a stale mask cannot remain over moved pixels. Trim finds its bounds from
+  the Float32 CPU composite before cropping the native pixels and masks.
+- Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
+  Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and
+  mask word through undo and redo.
+
+- Perspective Crop rectifies exact pixels and word masks with the inverse homography. Integer-grid
+  crops copy native samples. The trapezoid test checks bilinear color, alpha and mask words within
+  one code of a Double reference.
+- Free Transform and the Move transform controls sample from the immutable raster. A feathered
+  selection lifts and resamples associated color in Float32, then composites over the original
+  sample's retained coverage before encoding. Whole-layer transforms also resample linked masks.
+  Cancellation and identity restore the baseline, and an intervening command resolves the pending
+  transform before reading its input. For a fractional bilinear translation, the word mask's
+  interior shares the same tap weights across pixels and its edges use footprint coverage.
+  The integration tests check fractional translation and
+  selection scaling within one UInt16 code of a bilinear Double reference.
+- Core Text and shape tools draw exact vector caches into bounded associated Float32 bands.
+  `Exact16VectorRasterizer` encodes directly into destination tiles and compares candidates
+  against the committed raster.
+  Rasterizing a type or shape layer retains its native cache. Tests check authored color and
+  coverage within one UInt16 code and verify that returning a live edit to its baseline reuses
+  the original tiles.
+- Define Pattern captures native straight words and applies selection coverage to alpha.
+  `Pattern` stores an optional little-endian `rgba16` field alongside the required `rgba8` field in
+  the existing preset JSON. Older stores read the byte copy, which also supplies thumbnails
+  and legacy painting. Fill with Pattern and Pattern Stamp sample the words for exact targets
+  and accumulate coverage against the native baseline in Float32.
+- Fill Path draws coverage into Float32 bands before weighting it by the byte selection. It paints
+  through the area paint pipeline into exact pixels or a word mask. Stroke Path accumulates
+  disconnected Brush, Pencil and Eraser contours against one native baseline. Other supported
+  stroke tools restart their brush state and sample the settled staged document at each contour.
+  The completed path is one history step.
+- Layer Style editing keeps raster words intact. On an exact raster, Rasterize bakes the styled
+  source over transparency, including the mask and opacity, while retaining the layer blend and
+  clipping flags for the surrounding stack. The bake retains hidden RGB and unchanged tiles.
+  The isolated bake evaluates effect blends against the layer and transparency. A live effect
+  that blended with the surrounding stack can look different after baking.
+The [flat export contract](files.md#16-bit-flat-files) covers direct rows,
+recomposition and scaling.
+Layer masks created on exact rasters or in an exact document use UInt16 coverage. Brush, Pencil and
+Eraser accumulate coverage against the original mask and quantize once per candidate. Apply Layer
+Mask multiplies the original alpha by coverage and rounds once to the nearest code. Disable and
+undo retain every stored word. Crop, flips and quarter turns move mask words without resampling.
+Selections stay 8-bit. Making a mask from a selection expands each byte by 257, loading a mask as
+a selection rounds each word to the nearest byte, and the selection weights used in mask painting
+remain multiples of 1/255.
+
+## From an event to a history step
+
+1. **Input.** `CanvasNSView.mouseDown` makes the canvas first responder, lets Space-drag panning and guide
+   drags take the event first, then turns off mouse coalescing so every pointer sample arrives, and pins the
+   effective tool as the drag tool: that tool receives the rest of the gesture even if modifiers change.
+   `toolEvent(_:stripOption:)` converts the event to document coordinates with pressure, tilt, modifiers, click count and
+   timestamp. For CMYK tools other than Hand and Zoom, the view also captures a `CanvasGestureInput` at
+   pointer-down (layer, paint target, mask identity, options, selection, ink, profile) and attaches it to
+   every event of the gesture, so later samples act on what the user pointed at even if the document changes
+   underneath.
+2. **Keys.** `CanvasNSView.handleKey` leaves ⌘ and ⌃ combinations to the menus. Space is the temporary Hand.
+   Return, Escape, Delete and the arrows go to the active tool when the canvas has focus. A tool with pending
+   state sees character keys before the tool shortcuts do. The canvas is a document window's resting first
+   responder (`CanvasKeyFocus`): it takes focus when the window opens and whenever focus falls to the window,
+   so these keys work without a click first.
+3. **The tool edits the live document.** A tool assigns to or mutates `ctx.document` during the gesture and
+   calls `ctx.invalidate(rect)` with the changed document rectangle so the canvas redraws that area. Overlay
+   feedback (handles, outlines, labels) is returned from `overlay(_:)` as `OverlayItem`s and refreshed with
+   `ctx.invalidateOverlay()`; it never touches pixels.
+4. **Commit.** When the action is complete the tool calls `ctx.commit("Action Name")` exactly once.
+   `EditorSession.commit` validates a CMYK document's ink stack (and reverts with a message if it is invalid),
+   constrains edits to what the color mode allows, records a `History` entry, makes the live document the
+   committed one, and bumps `structureRevision` and `pixelRevision`.
+5. **Cancel.** Escape reaches the tool's `keyDown` or `cancelPending`. `ctx.revert()` restores the whole
+   committed document, so a tool calls it only for its own live edit, never from a late callback after
+   something else may have committed.
+6. **Inline type editing ends on a press outside the text.** On the canvas the Type tool commits it. Elsewhere
+   in the window, the canvas's mouse-down monitor commits it before the press reaches its view
+   (`CanvasNSView.pressInWindow`, `TextEditingClicks`), so a press in the dock, the tool palette or the
+   status bar acts on the committed document. Presses in a region marked `keepsTextEditing()` (the options
+   bar) keep the editor open; the options bar's Type settings and the foreground color changed while editing
+   apply to the edited text (`InlineTextEditorController.typeStyleChanged`) and commit with it as one step. The
+   Layers panel lists the edited layer from the start of editing, so committing it never moves the rows.
+   `TypeTool.overlay` draws the resizable frame for paragraph text. Point text uses the inline caret and
+   selection alone. The inline view includes point-text caret positions beyond the visible glyphs.
+
+## Pending state and the command boundary
+
+A tool can hold three kinds of unfinished work:
+
+| Kind | Examples | How it ends |
+| --- | --- | --- |
+| A live edit in `document` that is not committed | A stroke in progress, a move drag | `commit`, or `revert` |
+| Pending geometry, parameters or a snapshot | Free Transform, the Crop frame, a polygonal lasso, a lifted selection, inline text editing | `commitPending` / `cancelPending` |
+| Work still running on a worker after mouse-up | A large brush stroke (`supportsDeferredBrushCommit`) | `resolvePendingPaint` |
+| Released selection or perspective crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
+| Foreground analysis still running after mouse-up or menu invocation | Object Selection, Select Subject | `resolvePendingBeforeCommand` cancels without waiting |
+
+A tool reports unfinished work through `hasPendingState`, including a released stroke awaiting commit.
+Commands and readers that require a settled document use the pending-edit boundary.
+
+- **Commands** (menus, panels, dialogs) call `EditorSession.perform(_:_:)`. It ends any dialog preview, calls
+  `endPendingToolEdits()`, applies the edit and commits. `endPendingToolEdits` asks every cached tool to
+  `resolvePendingPaint(_, includeInProgress: true)` and then calls `resolvePendingBeforeCommand(removing:_:)`
+  on tools still pending. By default this commits. For deletion, the boundary includes every descendant of
+  the removed layers in `removing` so tools such as Move and Content-Aware Move can discard targeted edits.
+  Crop keeps only frame geometry across ordinary layer commands.
+  `CropTool.dropStaleFrame` resets it when the canvas size changes.
+- **Undo, redo and history jumps** call `cancelPendingToolEditsForHistory()`. This drains released paint
+  first, so Undo can revert the finished stroke. Mixer Brush cancels any stroke the worker has yet to publish.
+  The boundary then cancels remaining pending state. If it cancelled the
+  active tool, Undo stops there. Redo and history jumps continue to the requested entry.
+- **Changes without a history step** (selecting a layer, expanding a group) use `modifyWithoutHistory`,
+  `changeLayerFocus` or `setGroupDisclosure`. They update the committed document too, so a later `revert` does
+  not undo them.
+- **Readers** that need a consistent document (save, export, close and quit in `DocumentActions` and
+  `ChromaAppDelegate`) call `endPendingToolEdits()` or `afterPendingToolEdits { … }` before taking their copy.
+  The boundary runs synchronously, so a command immediately after mouse-up can wait for the RGB or native-ink
+  worker to drain.
+  Save captures the history entry and pixel aspect and orders writes by session and
+  destination. See [Files](files.md#save-ordering-identity-and-quit).
+- **Switching tools** ends pending edits in the other open sessions, then calls the old tool's `deactivate`.
+  The default implementation commits pending state.
+
+Rules that follow:
+
+- A tool that keeps a snapshot must never write it back after a command has run. Record
+  `ctx.structureRevision` with the snapshot and treat a different value as stale.
+- A new command goes through `perform` or one of the no-history helpers. A session operation that must
+  commit by hand (as several in `Panels/EditorSession+*.swift` do) calls `endPendingToolEdits()` first.
+- A new kind of pending work joins the existing boundary: implement `resolvePendingPaint` or
+  `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
+
+`assignRGBProfile` and `convertRGBProfile` live in
+[`EditorSession+RGBProfile.swift`](../../Sources/ChromaUI/Session/EditorSession+RGBProfile.swift).
+`assignGrayProfile`, `convertGrayProfile`, `convertGrayMode` and `cancelGrayProfileConversion` live in
+[`EditorSession+GrayProfile.swift`](../../Sources/ChromaUI/Session/EditorSession+GrayProfile.swift).
+RGB and Gray assignment use `performImmediately` when `Document.exact16BitEditingUnavailableReason`
+is set and use the conversion worker otherwise. Native CMYK assignment (`assignInkProfile`) uses `perform`.
+
+[`runDocumentConversion`](../../Sources/ChromaUI/Session/EditorSession+Inks.swift) runs profile conversions and managed
+mode changes on a cancellable worker. It commits inline text, settles pending tools and ends any dialog preview
+before taking the document snapshot. At completion it settles pending tools again and accepts the result only
+if the worker is uncancelled, `documentRevision` matches and no preview is active. The session publishes
+in-place results through `performImmediately` as one history step. A flattened CMYK conversion opens a separate
+document through `AppModel.adopt`.
+
+Paste and file placement share the worker through `runImageTransfer`. A drop publishes all its layers in
+one step. `cancelPendingToolEditsForHistory` cancels pending transfers and consumes Undo while a transfer is pending.
+
+## Annotations
+
+Color samplers and user slices are document data (`Document.colorSamplers`, `Document.slices`, in
+[`Annotations.swift`](../../Sources/ChromaCore/Model/Annotations.swift)), so they follow every rule above: each add,
+move, resize, rename or delete is one history step, and Color Sampler, Slice and Slice Select report a drag in
+progress as pending state, editing `document` live and committing on mouse-up (a command mid-drag commits it
+first; Undo cancels it). The canvas draws them whatever tool is active (`CanvasOverlayView.Content.slices` and
+`.samplers`). Samplers sit on pixel centers, at most `ColorSampler.limit`, numbered by their order; slices
+stack in array order (the last on top for hit-testing) and are numbered by position (`Slice.numbers`).
+Geometry operations in `ImageOps` carry both through `Document.mapAnnotations` alongside the guides; a sampler
+that leaves the canvas is removed and a slice is clipped to it.
+
+The Ruler's line is session state held by the `RulerTool` instance: never a history step or pending state, and
+not saved. Views read it through `RulerTool.readout`, written when a gesture ends and at most 30 times a second
+during one. Slice Select's selected slice is likewise tool state (`SliceSelectTool.selection`). The options-bar
+commands behind them (Clear All, Straighten Layer, slice name and bounds) are in
+[`EditorSession+Annotations.swift`](../../Sources/ChromaUI/Session/EditorSession+Annotations.swift); Straighten
+Layer rotates the active layer with `ImageOps.rotateLayer` and is gated where transforms are.
+See [Sampler and Info readouts](ui.md#sampler-and-info-readouts) for how `ColorSamplerReadings` refreshes the Info panel’s sampler values.
+
+## Artboards
+
+`ArtboardTool` in the Move slot draws a new board outside existing boards and adopts overlapping selected
+top-level layers in their stacking order. A drag inside a board moves its whole subtree, including editable
+vector geometry and mask origins. The Move tool also moves a selected board as a unit. Drag a handle to
+change the clip rectangle while keeping the contents in place. Shift constrains new rectangles to squares and
+moves to one axis. Each gesture commits once on release. Escape, Undo, tool switches and other commands
+discard drags in progress. Boards use the finite document canvas, and position locks prevent moving or resizing.
+
+`EditorSession+Artboards.swift` handles the options bar's presets, dimensions, orientation, add and background
+commands. New content goes inside the active board via `Document.insertNewContent`. Layers can be moved in and
+out of a board, and a board stays at the root of the layer tree. The tool and command gates require RGB-backed
+storage. Converting the layer tree to native CMYK requires flattening the boards first.
+
+Whole-image affine operations in `ImageOps` carry board rectangles with the canvas, using the enclosing
+axis-aligned bounds for a rotation. Perspective Crop similarly encloses the surviving warped rectangle.
+Cropping the canvas clips its visible output without exposing content outside the board.
+
+## Move tool targeting
+
+With Auto-Select on, a Move click picks its target through
+[`MoveTargeting`](../../Sources/ChromaTools/Selection/MoveTargeting.swift): the topmost visible layer with pixels
+under the pointer (one pixel and one mask code read per layer, top down), or in Group mode the outermost group
+that holds it. Artboards are not groups for this purpose: Group picks the outermost group inside the board, and a
+layer in no group is picked itself. There is no auto-select while a pixel selection is active or when the click
+is inside the active artboard. Selecting is not a history step. With Expand Layer Group on Click
+(`MoveTargetingContext.expandsGroupsOnAutoSelect`, from `MovePreferences`), the same focus change expands the
+groups holding the target, before the gesture records its revision, so the click can still drag.
+
+The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the same `autoSelectTarget`, so it
+always shows what a click would select.
+
+## Workers
+
+Tools and contexts are main-actor. The following workers have different input and delivery rules. Do not copy
+one worker's rules onto another kind of work.
+
+| Worker | Where | Delivery |
+| --- | --- | --- |
+| Brush rasterization | `Paint/BrushRasterWorker.swift`, `BrushWorker.swift`, `CMYKBrushStroke.swift` | One serial `.userInteractive` queue. **Every input sample is processed, in order.** Only finished display updates are merged before the main actor applies them. Published tiles are copy-on-write snapshots. `drain()` waits for work submitted by that worker. |
+| Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
+| Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest request is rendered and older results are dropped. |
+| Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
+| Edge tracing | `Selection/MagneticTrace.swift` | The worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The tool discards traces from an obsolete anchor or document state. |
+| Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
+| Foreground analysis | `Selection/ObjectSelectionTool.swift`, `ForegroundMask.swift` | Object Selection and Select ▸ Subject share a cancellable Vision worker and status-bar progress. The analysis image is bounded to 1024 px on the longest side. The returned mask maps back to the drawn rectangle or lasso, or the full canvas for Subject. |
+
+In automatic mode, `BrushTool.shouldUseWorker` sends deferred ink to the worker at any size. With deferred
+commit support, it also sends mask strokes, Spot Healing and destinations of at least a megapixel. Otherwise
+an RGBA16F mask stays synchronous. The remaining diameter checks use ≥ 200 px for masks or selections,
+≥ 120 px for Smudge, Blur, Sharpen, Spot Healing or Clone Stamp and > 200 px for ordinary tips.
+
+RGB, mask and native-ink strokes share `BrushRasterWorker`. The RGB brush reserves parallel tile edits for
+the finish drain to protect frame delivery. A synchronous drain of a bounded exact stroke accumulates
+dirty regions and publishes the changed tiles with the terminal update. Exact pixel dabs that fit
+the resident coverage and pickup windows can finish in parallel across tiles. Spill-backed pickup
+stays serial. `CMYKBrushStroke` can process
+independent tiles within a dab during the drag while preserving sample order.
+
+The Healing Brush, Pattern Stamp, Color Replacement and Background Eraser use the brush worker at any
+diameter. These strokes and the Magic Eraser and Red Eye area tools publish only while the captured document,
+paint target and selection match. A command discards unfinished work without draining the queue.
+`ToolContext.retouchCompositeSource` supplies a worker-side composite snapshot for precise merged sampling
+in Healing Brush and Magic Eraser. Red Eye and Color Replacement require a color document and a pixel
+target. Native CMYK has its own paint dispatch.
+
+| Tool | Paint behavior |
+| --- | --- |
+| Mixer Brush | `MixerBrushInk` uses Smudge’s live-pickup pipeline at every diameter. It carries a foreground or Option-click load and blends it with pickup from the active target or the visible composite. Wet controls pickup, Load controls available pigment, Mix controls the pickup proportion, and Flow controls deposit per dab. Digit shortcuts adjust Flow. Load and Clean apply after every completed stroke, including strokes that leave the pixels unchanged. Commands finish released strokes and abandon strokes still under the pointer. |
+| Healing Brush | Option-click captures a source point. `HealingBrushInk` translates the donor and shares `SpotHealing.blend` for boundary correction in Normal mode. Replace copies the donor directly. All Layers samples the visible donor and backdrop. Aligned retains the source offset. |
+| Red Eye | `RedEye.correct` searches a bounded click or drag region for a connected red pupil and darkens and desaturates it without affecting neutral catchlights. |
+| Pattern Stamp | Samples the selected Patterns panel preset. Aligned anchors it to the canvas origin. With Aligned off, the stroke start sets its origin. |
+| Color Replacement | `SampledBrushInk` matches pre-stroke color under the brush and uses a component blend while retaining alpha. |
+| Background Eraser | Uses the same sampling and matching as Color Replacement. It removes alpha from pixels or paints black into a mask. Protect Foreground excludes colors similar to the foreground swatch. |
+| Magic Eraser | `MagicEraser.erase` matches the clicked color in the active layer or merged image. It removes alpha or darkens the mask by opacity and selection coverage. Contiguous uses `ConnectedPaintRegion`, shared with Paint Bucket. |
+
+Both eraser variants require unlocked transparency to erase pixels. Bounds, visibility, pixel locks, selections
+and mask revisions use `PaintDestination` for these paint tools.
+
+Free Transform sends display-only samples with `ctx.setTransformPreview(_:)` and applies the edit once,
+on commit. `EditorSession.isFreeTransforming` (refreshed on overlay invalidation and when the preview clears) drives
+the Move options bar's Free Transform checkbox: turning it off applies the transform as Return does, and the
+Interpolation menu shows only while a transform is pending. Affine text and shape samples include the mapping for the canvas worker to redraw geometry
+when commit redraws the layer. The shared drawing code lives in `ChromaCore/Vector`. A context without a
+preview renderer returns `false` and the tool falls back to updating the live document.
+For raster transforms, [`ImageResampler.raster`](../../Sources/ChromaTools/Selection/ImageResampler.swift) checks
+source density and extent before using [`MetalImageResampler.renderRaster`](../../Sources/ChromaTools/Selection/MetalImageResampler.swift).
+The GPU writes large outputs in bands to bound scratch memory. Float32 rasters use premultiplied
+`rgba32Float` textures in `MetalImageResampler.renderFloatRaster` and keep native precision when the CPU
+fallback visits affected tiles or an integer translation clips pixels. `LiftedPixels` also keeps Float32
+precision when it splits and composites a selected portion of a layer.
+For dense affine bilinear and bicubic transforms, `MetalExact16Resampler` reads straight UInt16
+texels by index and returns native words in tile-row bands. Mapping uses Double on the CPU to split
+each coordinate into integer and fractional contributions. The GPU interpolates the fractional
+parts and delegates boundary coverage and numerically sensitive samples to the Double CPU sampler.
+The GPU marks the spans that require CPU sampling. Those samples reuse the staged input, and the
+GPU can compute the next band during writeback. The synchronous transform drains its Metal
+temporaries before returning the result.
+The original tile grid is preserved, and equal output words keep the original storage and version.
+
+## Content-aware edits
+
+`ContentAwareTool` uses `AreaPaintWorker` and publishes a single native-format layer edit after mouse-up.
+The status bar shows the running action. Escape cancels pending work, including Fill while another tool is
+active. Commands and tool switches finish released fills, with a wait of up to four seconds. Deleting the
+target discards its fill. Undo and redo cancel work still running and publish work already finished. A result
+must match the live document, active layer, paint target and selection revisions.
+
+| Tool or command | Behavior |
+| --- | --- |
+| Remove | `RemoveTool` marks a hole with a red brush overlay. Starting with Shift constrains the stroke to a straight line. With Remove After Each Stroke off, Return or Apply fills the marked strokes together. An existing selection restricts both the stroke and its donors. |
+| Patch | `ContentAwareDragTool` drags an existing selection or a provisional lasso. Source fills the selected area from where it is dropped. Destination fills the drop from the source. Normal translates and harmonically blends the donor. Content-Aware searches near the donor with Structure and Color controls. Transparent retains the target beneath transparent donor pixels. |
+| Content-Aware Move | The same drag places selected texture and updates the selection. Move synthesizes the vacated area, while Extend keeps the original. Transform On Drop enables resize handles and applies the drop on Return. |
+| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the active pixel layer, sampling outside the selection. |
+
+RGB, Gray, Lab and Bitmap use the regular projection and history path. Native CMYK is gated. Remove and Patch
+can edit standalone layer masks. Move requires position and transparency to be unlocked. Sample All Layers
+uses regional Float32 composite readback where the document uses Float32, and writes only to the active layer.
+
+`ContentAwareEdit` limits the edit to a 2.25-megapixel bounding box with a 4096 px longest side, and limits the
+donor window to four megapixels. `PatchMatch` searches coarse to fine, excluding the hole and transparent or
+disallowed pixels from donor patches. A fixed seed drives random search. Neighbor
+propagation and patch voting refine the field on Metal for larger grids and through a matching CPU reference
+for smaller grids. Reconstruction samples native donor texels and `ContentAwareBlend` matches boundary color.
+The worker writes changed tiles in their storage format.
+
+## Selection tools
+
+| Tool or command | What it does |
+| --- | --- |
+| Single Row and Column Marquee | `StripMarqueeTool` selects a one-pixel strip across the canvas at the pointer's final position. It uses the marquee selection modifiers and Feather control. |
+| Selection Brush | `SelectionBrushTool` builds a soft coverage mask from the stroke at the chosen Size and Hardness. The Add/Subtract mode and Option are captured at pointer-down. The canvas tints the recent stroke until the result is ready. |
+| Magnetic Lasso | `MagneticLassoTool` traces display-composite edges while the pointer moves. Width sets the search radius, Contrast sets minimum edge strength, and Frequency controls automatic fastening. Click adds a point, Delete removes it, and Option-click or Option-drag switches to straight segments or freehand. Click the starting point, double-click or press Return to close. Escape cancels. The selection uses the chosen mode, feather and anti-alias settings. |
+| Object Selection | `ObjectSelectionTool` finds foreground instances in a rectangle or lasso, on the active layer or in the visible composite when Sample All Layers is enabled. The selection mode combines the result with the original selection. |
+| Select ▸ Subject | `EditorSession.selectSubject` finds foreground instances anywhere in the visible composite and replaces the current selection in one undo step. If analysis finds no foreground within the requested region, both entry points keep the prior selection. |
+| Select ▸ Select and Mask (⌥⌘R) | Also opened from the selection tools' options bars. `SelectionOps.refine` applies `SelectionRefinement` in the order Smooth, Feather, Shift Edge, Contrast. Shift Edge and Contrast remap coverage through `SelectionOps.edgeCurve`, so they move soft edges only: unselected pixels stay unselected. `SelectAndMaskDialog` previews a copy of the selection that has been downsampled to the composite preview's size, with radii scaled to match. OK refines the full-size mask and `EditorSession.applySelectAndMask` sends it to the selection, a layer mask (replacing any existing one), a new layer or a new layer with a mask, in one history step. Every output except Selection deselects, and the new-layer outputs hide the source layer. New Layer copies pixels the way Layer via Copy does, so it is refused for 16-bit layers and for native CMYK. |
+
+### Align and distribute layers
+
+`LayerAlignment` measures raster bounds from native alpha, shape bounds from the painted geometry and text
+bounds from the transformed frame. Group bounds are the union of the children with positioned content.
+Selected artboards use their frame. Layer effects and masks do not extend these bounds. A selected ancestor
+and its descendants count as one item. A group with a position lock anywhere in its subtree stays fixed.
+
+Align To Selection uses the pixel selection bounds when present and otherwise uses the selected content.
+Align To Canvas uses a common enclosing artboard or the document bounds. Alignment needs one layer for an
+explicit rectangle and two for a layer union. Distribution needs three layers with Selection and two
+with Canvas. With an explicit rectangle, the outer content bounds go to its edges. Distribution spaces
+the chosen anchors, and Distribute Spacing equalizes the gaps using each layer's extent. Position-locked
+layers count toward the bounds and keep their position. Native CMYK uses a separate Move path and is gated.
+
+`EditorSession.alignLayers` measures and applies integral offsets inside `perform`, after pending tools
+resolve. It uses `VectorGeometry.translate` for layers and linked masks and `ArtboardTools.translate`
+for whole boards. The pixel selection stays in place. The command records one history step when content moves.
+
+## Paths
+
+`VectorPath.swift` stores cubic subpaths in document coordinates. An anchor's incoming and outgoing handles
+are absolute points. `Document.activePathID` picks the visible Work Path or saved path. `Document.mapAnnotations`
+maps anchors and handles through the same affine geometry changes as guides, preserving off-canvas points.
+
+| Tool | Path edit |
+| --- | --- |
+| Pen | Click to add a corner, or drag to pull symmetric handles. Shift constrains to 45°. Click the first anchor to close. Command uses Direct Selection. Option exposes point conversion and dragging a smooth anchor with Option breaks its outgoing handle. Auto Add/Delete switches the cursor over an existing segment or anchor when starting an edit. |
+| Freeform Pen | Fits cubic Béziers to the trace using Curve Fit tolerance. Bringing the end near the start closes the trace. |
+| Curvature Pen | Creates curves through the clicked points and recalculates the tangents when a point moves. Double-click or Option-click toggles an anchor between smooth and corner. |
+| Add Anchor Point | Adds a corner with retracted handles on a straight segment. Splits curved segments using de Casteljau subdivision. |
+| Delete Anchor Point | Removes an anchor and refits the neighboring handles when two segments join. |
+| Convert Point | Retracts handles on click, pulls symmetric handles when dragging an anchor, and moves individual handles independently. |
+| Path Selection | Selects and moves whole subpaths. Shift adds to the selection, Option-drag duplicates it and Delete removes it. |
+| Direct Selection | Moves anchors, handles or a segment's endpoints. Drag a marquee to pick anchors and hold Shift to add to the selection. |
+
+`PathEditingTool` keeps provisional geometry in the AppKit overlay during a gesture and writes it on release.
+Commands, tool switches and Undo discard a path drag while the pointer is down. Return or Escape with the
+pointer up ends the open subpath and hides the active path. The path outline remains visible across tool switches.
+Shape mode, vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
+
+`EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
+`PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's
+50% coverage edge while keeping the opposite winding of holes. Make Work Path replaces the pixel selection
+with the traced path in one step. Fill Path clips to the pixel selection, honors pixel transparency locks and
+uses color luma on a mask. Stroke Path runs the selected brush along straight segments and flattened curves
+using its dab spacing, bypassing pointer smoothing and interpolation. It honors the current pixels or mask
+target and commits once. Geometry and selection conversion work in native CMYK. Fill Path and Stroke Path
+require a non-CMYK document.
+
+## Perspective Crop
+
+`PerspectiveCropTool` accepts a dragged rectangle or four corners placed in order around a plane. Drag the
+corners to refine the plane and press Return to apply `ImageOps.perspectiveCrop`. Width and height at zero
+use the longer opposite edge. Resolution at zero keeps the document’s value. Front Image copies the
+active document’s dimensions and resolution. Clear resets the frame and dimensions.
+
+`ImageMapping` and `ImageResampler` inverse-sample pixel layers, masks and the selection into the new
+canvas. Text and shape layers become pixels with a status notice. Fills, adjustments and layer effects
+continue to render on the rectified stack. Samplers and slice bounds follow the homography. Guides that
+cannot remain aligned to a canvas axis and paths that require a non-affine transform are cleared with a
+notice. Perspective Crop supports Float32 rasters. Native CMYK is gated because the resampler cannot
+resample the ink plates.
+Ordinary commands discard a frame that has not been submitted with Return. Commands and tool switches
+finish an already submitted crop before acting, and Undo and Redo cancel a crop still pending on the worker.
+
+## History
+
+`History` (`Sources/ChromaCore/History/History.swift`) is a linear list of whole-`Document` snapshots. A
+snapshot shares every unchanged tile with its neighbours, so an entry costs about the pixels its action touched.
+The default limit is 60 entries; recording discards redo states and trims the oldest.
+
+Restoring an entry keeps session choices that are not part of an edit: the current pixel aspect ratio and, for
+a compatible CMYK document, the foreground and background inks. `isDirty` compares the current entry's
+identity and the current pixel aspect ratio with their saved values. Both must match to clear the edited dot.
+
+Treat `documentRevision`, `structureRevision`, `pixelRevision` and `historyRevision` as change tokens. Compare
+them for equality; never rely on a step of exactly one.
+
+## Dialog previews
+
+A dialog with live preview calls `beginPreview()` (which passes the pending-edit boundary and remembers the
+committed document), then `updatePreview { … }` for every slider step, which re-derives the document from that
+base rather than from the previous step, then `endPreview(commit:)` with a name or `nil`. Controls report live
+values through their binding and call `onCommit` once per gesture, so a dialog or panel edit is one history
+step.
+
+## Adding a tool: checklist
+
+1. Add the `ToolID` case, display name and symbol, and put it in its `Group.tools` list (or, for a tool already
+   in the palette, remove it from `ToolID.unbuilt`); return the tool from its family's `make`.
+2. Decide what it does in CMYK and say so in `ToolID.unavailableReason` and `ToolFactory.makeCMYK`
+   (see "Adding a native-ink operation" in [Pixels and color](pixels-and-color.md)).
+3. Options go in the family's options struct; the options bar edits them in
+   `Sources/ChromaUI/Workspace/OptionsBar.swift`.
+4. Respect layer locks, hidden layers, non-pixel layers, the selection and the paint target the way the
+   existing tools do; the harnesses below check all of them.
+5. Keep the event handler under the input budget on a large layer. If it cannot be, move the work to a worker
+   and join the pending-edit boundary.
+6. Both harnesses enumerate `ToolID.built`, so the new tool needs a category and gesture in
+   `ToolTortureSupport.swift` and `ToolInvariantSweepSupport.swift`. Run both, and `ToolCatalogTests`.
+
+## Tests that guard this
+
+| Test | Catches |
+| --- | --- |
+| `Tests/ChromaIntegrationTests/ToolTortureTests.swift` | Every tool on every kind of layer, with commands interleaved mid-gesture and while pending: unsettled state, extra history steps, a command undone by a tool finishing |
+| `Tests/ChromaIntegrationTests/ToolInvariantSweepTests.swift` | The same invariants from an independent harness, across tools × targets × gestures × interleavings |
+| `Tests/ChromaIntegrationTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
+| `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
+| `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
+| `Tests/ChromaIntegrationTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |
+| `Tests/ChromaToolsTests/SelectionRefineTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskWorkflowTests.swift` | Select and Mask's refinement curve and order, each output as one undoable step, and the Free Transform checkbox state |
+| `Tests/ChromaIntegrationTests/MoveTargetingTests.swift` | Layer and Group targets (nested groups, artboards, hidden, locked and empty layers), Expand Layer Group on Click, the hover outline matching the click |
+| `Tests/ChromaIntegrationTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
+| `Tests/ChromaIntegrationTests/AnnotationToolTests.swift` | Color Sampler, Ruler, Slice and Slice Select steps, commands mid-drag, every mode, geometry carrying samplers and slices, sampler readings, Straighten Layer, Export Slices |
+| `Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift` | Destination ordering across sessions and quit-time review after a save or Undo |
+| `Tests/ChromaToolsTests/BrushWorkerTests.swift`, `PaintInterleavingTests.swift` | Lost or reordered brush samples, worker cancellation |
+| `Tests/ChromaIntegrationTests/ToolTortureTiming.swift` (opt-in) | Main-thread cost per input event for every tool |

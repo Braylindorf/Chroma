@@ -1,0 +1,73 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+// Chroma — an Apple silicon–native image editor.
+// Module graph (arrows = "depends on"):
+//   ChromaApp → ChromaUI → { ChromaRender, ChromaTools, ChromaIO } → ChromaCore
+//   (ChromaUI also depends on ChromaCore directly.)
+//   ChromaCore, ChromaIO, ChromaRender, ChromaUI → PrismColorCore, PrismColorApple
+//   (ChromaRender adds PrismColorMetal; ChromaUI and the test targets add PrismColorCatalog.)
+// Apple frameworks and first-party suite packages only. No third-party packages.
+
+let strict: [SwiftSetting] = []
+
+let package = Package(
+    name: "Chroma",
+    platforms: [.macOS(.v26)],
+    products: [
+        .executable(name: "Chroma", targets: ["ChromaApp"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/Braylindorf/PrismColor", exact: "1.0.0"),
+    ],
+    targets: [
+        .target(name: "ChromaCore", dependencies: [
+            .product(name: "PrismColorCore", package: "PrismColor"),
+            .product(name: "PrismColorApple", package: "PrismColor"),
+        ], swiftSettings: strict),
+        // Metal shader sources live in Swift string literals, so the renderer needs no resource bundle:
+        // scripts/bundle.sh can precompile them into the app, and MetalContext compiles them otherwise.
+        .target(name: "ChromaRender", dependencies: [
+            "ChromaCore",
+            .product(name: "PrismColorCore", package: "PrismColor"),
+            .product(name: "PrismColorApple", package: "PrismColor"),
+            .product(name: "PrismColorMetal", package: "PrismColor"),
+        ], swiftSettings: strict),
+        .target(name: "ChromaTools", dependencies: ["ChromaCore"], swiftSettings: strict),
+        .target(name: "ChromaIO", dependencies: [
+            "ChromaCore",
+            .product(name: "PrismColorCore", package: "PrismColor"),
+            .product(name: "PrismColorApple", package: "PrismColor"),
+        ], swiftSettings: strict),
+        .target(
+            name: "ChromaUI",
+            dependencies: ["ChromaCore", "ChromaRender", "ChromaTools", "ChromaIO",
+                           .product(name: "PrismColorCore", package: "PrismColor"),
+                           .product(name: "PrismColorApple", package: "PrismColor"),
+                           .product(name: "PrismColorCatalog", package: "PrismColor")],
+            resources: [.process("Resources/AppIcon.png"), .copy("Resources/PressProfiles")],
+            swiftSettings: strict + [.defaultIsolation(MainActor.self)]
+        ),
+        .executableTarget(
+            name: "ChromaApp",
+            dependencies: ["ChromaUI"],
+            swiftSettings: strict + [.defaultIsolation(MainActor.self)]
+        ),
+        .testTarget(name: "ChromaCoreTests", dependencies: [
+            "ChromaCore", .product(name: "PrismColorCatalog", package: "PrismColor"),
+        ]),
+        .testTarget(name: "ChromaRenderTests", dependencies: [
+            "ChromaCore", "ChromaRender", .product(name: "PrismColorCatalog", package: "PrismColor"),
+        ]),
+        .testTarget(name: "ChromaToolsTests", dependencies: ["ChromaCore", "ChromaTools"]),
+        .testTarget(name: "ChromaIOTests", dependencies: [
+            "ChromaCore", "ChromaIO", .product(name: "PrismColorCatalog", package: "PrismColor"),
+        ], resources: [.copy("Fixtures")]),
+        // End-to-end: drives EditorSession with the real tools, engines and file formats.
+        .testTarget(name: "ChromaIntegrationTests",
+                    dependencies: [
+                        "ChromaCore", "ChromaRender", "ChromaTools", "ChromaIO", "ChromaUI",
+                        .product(name: "PrismColorCatalog", package: "PrismColor"),
+                    ], resources: [.copy("Fixtures")]),
+    ]
+)

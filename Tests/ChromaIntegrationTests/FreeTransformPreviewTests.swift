@@ -1,0 +1,308 @@
+import ChromaCore
+@testable import ChromaRender
+import ChromaTools
+import ChromaUI
+import CoreGraphics
+import Metal
+import simd
+import Testing
+
+@MainActor
+@Suite(.serialized) struct FreeTransformPreviewTests {
+    private let size = IntSize(width: 200, height: 180)
+    private let origin = IntPoint(x: 42, y: 43)
+
+    private func pixels(format: PixelFormat = .rgba8) -> Layer {
+        var pattern = PixelBuffer(width: 48, height: 40)
+        for y in 0..<pattern.height {
+            for x in 0..<pattern.width {
+                let color = RGBA(r: Float(x) / 47, g: Float(y) / 39, b: 0.35, a: x < 4 ? 0.4 : 1)
+                pattern.setPixel(x, y, color.premultiplied)
+            }
+        }
+        return Layer.pixels("Screenshot", buffer: pattern, at: origin, format: format)
+    }
+
+    private func session(_ layer: Layer, selection: Selection? = nil,
+                         interpolation: Interpolation = .bilinear, canvasSize: IntSize? = nil) -> EditorSession {
+        let app = AppModel()
+        app.openWindow = nil
+        app.toolOptions.selection.interpolation = interpolation
+        var document = Document(size: canvasSize ?? size, pixelFormat: layer.raster?.surface.format ?? .rgba8, layers: [layer])
+        document.setActiveLayer(layer.id)
+        document.selection = selection
+        let session = EditorSession(document: document, name: "Free Transform", app: app)
+        session.viewport = Viewport(zoom: 1)
+        return session
+    }
+
+    private func drag(_ tool: any Tool, _ session: EditorSession, from: CGPoint, to: CGPoint,
+                      modifiers: ToolModifiers = []) {
+        tool.mouseDown(ToolEvent(location: from, modifiers: modifiers), session)
+        tool.mouseDragged(ToolEvent(location: to, modifiers: modifiers, timestamp: 1), session)
+        tool.mouseUp(ToolEvent(location: to, modifiers: modifiers, timestamp: 2), session)
+    }
+
+    private func frame(_ session: EditorSession, using worker: CanvasPreparation) throws -> CanvasFrame {
+        try #require(try worker.prepare(session.document, dirty: .zero, selection: session.document.selection,
+                                        pixelFormat: .rgba16Float, target: CanvasTarget(rect: session.document.bounds, grid: .full),
+                                        transform: session.transformPreview))
+    }
+
+    private func read(_ frame: CanvasFrame) throws -> PixelBuffer { try read(frame.image) }
+
+    private func read(_ source: any MTLTexture) throws -> PixelBuffer {
+        let context = MetalContext.shared
+        let texture = try context.makeTexture(width: source.width, height: source.height)
+        let command = try context.makeFrameCommand(label: "Read Free Transform test frame")
+        let blit = try #require(command.makeBlitCommandEncoder())
+        blit.copy(from: source, origin: .init(), size: .init(width: texture.width, height: texture.height, depth: 1),
+                  to: texture, origin: .init())
+        blit.endEncoding()
+        try command.complete()
+        return context.readback(texture)
+    }
+
+    private func compare(_ preview: PixelBuffer, _ committed: PixelBuffer, tolerance: Float = 0.025) {
+        #expect(preview.size == committed.size)
+        var largestError: Float = 0
+        for y in 0..<min(preview.height, committed.height) {
+            for x in 0..<min(preview.width, committed.width) {
+                let d = simd_abs(preview.pixel(x, y) - committed.pixel(x, y))
+                largestError = max(largestError, d.x, d.y, d.z, d.w)
+            }
+        }
+        #expect(largestError <= tolerance)
+    }
+
+    enum Mode: CaseIterable {
+        case move, scale, rotate, distort, perspective
+
+        var drag: (CGPoint, CGPoint, ToolModifiers) {
+            switch self {
+            case .move: (CGPoint(x: 66, y: 63), CGPoint(x: 103.25, y: 82.75), [.control])
+            case .scale: (CGPoint(x: 90, y: 83), CGPoint(x: 108.4, y: 97.5), [.control])
+            case .rotate: (CGPoint(x: 66, y: 19), CGPoint(x: 89.4, y: 30.2), [])
+            case .distort: (CGPoint(x: 90, y: 83), CGPoint(x: 99.7, y: 97.3), [.command, .control])
+            case .perspective: (CGPoint(x: 90, y: 83), CGPoint(x: 99.7, y: 85.3), [.command, .control, .option, .shift])
+            }
+        }
+    }
+
+    @Test(arguments: [false, true], [Interpolation.bicubic, .nearestNeighbor])
+    func enlargingSmallVectorsMatchesTheCommitDuringTheDrag(isText: Bool, interpolation: Interpolation) throws {
+        let layer: Layer
+        let colorSpace = ColorProfile.sRGB.cgColorSpace
+        if isText {
+            let text = TextContent(string: "Test", fontName: "HelveticaNeue", fontSize: 10,
+                                   origin: CGPoint(x: 35, y: 34))
+            layer = Layer(name: text.string, content: .text(text, rendered: TextRenderer.render(text, colorSpace: colorSpace,
+                                                                                                format: .rgba8)))
+        } else {
+            let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 11), fill: .black)
+            layer = Layer(name: "Ellipse", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: colorSpace)))
+        }
+        let session = session(layer, interpolation: interpolation)
+        let worker = CanvasPreparation(compositor: Compositor())
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let bounds = try #require(layer.raster?.planeBounds())
+        let corner = CGPoint(x: bounds.maxX, y: bounds.maxY)
+        tool.mouseDown(ToolEvent(location: corner, modifiers: [.control]), session)
+        tool.mouseDragged(ToolEvent(location: corner + CGPoint(x: 88, y: 42), modifiers: [.control], timestamp: 1), session)
+        let sample = try #require(session.transformPreview)
+        #expect(sample.bounds.width > 3 * sample.source.bounds.width)
+        #expect(session.document.activeLayer?.raster?.planeBounds() == bounds)
+        let preview = try read(frame(session, using: worker))
+        tool.commitPending(session)
+        #expect(session.document.activeLayer?.kind == (isText ? .text : .shape))
+        let committed = try read(frame(session, using: worker))
+        compare(preview, committed, tolerance: 0.008)
+    }
+
+    @Test func previewDrawsVectorInkBeyondTheStoredCacheAcrossChunks() throws {
+        var text = TextContent(string: "TE", fontName: "HelveticaNeue", fontSize: 14,
+                               origin: CGPoint(x: 35, y: 34))
+        let raster = TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace)
+        text.string = "TEST TEST TEST TEST TEST"
+        let layer = Layer(name: text.string, content: .text(text, rendered: raster))
+        let session = session(layer, canvasSize: IntSize(width: 1100, height: 360))
+        let worker = CanvasPreparation(compositor: Compositor())
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let bounds = try #require(raster.planeBounds())
+        let corner = CGPoint(x: bounds.maxX, y: bounds.maxY)
+        let destination = corner + CGPoint(x: bounds.width * 4, y: bounds.height * 4)
+        tool.mouseDown(ToolEvent(location: corner, modifiers: [.control]), session)
+        tool.mouseDragged(ToolEvent(location: destination, modifiers: [.control], timestamp: 1), session)
+        let sample = try #require(session.transformPreview)
+        let preview = try read(frame(session, using: worker))
+        #expect((preview.opaqueBounds()?.maxX ?? 0) > max(sample.bounds.maxX, 512))
+        tool.commitPending(session)
+        compare(preview, try read(frame(session, using: worker)), tolerance: 0.008)
+    }
+
+    @Test(arguments: Mode.allCases, [PixelFormat.rgba8, .rgba16f])
+    func rasterPreviewMatchesBilinearCommit(_ mode: Mode, format: PixelFormat) throws {
+        let layer = pixels(format: format)
+        let session = session(layer)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let base = try read(frame(session, using: worker))
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let (from, to, mods) = mode.drag
+        drag(tool, session, from: from, to: to, modifiers: mods)
+        let sample = try #require(session.transformPreview)
+        #expect(!sample.isIdentity)
+        #expect(session.document.activeLayer?.raster?.offset == origin)
+        let staged = try frame(session, using: worker)
+        #expect(staged.isFinal && staged.transform?.revision == sample.revision)
+        let preview = try read(staged)
+        #expect(preview != base)
+        tool.commitPending(session)
+        #expect(session.transformPreview == nil)
+        #expect(session.history.current.name == "Free Transform")
+        let committed = try read(frame(session, using: worker))
+        compare(preview, committed)
+        session.undo()
+        #expect(try read(frame(session, using: worker)) == base)
+    }
+
+    @Test(arguments: [true, false]) func masksUseTheCorrectCoordinates(linked: Bool) throws {
+        var layer = pixels()
+        var mask = LayerMask(size: IntSize(width: 48, height: 40))
+        mask.origin = origin
+        mask.isLinked = linked
+        for y in 0..<40 {
+            for x in 0..<20 { mask.buffer[x, y] = 64 }
+        }
+        mask.touch()
+        layer.mask = mask
+        let session = session(layer, interpolation: .nearestNeighbor)
+        let worker = CanvasPreparation(compositor: Compositor())
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        drag(tool, session, from: CGPoint(x: 66, y: 63), to: CGPoint(x: 86, y: 73), modifiers: .control)
+        let preview = try read(frame(session, using: worker))
+        tool.commitPending(session)
+        compare(preview, try read(frame(session, using: worker)), tolerance: 0.005)
+        #expect(session.document.activeLayer?.mask?.origin == (linked ? IntPoint(x: 62, y: 53) : origin))
+        #expect((preview.pixel(70, 70).w < 0.3) == linked)
+    }
+
+    @Test func liftedPreviewMovesCoverageAndRestoresIdentity() throws {
+        let selection = Selection(rect: IntRect(x: 48, y: 47, width: 34, height: 32), canvas: size)
+        let session = session(pixels(), selection: selection, interpolation: .nearestNeighbor)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let base = try read(frame(session, using: worker))
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let start = CGPoint(x: 65, y: 63)
+        tool.mouseDown(ToolEvent(location: start, modifiers: .control), session)
+        let other = ToolEvent(location: CGPoint(x: 125, y: 93), modifiers: .control, timestamp: 1)
+        tool.mouseDragged(other, session)
+        let moved = try frame(session, using: worker)
+        let preview = try read(moved)
+        #expect(preview.pixel(65, 63).w == 0 && preview.pixel(125, 93).w == 1)
+        #expect(moved.edges?.rect.contains(IntPoint(x: 125, y: 93)) == true)
+        #expect(session.document.selection?.revision == selection.revision)
+
+        tool.mouseDragged(ToolEvent(location: start, modifiers: .control, timestamp: 2), session)
+        #expect(session.transformPreview?.isIdentity == true)
+        #expect(try read(frame(session, using: worker)) == base)
+        tool.mouseUp(other, session)
+        tool.commitPending(session)
+        #expect(session.document.selection?.bounds == selection.bounds?.offset(by: IntPoint(x: 60, y: 30)))
+        compare(preview, try read(frame(session, using: worker)), tolerance: 0.005)
+    }
+
+    @Test(arguments: [false, true]) func vectorPreviewMovesAndCommitKeepsEditableContent(isText: Bool) throws {
+        let layer: Layer
+        if isText {
+            let text = TextContent(string: "Chroma", fontName: "HelveticaNeue-Bold", fontSize: 38,
+                                   color: .black, origin: CGPoint(x: 15, y: 30))
+            layer = Layer(name: "Title", content: .text(text, rendered: TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace)))
+        } else {
+            let shape = ShapeContent(kind: .rectangle(cornerRadius: 2),
+                                     rect: CGRect(x: 38, y: 48, width: 46, height: 36), fill: .black)
+            layer = Layer(name: "Badge", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace)))
+        }
+        let session = session(layer)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let base = try read(frame(session, using: worker))
+        let bounds = try #require(layer.raster?.contentBounds()).cgRect
+        let start = CGPoint(x: bounds.midX, y: bounds.midY)
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        drag(tool, session, from: start, to: CGPoint(x: start.x + 33, y: start.y + 27), modifiers: .control)
+        let preview = try read(frame(session, using: worker))
+        #expect(preview != base)
+        tool.commitPending(session)
+        #expect(session.document.activeLayer?.kind == layer.kind)
+        let committed = try read(frame(session, using: worker))
+        #expect(preview.opaqueBounds() == committed.opaqueBounds())
+    }
+
+    @Test func transformHandlesAndPixelsDrawInTheSameFrame() throws {
+        let session = session(pixels())
+        let compositor = Compositor()
+        let view = size.cgSize
+        let viewport = Viewport(zoom: 1, center: CGPoint(x: view.width / 2, y: view.height / 2))
+        try compositor.renderViewportFrame(session.document, viewport: viewport, viewSize: view, backingScale: 1, dirty: nil)
+        let base = try read(try #require(compositor.benchmarkDrawable))
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        drag(tool, session, from: CGPoint(x: 66, y: 63), to: CGPoint(x: 118, y: 113), modifiers: .control)
+        let sample = try #require(session.transformPreview)
+        // The tool still uses the original handles until presentation promotes the displayed quad.
+        #expect(tool.overlay(session).contains { if case .handles(let points) = $0 { points.first == CGPoint(x: 42, y: 43) } else { false } })
+        try compositor.renderViewportFrame(session.document, viewport: viewport, viewSize: view, backingScale: 1,
+                                           dirty: .zero, transform: sample)
+        #expect(compositor.benchmarkFrameIsFinal)
+        let preview = try read(try #require(compositor.benchmarkDrawable))
+        #expect(preview.pixel(94, 93) == SIMD4<Float>(1, 1, 1, 1))
+        #expect(preview.pixel(118, 113) != base.pixel(118, 113))
+        #expect(SelectionTools.didPresentTransform(sample, in: session))
+        #expect(tool.overlay(session).contains { if case .handles(let points) = $0 { points.first == sample.quad.first } else { false } })
+        tool.cancelPending(session)
+        #expect(!SelectionTools.didPresentTransform(sample, in: session))
+    }
+
+    @Test func dragBenchmarkSmoke() throws {
+        let layer = pixels()
+        let session = session(layer)
+        let canvas = Compositor()
+        let context = BenchContext(baseline: 0, session: session, canvas: canvas, paintLayer: layer.id)
+        try context.transformDrag()
+        #expect(canvas.benchmarkFrameIsFinal)
+        #expect(session.transformPreview == nil)
+    }
+
+    @Test func bicubicCommitUsesSelectedInterpolationAndEscapeCancels() throws {
+        let layer = pixels()
+        let session = session(layer, interpolation: .bicubic)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let base = try read(frame(session, using: worker))
+        let tool = session.tool(for: .move)
+        let (from, to, mods) = Mode.scale.drag
+        SelectionTools.beginFreeTransform(session)
+        drag(tool, session, from: from, to: to, modifiers: mods)
+        _ = try frame(session, using: worker)
+        tool.cancelPending(session)
+        #expect(session.transformPreview == nil)
+        #expect(try read(frame(session, using: worker)) == base)
+        SelectionTools.beginFreeTransform(session)
+        drag(tool, session, from: from, to: to, modifiers: mods)
+        let sample = try #require(session.transformPreview)
+        let raster = try #require(layer.raster)
+        let expected = ImageOps.transform(raster, sourceRect: sample.source.bounds, to: sample.quad, interpolation: .bicubic)
+        tool.commitPending(session)
+        let actual = try #require(session.document.activeLayer?.raster)
+        let actualPixels = actual.read(documentRect: session.document.bounds)
+        let expectedPixels = expected.read(documentRect: session.document.bounds)
+        compare(actualPixels, expectedPixels, tolerance: 0)
+        let bilinear = ImageOps.transform(raster, sourceRect: sample.source.bounds, to: sample.quad, interpolation: .bilinear)
+        let differsFromBilinear = actualPixels != bilinear.read(documentRect: session.document.bounds)
+        #expect(differsFromBilinear)
+    }
+}

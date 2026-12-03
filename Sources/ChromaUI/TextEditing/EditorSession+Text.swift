@@ -1,0 +1,109 @@
+// Session hooks for the Type tool and inline text editor.
+import ChromaCore
+import ChromaTools
+
+/// Lets the Type tool read `textEditingLayerID` through its `ToolContext` and commit or cancel the edit.
+extension EditorSession: TextEditingState {
+    /// Ends the open inline editor (the canvas's, or one a test created), then clears `textEditingLayerID`.
+    public func endTextEditing(commit: Bool) {
+        if let canvas = canvasHost as? CanvasNSView, canvas.textEditor != nil {
+            canvas.endTextEditing(commit: commit)
+        } else if let editor = InlineTextEditorController.open(for: self) {
+            editor.end(commit: commit)
+        } else if let id = textEditingLayerID, committedDocument.layer(id) == nil,
+                  case .text(let text, _)? = document.layer(id)?.content, text.string.isEmpty {
+            // No editor ever opened (a session without a canvas, or a window closing first): drop the
+            // never-committed empty layer, as the editor does when it ends empty.
+            discardUncommittedLayer(id, fallbackActive: committedDocument.activeLayerID)
+        }
+        if textEditingLayerID != nil { textEditingLayerID = nil }
+    }
+}
+
+extension EditorSession {
+    /// Removes a layer that was never committed (a new, still-empty text layer) without a history step,
+    /// making `fallbackActive` the active layer again.
+    func discardUncommittedLayer(_ id: LayerID, fallbackActive: LayerID?) {
+        guard document.layer(id) != nil else { return }
+        modifyWithoutHistory { d in
+            d.removeLayer(id)
+            if d.activeLayerID == nil || d.activeLayerID == id {
+                d.setActiveLayer(fallbackActive.flatMap { d.layer($0) != nil ? $0 : nil } ?? d.layers.last?.id)
+            }
+        }
+        onInvalidate?(nil)
+        invalidateOverlay()
+    }
+
+    /// A keystroke or box resize from the inline editor: re-renders the text layer and redraws only the
+    /// tiles its pixels covered before or cover now (the compositor pads dirty rects for layer styles),
+    /// instead of the whole document on every key.
+    func updateTextLive(_ id: LayerID, _ text: TextContent) {
+        if let reason = toolUnavailableReason(.text) { showMessage(reason); return }
+        let before = document.layer(id)?.raster.flatMap(Self.footprint)
+        let baseline = committedDocument.layer(id)?.raster
+        let raster = TextRenderer.render(text, colorSpace: document.colorSpace, format: vectorRasterFormat(id), retaining: baseline)
+        document.updateLayer(id) { $0.content = .text(text, rendered: raster) }
+        if let dirty = before.union(Self.footprint(raster)) { invalidate(dirty) }
+    }
+
+    private static func footprint(_ raster: RasterContent) -> IntRect? {
+        raster.surface.allocatedBounds?.offset(by: raster.offset)
+    }
+
+    /// Puts a layer back exactly as it was committed (Escape-style cancel of an edit).
+    func restoreCommittedLayer(_ layer: Layer) {
+        endPendingToolEdits()
+        document.updateLayer(layer.id) { $0 = layer }
+        onInvalidate?(nil)
+    }
+}
+
+// MARK: Point ↔ paragraph text
+
+extension EditorSession {
+    /// The text layer Type ▸ Convert acts on: the one being edited, else the active layer when it's text.
+    var convertibleTextLayer: (id: LayerID, isParagraph: Bool)? {
+        let doc = snapshot
+        guard let id = textEditingLayerID ?? doc.activeLayerID, let layer = doc.layer(id),
+              case .text(let t, _) = layer.content else { return nil }
+        return (id, t.boxSize != nil)
+    }
+
+    /// Why Convert isn't available, or nil when it is.
+    var convertTextUnavailableReason: String? {
+        if let reason = observedToolUnavailableReason(.text) { return reason }
+        guard let target = convertibleTextLayer else { return "Select a text layer to convert it" }
+        if snapshot.layer(target.id)?.locks.contains(.pixels) == true { return "The text layer is locked" }
+        return nil
+    }
+
+    /// Type ▸ Convert to Paragraph Text / Convert to Point Text. Point text gets a box that fits its lines;
+    /// paragraph text turns each soft wrap into a line break, so the lines read as they did. If the layer
+    /// is being edited, the edit is committed first and editing resumes afterwards.
+    func toggleParagraphText() {
+        endPendingToolEdits()
+        guard let target = convertibleTextLayer else { return }
+        if let reason = convertTextUnavailableReason { showMessage(reason + "."); return }
+        let id = target.id
+        let wasEditing = textEditingLayerID == id
+        let canvas = canvasHost as? CanvasNSView
+        var caret = canvas?.textEditor?.layerID == id ? canvas?.textEditor?.caretIndex : nil
+        if wasEditing {
+            canvas?.endTextEditing(commit: true)
+            textEditingLayerID = nil
+        }
+        // Committing an emptied layer deletes it.
+        guard let layer = document.layer(id), case .text(let text, _) = layer.content else { return }
+        let converted = text.boxSize == nil ? TextBoxGeometry.toParagraph(text) : TextBoxGeometry.toPoint(text)
+        if let c = caret, text.boxSize != nil { caret = TextBoxGeometry.pointCaretIndex(c, in: text) }
+        let name = text.boxSize == nil ? "Convert to Paragraph Text" : "Convert to Point Text"
+        let raster = TextRenderer.render(converted, colorSpace: document.colorSpace, format: vectorRasterFormat(id), retaining: layer.raster)
+        perform(name) { d in d.updateLayer(id) { $0.content = .text(converted, rendered: raster) } }
+        invalidateOverlay()
+        if wasEditing {
+            if let caret { TextEditingHints.caretIndex[id] = caret }
+            beginTextEditing(layerID: id)
+        }
+    }
+}

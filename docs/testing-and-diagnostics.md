@@ -1,0 +1,221 @@
+# Testing and diagnostics
+
+Read this before adding a test, running a measurement, or adding a script flag or `CHROMA_*` variable. What the
+benchmark metrics mean, how the gate decides and how to rebaseline are in
+[Benchmarks/README.md](../Benchmarks/README.md).
+
+Every test uses Swift Testing (`import Testing`, `@Test`, `#expect`). There is no XCTest and no separate UI-test
+target. `Package.swift` is the authority on targets.
+
+## Offline builds
+
+Without network access, point SwiftPM at a local clone from the worktree root before
+resolving. The clone must have the pinned tag.
+
+```sh
+swift package config set-mirror --original https://github.com/Braylindorf/PrismColor --mirror file:///absolute/path/to/PrismColor
+```
+
+## Checkout-local SwiftPM caches
+
+If shared cache directories are read-only, give the Clang cache and SwiftPM state paths within this worktree.
+
+```sh
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/clang-cache"
+swift build --manifest-cache local --disable-dependency-cache \
+  --cache-path .build/swiftpm-cache --config-path .build/swiftpm-config \
+  --security-path .build/swiftpm-security
+```
+
+Use the same flags with `swift package resolve` and `swift test`. The mirror configured by
+`swift package config set-mirror` stays in `.swiftpm/configuration/mirrors.json`, which is ignored.
+`Package.resolved` carries the canonical GitHub URL. On a runner that disallows nested sandboxes,
+SwiftPM may also need `--disable-sandbox` to evaluate the package manifest. If the default build
+service fails inside the runner, use `--build-system native -Xswiftc -disable-sandbox` for build
+and test. Access to platform tools and the GPU still depends on the runner. For scripts that invoke `swift` themselves, a local
+`swift` wrapper on `PATH` can pass these flags to `/usr/bin/swift`.
+
+## PSD and Lab files
+
+`PSDCorpusTests` runs when `Local/psd-corpus` exists in the checkout, or when `CHROMA_PSD_CORPUS` names that directory from another checkout.
+It opens the source files through `DocumentIO.read`, compares flat integer samples with ImageIO,
+and checks editable PSD channels with a separate PSD/PSB parser after export.
+
+`LabFileTests` and `LabReadoutTests` read optional Lab fixtures from `Local/psd-lab` or the
+`psd-lab` directory beside `CHROMA_PSD_CORPUS`. Use
+`scripts/bench-lock.sh env CHROMA_LAB_TIMING=1 swift test -c release -Xswiftc -enable-testing --filter labReadoutTiming`
+to measure Lab conversion and formatting at the Info pointer.
+
+## Which target
+
+| Target | Use it for | Start from |
+| --- | --- | --- |
+| `ChromaCoreTests` | Value semantics, storage-format conversion, copy-on-write and memory, color mode and pixel-aspect invariants, adjustment math, CMYK conversion patches | `PixelFormatTests.swift`, `PixelStoragePipelineTests.swift`, `MemoryTileTests.swift`, `ICCConversionParityTests.swift` |
+| `ChromaToolsTests` | One tool or operation with controlled input, through a small mock `ToolContext` | `PaintTestSupport.swift`, `SelectionTestSupport.swift`, `VectorTestSupport.swift` |
+| `ChromaRenderTests` | Shader compilation, CPU/GPU parity, incremental against fresh frames, level of detail, layer-effect chunk seams, Float32, native-ink display accuracy, Metal 4 against the classic queue | `ChromaRenderTests.swift` (the shader smoke test), `Metal4ParityTests.swift`, `CMYKDisplayTests.swift`, `ICCDisplayParityTests.swift` |
+| `ChromaIOTests` | Round trips, old `.chroma` versions, corrupt input, PSD containers and plates, TIFF, banded export | `NativeDocumentTests.swift`, `NativeV12Tests.swift`, `CMYKPSDPlateTests.swift` |
+| `ChromaIntegrationTests` | The real `EditorSession` with real tools, engines, file formats and AppKit views; the tool harnesses; the resource gate, integration benchmarks and UI snapshots | `EditingWorkflowTests.swift` |
+
+Rules of thumb:
+
+- **A new workflow test** builds a small deterministic `Document`, makes a local `AppModel` and
+  `EditorSession`, drives the normal tool or command, and asserts the final pixels or model **and** undo/redo
+  (or save/open). `ChromaIntegrationTests` imports `ChromaUI` with `@testable`.
+- **A tool that holds state across events** also gets an interleaving test: a command run mid-gesture and
+  while the tool is pending. Use the harnesses below rather than a new one.
+- **An encoder and its decoder can share a mistake.** For a file format, assert bytes or use an independently
+  written reader (`CMYKPSDPlateTests` reads PSD blocks without Chroma's decoder).
+- **Preferences in tests** go through `TestDefaults.make(_:)`, never `UserDefaults.standard`.
+- **A session test is headless.** It proves behavior and main-thread cost, not on-screen latency; that needs
+  the real-app probe.
+- Metal 4 parity tests skip on unsupported GPUs. Run the render and canvas presentation suites on both backends
+  using the commands in [Rendering](architecture/rendering.md#shaders-and-backend-checks).
+
+## The tool harnesses
+
+Two independent harnesses drive every built `ToolID` through a real session the way `CanvasNSView` routes input.
+Both enumerate `ToolID.built`, so a new tool is covered once it has a gesture in their support files.
+`ToolCatalogTests` checks the palette's slot order, flyout order and shortcuts, and that every tool in
+`ToolID.unbuilt` is refused by the palette, the shortcut keys and `EditorSession.setActiveTool`.
+
+| Harness | Files | What it checks |
+| --- | --- | --- |
+| Torture | `ToolTortureTests.swift`, `ToolTortureSupport.swift`, `ToolTortureKnownIssues.swift` | Each tool on every kind of active layer (with and without a selection, 8- and 16-bit), then with real commands interleaved mid-gesture and while pending: the tool settles, adds the expected history steps, leaves other layers alone, respects locks, masks and the selection, and no command's effect is undone by the tool finishing. |
+| Invariant sweep | `ToolInvariantSweepTests.swift`, `ToolInvariantSweepSupport.swift` | The same class of invariants across tools × targets × gestures × interleavings × post-gesture pending modes, written separately so the two do not share blind spots. |
+
+`ContentAwareWorkflowTests` exercises the real Fill, Remove, Patch and Move commit paths, and
+`ContentAwareEngineTests` compiles and executes the tool-side Metal kernels, comparing them with the CPU
+reference and checking texture continuity and donor exclusion.
+
+A case the torture matrix cannot pass yet is listed in `TortureKnownIssues` with its reason and recorded with
+`withKnownIssue`, so the suite stays green. When a fix makes a listed case pass, the suite fails with "known
+issue was not recorded": delete the entry in the same change. Add an entry only for a failure that cannot be
+fixed in the change that finds it. Separately, `ToolTortureTiming` records a drag p95 above 1 ms as an
+intermittent known issue for tools in `TortureKnownIssues.timing` (Free Transform, Gradient and the shape tools).
+
+## Measuring
+
+- **One measurement at a time.** `scripts/bench-ab.sh`, `bench.sh`, `bench-app.sh` and `probe.sh` take the machine-wide lock
+  themselves. Wrap everything else that produces a number, and a full `swift test` while others measure, in
+  `scripts/bench-lock.sh <command…>` (use `env VAR=value …` as the command to pass variables). Builds and
+  focused correctness tests do not need it. A filtered benchmark still takes the lock. `scripts/energy.sh`
+  does not take the lock; wrap it.
+- **Do not wait for a quiet machine.** Builds and other work share it, so load is the normal
+  condition and waiting for it to drop stalls everyone. Record the load (`uptime`) with the numbers and make
+  the comparison hold under it.
+- **Compare in interleaved pairs.** Run `scripts/bench-ab.sh <base-revision>` to attribute a change to
+  the working copy. It alternates which side goes first and runs a base-vs-base control alongside the
+  comparison to measure the noise. Check the per-pair ratio, fastest latency on each side and resolution
+  in the report. See [the decision rule](../Benchmarks/README.md#running-it). Use `scripts/bench.sh` to
+  compare to the accepted baseline, which can reveal regressions shared by both revisions.
+- **Say which comparison you ran.** A candidate can fail against the accepted `Benchmarks/baseline.json` and
+  pass against a matched control built from its own base on the same day, and both are true. Report the
+  baseline, the candidate, the configurations and which of the two comparisons it was.
+- **Real-app probes need the screen unlocked and the probe window key.** Trust a probe file only if it says
+  `key_window=true` and the scenarios you asked for completed; the wrapper's exit status is not enough. With
+  the screen locked the window is occluded and the canvas correctly stops presenting. The probe takes keyboard
+  focus. Run only the scenarios you need and do not loop probes.
+- **Time pixel work in release builds.**
+- **Measure the untouched base first**, on the same machine, before measuring the change.
+- Different numbers answer different questions: first viewport frame, first frame at full detail,
+  fresh-process open, command-handler time and presented-frame latency are separate metrics. Name the one you
+  mean.
+
+## Scripts
+
+| Script | Use |
+| --- | --- |
+| `scripts/bundle.sh [debug\|release]` | Builds `build/Chroma.app` (default release), replacing the existing bundle. Compiles the app icon; when the Metal toolchain is installed it also precompiles the shader library. |
+| `scripts/release.sh` | Builds a release app, strips it, checks it and writes `build/Chroma-<version>-arm64.zip`, its `.sha256` and `build/Chroma.dSYM`. `SIGN_IDENTITY` signs with a certificate instead of ad hoc. See [Release](development.md#release). |
+| `scripts/bench.sh` | The performance gate. `--sizes a,b` `--formats a,b` `--runs N` `--repeats N` `--no-confirm` `--update-baseline` `--app` `--skip-build` `--help`. Default: simple, medium and complex × `rgba8` and `rgba16u`, one process each, failing RGB configurations confirmed up to three runs on ordinary gate runs. Writes `Benchmarks/results/<date>-<sha>.{json,md}`. |
+| `scripts/bench-ab.sh <base-revision>` | Interleaved release comparison against the working copy, with a base-vs-base control. Options: `--sizes a,b` `--formats a,b` `--pairs N` `--repeats N` `--scenario resource` `--mirror PATH` `--help`. Writes `Benchmarks/results/ab-*.{json,md}`. |
+| `scripts/bench-report.swift` | `collect`, `compare` and `baseline` subcommands behind `bench.sh`; `compare` re-judges a stored result without running anything. |
+| `scripts/bench-app.sh <document.chroma> [idle-seconds]` | Idle CPU, footprint and energy of a fresh release app, from a private copy with bundle ID `com.bsuite.chroma.bench`. |
+| `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
+| `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
+| `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
+
+The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
+built with `scripts/bundle.sh debug`. It posts synthetic input, so the instance must be yours and frontmost.
+In `ShellSelfTest.swift`, the save-error step writes to a valid destination. A successful write shows no
+error alert and clears the edited state that the following close-prompt check requires.
+
+## Environment variables
+
+Ordinary runs use the defaults below. A variable marked *presence* is on when set to anything.
+
+### App and renderer
+
+| Variable | Effect |
+| --- | --- |
+| `CHROMA_APPEARANCE=light\|dark` | Forces the app's appearance (also the launch argument `-ChromaAppearance light\|dark`). Use it instead of changing system settings. |
+| `CHROMA_METAL_BACKEND=legacy` | Draws display frames on the classic queue instead of Metal 4. Any other value leaves the default. |
+| `CHROMA_METAL_RESIDENCY=frame` | Metal 4: per-frame residency instead of persistent (also turns display heaps off). |
+| `CHROMA_METAL_HEAPS=off` | Metal 4: no heap-backed display caches. |
+| `CHROMA_CANVAS_REDUCED_QUALITY` | `1` forces the reduced-quality preview policy on; any other value forces it off; unset follows thermal state and Low Power Mode. |
+| `CHROMA_SELFTEST=<dir>` | Debug builds: runs the shell walkthrough and logs `PASS`/`FAIL` to `<dir>/selftest.log`. |
+
+### Responsiveness probe (`scripts/probe.sh` passes `KEY=VALUE` arguments through)
+
+| Variable | Effect |
+| --- | --- |
+| `CHROMA_PROBE=<dir>`, `CHROMA_PROBE_LABEL` | Set by the script: output directory and label (default `run`). |
+| `CHROMA_PROBE_ONLY=a,b` | Scenarios to run: `idle` `hover` `stroke` `commits` `select` `slider` `pan` `zoom` `ants` `hud`; `snap` and `colors` run only when named. |
+| `CHROMA_PROBE_COLORS=a,b` | Catalog profile IDs for `colors` (default `rgb.1998,rgb.prophoto,gray.gain-20`): one document each with a saturated color painted beside a shape filled with it, holding the Rectangle and Gradient tools while it reports `colors_snap_<id>_<tool>=<window number>` for `screencapture -l`. Compare the chips, wells, picker and gradient preview with the painted canvas in light and dark (`CHROMA_APPEARANCE`). |
+| `CHROMA_PROBE_REPEAT=N` | Repeats the scenario set (default 1). |
+| `CHROMA_PROBE_BRUSH=<px>` | Brush diameter for `stroke` (default 80). |
+| `CHROMA_PROBE_DELAY`, `CHROMA_PROBE_EARLY_DELAY` | Seconds to wait before the scenarios, or before the document is created (time to attach a profiler). |
+| `CHROMA_PROBE_RUNLOOP`, `CHROMA_PROBE_BISECT`, `CHROMA_PROBE_SNAP_LAYERS` | *Presence.* Idle run-loop dump, panel bisection, populated Layers snapshot. `CHROMA_PROBE_SNAP_WAIT` is the snapshot hold in seconds (default 8, also each `colors` hold). |
+
+### Benchmarks (all opt-in; run in release with `-c release -Xswiftc -enable-testing`)
+
+| Variable | Selects |
+| --- | --- |
+| `CHROMA_BENCH=simple\|medium\|complex` | `ResourceBenchmarks`, the gated suite. `CHROMA_BENCH_FORMAT=rgba8\|rgba16u\|rgba16f` (default `rgba8`), `CHROMA_BENCH_REPEATS` (default 3), `CHROMA_BENCH_OUT=<dir>` copies the saved files, `CHROMA_BENCH_KEEP` (*presence*) keeps the temporary `.chroma`, `CHROMA_BENCH_PREVIEW_PHASES=1` splits preview timing. |
+| `CHROMA_BENCH_OPEN=<file>` | `BenchFreshOpen`: read a saved file and draw its first frame in a new process. `CHROMA_BENCH_OPEN_LABEL` names the metric (default: the extension). |
+| `CHROMA_BENCH_BRUSH` | `all` or one scenario key: the `BenchBrush` sweep. `1`: `BrushStorageBenchmarks` in `ChromaToolsTests`. |
+| `CHROMA_BENCH_MOVE_HOVER` | *Presence.* `BenchMoveHover`: main-thread cost of a canvas pointer move with the Move tool (Auto-Select off, Layer, Group) at fit and 100%, in µs. |
+| `CHROMA_BENCH_TOOLS`, `CHROMA_BENCH_PANELS` | *Presence.* `BenchSelectionTools` (per-event cost of selection, crop, type, shape and navigation tools) and `BenchPanels` (main-thread cost of the default dock after commits and selection). |
+| `CHROMA_BENCH_CONVERSIONS=1` | `PixelConversionBenchmarks` in `ChromaCoreTests`. |
+| `CHROMA_BENCH_GRAY=1` | `GrayProfileBenchmark/paintFillAndNativeFiles`: managed Grayscale paint, fill and native file timings. |
+| `CHROMA_LAB_TIMING=1` | `LabReadoutTests/labReadoutTiming`: Lab conversion and formatting at the Info pointer. |
+| `CHROMA_BENCH_DISPLAY_PROFILE=<catalog id>` | `GrayProfileBenchmark/profilePresentation`: RGB or gray first-frame, paint and input timings on the complex fixture at `CHROMA_BENCH_FORMAT`. |
+| `CHROMA_BENCH_EXACT16_CODEC=1` | `Exact16CodecBenchmark` compares predictors on identical exact tiles. Run under `scripts/bench-lock.sh`. |
+| `CHROMA_BENCH_EXACT16=half\|exact` | `Exact16StorageBenchmark` compares display and native file operations on the complex project with `CHROMA_BENCH_FORMAT=rgba16f`. Dirty viewport rectangles exercise paint-sized redraws without changing the source raster. |
+| `CHROMA_BENCH_EXACT16_BRUSH=half\|exact` | `Exact16BrushBenchmark` drives the real brush on the complex project with `CHROMA_BENCH_FORMAT=rgba16f`. Run each format in a separate release process under the measurement lock. |
+| `CHROMA_BENCH_EXACT16_RESAMPLING=half\|exact` | `Exact16ResamplingBenchmark` uses the complex project with `CHROMA_BENCH_FORMAT=rgba16f`. `CHROMA_BENCH_EXACT16_OPERATION` selects `imageSize`, `transform`, `export`, `text` or `style`. Run each operation and format in a separate release process under the measurement lock. |
+| `CHROMA_BENCH_EXACT16_CONVERSION` | Selects `rgb`, `gray`, `ink`, `mask`, `filter`, `adjustment`, `canvas`, `solarize`, `desaturate`, `boxBlur`, `levels`, `flatten`, `mergeDown`, `mergeVisible`, `copyMerged` or `contentAwareFill` in `Exact16ConversionBenchmark`. Run with `CHROMA_BENCH_FORMAT=rgba16f` or `rgba16u` under the measurement lock. |
+| `CHROMA_BENCH_EXACT16_RETOUCH` | Selects a brush-based retouch tool by its `ToolID` in `Exact16BrushBenchmark`. Set `CHROMA_BENCH_EXACT16_BRUSH=half` or `exact` and `CHROMA_BENCH_FORMAT=rgba16f`; run each process under the measurement lock. |
+| `CHROMA_PLATFORM_BENCH=simple\|medium\|complex` | `BenchPlatform`: selection timings kept out of the gate's footprint numbers. |
+| `CHROMA_BENCH_METAL4=simple\|medium\|complex` | `BenchMetal4`. `CHROMA_METAL_PROFILE_PHASE=first\|cold\|opacity` isolates a phase; `CHROMA_BENCH_RESIDENCY=1` records residency timing. |
+| `CHROMA_IO_BENCH=import\|native\|psd` | `IOPerfBenchmarks`. Pair `native` or `psd` with `CHROMA_BENCH` to override the default simple fixture. `CHROMA_IO_IMAGE=<file>` replaces the import fixture. |
+| `CHROMA_MEMORY_CASE=photo\|layers\|white` | `memoryFootprint()` in `MemoryFootprintTests.swift` (`ChromaRenderTests`), one case per process. |
+| `CHROMA_INK_PROBE=1` | Native-CMYK display, input, packed document conversion (`ICCConversionTimingTests`), mode conversion and command-latency timing cases across the CMYK suites. `CHROMA_DRAG_TRACE=1` adds a per-thread drag trace to `SemanticCanvasInputTests`. |
+| `CHROMA_CONTENT_AWARE_TIMING=100\|400\|1000` | `ContentAwareTimingTests`: released fill latency and process peak footprint for a square hole on a 6000×4000 layer. Run one size per release process under `scripts/bench-lock.sh`. |
+| `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
+| `CHROMA_BENCH_LOCK`, `CHROMA_BENCH_LOCKED` | Lock-file override, and the marker `bench-lock.sh` sets for nested calls. Do not set `CHROMA_BENCH_LOCKED` by hand: it skips the lock. |
+
+### Diagnostics and snapshots
+
+| Variable | Effect |
+| --- | --- |
+| `CHROMA_PSD_CORPUS=<dir>` | PSD, TIFF and PNG files from another checkout for `PSDCorpusTests`; its sibling `psd-lab` feeds the Lab tests (see [PSD and Lab files](#psd-and-lab-files)). |
+| `CHROMA_TORTURE_DUMP=<path-prefix>` | Writes every torture violation, known or not, to `<prefix>.<test>-<tool>.tsv`. |
+| `CHROMA_TORTURE_PROFILE` | *Presence.* Prints each torture case's wall time. |
+| `CHROMA_PANEL_SNAPSHOTS=<dir>` | PNGs of the dock, Properties, the Paths panel and its dialogs, and overlays in light and dark (`swift test --filter PanelSnapshots`, `PropertiesSnapshots`, `PathsPanelSnapshots`, `OverlaySnapshots`). `CHROMA_PANEL_SNAPSHOTS_LABEL` names the dock and Properties files. |
+| `CHROMA_START_SNAPSHOTS=<dir>` | PNGs of the Start window and File ▸ New (`--filter StartSnapshots`). |
+| `CHROMA_PROFILE_SNAPSHOTS=<dir>` | PNGs of the profile lists, Assign and Convert to Profile, Color Settings and New Document in Grayscale, light and dark (`--filter ProfileSnapshots`). |
+| `CHROMA_DOCK_SNAPSHOTS=<dir>` | PNGs from `DockWorkspaceTests` (`--filter dockVisualSnapshots`). |
+
+`MTL_DEBUG_LAYER=1` is Metal's own validation switch, useful with the render tests. Snapshot suites render
+into images using AppKit windows and views; delete the PNGs when you are done.
+
+## Adding a benchmark or a diagnostic
+
+- A **gated** metric is printed by a scenario that `ResourceBenchmarks` actually calls, with
+  `Bench.report("name_unit", value)`; a file named `Bench*.swift` does nothing by itself. Use production entry
+  points and public API, give the key a unit suffix (`_ms`, `_s`, `_mb`, `_per_s`, `_pct`), and never rename an
+  existing key: the gate reports a missing key as a failure.
+- Profiling hooks and special fixtures that change allocations or timing go in a separately selected suite
+  (as `BenchMetal4` and `BenchPanels` are), not in the gate.
+- A new variable, flag or opt-in suite is added to the tables above in the same change.

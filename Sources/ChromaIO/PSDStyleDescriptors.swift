@@ -1,0 +1,179 @@
+import ChromaCore
+import Foundation
+
+extension PSDDescriptor {
+    func fraction(_ key: String) -> Double? { scalar(key).map { clamp($0 / 100, 0, 1) } }
+    func pixels(_ key: String) -> Double? { scalar(key).map { clamp($0, 0, 300_000) } }
+    func angle(_ key: String) -> Double? {
+        scalar(key).map { abs($0) <= 360 ? $0 : $0.truncatingRemainder(dividingBy: 360) }
+    }
+
+    func contour(_ key: String) -> EffectContour? {
+        guard let descriptor = object(key) else { return nil }
+        let name = descriptor.text("Nm  ")?.lowercased().filter(\.isLetter)
+        if let named = EffectContour.allCases.first(where: { $0.rawValue.lowercased() == name }) { return named }
+        switch name {
+        case "coveshallow", "covedeep": return .cove
+        case "rollingslopedescending": return .rollingSlope
+        default: break
+        }
+        if descriptor.text("Nm  ")?.lowercased() == "sawtooth 1" { return .sawtooth }
+        let points = descriptor.objects("Crv ").compactMap { point -> ContourPoint? in
+            guard let x = point.scalar("Hrzn"), let y = point.scalar("Vrtc") else { return nil }
+            return ContourPoint(x: clamp(x, 0, 255), y: clamp(y, 0, 255))
+        }.sorted { $0.x < $1.x }
+        guard points.count > 1 else { return .linear }
+
+        let samples = (0...32).map { Double($0) * 255 / 32 }
+        let target = samples.map { ContourPoint.sample(points, at: $0) }
+        func error(_ contour: EffectContour) -> Double {
+            zip(samples, target).reduce(0) { sum, entry in
+                let delta = ContourPoint.sample(contour.points, at: entry.0) - entry.1
+                return sum + delta * delta
+            }
+        }
+        return EffectContour.allCases.min { error($0) < error($1) }
+    }
+
+    var gradient: Gradient? {
+        guard let descriptor = object("Grad"), descriptor.enumeration("GrdF") != "ClNs" else { return nil }
+        let colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
+            guard let color = stop.object("Clr ").flatMap(PSDAdjustments.rgb),
+                  let location = stop.scalar("Lctn") else { return nil }
+            return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)), color: color,
+                                 midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
+        }.sorted { $0.location < $1.location }
+        guard !colors.isEmpty else { return nil }
+        let alphas = descriptor.objects("Trns").compactMap { stop -> Gradient.Stop? in
+            guard let location = stop.scalar("Lctn"), let opacity = stop.fraction("Opct") else { return nil }
+            return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)),
+                                 color: RGBA(white: 0, a: Float(opacity)), midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
+        }.sorted { $0.location < $1.location }
+        let name = descriptor.text("Nm  ") ?? "Custom"
+        guard !alphas.isEmpty else { return Gradient(name: name, stops: colors) }
+
+        if colors.count == alphas.count, zip(colors, alphas).allSatisfy({
+            $0.location == $1.location && $0.midpoint == $1.midpoint
+        }) {
+            let stops = zip(colors, alphas).map { color, alpha in
+                Gradient.Stop(location: color.location, color: color.color.withAlpha(alpha.color.a), midpoint: color.midpoint)
+            }
+            return Gradient(name: name, stops: stops)
+        }
+
+        // Preserve the bends in both interpolation tracks when the PSD stores them separately.
+        var rgb = GradientTrack(stops: colors)
+        var opacity = GradientTrack(stops: alphas)
+        let locations = Set(rgb.breakpoints).union(opacity.breakpoints).sorted()
+        let stops = locations.map { location in
+            Gradient.Stop(location: location, color: rgb.sample(at: location).withAlpha(opacity.sample(at: location).a))
+        }
+        return Gradient(name: name, stops: stops)
+    }
+}
+
+private struct GradientTrack {
+    let stops: [Gradient.Stop]
+    private var index = 0
+
+    init(stops: [Gradient.Stop]) { self.stops = stops }
+
+    var breakpoints: [Float] {
+        stops.map(\.location) + zip(stops, stops.dropFirst()).compactMap { left, right in
+            guard left.midpoint != 0.5 else { return nil }
+            return left.location + clamp(left.midpoint, 0.01, 0.99) * (right.location - left.location)
+        }
+    }
+
+    mutating func sample(at location: Float) -> RGBA {
+        while index + 1 < stops.count, stops[index + 1].location <= location { index += 1 }
+        let left = stops[index]
+        guard location > left.location, index + 1 < stops.count else { return left.color }
+        let right = stops[index + 1]
+        let t = (location - left.location) / (right.location - left.location)
+        let midpoint = clamp(left.midpoint, 0.01, 0.99)
+        let u = t < midpoint ? 0.5 * t / midpoint : 0.5 + 0.5 * (t - midpoint) / (1 - midpoint)
+        return RGBA(left.color.simd + (right.color.simd - left.color.simd) * u)
+    }
+}
+
+extension Gradient {
+    var descriptorValue: PSDDescriptor.Value {
+        let sorted = stops.isEmpty ? Gradient.blackWhite.stops : stops.sorted { $0.location < $1.location }
+        func fields(_ stop: Stop) -> [PSDEffects.Entry] {
+            [("Lctn", .number(Double((RasterIO.unit(stop.location) * 4096).rounded()))),
+             ("Mdpn", .number(Double((RasterIO.unit(stop.midpoint) * 100).rounded())))]
+        }
+        let colors: [PSDDescriptor.Value] = sorted.map { stop in
+            .object(PSDDescriptor(type: "Clrt", entries: fields(stop) + [
+                ("Clr ", .object(PSDAdjustments.rgbDescriptor(stop.color))), ("Type", .enumeration("Clry", "UsrS"))
+            ]))
+        }
+        let alphas: [PSDDescriptor.Value] = sorted.map { stop in
+            .object(PSDDescriptor(type: "TrnS", entries: fields(stop) + [
+                ("Opct", .unit("#Prc", Double(RasterIO.unit(stop.color.a)) * 100))
+            ]))
+        }
+        return .object(PSDDescriptor(type: "Grdn", entries: [
+            ("Nm  ", .text(name)), ("GrdF", .enumeration("GrdF", "CstS")), ("Intr", .number(4096)),
+            ("Clrs", .list(colors)), ("Trns", .list(alphas))
+        ]))
+    }
+}
+
+private struct ContourPoint {
+    let x: Double
+    let y: Double
+
+    static func sample(_ points: [ContourPoint], at x: Double) -> Double {
+        var low = 0
+        var high = points.count
+        while low < high {
+            let middle = (low + high) / 2
+            if points[middle].x <= x { low = middle + 1 } else { high = middle }
+        }
+        if low == 0 { return points[0].y }
+        let left = points[low - 1]
+        if low == points.count { return left.y }
+        let right = points[low]
+        return left.y + (right.y - left.y) * (x - left.x) / (right.x - left.x)
+    }
+}
+
+extension EffectContour {
+    /// Sampled in PSD's 0...255 contour coordinates. Chroma exposes these presets
+    /// as identifiers, so custom curves are matched to the closest preset on import.
+    fileprivate var points: [ContourPoint] {
+        let coordinates: [(Double, Double)] = switch self {
+        case .linear: [(0, 0), (255, 255)]
+        case .cone: [(0, 0), (128, 255), (255, 0)]
+        case .coneInverted: [(0, 255), (128, 0), (255, 255)]
+        case .cove: [(0, 0), (8, 128), (80, 180), (128, 255), (255, 255)]
+        case .gaussian: [(0, 0), (32, 8), (64, 40), (96, 100), (128, 168), (160, 208),
+                         (192, 236), (224, 248), (255, 255)]
+        case .halfRound: [(0, 0), (32, 75), (88, 168), (192, 240), (255, 255)]
+        case .ring: [(0, 0), (32, 112), (64, 236), (96, 240), (128, 140), (160, 32),
+                     (192, 8), (224, 100), (255, 255)]
+        case .rollingSlope: [(0, 255), (52, 100), (96, 108), (180, 152), (255, 0)]
+        case .sawtooth: [(0, 0), (64, 128), (128, 0), (192, 128), (255, 0)]
+        }
+        return coordinates.map { ContourPoint(x: $0.0, y: $0.1) }
+    }
+
+    var descriptorValue: PSDDescriptor.Value {
+        let name: String = switch self {
+        case .coneInverted: "Cone - Inverted"
+        case .cove: "Cove - Shallow"
+        case .halfRound: "Half Round"
+        case .rollingSlope: "Rolling Slope - Descending"
+        case .sawtooth: "Sawtooth 1"
+        default: rawValue.capitalized
+        }
+        let curve: [PSDDescriptor.Value] = points.map { point in
+            .object(PSDDescriptor(type: "CrPt", entries: [
+                ("Hrzn", .number(point.x)), ("Vrtc", .number(point.y))
+            ]))
+        }
+        return .object(PSDDescriptor(type: "ShpC", entries: [("Nm  ", .text(name)), ("Crv ", .list(curve))]))
+    }
+}

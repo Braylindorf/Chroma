@@ -1,0 +1,293 @@
+// One live editor per Adjustment kind. Used by the Properties panel (adjustment layers) and by Image ▸
+// Adjustments dialogs. The binding receives every live value; `onCommit` fires once per finished edit.
+import ChromaCore
+import ChromaRender
+import SwiftUI
+
+struct AdjustmentEditor: View {
+    @Binding var adjustment: Adjustment
+    var histogram: Histogram?
+    var onCommit: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space3) {
+            switch adjustment {
+            case .brightnessContrast(let p):
+                BrightnessContrastEditor(p: bind(p) { if case .brightnessContrast(let x) = $0 { x } else { nil } } wrap: { .brightnessContrast($0) }, onCommit: onCommit)
+            case .levels(let p):
+                LevelsEditor(params: bind(p) { if case .levels(let x) = $0 { x } else { nil } } wrap: { .levels($0) }, histogram: histogram, onCommit: onCommit)
+            case .curves(let p):
+                CurvesEditor(params: bind(p) { if case .curves(let x) = $0 { x } else { nil } } wrap: { .curves($0) }, histogram: histogram, onCommit: onCommit)
+            case .exposure(let p):
+                ExposureEditor(p: bind(p) { if case .exposure(let x) = $0 { x } else { nil } } wrap: { .exposure($0) }, onCommit: onCommit)
+            case .vibrance(let p):
+                VibranceEditor(p: bind(p) { if case .vibrance(let x) = $0 { x } else { nil } } wrap: { .vibrance($0) }, onCommit: onCommit)
+            case .hueSaturation(let p):
+                HueSaturationEditor(p: bind(p) { if case .hueSaturation(let x) = $0 { x } else { nil } } wrap: { .hueSaturation($0) }, onCommit: onCommit)
+            case .colorBalance(let p):
+                ColorBalanceEditor(p: bind(p) { if case .colorBalance(let x) = $0 { x } else { nil } } wrap: { .colorBalance($0) }, onCommit: onCommit)
+            case .blackAndWhite(let p):
+                BlackWhiteEditor(p: bind(p) { if case .blackAndWhite(let x) = $0 { x } else { nil } } wrap: { .blackAndWhite($0) }, onCommit: onCommit)
+            case .photoFilter(let p):
+                PhotoFilterEditor(p: bind(p) { if case .photoFilter(let x) = $0 { x } else { nil } } wrap: { .photoFilter($0) }, onCommit: onCommit)
+            case .channelMixer(let p):
+                ChannelMixerEditor(p: bind(p) { if case .channelMixer(let x) = $0 { x } else { nil } } wrap: { .channelMixer($0) }, onCommit: onCommit)
+            case .selectiveColor(let p):
+                SelectiveColorEditor(p: bind(p) { if case .selectiveColor(let x) = $0 { x } else { nil } } wrap: { .selectiveColor($0) }, onCommit: onCommit)
+            case .posterize(let levels):
+                NumericSliderRow(label: "Levels", int: bind(levels) { if case .posterize(let x) = $0 { x } else { nil } } wrap: { .posterize(levels: $0) },
+                                 range: 2...255, scale: .power(2), onCommit: onCommit)
+            case .threshold(let level):
+                HistogramView(histogram: histogram, channel: .luminosity, neutral: false)
+                    .frame(height: 72)
+                    .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
+                let b = bind(level) { if case .threshold(let x) = $0 { x } else { nil } } wrap: { .threshold(level: $0) }
+                NumericSliderRow(label: "Threshold level",
+                                 value: Binding(get: { Double(b.wrappedValue * 255).rounded() }, set: { b.wrappedValue = Float($0 / 255) }),
+                                 range: 1...255, onCommit: onCommit)
+            case .gradientMap(let p):
+                GradientMapEditor(p: bind(p) { if case .gradientMap(let x) = $0 { x } else { nil } } wrap: { .gradientMap($0) }, onCommit: onCommit)
+            case .invert:
+                EmptyNote(text: "Invert has no settings.")
+            case .desaturate:
+                EmptyNote(text: "Desaturate has no settings.")
+            }
+        }
+    }
+
+    /// A binding to one case's parameters that always reads the live value.
+    private func bind<P>(_ fallback: P, _ extract: @escaping (Adjustment) -> P?, wrap: @escaping (P) -> Adjustment) -> Binding<P> {
+        Binding(get: { extract(adjustment) ?? fallback }, set: { adjustment = wrap($0) })
+    }
+}
+
+/// "Auto"-style reset footer shared by the simple editors.
+private struct ResetRow: View {
+    var isDefault: Bool
+    var reset: () -> Void
+    var body: some View {
+        HStack {
+            Spacer()
+            Button("Reset", action: reset)
+                .buttonStyle(ChromaButtonStyle(.ghost))
+                .disabled(because: isDefault ? "Already at the default settings." : nil)
+        }
+    }
+}
+
+// MARK: - Simple editors
+
+private struct BrightnessContrastEditor: View {
+    @Binding var p: BrightnessContrastParams
+    var onCommit: () -> Void
+    var body: some View {
+        NumericSliderRow(label: "Brightness", float: $p.brightness, range: -150...150, onCommit: onCommit)
+        NumericSliderRow(label: "Contrast", float: $p.contrast, range: -50...100, onCommit: onCommit)
+        Toggle("Use legacy", isOn: Binding(get: { p.useLegacy }, set: { p.useLegacy = $0; onCommit() })).toggleStyle(.chroma)
+        ResetRow(isDefault: p == BrightnessContrastParams()) { p = BrightnessContrastParams(); onCommit() }
+    }
+}
+
+private struct ExposureEditor: View {
+    @Binding var p: ExposureParams
+    var onCommit: () -> Void
+    var body: some View {
+        NumericSliderRow(label: "Exposure", float: $p.exposure, range: -20...20, precision: 2, unit: "stops", onCommit: onCommit)
+        NumericSliderRow(label: "Offset", float: $p.offset, range: -0.5...0.5, precision: 4, step: 0.001, onCommit: onCommit)
+        NumericSliderRow(label: "Gamma correction", float: $p.gamma, range: 0.01...9.99, precision: 2, scale: .power(2), onCommit: onCommit)
+        ResetRow(isDefault: p == ExposureParams()) { p = ExposureParams(); onCommit() }
+    }
+}
+
+private struct VibranceEditor: View {
+    @Binding var p: VibranceParams
+    var onCommit: () -> Void
+    var body: some View {
+        NumericSliderRow(label: "Vibrance", float: $p.vibrance, range: -100...100, onCommit: onCommit)
+        NumericSliderRow(label: "Saturation", float: $p.saturation, range: -100...100,
+                         track: [RGBA(white: 0.5).opaqueColor, RGBA(r: 1, g: 0.2, b: 0.2).opaqueColor], onCommit: onCommit)
+        ResetRow(isDefault: p == VibranceParams()) { p = VibranceParams(); onCommit() }
+    }
+}
+
+private struct HueSaturationEditor: View {
+    @Binding var p: HueSaturationParams
+    var onCommit: () -> Void
+    var body: some View {
+        let hueTrack = stride(from: -180.0, through: 180.0, by: 30).map { HSBA(h: ($0 + 360).truncatingRemainder(dividingBy: 360), s: 1, b: 1).rgba.opaqueColor }
+        let tint = HSBA(h: Double(p.hue + 360).truncatingRemainder(dividingBy: 360), s: 1, b: 1).rgba.opaqueColor
+        NumericSliderRow(label: "Hue", float: $p.hue, range: -180...180, unit: "°", track: hueTrack, onCommit: onCommit)
+        NumericSliderRow(label: "Saturation", float: $p.saturation, range: -100...100,
+                         track: [RGBA(white: 0.5).opaqueColor, tint], onCommit: onCommit)
+        NumericSliderRow(label: "Lightness", float: $p.lightness, range: -100...100,
+                         track: [RGBA.black.opaqueColor, tint, RGBA.white.opaqueColor], onCommit: onCommit)
+        Toggle("Colorize", isOn: Binding(get: { p.colorize }, set: { p.colorize = $0; onCommit() })).toggleStyle(.chroma)
+        ResetRow(isDefault: p == HueSaturationParams()) { p = HueSaturationParams(); onCommit() }
+    }
+}
+
+private enum Tone: String, CaseIterable { case shadows, midtones, highlights }
+
+private struct ColorBalanceEditor: View {
+    @Binding var p: ColorBalanceParams
+    var onCommit: () -> Void
+    @State private var tone: Tone = .midtones
+    var body: some View {
+        let kp: WritableKeyPath<ColorBalanceParams, SIMD3<Float>> = switch tone {
+        case .shadows: \.shadows
+        case .midtones: \.midtones
+        case .highlights: \.highlights
+        }
+        ChromaSegmented("Tone", selection: $tone, options: [(.shadows, "Shadows"), (.midtones, "Midtones"), (.highlights, "Highlights")])
+        NumericSliderRow(label: "Cyan – Red", float: $p[dynamicMember: kp.appending(path: \.x)], range: -100...100,
+                         track: [RGBA(r: 0, g: 0.8, b: 0.8).opaqueColor, RGBA(r: 0.9, g: 0.2, b: 0.2).opaqueColor], onCommit: onCommit)
+        NumericSliderRow(label: "Magenta – Green", float: $p[dynamicMember: kp.appending(path: \.y)], range: -100...100,
+                         track: [RGBA(r: 0.85, g: 0.2, b: 0.8).opaqueColor, RGBA(r: 0.2, g: 0.75, b: 0.3).opaqueColor], onCommit: onCommit)
+        NumericSliderRow(label: "Yellow – Blue", float: $p[dynamicMember: kp.appending(path: \.z)], range: -100...100,
+                         track: [RGBA(r: 0.95, g: 0.85, b: 0.1).opaqueColor, RGBA(r: 0.2, g: 0.35, b: 0.95).opaqueColor], onCommit: onCommit)
+        Toggle("Preserve luminosity", isOn: Binding(get: { p.preserveLuminosity }, set: { p.preserveLuminosity = $0; onCommit() })).toggleStyle(.chroma)
+        ResetRow(isDefault: p == ColorBalanceParams()) { p = ColorBalanceParams(); onCommit() }
+    }
+}
+
+private struct BlackWhiteEditor: View {
+    @Binding var p: BlackWhiteParams
+    var onCommit: () -> Void
+    var body: some View {
+        let rows: [(String, WritableKeyPath<BlackWhiteParams, Float>, Double)] = [
+            ("Reds", \.reds, 0), ("Yellows", \.yellows, 60), ("Greens", \.greens, 120),
+            ("Cyans", \.cyans, 180), ("Blues", \.blues, 240), ("Magentas", \.magentas, 300),
+        ]
+        ForEach(rows, id: \.0) { row in
+            NumericSliderRow(label: row.0, float: $p[dynamicMember: row.1], range: -200...300, unit: "%",
+                             track: [RGBA.black.opaqueColor, HSBA(h: row.2, s: 0.8, b: 0.9).rgba.opaqueColor], onCommit: onCommit)
+        }
+        HStack {
+            Toggle("Tint", isOn: Binding(get: { p.tint != nil },
+                                         set: { p.tint = $0 ? RGBA(r: 0.88, g: 0.75, b: 0.55) : nil; onCommit() }))
+                .toggleStyle(.chroma)
+            Spacer()
+            if p.tint != nil {
+                ColorWell(label: "Tint color", color: Binding(get: { p.tint ?? .white }, set: { p.tint = $0 }), onCommit: onCommit)
+            }
+        }
+        ResetRow(isDefault: p == BlackWhiteParams()) { p = BlackWhiteParams(); onCommit() }
+    }
+}
+
+private struct PhotoFilterEditor: View {
+    @Binding var p: PhotoFilterParams
+    var onCommit: () -> Void
+    static let filters: [(String, RGBA)] = [
+        ("Warming (85)", RGBA(r: 0.925, g: 0.541, b: 0)),
+        ("Warming (81)", RGBA(r: 0.922, g: 0.694, b: 0.075)),
+        ("Cooling (80)", RGBA(r: 0, g: 0.427, b: 1)),
+        ("Cooling (82)", RGBA(r: 0, g: 0.71, b: 1)),
+        ("Sepia", RGBA(r: 0.675, g: 0.478, b: 0.2)),
+        ("Underwater", RGBA(r: 0, g: 0.761, b: 0.694)),
+    ]
+    var body: some View {
+        HStack {
+            Menu("Filter") {
+                ForEach(Self.filters, id: \.0) { f in Button(f.0) { p.color = f.1; onCommit() } }
+            }
+            .fixedSize()
+            Spacer()
+            ColorWell(label: "Filter color", color: $p.color, onCommit: onCommit)
+        }
+        NumericSliderRow(label: "Density", float: $p.density, range: 0...100, unit: "%", onCommit: onCommit)
+        Toggle("Preserve luminosity", isOn: Binding(get: { p.preserveLuminosity }, set: { p.preserveLuminosity = $0; onCommit() })).toggleStyle(.chroma)
+        ResetRow(isDefault: p == PhotoFilterParams()) { p = PhotoFilterParams(); onCommit() }
+    }
+}
+
+private enum MixerOutput: String, CaseIterable { case red, green, blue }
+
+private struct ChannelMixerEditor: View {
+    @Binding var p: ChannelMixerParams
+    var onCommit: () -> Void
+    @State private var output: MixerOutput = .red
+    var body: some View {
+        let chosen: WritableKeyPath<ChannelMixerParams, SIMD4<Float>> = switch output {
+        case .red: \.red
+        case .green: \.green
+        case .blue: \.blue
+        }
+        let kp = p.monochrome ? \ChannelMixerParams.red : chosen
+        if !p.monochrome {
+            ChromaSegmented("Output channel", selection: $output, options: [(.red, "Red"), (.green, "Green"), (.blue, "Blue")])
+        } else {
+            Text("Output: Gray").font(Theme.textLabel).foregroundStyle(Theme.muted)
+        }
+        NumericSliderRow(label: "Red", float: $p[dynamicMember: kp.appending(path: \.x)], range: -200...200, unit: "%", onCommit: onCommit)
+        NumericSliderRow(label: "Green", float: $p[dynamicMember: kp.appending(path: \.y)], range: -200...200, unit: "%", onCommit: onCommit)
+        NumericSliderRow(label: "Blue", float: $p[dynamicMember: kp.appending(path: \.z)], range: -200...200, unit: "%", onCommit: onCommit)
+        let row = p[keyPath: kp]
+        let total = Int((row.x + row.y + row.z).rounded())
+        HStack {
+            Text("Total").font(Theme.textLabel).foregroundStyle(Theme.muted)
+            Spacer()
+            Text("\(total)%").font(Theme.textData).foregroundStyle(total > 100 ? Theme.danger : Theme.fg)
+                .help(total > 100 ? "Over 100% can clip highlights." : "")
+        }
+        NumericSliderRow(label: "Constant", float: $p[dynamicMember: kp.appending(path: \.w)], range: -200...200, unit: "%", onCommit: onCommit)
+        Toggle("Monochrome", isOn: Binding(get: { p.monochrome }, set: { p.monochrome = $0; onCommit() })).toggleStyle(.chroma)
+        ResetRow(isDefault: p == ChannelMixerParams()) { p = ChannelMixerParams(); onCommit() }
+    }
+}
+
+private struct SelectiveColorEditor: View {
+    @Binding var p: SelectiveColorParams
+    var onCommit: () -> Void
+    @State private var range: SelectiveColorRange = .reds
+    var body: some View {
+        let v = Binding<SIMD4<Float>>(get: { p.ranges[range] ?? .zero }, set: { p.ranges[range] = $0 })
+        ChromaMenuPicker(label: "Colors", selection: $range) {
+            ForEach(SelectiveColorRange.allCases, id: \.self) { r in Text(r.rawValue.capitalized).tag(r) }
+        }
+        NumericSliderRow(label: "Cyan", float: v.x, range: -100...100, unit: "%", onCommit: onCommit)
+        NumericSliderRow(label: "Magenta", float: v.y, range: -100...100, unit: "%", onCommit: onCommit)
+        NumericSliderRow(label: "Yellow", float: v.z, range: -100...100, unit: "%", onCommit: onCommit)
+        NumericSliderRow(label: "Black", float: v.w, range: -100...100, unit: "%", onCommit: onCommit)
+        ChromaSegmented("Method", selection: Binding(get: { p.absolute }, set: { p.absolute = $0; onCommit() }),
+                        options: [(false, "Relative"), (true, "Absolute")])
+        ResetRow(isDefault: p == SelectiveColorParams()) { p = SelectiveColorParams(); onCommit() }
+    }
+}
+
+private struct GradientMapEditor: View {
+    @Binding var p: GradientMapParams
+    var onCommit: () -> Void
+    var body: some View {
+        GradientEditor(gradient: $p.gradient, onCommit: onCommit)
+        Toggle("Reverse", isOn: Binding(get: { p.reverse }, set: { p.reverse = $0; onCommit() })).toggleStyle(.chroma)
+        Toggle("Dither", isOn: Binding(get: { p.dither }, set: { p.dither = $0; onCommit() })).toggleStyle(.chroma)
+    }
+}
+
+// MARK: - Icons
+
+extension AdjustmentKind {
+    /// SF Symbol for the Adjustments panel and layer rows.
+    var symbol: String {
+        switch self {
+        case .brightnessContrast: "sun.max"
+        case .levels: "chart.bar.xaxis"
+        case .curves: "point.topleft.down.to.point.bottomright.curvepath"
+        case .exposure: "plusminus.circle"
+        case .vibrance: "triangle.lefthalf.filled"
+        case .hueSaturation: "drop.halffull"
+        case .colorBalance: "scalemass"
+        case .blackAndWhite: "circle.righthalf.filled"
+        case .photoFilter: "camera.filters"
+        case .channelMixer: "slider.horizontal.3"
+        case .selectiveColor: "paintpalette"
+        case .invert: "circle.lefthalf.striped.horizontal.inverse"
+        case .posterize: "square.stack.3d.down.right"
+        case .threshold: "circle.lefthalf.filled.righthalf.striped.horizontal"
+        case .gradientMap: "square.bottomhalf.filled"
+        case .desaturate: "drop"
+        }
+    }
+}

@@ -1,0 +1,100 @@
+import ChromaCore
+import Foundation
+import Metal
+import Synchronization
+
+struct DisplayPreviewSource: @unchecked Sendable {
+    let texture: any MTLTexture
+    let target: CanvasTarget
+    var residency: Metal4Residency.Lease? = nil
+}
+
+/// A shared, low-resolution display level for progressive frames and panel readback.
+/// It publishes immutable textures on the same command queue used by their consumers.
+final class DisplayOverview: @unchecked Sendable {
+    private let lock = NSLock()
+    private let viewport = ViewportComposite()
+    private let pyramid = LayerPyramid(tileBudget: 8 * 1024 * 1024, maskBudget: 2 * 1024 * 1024)
+    private struct Snapshot {
+        let state: [[DisplayLayerState]]
+        let source: DisplayPreviewSource
+    }
+    private let snapshot = Mutex<Snapshot?>(nil)
+
+    func cached(for document: Document) -> DisplayPreviewSource? {
+        let plan = RenderLayer.plan(document)
+        let state = DisplayLayerState.stack(plan, light: document.globalLight)
+        return snapshot.withLock { item in
+            guard let item, item.source.target.rect == document.bounds, item.state == state else { return nil }
+            return item.source
+        }
+    }
+
+    func image(_ document: Document, compositor: Compositor) throws -> DisplayPreviewSource {
+        if document.colorMode == .cmyk {
+            let target = CanvasTarget.overview(document.bounds, maxSide: 512)
+            return try DisplayPreviewSource(texture: compositor.renderInks(document, target: target, forCanvas: true), target: target)
+        }
+        if let cached = cached(for: document) { return cached }
+        lock.lock()
+        defer { lock.unlock() }
+        try Task.checkCancellation()
+        if let cached = cached(for: document) { return cached }
+        let target = CanvasTarget.overview(document.bounds, maxSide: 512)
+        let texture = try viewport.render(document, target: target, dirty: nil, compositor: compositor,
+                                          pyramid: pyramid, immutable: true)
+        return DisplayPreviewSource(texture: texture, target: target)
+    }
+
+    func publish(_ source: DisplayPreviewSource, state: [[DisplayLayerState]]) {
+        snapshot.withLock { $0 = Snapshot(state: state, source: source) }
+    }
+
+    func purge() {
+        lock.lock()
+        defer { lock.unlock() }
+        viewport.removeAll()
+        pyramid.removeAll()
+        snapshot.withLock { $0 = nil }
+    }
+}
+
+extension Compositor {
+    /// Reads the document's coarse display level and builds its histogram on the GPU.
+    /// Call from a background executor. The exact CPU image APIs are `flatten` and `sample`.
+    public func displayPreview(_ document: Document, maxDimension: Int) throws -> (pixels: PixelBuffer, histogram: Histogram) {
+        let result = try panelPreview(document, maxDimension: maxDimension)
+        return (result.display, result.histogram)
+    }
+
+    /// Keeps the histogram and sampled color in document coordinates while presenting the managed image.
+    public func panelPreview(_ document: Document, maxDimension: Int) throws
+        -> (encoded: PixelBuffer, display: PixelBuffer, histogram: Histogram) {
+        guard !document.bounds.isEmpty, maxDimension > 0 else { return (PixelBuffer(size: .zero), PixelBuffer(size: .zero), Histogram()) }
+        let source = try context.displayOverview.image(document, compositor: self)
+        try Task.checkCancellation()
+        let size = Self.previewSize(document.size, maxDimension: maxDimension)
+        let output = try context.makeCompositeTexture(size, storage: .shared)
+        let command = try context.makeFrameCommand(label: "Chroma panel preview")
+        let pipeline = try context.computePipeline("chroma_display_preview")
+        guard let encoder = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        do {
+            defer { encoder.endEncoding() }
+            var ratio = SIMD2(Float(document.size.width) / Float(source.target.samplingRect.width),
+                              Float(document.size.height) / Float(source.target.samplingRect.height))
+            encoder.setComputePipelineState(pipeline)
+            encoder.setTexture(source.texture, index: 0)
+            encoder.setTexture(output, index: 1)
+            try encoder.setBytes(&ratio, length: MemoryLayout.size(ofValue: ratio), index: 0)
+            dispatch(encoder, pipeline: pipeline, size: size)
+        }
+        // The GPU histogram reads the same low-resolution texture, without a CPU re-upload.
+        let bins = try context.encodeHistogram(output, command: command)
+        try command.complete()
+        let histogram = readHistogram(bins)
+        let encoded = context.readback(output)
+        guard document.convertsCompositeForDisplay else { return (encoded, encoded, histogram) }
+        let transform = try context.profileDisplays.resolve(document.colorProfile, context: context)
+        return try (encoded, context.readback(transform.converted(output, context: context)), histogram)
+    }
+}

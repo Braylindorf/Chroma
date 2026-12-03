@@ -1,0 +1,289 @@
+// CONTRACT. Add new members with default implementations only.
+import ChromaCore
+import CoreGraphics
+import Dispatch
+
+public struct ToolModifiers: OptionSet, Sendable, Hashable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let shift = ToolModifiers(rawValue: 1 << 0)
+    public static let option = ToolModifiers(rawValue: 1 << 1)
+    public static let command = ToolModifiers(rawValue: 1 << 2)
+    public static let control = ToolModifiers(rawValue: 1 << 3)
+}
+
+/// A pointer event already converted to document space.
+public struct ToolEvent: Sendable {
+    /// Native gesture intent, shared by all samples of a stroke.
+    public var input: CanvasGestureInput?
+    /// Document pixel coordinates (fractional; pixel centers are at +0.5).
+    public var location: CGPoint
+    /// Same point in view coordinates (points, y-down) for screen-space hit testing of handles.
+    public var viewLocation: CGPoint
+    /// 0…1. Mouse events report 1.
+    public var pressure: Float
+    /// Pen tilt (−1…1 each axis), zero for mice.
+    public var tilt: CGPoint
+    public var modifiers: ToolModifiers
+    public var clickCount: Int
+    /// Seconds (monotonic).
+    public var timestamp: Double
+    public var isTablet: Bool
+
+    public init(location: CGPoint, viewLocation: CGPoint = .zero, pressure: Float = 1, tilt: CGPoint = .zero,
+                modifiers: ToolModifiers = [], clickCount: Int = 1, timestamp: Double = 0, isTablet: Bool = false) {
+        self.location = location; self.viewLocation = viewLocation; self.pressure = pressure; self.tilt = tilt
+        self.modifiers = modifiers; self.clickCount = clickCount; self.timestamp = timestamp; self.isTablet = isTablet
+    }
+    public var pixel: IntPoint { location.intPoint }
+}
+
+public enum ToolKey: Sendable, Equatable {
+    case `return`, escape, delete, tab
+    case up, down, left, right
+    case character(String)
+}
+
+public enum ToolCursor: Sendable, Equatable {
+    case arrow, crosshair, hand, closedHand, move, text, eyedropper, zoomIn, zoomOut, notAllowed
+    case pen, penAdd, penDelete, penClose, convertPoint, directSelection
+    /// Circle outline of `diameter` document pixels (the canvas scales it by zoom), plus a crosshair when tiny.
+    case brush(diameter: Double)
+    case none
+}
+
+public enum OverlayStyle: Sendable, Equatable {
+    /// 1-pt line with a contrasting halo, solid.
+    case solid
+    /// Dashed outline (in-progress marquee, crop box, lasso).
+    case dashed
+    /// Thin guide line in the accent color (smart guides, gradient line).
+    case accent
+    /// Darkened area (crop shield). Fill only.
+    case shield
+}
+
+/// Vector feedback drawn above the canvas. Geometry is in document coordinates unless noted;
+/// the canvas maps it through the viewport and keeps line widths at screen size.
+public enum OverlayItem: @unchecked Sendable {
+    case path(CGPath, OverlayStyle)
+    /// Active path geometry and its selected anchors.
+    case pathGeometry(VectorPath, selected: Set<PathAnchorIndex>)
+    /// Temporary geometry for the Pen's rubber band or the Freeform Pen trace.
+    case pathPreview(CGPath)
+    case rect(CGRect, OverlayStyle)
+    /// Square transform/crop handles drawn at a fixed screen size.
+    case handles([CGPoint])
+    /// A brush footprint circle at `center` with `diameter` in document pixels.
+    case brushOutline(center: CGPoint, diameter: Double)
+    /// Transient feedback for a selection brush stroke.
+    case selectionStroke(points: [CGPoint], diameter: Double, subtracting: Bool)
+    /// Small label near a document point (e.g. "W: 120 px  H: 80 px", "45°").
+    case label(String, at: CGPoint)
+    /// A line segment with an end dot (gradient tool, clone source offset).
+    case line(from: CGPoint, to: CGPoint, OverlayStyle)
+    /// Crosshair marker (clone source point).
+    case crosshair(CGPoint)
+}
+
+/// Where pixel tools paint: the active layer's pixels, or its layer mask (grayscale: paint luma of the color).
+public enum PaintTarget: String, Sendable, Equatable { case pixels, mask }
+
+/// What a tool can see and change. The UI's `EditorSession` implements it; tests use a mock.
+@MainActor
+public protocol ToolContext: AnyObject {
+    /// Device pixels per view point, for zoom stepping.
+    var canvasBackingScale: Double { get }
+    /// The live document. Mutate it freely during a gesture; call `commit` when the action is done.
+    var document: Document { get set }
+    /// The document as of the last commit (before the current gesture's edits).
+    var committedDocument: Document { get }
+    var foregroundColor: RGBA { get set }
+    var backgroundColor: RGBA { get set }
+    var options: ToolOptions { get set }
+    var viewport: Viewport { get set }
+    /// Canvas view size in points.
+    var viewSize: CGSize { get }
+    /// Whether paint tools edit the active layer's pixels or its mask (set by clicking thumbnails in the Layers panel).
+    var paintTarget: PaintTarget { get }
+    /// Whether the context resolves outstanding paint before undo and document edits.
+    /// A context must provide those barriers before opting in to deferred strokes and fills.
+    var supportsDeferredBrushCommit: Bool { get }
+
+    /// Records a history step named `actionName` from the current document.
+    func commit(_ actionName: String)
+    /// Restores `document` to `committedDocument` (Escape mid-gesture).
+    func revert()
+    /// Pixels changed in this document rect (nil = all). Schedules a redraw.
+    func invalidate(_ documentRect: IntRect?)
+    /// Sends a display-only transform sample. Returns false for contexts without a preview renderer.
+    func setTransformPreview(_ preview: TransformPreview?) -> Bool
+    /// Overlay items changed; the canvas asks the active tool for `overlay(_:)` again.
+    func invalidateOverlay()
+    /// Publish completed paint gestures before a tool takes a pixel snapshot.
+    func finishReleasedPaint()
+    /// Flattened visible image for "sample all layers" (cached by the session between edits).
+    func compositeImage() -> PixelBuffer
+    /// Averages visible composited pixels in a small region of a captured document at working precision.
+    func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA?
+    /// Captures a source for paint sampling. The returned work can run on the paint worker.
+    func paintCompositeSource() -> @Sendable () -> PixelBuffer
+    /// Captures the exact composite for color matching without a half-float readback.
+    func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)?
+    /// Supplies a resolution-limited foreground-analysis image and the document rectangle it represents.
+    func foregroundAnalysisSource() -> ForegroundAnalysisSource?
+    /// Shows or clears foreground-analysis progress, independently of transient status messages.
+    func setForegroundAnalysisInProgress(_ inProgress: Bool)
+    /// Captures the visible composite for precision-sensitive paint sampling on a worker.
+    func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource
+    /// Captures precise, premultiplied colors in requested document regions on a worker.
+    func contentAwareCompositeSource() -> @Sendable (IntRect) throws -> [SIMD4<Float>]
+    /// Captures a caller-owned snapshot, such as the accumulated contours of Stroke Path.
+    func contentAwareCompositeSource(for snapshot: Document) -> @Sendable (IntRect) throws -> [SIMD4<Float>]
+    /// The running content-aware action, or nil when finished.
+    func setContentAwareProgress(_ action: String?)
+    /// The pattern selected for the Pattern Stamp.
+    var paintPattern: Pattern? { get }
+    /// Opens the inline text editor on a text layer (Text tool).
+    func beginTextEditing(layerID: LayerID)
+    /// Brief status message (e.g. "The layer is locked.").
+    func showMessage(_ text: String)
+    /// Switches the active tool (e.g. Space for Hand is handled by the UI; this is for tools that hand off).
+    func selectTool(_ id: ToolID)
+    /// Returns the context's tool instance for commands that initialize a specific tool's state.
+    func tool(for id: ToolID) -> any Tool
+    /// Looks up an existing gesture when another tool depends on its unpublished work.
+    func pendingTool(for id: ToolID) -> (any Tool)?
+    /// Updates transient document state such as layer selection without recording pixel history.
+    func modifyWithoutHistory(_ body: (inout Document) -> Void)
+    /// Publishes a sampled swatch independently of any live tool preview or history step.
+    func setSampledInk(_ ink: CMYKSample, background: Bool)
+    /// Changes whenever the document is committed, restored from history or modified without history.
+    /// A tool's own previews (assigning `document`) leave it alone, so pending state recorded at one value
+    /// is stale once it differs. Contexts that don't track it return 0.
+    var structureRevision: Int { get }
+    /// Tracks changes to the live document, including uncommitted previews.
+    var documentRevision: UInt64 { get }
+}
+
+public extension ToolContext {
+    var canvasBackingScale: Double { 1 }
+    var supportsDeferredBrushCommit: Bool { false }
+    func finishReleasedPaint() {}
+    func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? { nil }
+    func foregroundAnalysisSource() -> ForegroundAnalysisSource? { nil }
+    func setForegroundAnalysisInProgress(_ inProgress: Bool) {}
+    func setTransformPreview(_ preview: TransformPreview?) -> Bool { false }
+    func paintCompositeSource() -> @Sendable () -> PixelBuffer {
+        let image = compositeImage()
+        return { image }
+    }
+    func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? { nil }
+    func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource {
+        let source = paintCompositeSource()
+        return { PaintBufferBands(source()) }
+    }
+    func contentAwareCompositeSource(for snapshot: Document) -> @Sendable (IntRect) throws -> [SIMD4<Float>] {
+        let composite = CPUComposite(snapshot)
+        return { rect in
+            var pixels: [SIMD4<Float>] = []
+            pixels.reserveCapacity(rect.area)
+            for y in rect.minY..<rect.maxY {
+                for x in rect.minX..<rect.maxX {
+                    pixels.append(composite.pixel(at: IntPoint(x: x, y: y)))
+                }
+            }
+            return pixels
+        }
+    }
+
+    func contentAwareCompositeSource() -> @Sendable (IntRect) throws -> [SIMD4<Float>] {
+        let source = retouchCompositeSource()
+        return { rect in
+            let bands = try source()
+            var pixels = [SIMD4<Float>]()
+            pixels.reserveCapacity(rect.area)
+            var y = rect.minY
+            while y < rect.maxY {
+                try bands.withBand(containing: y) { band in
+                    for row in y..<min(rect.maxY, band.rows.upperBound) {
+                        for x in rect.minX..<rect.maxX { pixels.append(band.pixel(x: x, y: row)) }
+                    }
+                    y = band.rows.upperBound
+                }
+            }
+            return pixels
+        }
+    }
+    func setContentAwareProgress(_ action: String?) {}
+    var paintPattern: Pattern? { Pattern.builtInPresets.first }
+    func tool(for id: ToolID) -> any Tool { ToolFactory.make(id) }
+    func pendingTool(for id: ToolID) -> (any Tool)? {
+        let tool = tool(for: id)
+        return tool.hasPendingState ? tool : nil
+    }
+    func modifyWithoutHistory(_ body: (inout Document) -> Void) { body(&document) }
+    func setSampledInk(_ ink: CMYKSample, background: Bool) {
+        if background { document.backgroundInk = ink } else { document.foregroundInk = ink }
+    }
+    var structureRevision: Int { 0 }
+    var documentRevision: UInt64 { 0 }
+}
+
+/// A canvas tool. All methods have empty defaults; implement what the tool needs.
+@MainActor
+public protocol Tool: AnyObject {
+    var id: ToolID { get }
+    func activate(_ ctx: any ToolContext)
+    /// Commit or discard pending state (e.g. an active transform) when switching away.
+    func deactivate(_ ctx: any ToolContext)
+    func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext)
+    func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext)
+    func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext)
+    func mouseMoved(_ e: ToolEvent, _ ctx: any ToolContext)
+    func mouseExited(_ ctx: any ToolContext)
+    /// Return true if handled (Return commits, Escape cancels, arrows nudge…).
+    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool
+    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, input: CanvasGestureInput?, _ ctx: any ToolContext) -> Bool
+    func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext)
+    func cursor(_ ctx: any ToolContext) -> ToolCursor
+    func overlay(_ ctx: any ToolContext) -> [OverlayItem]
+    /// True while the tool holds uncommitted state the UI should not interrupt (transform, crop, polygon lasso).
+    var hasPendingState: Bool { get }
+    /// Commit pending state (Return / menu "Commit"); default no-op.
+    func commitPending(_ ctx: any ToolContext)
+    /// Cancel pending state (Escape); default no-op.
+    func cancelPending(_ ctx: any ToolContext)
+    /// Finalizes paint after mouse-up before undo. Before other edits, true also
+    /// finalizes a live paint gesture. Tools without a paint stroke do nothing.
+    func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool)
+    /// A command outside the tool is about to change the document (a menu, panel or dialog edit, save,
+    /// close). Pending state that holds a snapshot of the document must end here, so the snapshot can
+    /// never be written back over the command's change. `removing` lists every layer the command deletes,
+    /// including descendants. Pending edits of those layers are discarded. Default: commit, as switching tools does.
+    func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext)
+}
+
+public extension Tool {
+    func activate(_ ctx: any ToolContext) {}
+    func deactivate(_ ctx: any ToolContext) { if hasPendingState { commitPending(ctx) } }
+    func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {}
+    func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {}
+    func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {}
+    func mouseMoved(_ e: ToolEvent, _ ctx: any ToolContext) {}
+    func mouseExited(_ ctx: any ToolContext) {}
+    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool { false }
+    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, input: CanvasGestureInput?, _ ctx: any ToolContext) -> Bool {
+        keyDown(key, modifiers: modifiers, ctx)
+    }
+    func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {}
+    func cursor(_ ctx: any ToolContext) -> ToolCursor { .arrow }
+    func overlay(_ ctx: any ToolContext) -> [OverlayItem] { [] }
+    var hasPendingState: Bool { false }
+    func commitPending(_ ctx: any ToolContext) {}
+    func cancelPending(_ ctx: any ToolContext) {}
+    func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {}
+    func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
+        if hasPendingState { commitPending(ctx) }
+    }
+}

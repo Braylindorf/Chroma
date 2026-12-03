@@ -1,0 +1,328 @@
+import ChromaCore
+import Foundation
+
+/// Object-based PSD layer effects (lfx2, lmfx, and group effects in lfxs).
+enum PSDEffects {
+    typealias Entry = (String, PSDDescriptor.Value)
+
+    private static let blendIDs = [
+        "passThrough", "Nrml", "Dslv", "Drkn", "Mltp", "CBrn", "linearBurn", "darkerColor",
+        "Lghn", "Scrn", "CDdg", "linearDodge", "lighterColor", "Ovrl", "SftL", "HrdL", "vividLight",
+        "linearLight", "pinLight", "hardMix", "Dfrn", "Xclu", "blendSubtraction", "blendDivide",
+        "H   ", "Strt", "Clr ", "Lmns"
+    ]
+    private static let bevelStyles: [BevelStyle: String] = [
+        .innerBevel: "InrB", .outerBevel: "OtrB", .emboss: "Embs", .pillowEmboss: "PlEb", .strokeEmboss: "strokeEmboss"
+    ]
+    private static let bevelTechniques: [BevelTechnique: String] = [.smooth: "SfBL", .chiselHard: "PrBL", .chiselSoft: "Slmt"]
+    private static let gradientStyles: [GradientStyle: String] = [
+        .linear: "Lnr ", .radial: "Rdl ", .angle: "Angl", .reflected: "Rflc", .diamond: "Dmnd"
+    ]
+    private static let strokePositions: [StrokeAlignment: String] = [.inside: "InsF", .center: "CtrF", .outside: "OutF"]
+
+    static func read(_ source: inout ByteReader) throws -> LayerStyle {
+        guard try source.u32() == 0 else { throw IOError.corrupt("unsupported PSD effects version") }
+        let root = try PSDDescriptor.readVersioned(&source)
+        var style = LayerStyle()
+        style.isEnabled = root.boolean("masterFXSwitch") ?? true
+        // PSD stores a shared FX scale independently of the unscaled pixel dimensions.
+        let scale = root.scalar("Scl ").map { clamp($0 / 100, 0.01, 100) } ?? 1
+        func length(_ descriptor: PSDDescriptor, _ key: String, fallback: Double) -> Double {
+            clamp((descriptor.pixels(key) ?? fallback) * scale, 0, 300_000)
+        }
+        func effect(_ key: String, multi: String? = nil) -> PSDDescriptor? {
+            let descriptor = multi.flatMap { root.objects($0).first } ?? root.objects(key).first ?? root.object(key)
+            return descriptor?.boolean("present") == false ? nil : descriptor
+        }
+
+        if let d = effect("DrSh", multi: "dropShadowMulti") {
+            var fx = DropShadowEffect()
+            readPaint(d, into: &fx)
+            readColor(d, into: &fx)
+            fx.angle = d.angle("lagl") ?? fx.angle
+            fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
+            fx.distance = length(d, "Dstn", fallback: fx.distance)
+            fx.spread = d.fraction("Ckmt") ?? fx.spread
+            fx.size = length(d, "blur", fallback: fx.size)
+            fx.contour = d.contour("TrnS") ?? fx.contour
+            fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
+            fx.noise = d.fraction("Nose") ?? fx.noise
+            fx.layerKnocksOut = d.boolean("layerConceals") ?? fx.layerKnocksOut
+            style.dropShadow = fx
+        }
+        if let d = effect("IrSh", multi: "innerShadowMulti") {
+            var fx = InnerShadowEffect()
+            readPaint(d, into: &fx)
+            readColor(d, into: &fx)
+            fx.angle = d.angle("lagl") ?? fx.angle
+            fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
+            fx.distance = length(d, "Dstn", fallback: fx.distance)
+            fx.choke = d.fraction("Ckmt") ?? fx.choke
+            fx.size = length(d, "blur", fallback: fx.size)
+            fx.contour = d.contour("TrnS") ?? fx.contour
+            fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
+            fx.noise = d.fraction("Nose") ?? fx.noise
+            style.innerShadow = fx
+        }
+        if let d = effect("OrGl") {
+            var fx = OuterGlowEffect()
+            readGlow(d, into: &fx)
+            fx.size = length(d, "blur", fallback: fx.size)
+            fx.spread = d.fraction("Ckmt") ?? fx.spread
+            style.outerGlow = fx
+        }
+        if let d = effect("IrGl") {
+            var fx = InnerGlowEffect()
+            readGlow(d, into: &fx)
+            fx.size = length(d, "blur", fallback: fx.size)
+            fx.choke = d.fraction("Ckmt") ?? fx.choke
+            fx.source = d.enumeration("glwS") == "SrcC" ? .center : .edge
+            style.innerGlow = fx
+        }
+        if let d = effect("ebbl") {
+            var fx = BevelEmbossEffect()
+            fx.isEnabled = d.boolean("enab") ?? fx.isEnabled
+            fx.style = choice(d.enumeration("bvlS"), from: bevelStyles) ?? fx.style
+            fx.technique = choice(d.enumeration("bvlT"), from: bevelTechniques) ?? fx.technique
+            fx.depth = d.scalar("srgR").map { clamp($0 / 100, 0.01, 10) } ?? fx.depth
+            fx.direction = d.enumeration("bvlD") == "Out " ? .down : .up
+            fx.size = length(d, "blur", fallback: fx.size)
+            fx.soften = length(d, "Sftn", fallback: fx.soften)
+            fx.angle = d.angle("lagl") ?? fx.angle
+            fx.altitude = d.angle("Lald") ?? fx.altitude
+            fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
+            fx.glossContour = d.contour("TrnS") ?? fx.glossContour
+            fx.antiAliased = d.boolean("antialiasGloss") ?? d.boolean("AntA") ?? fx.antiAliased
+            fx.highlightMode = blend(d.enumeration("hglM")) ?? fx.highlightMode
+            fx.highlightColor = d.object("hglC").flatMap(PSDAdjustments.rgb) ?? fx.highlightColor
+            fx.highlightOpacity = d.fraction("hglO").map(Float.init) ?? fx.highlightOpacity
+            fx.shadowMode = blend(d.enumeration("sdwM")) ?? fx.shadowMode
+            fx.shadowColor = d.object("sdwC").flatMap(PSDAdjustments.rgb) ?? fx.shadowColor
+            fx.shadowOpacity = d.fraction("sdwO").map(Float.init) ?? fx.shadowOpacity
+            style.bevelEmboss = fx
+        }
+        if let d = effect("ChFX") {
+            var fx = SatinEffect()
+            readPaint(d, into: &fx)
+            readColor(d, into: &fx)
+            fx.angle = d.angle("lagl") ?? d.angle("Angl") ?? fx.angle
+            fx.distance = length(d, "Dstn", fallback: fx.distance)
+            fx.size = length(d, "blur", fallback: fx.size)
+            fx.contour = d.contour("MpgS") ?? d.contour("TrnS") ?? fx.contour
+            fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
+            fx.invert = d.boolean("Invr") ?? fx.invert
+            style.satin = fx
+        }
+        if let d = effect("SoFi", multi: "solidFillMulti") {
+            var fx = ColorOverlayEffect()
+            readPaint(d, into: &fx)
+            readColor(d, into: &fx)
+            style.colorOverlay = fx
+        }
+        if let d = effect("GrFl", multi: "gradientFillMulti"), let gradient = d.gradient {
+            var fx = GradientOverlayEffect()
+            readPaint(d, into: &fx)
+            fx.gradient = gradient
+            fx.reverse = d.boolean("Rvrs") ?? fx.reverse
+            fx.style = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.style
+            fx.alignWithLayer = d.boolean("Algn") ?? fx.alignWithLayer
+            fx.angle = d.angle("Angl") ?? fx.angle
+            fx.scale = d.scalar("Scl ").map { clamp($0 / 100, 0.01, 100) } ?? fx.scale
+            fx.dither = d.boolean("Dthr") ?? fx.dither
+            style.gradientOverlay = fx
+        }
+        if let d = effect("FrFX", multi: "frameFXMulti"), d.enumeration("PntT") != "Ptrn" {
+            var fx = StrokeEffect()
+            readPaint(d, into: &fx)
+            readColor(d, into: &fx)
+            fx.size = length(d, "Sz  ", fallback: fx.size)
+            fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
+            if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient }
+            fx.gradientStyle = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.gradientStyle
+            fx.gradientAngle = d.angle("Angl") ?? fx.gradientAngle
+            if d.enumeration("PntT") != "GrFl" || fx.gradient != nil { style.stroke = fx }
+        }
+        return style
+    }
+
+    static func write(_ style: LayerStyle) -> Data {
+        var entries: [Entry] = [percent("Scl ", 1), ("masterFXSwitch", .boolean(style.isEnabled))]
+        func append(_ key: String, _ fields: [Entry]) {
+            entries.append((key, .object(PSDDescriptor(type: key, entries: fields))))
+        }
+
+        if let fx = style.dropShadow {
+            let fields = shadowFields(fx, angle: fx.angle, global: fx.useGlobalLight, distance: fx.distance,
+                                      choke: fx.spread, size: fx.size, contour: fx.contour, aa: fx.antiAliased, noise: fx.noise)
+            append("DrSh", fields + [("layerConceals", .boolean(fx.layerKnocksOut))])
+        }
+        if let fx = style.innerShadow {
+            append("IrSh", shadowFields(fx, angle: fx.angle, global: fx.useGlobalLight, distance: fx.distance,
+                                        choke: fx.choke, size: fx.size, contour: fx.contour, aa: fx.antiAliased, noise: fx.noise))
+        }
+        if let fx = style.outerGlow {
+            append("OrGl", glowFields(fx, choke: fx.spread))
+        }
+        if let fx = style.innerGlow {
+            append("IrGl", glowFields(fx, choke: fx.choke) + [
+                ("glwS", .enumeration("IGSr", fx.source == .center ? "SrcC" : "SrcE"))
+            ])
+        }
+        if let fx = style.bevelEmboss {
+            append("ebbl", flags(fx.isEnabled) + [
+                ("bvlS", .enumeration("BESl", bevelStyles[fx.style] ?? "InrB")),
+                ("bvlT", .enumeration("bvlT", bevelTechniques[fx.technique] ?? "SfBL")),
+                ("bvlD", .enumeration("BESs", fx.direction == .down ? "Out " : "In  ")),
+                percent("srgR", fx.depth), pixels("blur", fx.size), pixels("Sftn", fx.soften),
+                angle("lagl", fx.angle), angle("Lald", fx.altitude), ("uglg", .boolean(fx.useGlobalLight)),
+                ("TrnS", fx.glossContour.descriptorValue), ("antialiasGloss", .boolean(fx.antiAliased)),
+                mode("hglM", fx.highlightMode), color("hglC", fx.highlightColor), percent("hglO", Double(fx.highlightOpacity)),
+                mode("sdwM", fx.shadowMode), color("sdwC", fx.shadowColor), percent("sdwO", Double(fx.shadowOpacity)),
+                ("useShape", .boolean(false)), ("useTexture", .boolean(false))
+            ])
+        }
+        if let fx = style.satin {
+            append("ChFX", paintFields(fx) + [
+                color("Clr ", fx.color), angle("lagl", fx.angle), pixels("Dstn", fx.distance), pixels("blur", fx.size),
+                ("MpgS", fx.contour.descriptorValue), ("AntA", .boolean(fx.antiAliased)), ("Invr", .boolean(fx.invert))
+            ])
+        }
+        if let fx = style.colorOverlay {
+            append("SoFi", paintFields(fx) + [color("Clr ", fx.color)])
+        }
+        if let fx = style.gradientOverlay {
+            append("GrFl", paintFields(fx) + gradientFields(fx.gradient, style: fx.style, angle: fx.angle,
+                                                            align: fx.alignWithLayer, scale: fx.scale,
+                                                            reverse: fx.reverse, dither: fx.dither))
+        }
+        if let fx = style.stroke {
+            var fields = paintFields(fx) + [
+                ("Styl", .enumeration("FStl", strokePositions[fx.position] ?? "OutF")),
+                pixels("Sz  ", fx.size), color("Clr ", fx.color), ("overprint", .boolean(false))
+            ]
+            if let gradient = fx.gradient {
+                fields.append(("PntT", .enumeration("FrFl", "GrFl")))
+                fields += gradientFields(gradient, style: fx.gradientStyle, angle: fx.gradientAngle)
+            } else {
+                fields.append(("PntT", .enumeration("FrFl", "SClr")))
+            }
+            append("FrFX", fields)
+        }
+        let enabledCount = entries.reduce(into: 0) { count, entry in
+            if case .object(let effect) = entry.1, effect.boolean("enab") == true { count += 1 }
+        }
+        entries.append(("numModifyingFX", .number(Double(enabledCount))))
+        var data = Data(count: 4) // Object effects version 0.
+        data.append(PSDDescriptor(type: "null", entries: entries).versionedBytes())
+        return data
+    }
+
+    private static func choice<T>(_ id: String?, from ids: [T: String]) -> T? {
+        ids.first { $0.value == id }?.key
+    }
+
+    private static func blend(_ id: String?) -> BlendMode? {
+        guard let id else { return nil }
+        if let index = blendIDs.firstIndex(of: id) { return PSDStructure.blendModes[PSDStructure.keys[index]] }
+        if id == "Sbtr" { return .subtract }
+        return PSDStructure.blendModes[id]
+    }
+
+    private static func mode(_ key: String, _ mode: BlendMode) -> Entry {
+        (key, .enumeration("BlnM", blendIDs[Int(mode.shaderIndex)]))
+    }
+
+    private static func flags(_ enabled: Bool) -> [Entry] {
+        [("enab", .boolean(enabled)), ("present", .boolean(true)), ("showInDialog", .boolean(true))]
+    }
+
+    private static func percent(_ key: String, _ value: Double) -> Entry { (key, .unit("#Prc", value * 100)) }
+    private static func angle(_ key: String, _ value: Double) -> Entry { (key, .unit("#Ang", value)) }
+    private static func pixels(_ key: String, _ value: Double) -> Entry { (key, .unit("#Pxl", value)) }
+    private static func color(_ key: String, _ value: RGBA) -> Entry { (key, .object(PSDAdjustments.rgbDescriptor(value))) }
+
+    private static func readPaint<T: EffectPaint>(_ d: PSDDescriptor, into fx: inout T) {
+        fx.isEnabled = d.boolean("enab") ?? fx.isEnabled
+        fx.blendMode = blend(d.enumeration("Md  ")) ?? fx.blendMode
+        fx.opacity = d.fraction("Opct").map(Float.init) ?? fx.opacity
+    }
+
+    private static func readColor<T: EffectColor>(_ d: PSDDescriptor, into fx: inout T) {
+        fx.color = d.object("Clr ").flatMap(PSDAdjustments.rgb) ?? fx.color
+    }
+
+    private static func paintFields(_ fx: some EffectPaint) -> [Entry] {
+        flags(fx.isEnabled) + [mode("Md  ", fx.blendMode), percent("Opct", Double(fx.opacity))]
+    }
+
+    private static func shadowFields(_ fx: some EffectColor, angle degrees: Double, global: Bool, distance: Double,
+                                     choke: Double, size: Double, contour: EffectContour, aa: Bool, noise: Double) -> [Entry] {
+        paintFields(fx) + [
+            color("Clr ", fx.color), angle("lagl", degrees), ("uglg", .boolean(global)),
+            pixels("Dstn", distance), pixels("Ckmt", choke * 100), pixels("blur", size),
+            ("TrnS", contour.descriptorValue), ("AntA", .boolean(aa)), percent("Nose", noise)
+        ]
+    }
+
+    private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T) {
+        readPaint(d, into: &fx)
+        readColor(d, into: &fx)
+        fx.gradient = d.gradient
+        fx.technique = d.enumeration("GlwT") == "PrBL" ? .precise : .softer
+        fx.contour = d.contour("TrnS") ?? fx.contour
+        fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
+        fx.noise = d.fraction("Nose") ?? fx.noise
+        fx.range = d.fraction("Inpr") ?? fx.range
+        fx.jitter = d.fraction("ShdN") ?? fx.jitter
+    }
+
+    private static func glowFields(_ fx: some EffectGlow, choke: Double) -> [Entry] {
+        var fields = paintFields(fx) + [
+            ("GlwT", .enumeration("BETE", fx.technique == .precise ? "PrBL" : "SfBL")),
+            pixels("Ckmt", choke * 100), pixels("blur", fx.size),
+            ("TrnS", fx.contour.descriptorValue), ("AntA", .boolean(fx.antiAliased)),
+            percent("Nose", fx.noise), percent("Inpr", fx.range), percent("ShdN", fx.jitter)
+        ]
+        // PSD selects solid versus gradient glow from the presence of Clr or Grad.
+        if let gradient = fx.gradient { fields.append(("Grad", gradient.descriptorValue)) }
+        else { fields.append(color("Clr ", fx.color)) }
+        return fields
+    }
+
+    private static func gradientFields(_ gradient: Gradient, style: GradientStyle, angle degrees: Double,
+                                       align: Bool = true, scale: Double = 1, reverse: Bool = false,
+                                       dither: Bool = false) -> [Entry] {
+        let offset = PSDDescriptor(type: "Pnt ", entries: [percent("Hrzn", 0), percent("Vrtc", 0)])
+        return [("Grad", gradient.descriptorValue), ("Type", .enumeration("GrdT", gradientStyles[style] ?? "Lnr ")),
+                angle("Angl", degrees), percent("Scl ", scale), ("Algn", .boolean(align)),
+                ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))]
+    }
+}
+
+private protocol EffectPaint {
+    var isEnabled: Bool { get set }
+    var blendMode: BlendMode { get set }
+    var opacity: Float { get set }
+}
+
+private protocol EffectColor: EffectPaint { var color: RGBA { get set } }
+
+private protocol EffectGlow: EffectColor {
+    var gradient: Gradient? { get set }
+    var technique: GlowTechnique { get set }
+    var size: Double { get set }
+    var contour: EffectContour { get set }
+    var antiAliased: Bool { get set }
+    var noise: Double { get set }
+    var range: Double { get set }
+    var jitter: Double { get set }
+}
+
+extension DropShadowEffect: EffectColor {}
+extension InnerShadowEffect: EffectColor {}
+extension OuterGlowEffect: EffectGlow {}
+extension InnerGlowEffect: EffectGlow {}
+extension SatinEffect: EffectColor {}
+extension ColorOverlayEffect: EffectColor {}
+extension GradientOverlayEffect: EffectPaint {}
+extension StrokeEffect: EffectColor {}

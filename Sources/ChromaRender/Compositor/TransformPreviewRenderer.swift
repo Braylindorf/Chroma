@@ -1,0 +1,296 @@
+import ChromaCore
+import CoreGraphics
+import Metal
+import simd
+
+/// Canvas-queue state. Assemble the immutable source once per gesture, then sample it in
+/// the same document-aligned display grid as the other layers.
+final class TransformPreviewRenderer {
+    private struct Source {
+        let plane: CompositePlane
+        let rect: IntRect
+        let bounds: IntRect
+    }
+
+    private var sourceID: UInt64?
+    private var raster: Source?
+    private var remainder: Source?
+    private var mask: Source?
+    private var maskRevision: UInt64?
+    private var selection: Source?
+    private var vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?
+    private var preparedVector = false
+
+    func retainSource(for preview: TransformPreview?) {
+        guard sourceID != preview?.source.id else { return }
+        sourceID = preview?.source.id
+        raster = nil
+        remainder = nil
+        mask = nil
+        maskRevision = nil
+        selection = nil
+        vector = nil
+        preparedVector = false
+    }
+
+    /// Use the captured vector geometry for both drawing and damage. A stored cache
+    /// may be smaller than the live glyphs, for example after a font is removed.
+    func includingVectorBounds(_ preview: TransformPreview, colorSpace: CGColorSpace) -> TransformPreview {
+        guard let affine = preview.vectorAffine, let content = preview.source.vectorContent else { return preview }
+        if !preparedVector {
+            vector = VectorDrawing.prepare(content, colorSpace: colorSpace).map { ($0, colorSpace) }
+            preparedVector = true
+        }
+        guard let vector else { return preview }
+        let ink = vector.drawing.bounds.applying(affine)
+        let limit = CGFloat(Int.max / 4)
+        guard [ink.minX, ink.minY, ink.maxX, ink.maxY].allSatisfy({ abs($0) < limit }) else { return preview }
+        return preview.includingDrawingBounds(IntRect(enclosing: ink).insetBy(dx: -2, dy: -2))
+    }
+
+    func prepare(_ preview: TransformPreview, layer: Layer, content: IntRect, region: IntRect,
+                 cache: LayerTextureCache, context: MetalContext, command: FrameCommand,
+                 pyramid: LayerPyramid) throws {
+        retainSource(for: preview)
+        let grid = cache.grid
+        let source = preview.source
+        let remainingBounds = source.remainder.flatMap { $0.surface.allocatedBounds?.offset(by: $0.offset) }
+        let occupied = grid.covering(preview.bounds.union(remainingBounds ?? .zero)).intersection(content)
+        if !occupied.isEmpty {
+            let plane: CompositePlane
+            if let drawn = try drawVector(preview, region: occupied, grid: grid, context: context) {
+                plane = drawn
+            } else {
+                if raster == nil {
+                    raster = try assemble(source.raster, rect: source.bounds, context: context,
+                                          command: command, pyramid: pyramid)
+                }
+                if remainder == nil, let remainingBounds, let remaining = source.remainder {
+                    remainder = try assemble(remaining, rect: remainingBounds, context: context,
+                                              command: command, pyramid: pyramid)
+                }
+                plane = try warp(raster, remainder: remainder, using: preview, region: occupied,
+                                 grid: grid, context: context, command: command)
+            }
+            cache.setTransformedRaster(plane, bounds: occupied)
+        }
+        if let linked = layer.mask, linked.isEnabled, let destination = preview.linkedMaskBounds {
+            let rect = grid.covering(destination).intersection(region)
+            let outside = Float(linked.defaultValue) / 255
+            var plane: CompositePlane?
+            if !rect.isEmpty {
+                if maskRevision != linked.revision {
+                    mask = try maskSource(linked, context: context)
+                    maskRevision = linked.revision
+                }
+                plane = try warp(mask, using: preview, region: rect, grid: grid, context: context,
+                                 command: command, outside: outside, wordMask: linked.is16Bit)
+            }
+            cache.setTransformedMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
+                                           defaultValue: outside, is16Bit: linked.is16Bit, residency: plane?.residency), for: layer.id)
+        }
+    }
+
+    private func drawVector(_ preview: TransformPreview, region: IntRect,
+                            grid: DisplayGrid, context: MetalContext) throws -> CompositePlane? {
+        guard let affine = preview.vectorAffine, let vector else { return nil }
+        let scale = 1 / CGFloat(grid.factor)
+        let transform = affine.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+        guard let pixels = vector.drawing.pixels(in: region, colorSpace: vector.colorSpace,
+                                                 transform: transform) else { return nil }
+        let texture = try context.makeTexture(pixels)
+        return CompositePlane(texture: texture, origin: region.origin,
+                              residency: context.registerDisplayResource(texture))
+    }
+
+    func makeSelectionEdges(_ preview: TransformPreview, target: CanvasTarget, canvas: IntRect,
+                            context: MetalContext, capture: ViewportFrameCapture?) throws -> CanvasEdges? {
+        guard let picked = preview.source.selection,
+              let bounds = picked.bounds?.intersection(preview.source.bounds), !bounds.isEmpty else { return nil }
+        let grid = target.grid
+        let region = grid.covering(preview.bounds.insetBy(dx: -grid.factor, dy: -grid.factor)
+            .intersection(target.rect).intersection(canvas))
+        guard !region.isEmpty else { return nil }
+        retainSource(for: preview)
+        if selection == nil { selection = try graySource(picked.mask, crop: bounds, origin: .zero, context: context) }
+        let command = try context.makeFrameCommand(label: "Chroma transform selection")
+        let coverage = try warp(selection, using: preview, region: region, grid: grid, context: context,
+                                command: command, outside: 0)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+            width: region.width, height: region.height, mipmapped: true)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        guard let output = context.makeDisplayTexture(descriptor),
+              let encoder = command.makeComputeCommandEncoder() else { throw RenderError.textureAllocation(region.size) }
+        let residency = context.registerDisplayResource(output)
+        let pipeline = try context.computePipeline("chroma_selection_edges")
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(coverage.texture, index: 0, residency: coverage.residency)
+        encoder.setTexture(output, index: 1, residency: residency)
+        dispatch(encoder, pipeline: pipeline, size: region.size)
+        encoder.endEncoding()
+        if output.mipmapLevelCount > 1 {
+            guard let blit = command.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }
+            blit.generateMipmaps(for: output)
+            blit.endEncoding()
+        }
+        capture?.track(command)
+        command.commit()
+        return CanvasEdges(rect: grid.documentRect(region), texture: output, residency: residency)
+    }
+
+    private func assemble(_ raster: RasterContent, rect: IntRect, context: MetalContext, command: FrameCommand,
+                          pyramid: LayerPyramid) throws -> Source {
+        let local = IntRect(size: rect.size)
+        let grid = Self.sourceGrid(for: local)
+        let region = grid.covering(local)
+        guard max(region.width, region.height) <= Compositor.textureLimit else {
+            throw RenderError.canvasSize(region.size, limit: Compositor.textureLimit)
+        }
+        let texture = try context.makeCompositeTexture(region.size, storage: .private, mipmapped: true,
+                                                       forDisplay: command.usesMetal4)
+        let plane = CompositePlane(texture: texture, origin: region.origin,
+                                  residency: context.registerDisplayResource(texture))
+        let placed = RasterContent(surface: raster.surface, offset: raster.offset - rect.origin)
+        let layer = Layer(name: "", content: .pixels(placed))
+        let plan = RenderLayer.plan([layer], profile: .sRGB, only: nil)
+        let cache = LayerTextureCache(grid: grid)
+        if grid.factor > 1 {
+            let reduction = try pyramid.begin(context: context, command: command)
+            defer { reduction.finish() }
+            try cache.prepare(plan, region: region, context: context, pyramid: reduction)
+        } else {
+            try cache.prepare(plan, region: region, context: context)
+        }
+        let pass = try CompositePass(context: context, command: command, cache: cache, styles: LayerStyleCache())
+        try pass.encode(plan, into: plane, region: region)
+        pass.finish()
+        if texture.mipmapLevelCount > 1 {
+            guard let blit = command.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }
+            blit.generateMipmaps(for: texture)
+            blit.endEncoding()
+        }
+        return Source(plane: plane, rect: grid.documentRect(region).offset(by: rect.origin), bounds: rect)
+    }
+
+    private func graySource(_ buffer: GrayBuffer, crop: IntRect, origin: IntPoint,
+                            context: MetalContext) throws -> Source? {
+        guard !crop.isEmpty else { return nil }
+        let grid = Self.sourceGrid(for: crop)
+        let rect = grid.documentRect(grid.covering(crop))
+        let texture: (any MTLTexture)?
+        if grid == .full {
+            texture = try context.makeGrayTexture(buffer, rect: crop)
+        } else {
+            // Keep exceptionally large masks within the same memory bound as raster sources.
+            let region = grid.covering(crop)
+            var reduced = GrayBuffer(size: region.size)
+            let half = grid.factor / 2
+            for y in 0..<region.height {
+                for x in 0..<region.width {
+                    let sx = min(crop.maxX - 1, max(crop.x, rect.x + x * grid.factor + half))
+                    let sy = min(crop.maxY - 1, max(crop.y, rect.y + y * grid.factor + half))
+                    reduced.data[y * region.width + x] = buffer.data[sy * buffer.width + sx]
+                }
+            }
+            texture = try context.makeGrayTexture(reduced, rect: reduced.bounds)
+        }
+        guard let texture else { return nil }
+        let plane = CompositePlane(texture: texture, origin: .zero, residency: context.registerDisplayResource(texture))
+        return Source(plane: plane, rect: rect.offset(by: origin), bounds: crop.offset(by: origin))
+    }
+
+    private func maskSource(_ mask: LayerMask, context: MetalContext) throws -> Source? {
+        let crop = mask.bounds
+        guard let words = mask.wordBuffer else {
+            return try graySource(mask.buffer, crop: crop, origin: mask.origin, context: context)
+        }
+        guard !crop.isEmpty else { return nil }
+        let grid = Self.sourceGrid(for: crop)
+        let region = grid.covering(crop)
+        let rect = grid.documentRect(region)
+        var input = mask
+        if grid != .full {
+            var reduced = GrayMask16(size: region.size, value: 0)
+            let half = grid.factor / 2
+            for y in 0..<region.height {
+                let sy = min(crop.maxY - 1, rect.y + y * grid.factor + half)
+                for x in 0..<region.width {
+                    let sx = min(crop.maxX - 1, rect.x + x * grid.factor + half)
+                    reduced.data[y * region.width + x] = words.data[sy * words.size.width + sx]
+                }
+            }
+            input.setWordBuffer(reduced)
+        }
+        guard let texture = try context.makeMaskTexture(input, rect: input.bounds) else { return nil }
+        let plane = CompositePlane(texture: texture, origin: .zero, residency: context.registerDisplayResource(texture))
+        return Source(plane: plane, rect: rect.offset(by: mask.origin), bounds: crop.offset(by: mask.origin))
+    }
+
+    private static func sourceGrid(for rect: IntRect) -> DisplayGrid {
+        var grid = DisplayGrid.full
+        while grid.factor < Tile.size {
+            let size = grid.covering(rect).size
+            if max(size.width, size.height) <= 8192 && Double(size.width) * Double(size.height) <= 16_777_216 {
+                break
+            }
+            grid = DisplayGrid(factor: grid.factor * 2)
+        }
+        return grid
+    }
+
+    private struct Uniforms {
+        var inverse: simd_float3x3
+        var moving: SIMD4<Float>
+        var stationary: SIMD4<Float>
+        var bounds: SIMD4<Float>
+        var geometry: SIMD4<Float>
+        var options: SIMD4<Float>
+    }
+
+    private func warp(_ source: Source?, remainder: Source? = nil, using preview: TransformPreview, region: IntRect,
+                      grid: DisplayGrid, context: MetalContext, command: FrameCommand,
+                      outside: Float? = nil, wordMask: Bool = false) throws -> CompositePlane {
+        let format: MTLPixelFormat = wordMask ? .r16Unorm : outside == nil ? .rgba16Float : .r8Unorm
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format,
+            width: region.width, height: region.height, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        guard let output = context.makeDisplayTexture(descriptor, usage: .scratch) else {
+            throw RenderError.textureAllocation(region.size)
+        }
+        let plane = CompositePlane(texture: output, origin: region.origin,
+                                  residency: context.registerDisplayResource(output))
+        let pipeline = try context.computePipeline(wordMask ? "chroma_transform_word_mask" : "chroma_transform_preview")
+        let dummy = try context.compositeDummy()
+        guard let encoder = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        defer { encoder.endEncoding() }
+        encoder.label = "Chroma Free Transform preview"
+        encoder.setComputePipelineState(pipeline)
+        // Rebase before narrowing to float so off-canvas layer offsets don't eat pixel precision.
+        let destination = grid.documentRect(region).origin
+        let sourceOrigin = source?.rect.origin ?? .zero
+        func translation(_ x: Double, _ y: Double) -> simd_double3x3 {
+            simd_double3x3(SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(x, y, 1))
+        }
+        func rect(_ source: Source?, relativeTo origin: IntPoint) -> SIMD4<Float> {
+            guard let rect = source?.rect else { return .zero }
+            return SIMD4(Float(rect.x - origin.x), Float(rect.y - origin.y), Float(rect.width), Float(rect.height))
+        }
+        let inverse = translation(-Double(sourceOrigin.x), -Double(sourceOrigin.y))
+            * preview.inverse * translation(Double(destination.x), Double(destination.y))
+        let (a, b, c) = inverse.columns
+        let bounds = source?.bounds.offsetBy(dx: -sourceOrigin.x, dy: -sourceOrigin.y) ?? .zero
+        var uniforms = Uniforms(inverse: simd_float3x3(columns: (SIMD3<Float>(a), SIMD3<Float>(b), SIMD3<Float>(c))),
+            moving: rect(source, relativeTo: sourceOrigin), stationary: rect(remainder, relativeTo: destination),
+            bounds: SIMD4(Float(bounds.minX), Float(bounds.minY), Float(bounds.maxX), Float(bounds.maxY)),
+            geometry: SIMD4(0, 0, Float(grid.factor), outside ?? 0),
+            options: SIMD4(preview.nearest ? 1 : 0, outside == nil ? 0 : 1, 0, 0))
+        encoder.setTexture(source?.plane.texture ?? dummy, index: 0, residency: source?.plane.residency)
+        encoder.setTexture(remainder?.plane.texture ?? dummy, index: 1, residency: remainder?.plane.residency)
+        encoder.setTexture(output, index: 2, residency: plane.residency)
+        try encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        dispatch(encoder, pipeline: pipeline, size: region.size)
+        return plane
+    }
+}

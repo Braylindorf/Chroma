@@ -1,0 +1,214 @@
+// File ▸ Export, Help ▸ Keyboard Shortcuts, and About.
+import AppKit
+import ChromaCore
+import ChromaIO
+import ChromaTools
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Export
+
+struct ExportDialog: View {
+    @Environment(EditorSession.self) private var session
+    @Environment(\.closeDialog) private var close
+    @State private var format: ExportFormat = .png
+    @State private var quality = 90.0
+    @State private var scale = 100.0
+    @State private var sixteenBit = false
+    @State private var embedProfile = true
+    @State private var error: String?
+    @State private var isExporting = false
+
+    private var supports16: Bool { format == .png || format == .tiff || format == .psd }
+
+    var body: some View {
+        let doc = session.snapshot
+        let exact = session.menuFacts.exact16Reason != nil
+        let w = max(1, Int((Double(doc.size.width) * scale / 100).rounded()))
+        let h = max(1, Int((Double(doc.size.height) * scale / 100).rounded()))
+        DialogFrame(title: "Export", okTitle: "Export…", okDisabledReason: format.unavailableReason(in: doc.colorMode), width: 400, onOK: export, onCancel: { close() }) {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                ChromaMenuPicker(label: "Format", selection: $format) {
+                    ForEach(ExportFormat.allCases.filter { $0.unavailableReason(in: doc.colorMode) == nil }) { Text($0.displayName).tag($0) }
+                }
+                NumericSliderRow(label: "Quality", value: $quality, range: 0...100, unit: "%")
+                    .disabled(because: format.supportsQuality ? nil : "\(format.displayName) is lossless; quality doesn't apply.")
+                NumericSliderRow(label: "Scale", value: $scale, range: 1...400, unit: "%", scale: .power(1.5))
+                    .disabled(because: doc.colorMode == .cmyk || format.isLayered ? "This format saves at full size." : nil)
+                Toggle("16 bits per channel", isOn: $sixteenBit).toggleStyle(.chroma)
+                    .disabled(because: doc.inkFormat == .cmyk16 ? "This document preserves its 16-bit process plates." : supports16 ? nil : "\(format.displayName) only stores 8 bits per channel.")
+                Toggle("Embed color profile", isOn: $embedProfile).toggleStyle(.chroma)
+                    .disabled(because: doc.colorMode == .cmyk ? "CMYK files embed the working profile." : nil)
+                FactRow(label: "Output", value: format.isLayered ? "\(doc.size.width) × \(doc.size.height) px, with layers"
+                                                                  : "\(w) × \(h) px")
+                if !format.supportsTransparency {
+                    Text("\(format.displayName) has no transparency; transparent areas export as white.")
+                        .font(Theme.textLabel).foregroundStyle(Theme.muted)
+                }
+                if let error { InlineError(text: error) }
+            }
+        }
+        .onAppear {
+            if exact {
+                format = session.quickPNGReason == nil ? .png : .chroma
+                sixteenBit = true
+            } else if doc.colorMode == .cmyk {
+                format = .tiff
+                sixteenBit = doc.bitDepth == .sixteen
+            }
+        }
+        .disabled(isExporting)
+        .interactiveDismissDisabled(isExporting)
+        .onChange(of: format) { _, _ in error = nil }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(session.displayName).\(format.fileExtension)"
+        if let t = format == .chroma ? DocumentIO.chromaType : UTType(filenameExtension: format.fileExtension) {
+            panel.allowedContentTypes = [t]
+        }
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var opts = ExportOptions()
+        opts.quality = quality / 100
+        opts.scale = format.isLayered ? 1 : scale / 100
+        opts.sixteenBit = sixteenBit && supports16
+        opts.embedColorProfile = embedProfile
+        opts.labConversion = session.app.colorSettings.conversion
+        let format = self.format
+        let options = opts
+        isExporting = true
+        error = nil
+        session.showMessage("Exporting “\(url.lastPathComponent)”…")
+        session.afterPendingToolEdits {
+            let doc = session.document
+            Task {
+                let result = await Task.detached(priority: .userInitiated) {
+                    Result { try DocumentActions.exportDocument(doc, format: format, options: options, to: url) }
+                }.value
+                isExporting = false
+                switch result {
+                case .success:
+                    session.showMessage("Exported “\(url.lastPathComponent)”")
+                    close()
+                case .failure(let failure):
+                    session.showMessage("Couldn't export “\(url.lastPathComponent)”")
+                    error = failure.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Keyboard Shortcuts
+
+struct ShortcutEntry: Identifiable, Hashable {
+    var id: String { section + name }
+    var section: String
+    var name: String
+    var keys: String
+}
+
+enum ShortcutCatalog {
+    static let menus: [ShortcutEntry] = [
+        ("File", "New", "⌘N"), ("File", "Open", "⌘O"), ("File", "Save", "⌘S"), ("File", "Save As", "⇧⌘S"),
+        ("File", "Export", "⌥⇧⌘W"), ("File", "Close", "⌘W"),
+        ("Edit", "Undo", "⌘Z"), ("Edit", "Redo", "⇧⌘Z"), ("Edit", "Cut", "⌘X"), ("Edit", "Copy", "⌘C"),
+        ("Edit", "Copy Merged", "⇧⌘C"), ("Edit", "Paste", "⌘V"), ("Edit", "Fill", "⇧F5"),
+        ("Edit", "Free Transform", "⌘T"), ("Edit", "Color Settings", "⇧⌘K"),
+        ("Image", "Levels", "⌘L"), ("Image", "Curves", "⌘M"), ("Image", "Hue/Saturation", "⌘U"),
+        ("Image", "Color Balance", "⌘B"), ("Image", "Black & White", "⌥⇧⌘B"), ("Image", "Invert", "⌘I"),
+        ("Image", "Desaturate", "⇧⌘U"), ("Image", "Image Size", "⌥⌘I"), ("Image", "Canvas Size", "⌥⌘C"),
+        ("Layer", "New Layer", "⇧⌘N"), ("Layer", "Layer via Copy", "⌘J"), ("Layer", "Layer via Cut", "⇧⌘J"),
+        ("Layer", "Group Layers", "⌘G"), ("Layer", "Ungroup Layers", "⇧⌘G"), ("Layer", "Create Clipping Mask", "⌥⌘G"),
+        ("Layer", "Bring Forward", "⌘]"), ("Layer", "Send Backward", "⌘["), ("Layer", "Merge Down", "⌘E"),
+        ("Layer", "Merge Visible", "⇧⌘E"),
+        ("Select", "All", "⌘A"), ("Select", "Deselect", "⌘D"), ("Select", "Inverse", "⇧⌘I"), ("Select", "Select and Mask…", "⌥⌘R"), ("Select", "Feather", "⇧F6"),
+        ("View", "Zoom In", "⌘+"), ("View", "Zoom Out", "⌘−"), ("View", "Fit on Screen", "⌘0"), ("View", "Actual Pixels", "⌘1"),
+        ("Colors", "Swap colors", "X"), ("Colors", "Default colors", "D"),
+        ("Brush", "Smaller / larger brush", "[ / ]"), ("Brush", "Opacity 10–100%", "1 … 0"),
+        ("Layers panel", "Move selection", "↑ / ↓"), ("Layers panel", "Move layer", "⌘↑ / ⌘↓"),
+        ("Layers panel", "Rename", "Return"), ("Layers panel", "Show or hide", "Space"),
+        ("Layers panel", "Show only this layer", "⌥-click eye"), ("Layers panel", "Select layer pixels", "⌘-click thumbnail"),
+    ].map { ShortcutEntry(section: $0.0, name: $0.1, keys: $0.2) }
+
+    /// The built tools in palette order.
+    static var tools: [ShortcutEntry] {
+        ToolPalette.clusters.joined().flatMap(\.tools).filter(\.isBuilt).map {
+            let group = $0.group.tools.filter(\.isBuilt)
+            let key = String($0.shortcut).uppercased()
+            return ShortcutEntry(section: "Tools", name: $0.displayName, keys: group.count > 1 ? "\(key) (⇧\(key) cycles)" : key)
+        }
+    }
+}
+
+struct KeyboardShortcutsDialog: View {
+    @State private var query = ""
+    var body: some View {
+        let all = ShortcutCatalog.tools + ShortcutCatalog.menus
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let shown = q.isEmpty ? all : all.filter { $0.name.lowercased().contains(q) || $0.section.lowercased().contains(q) || $0.keys.lowercased().contains(q) }
+        let sections = shown.reduce(into: [String]()) { if !$0.contains($1.section) { $0.append($1.section) } }
+        InfoDialogFrame(title: "Keyboard Shortcuts", width: 460) {
+            HStack(spacing: Theme.space2) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
+                TextField("Search shortcuts", text: $query).textFieldStyle(.plain).font(Theme.textBody)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(ChromaIconButtonStyle(size: 22)).foregroundStyle(Theme.muted)
+                        .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, Theme.space3)
+            .frame(height: 32)
+            .background(Capsule().fill(Theme.stage))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Theme.space4) {
+                    ForEach(sections, id: \.self) { s in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(s).font(Theme.textHeading).padding(.bottom, Theme.space1)
+                            ForEach(shown.filter { $0.section == s }) { e in
+                                HStack {
+                                    Text(e.name).font(Theme.textBody).foregroundStyle(Theme.fg)
+                                    Spacer()
+                                    Text(e.keys).font(Theme.textData).foregroundStyle(Theme.muted)
+                                }
+                                .frame(height: Theme.rowHeight)
+                                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    if shown.isEmpty {
+                        VStack(alignment: .leading, spacing: Theme.space2) {
+                            EmptyNote(text: "No shortcuts match “\(query)”.")
+                            Button("Clear search") { query = "" }.buttonStyle(ChromaButtonStyle())
+                        }
+                    }
+                }
+            }
+            .frame(height: 380)
+        }
+    }
+}
+
+// MARK: - About
+
+struct AboutDialog: View {
+    var body: some View {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = info?["CFBundleVersion"] as? String
+        InfoDialogFrame(title: "About Chroma", width: 340) {
+            HStack(spacing: Theme.space3) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Theme.space1) {
+                    Text("Chroma").font(Theme.textTitle)
+                    Text("Version \(version)" + (build.map { " (\($0))" } ?? "")).font(Theme.textData).foregroundStyle(Theme.muted)
+                    Text("An image editor made for Apple silicon.").font(Theme.textBody).foregroundStyle(Theme.fg)
+                }
+            }
+        }
+    }
+}

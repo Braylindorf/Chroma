@@ -1,0 +1,244 @@
+import ChromaCore
+import Foundation
+import Metal
+
+/// Builds backdrop-independent effect masks and applies them to the raw layer composite.
+final class LayerStylePass {
+    private struct ScratchKey: Hashable {
+        let size: IntSize
+        let format: MTLPixelFormat
+        let slot: Int
+    }
+
+    private struct CompositeArguments {
+        var origin: SIMD2<Int32>
+        var targetOrigin: SIMD2<Int32>
+        var inputOrigin: SIMD2<Int32>
+        var outputOrigin: SIMD2<Int32>
+        var clippedOrigin: SIMD2<Int32>
+        var bounds: SIMD4<Float>
+        var layerBounds: SIMD4<Float>
+        var fill: Float
+        var count: UInt32
+        var seed: UInt32
+        var clippedColors: UInt32
+    }
+
+    private let context: MetalContext
+    private let command: FrameCommand
+    private let exactOutput: Bool
+    private var scratch: [ScratchKey: any MTLTexture] = [:]
+    private var gradients: [LayerID: any MTLBuffer] = [:]
+    private var curves: (any MTLBuffer)?
+    private var dummyMasks: (any MTLTexture)?
+    private var blurTaps: [Float: [SIMD2<Float>]] = [:]
+
+    init(context: MetalContext, command: FrameCommand, exactOutput: Bool = false) {
+        self.context = context
+        self.command = command
+        self.exactOutput = exactOutput
+    }
+
+    func sourceTexture(_ size: IntSize) throws -> any MTLTexture {
+        try makeTexture(size, format: exactOutput ? .rgba32Float : .rgba16Float)
+    }
+
+    private var matteFormat: MTLPixelFormat { exactOutput ? .r32Float : .r16Float }
+    private var maskFormat: MTLPixelFormat { exactOutput ? .rg32Float : .rg16Float }
+
+    func masks(source: CompositePlane, region: IntRect, style: LayerStyleParameters) throws -> (any MTLTexture)? {
+        guard style.sliceCount > 0 else { return nil }
+        let size = IntSize(width: source.texture.width, height: source.texture.height)
+        let result = try makeTexture(region.size, format: maskFormat, slices: style.sliceCount)
+        let radius = style.distanceRadius
+        let field = try temporary(radius > 0 ? size : IntSize(width: 1, height: 1), format: .r32Float, slot: 0)
+
+        guard let compute = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        compute.label = "Chroma layer effect geometry"
+        defer { compute.endEncoding() }
+
+        if radius > 0 {
+            let rows = try temporary(size, format: .r16Sint, slot: 0)
+            try run("chroma_style_runs", compute, size: IntSize(width: size.height, height: 1), textures: [source.texture, rows])
+            var limit = Int32(radius)
+            try run("chroma_style_distance", compute, size: size, textures: [rows, source.texture, field]) {
+                try $0.setBytes(&limit, length: MemoryLayout<Int32>.stride, index: 0)
+            }
+        }
+
+        for var effect in style.effects where effect.slice >= 0 {
+            var matte: any MTLTexture = source.texture
+            if effect.effect == .bevel {
+                matte = try temporary(size, format: matteFormat, slot: 0)
+                try run("chroma_style_height", compute, size: size, textures: [field, matte]) {
+                    try $0.setBytes(&effect, length: MemoryLayout<StyleEffect>.stride, index: 0)
+                }
+                matte = try blur(matte, size: size, radius: effect.blurRadius, compute: compute)
+            } else if effect.geometry.x > 0 && effect.effect != .stroke && effect.technique != 1 {
+                matte = try temporary(size, format: matteFormat, slot: 0)
+                var spread = effect.morphology
+                try run("chroma_style_matte", compute, size: size, textures: [source.texture, field, matte]) {
+                    try $0.setBytes(&spread, length: MemoryLayout<Float>.stride, index: 0)
+                }
+                matte = try blur(matte, size: size, radius: effect.blurRadius, compute: compute)
+            }
+            var offset = Self.vector(region.origin - source.origin)
+            let kernel = exactOutput ? "chroma_style_mask_float" : "chroma_style_mask"
+            try run(kernel, compute, size: region.size, textures: [source.texture, matte, field, result]) {
+                try $0.setBytes(&effect, length: MemoryLayout<StyleEffect>.stride, index: 0)
+                try $0.setBytes(&offset, length: MemoryLayout<SIMD2<Int32>>.stride, index: 1)
+            }
+        }
+        return result
+    }
+
+    func composite(_ geometry: LayerStyleCache.Geometry, style: LayerStyleParameters, layer: Layer,
+                   over target: CompositePlane, into output: CompositePlane, region: IntRect,
+                   bounds: IntRect, alignment: IntRect, clippedColors: CompositePlane?) throws {
+        let curves: any MTLBuffer
+        if let cached = self.curves {
+            curves = cached
+        } else {
+            curves = try buffer(LayerStyleParameters.contours)
+            self.curves = curves
+        }
+        let ramp: any MTLBuffer
+        if let cached = gradients[layer.id] {
+            ramp = cached
+        } else {
+            ramp = try buffer(style.gradients.isEmpty ? [SIMD4<Float>.zero] : style.gradients)
+            gradients[layer.id] = ramp
+        }
+        let masks: any MTLTexture
+        if let cached = geometry.masks ?? dummyMasks {
+            masks = cached
+        } else {
+            masks = try makeTexture(IntSize(width: 1, height: 1), format: maskFormat, slices: 1)
+            dummyMasks = masks
+        }
+        var args = CompositeArguments(origin: Self.vector(region.origin), targetOrigin: Self.vector(target.origin),
+                                      inputOrigin: Self.vector(geometry.source.origin), outputOrigin: Self.vector(output.origin),
+                                      clippedOrigin: Self.vector(clippedColors?.origin ?? .zero),
+                                      bounds: Self.vector(bounds), layerBounds: Self.vector(alignment),
+                                      fill: clamp(layer.fillOpacity, 0, 1), count: UInt32(style.effects.count),
+                                      seed: BlendMath.dissolveSeed(layer.id), clippedColors: clippedColors == nil ? 0 : 1)
+
+        guard let compute = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        compute.label = "Chroma layer effect composite"
+        defer { compute.endEncoding() }
+        try run("chroma_style_composite", compute, size: region.size,
+                textures: [geometry.source.texture, target.texture, output.texture, masks,
+                           clippedColors?.texture ?? geometry.source.texture]) { compute in
+            try compute.setBytes(&args, length: MemoryLayout<CompositeArguments>.stride, index: 0)
+            try style.effects.withUnsafeBytes { data in
+                if let base = data.baseAddress { try compute.setBytes(base, length: data.count, index: 1) }
+            }
+            compute.setBuffer(curves, offset: 0, index: 2)
+            compute.setBuffer(ramp, offset: 0, index: 3)
+        }
+    }
+
+    private func run(_ name: String, _ compute: FrameComputeEncoder, size: IntSize,
+                     textures: [any MTLTexture], bindings: ((FrameComputeEncoder) throws -> Void)? = nil) throws {
+        let pipeline = try context.computePipeline(name)
+        compute.setComputePipelineState(pipeline)
+        for (index, texture) in textures.enumerated() { compute.setTexture(texture, index: index) }
+        try bindings?(compute)
+        dispatch(compute, pipeline: pipeline, size: size)
+        compute.textureBarrier()
+    }
+
+    private func blur(_ source: any MTLTexture, size: IntSize, radius: Float,
+                      compute: FrameComputeEncoder) throws -> any MTLTexture {
+        guard radius > 0 else { return source }
+        let taps = gaussianTaps(radius: radius)
+        let horizontal = try temporary(size, format: matteFormat, slot: 1)
+        let output = try temporary(size, format: matteFormat, slot: 2)
+        var count = Int32(taps.count)
+        for (input, target, direction) in [(source, horizontal, SIMD2<Float>(1, 0)),
+                                            (horizontal, output, SIMD2<Float>(0, 1))] {
+            var axis = direction
+            try run("chroma_style_blur", compute, size: size, textures: [input, target]) { encoder in
+                try encoder.setBytes(&axis, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+                try taps.withUnsafeBytes { data in
+                    if let base = data.baseAddress { try encoder.setBytes(base, length: data.count, index: 1) }
+                }
+                try encoder.setBytes(&count, length: MemoryLayout<Int32>.stride, index: 2)
+            }
+        }
+        return output
+    }
+
+    private func gaussianTaps(radius: Float) -> [SIMD2<Float>] {
+        if let cached = blurTaps[radius] { return cached }
+        // Pair neighboring Gaussian taps for linear sampling. For unusually large
+        // radii, sample a coarser grid with the same finite support.
+        let extent = Int(ceil(radius))
+        let step = max(1, (extent + 127) / 128)
+        let sigma = max(0.25, radius / 3)
+        func weight(_ distance: Int) -> Float {
+            let x = Float(distance) / sigma
+            return exp(-0.5 * x * x)
+        }
+        var taps = [SIMD2<Float>(0, 1)]
+        for i in stride(from: step, through: extent, by: 2 * step) {
+            let a = weight(i), b = i + step <= extent ? weight(i + step) : 0
+            if a + b == 0 { continue }
+            let offset = step == 1 ? Float(i) + b / (a + b) : Float(i)
+            taps.append(SIMD2(offset, step == 1 ? a + b : a))
+            if step > 1 && b > 0 { taps.append(SIMD2(Float(i + step), b)) }
+        }
+        let normalization = 2 * taps.dropFirst().reduce(Float(0)) { $0 + $1.y } + 1
+        taps = taps.map { SIMD2($0.x, $0.y / normalization) }
+        blurTaps[radius] = taps
+        return taps
+    }
+
+    private func temporary(_ size: IntSize, format: MTLPixelFormat, slot: Int) throws -> any MTLTexture {
+        let key = ScratchKey(size: size, format: format, slot: slot)
+        if let existing = scratch[key] { return existing }
+        let texture = try makeTexture(size, format: format, usage: .scratch)
+        scratch[key] = texture
+        return texture
+    }
+
+    private func makeTexture(_ size: IntSize, format: MTLPixelFormat, slices: Int? = nil,
+                             usage: DisplayHeapPool.Usage = .display) throws -> any MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size.width,
+                                                                   height: size.height, mipmapped: false)
+        if let slices {
+            descriptor.textureType = .type2DArray
+            descriptor.arrayLength = slices
+        }
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        let output: (any MTLTexture)?
+        if case .metal4 = command { output = context.makeDisplayTexture(descriptor, usage: usage) }
+        else { output = context.device.makeTexture(descriptor: descriptor) }
+        guard let texture = output else {
+            throw RenderError.textureAllocation(size)
+        }
+        return texture
+    }
+
+    private func buffer<T>(_ values: [T]) throws -> any MTLBuffer {
+        try values.withUnsafeBytes { data in
+            guard let base = data.baseAddress else { throw RenderError.commandFailure("Layer style lookup table is empty.") }
+            let buffer: (any MTLBuffer)?
+            if case .metal4 = command { buffer = context.makeDisplayBuffer(bytes: base, length: data.count) }
+            else { buffer = context.device.makeBuffer(bytes: base, length: data.count) }
+            guard let result = buffer else {
+                throw RenderError.commandFailure("Could not allocate a layer style lookup table.")
+            }
+            return result
+        }
+    }
+
+    private static func vector(_ point: IntPoint) -> SIMD2<Int32> {
+        SIMD2(Int32(clamping: point.x), Int32(clamping: point.y))
+    }
+
+    private static func vector(_ rect: IntRect) -> SIMD4<Float> {
+        SIMD4(Float(rect.x), Float(rect.y), Float(rect.width), Float(rect.height))
+    }
+}

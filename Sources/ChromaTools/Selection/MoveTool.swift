@@ -1,0 +1,496 @@
+import ChromaCore
+import CoreGraphics
+import Foundation
+
+@MainActor
+final class MoveTool: Tool, SnapFeedbackProviding {
+    let id = ToolID.move
+    private var transform: FreeTransform?
+    private var move: MoveGesture?
+    /// Dragging a paragraph text box's handle with transform controls shown: the box resizes and the text reflows.
+    private var boxResize: TextBoxResize?
+    /// `ctx.structureRevision` when the pending state began. Commits, history steps and layer changes made
+    /// outside this tool's own previews change it; then the pending state's document snapshot is stale.
+    private var pendingRevision = 0
+
+    func didPresentTransform(_ preview: TransformPreview) -> Bool { transform?.didPresent(preview) ?? false }
+
+    var hasTransform: Bool { transform != nil }
+    var hasPendingState: Bool { transform != nil || move != nil || boxResize != nil }
+    var snapFeedback: SnapFeedback? { transform?.snapFeedback ?? move?.feedback ?? boxResize?.feedback }
+
+    func cursor(_ ctx: any ToolContext) -> ToolCursor { .move }
+
+    func beginTransform(_ ctx: any ToolContext) {
+        if let reason = InkOperation.freeTransform.reason(mode: ctx.document.colorMode, depth: ctx.document.bitDepth) {
+            ctx.showMessage(reason)
+            return
+        }
+        guard transform == nil else { return }
+        if move != nil { commitPending(ctx) }
+        ctx.finishReleasedPaint()
+        guard let layer = ctx.document.activeLayer else {
+            ctx.showMessage("Select a layer to transform.")
+            return
+        }
+        guard ctx.document.isEffectivelyVisible(layer.id) else {
+            ctx.showMessage("The target layer is hidden.")
+            return
+        }
+        guard !layer.locks.contains(.position), !layer.locks.contains(.pixels) else {
+            ctx.showMessage("The layer is locked.")
+            return
+        }
+        let selection = layer.kind == .pixels ? ctx.document.selection : nil
+        let format = ctx.document.pixelFormat == .rgba16u ? layer.raster?.surface.format ?? .rgba16u : ctx.document.pixelFormat
+        let lifted = selection.flatMap { LiftedPixels(layer: layer, selection: $0, format: format) }
+        if selection != nil, lifted == nil {
+            ctx.showMessage("The selection has no movable pixels.")
+            return
+        }
+        guard let source = lifted?.sourceRect ?? transformBounds(layer), !source.isEmpty else {
+            ctx.showMessage("The layer has no content to transform.")
+            return
+        }
+        transform = FreeTransform(base: ctx.document, layer: layer, source: source, lifted: lifted)
+        pendingRevision = ctx.structureRevision
+        ctx.invalidateOverlay()
+    }
+
+    func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: [transform.id]))
+            return
+        }
+        let showsControls = ctx.options.selection.showTransformControls
+        if showsControls, let resize = TextBoxResize(ctx, at: e.location) {
+            boxResize = resize
+            pendingRevision = ctx.structureRevision
+            return
+        }
+        if showsControls, let bounds = controlBounds(ctx),
+           BoxHandles.hit(e.location, among: BoxHandles.points(bounds.cgRect.corners), zoom: ctx.viewport.zoom) != nil {
+            beginTransform(ctx)
+            if let transform {
+                transform.mouseDown(e.location, zoom: ctx.viewport.zoom, snapper: ctx.makeSnapper(excluding: [transform.id]))
+            }
+            return
+        }
+        if let hit = MoveTargeting.autoSelectTarget(in: ctx.document, at: e.pixel, options: ctx.options.selection),
+           !ctx.document.selectedLayerIDs.contains(hit.id) {
+            // Expanding is part of the same focus change, before the gesture records its revision.
+            let expand = (ctx as? any MoveTargetingContext)?.expandsGroupsOnAutoSelect == true ? hit.ancestors : []
+            ctx.modifyWithoutHistory { doc in
+                doc.setActiveLayer(hit.id)
+                for id in expand {
+                    doc.updateLayer(id) { layer in
+                        if case .group(var group) = layer.content, !group.isExpanded {
+                            group.isExpanded = true
+                            layer.content = .group(group)
+                        }
+                    }
+                }
+            }
+            ctx.invalidateOverlay()
+        }
+        move = makeMove(ctx, from: e.location, snapping: true)
+        pendingRevision = ctx.structureRevision
+    }
+
+    func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            transform.update(e, ctx)
+            return
+        }
+        if var resize = boxResize {
+            resize.drag(to: e.location, modifiers: e.modifiers, ctx)
+            boxResize = resize
+            ctx.invalidateOverlay()
+            return
+        }
+        drag(to: e.location, modifiers: e.modifiers, ctx)
+    }
+
+    /// Moves the gesture's content so it follows the pointer, pulled onto snap targets when close.
+    private func drag(to location: CGPoint, modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        guard var gesture = move else { return }
+        var travel = location - gesture.start
+        // A click that never moves the pointer moves nothing: snapping starts only once the pointer has moved.
+        if travel != .zero { gesture.pointerMoved = true }
+        if gesture.pointerMoved, let snapper = gesture.snapper, let bounds = gesture.bounds, !modifiers.disablesSnapping {
+            travel = travel + snapper.offset(for: bounds.offsetBy(dx: travel.x, dy: travel.y), zoom: ctx.viewport.zoom)
+        }
+        let delta = gesture.clamped(IntPoint(x: Int(travel.x.rounded()), y: Int(travel.y.rounded())))
+        gesture.last = (location, modifiers)
+        let feedback = gesture.bounds.flatMap { b in
+            gesture.snapper?.feedback(for: b.offsetBy(dx: Double(delta.x), dy: Double(delta.y)))
+        }
+        let feedbackChanged = feedback != gesture.feedback
+        let moved = delta != gesture.delta
+        gesture.feedback = feedback
+        gesture.delta = delta
+        // Store before applying: applying redraws the overlay, which reads this gesture's feedback.
+        move = gesture
+        if moved {
+            gesture.apply(ctx)
+        } else if feedbackChanged {
+            ctx.invalidateOverlay()
+        }
+    }
+
+    func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
+        mouseDragged(e, ctx)
+        if let transform {
+            transform.endDrag()
+            ctx.invalidateOverlay()
+        } else {
+            commitPending(ctx)
+        }
+    }
+
+    func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            transform.modifiersChanged(modifiers, ctx)
+        } else if var resize = boxResize, let last = resize.last {
+            resize.drag(to: last, modifiers: modifiers, ctx)
+            boxResize = resize
+            ctx.invalidateOverlay()
+        } else if let last = move?.last {
+            drag(to: last.location, modifiers: modifiers, ctx)
+        }
+    }
+
+    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+        discardIfStale(ctx)
+        if key == .escape, hasPendingState {
+            cancelPending(ctx)
+            return true
+        }
+        if key == .return, hasPendingState {
+            commitPending(ctx)
+            return true
+        }
+        guard !hasPendingState else { return false }
+        let step = modifiers.contains(.shift) ? 10 : 1
+        let delta: IntPoint
+        switch key {
+        case .left: delta = IntPoint(x: -step, y: 0)
+        case .right: delta = IntPoint(x: step, y: 0)
+        case .up: delta = IntPoint(x: 0, y: -step)
+        case .down: delta = IntPoint(x: 0, y: step)
+        default: return false
+        }
+        if var gesture = makeMove(ctx, from: .zero, snapping: false) {
+            gesture.delta = gesture.clamped(delta)
+            guard gesture.delta != .zero else { return true }
+            gesture.apply(ctx)
+            ctx.commit(id.displayName)
+        }
+        return true
+    }
+
+    func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
+        discardIfStale(ctx, redraw: false)
+        if let transform { return transform.overlay(zoom: ctx.viewport.zoom) }
+        guard ctx.options.selection.showTransformControls else { return [] }
+        if let layer = ctx.document.activeLayer, case .text(let text, _) = layer.content, text.boxSize != nil,
+           !layer.locks.contains(.position) {
+            // Paragraph text shows its box: dragging a handle resizes the box and reflows the text.
+            var items: [OverlayItem] = [.path(TextRenderer.framePath(of: text), .solid), .handles(TextBoxGeometry.handles(of: text))]
+            if boxResize != nil, let size = text.boxSize {
+                items.append(.label(geometryLabel(size), at: TextBoxGeometry.corners(of: text)[2]))
+            }
+            return items
+        }
+        guard let bounds = controlBounds(ctx) else { return [] }
+        return [.rect(bounds.cgRect, .solid), .handles(BoxHandles.points(bounds.cgRect.corners))]
+    }
+
+    func commitPending(_ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            self.transform = nil
+            _ = ctx.setTransformPreview(nil)
+            if transform.changed, transform.apply(ctx, interpolation: ctx.options.selection.interpolation) {
+                ctx.commit("Free Transform")
+            }
+        } else if let move {
+            self.move = nil
+            if move.delta != .zero { ctx.commit(id.displayName) }
+        } else if let resize = boxResize {
+            boxResize = nil
+            if resize.changed { ctx.commit("Resize Text Box") }
+        }
+        ctx.invalidateOverlay()
+    }
+
+    func cancelPending(_ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        let edited = transform?.changed == true || (move.map { $0.delta != .zero } ?? false) || boxResize?.changed == true
+        if transform != nil { _ = ctx.setTransformPreview(nil) }
+        transform = nil
+        move = nil
+        boxResize = nil
+        if edited { ctx.revert() }
+        ctx.invalidateOverlay()
+    }
+
+    /// Before a command changes the document: commit the pending transform, move or box resize, or discard
+    /// it when the command deletes a layer it edits (or a group holding one), so nothing is applied to a
+    /// layer that is about to go.
+    func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        guard hasPendingState else { return }
+        let doc = ctx.document
+        let removesPendingLayer = !layers.isEmpty && pendingLayerIDs.contains { id in
+            var current: LayerID? = id
+            while let c = current {
+                if layers.contains(c) { return true }
+                current = doc.parentID(of: c)
+            }
+            return false
+        }
+        if removesPendingLayer { cancelPending(ctx) } else { commitPending(ctx) }
+    }
+
+    /// Layers the pending transform, move or box resize writes.
+    private var pendingLayerIDs: [LayerID] {
+        if let transform { return [transform.id] }
+        if let move {
+            switch move.target {
+            case .lifted(let lifted): return [lifted.layerID]
+            case .exactSelection(let id, _): return [id]
+            case .layers(let ids): return ids
+            }
+        }
+        if let boxResize { return [boxResize.id] }
+        return []
+    }
+
+    /// Ends pending state whose document snapshot no longer matches the document: something committed,
+    /// restored history or changed layers outside this tool, or a layer it edits is gone. Its previews
+    /// start from that snapshot, so continuing would write the old document back over the newer one. The
+    /// newer document stays as it is (no commit, no revert). O(1) plus a layer lookup per pending layer.
+    private func discardIfStale(_ ctx: any ToolContext, redraw: Bool = true) {
+        guard hasPendingState else { return }
+        guard ctx.structureRevision != pendingRevision || pendingLayerIDs.contains(where: { ctx.document.layer($0) == nil })
+        else { return }
+        // The GPU preview draws from the transform's own source; clear it with the transform.
+        if transform != nil { _ = ctx.setTransformPreview(nil) }
+        transform = nil
+        move = nil
+        boxResize = nil
+        if redraw { ctx.invalidateOverlay() }
+    }
+
+    private func makeMove(_ ctx: any ToolContext, from origin: CGPoint, snapping: Bool) -> MoveGesture? {
+        let doc = ctx.document
+        // Moving a hidden target is refused rather than changing pixels nobody can see.
+        if let active = doc.activeLayerID, doc.selectedLayerIDs.count <= 1, !doc.isEffectivelyVisible(active) {
+            ctx.showMessage("The target layer is hidden.")
+            return nil
+        }
+        if let layer = doc.activeLayer, layer.kind == .pixels, let selection = doc.selection {
+            guard !layer.locks.contains(.position), !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
+                ctx.showMessage("The layer is locked.")
+                return nil
+            }
+            if layer.raster?.surface.format == .rgba16u {
+                guard let bounds = selection.bounds else { return nil }
+                var gesture = MoveGesture(base: doc, start: origin, target: .exactSelection(layer.id, selection))
+                if snapping {
+                    gesture.snapper = ctx.makeSnapper(excluding: [layer.id])
+                    gesture.bounds = bounds.cgRect
+                }
+                return gesture
+            }
+            let format = doc.pixelFormat == .rgba16u ? layer.raster?.surface.format ?? .rgba16f : doc.pixelFormat
+            guard let lifted = LiftedPixels(layer: layer, selection: selection, format: format) else { return nil }
+            var gesture = MoveGesture(base: doc, start: origin, target: .lifted(lifted))
+            if snapping, let snapper = ctx.makeSnapper(excluding: [layer.id]) {
+                gesture.snapper = snapper
+                gesture.bounds = lifted.sourceRect.cgRect
+            }
+            return gesture
+        }
+        var selected = doc.selectedLayerIDs
+        if selected.isEmpty, let id = doc.activeLayerID { selected.insert(id) }
+        let movable = Self.movable(in: doc.layers, selected: selected)
+        guard !movable.isEmpty else {
+            if !selected.isEmpty { ctx.showMessage("There are no unlocked layers to move.") }
+            return nil
+        }
+        // Nothing to move (only empty layers): no gesture, so no empty "Move" step.
+        guard movable.contains(where: { id in
+            doc.layer(id).map {
+                $0.mask?.isLinked == true || $0.raster?.declaredExtent != nil
+                    || ($0.raster?.surface.format == .rgba16u && $0.raster?.surface.isEmpty == false)
+                    || SnapBoundsCache.bounds(of: $0, documentBounds: doc.bounds) != nil
+            } ?? false
+        }) else { return nil }
+        var gesture = MoveGesture(base: doc, start: origin, target: .layers(movable))
+        for layer in doc.layers {
+            if let rect = layer.artboard?.rect, movable.contains(layer.id) {
+                gesture.artboardBounds = gesture.artboardBounds.union(rect)
+            }
+        }
+        if snapping, let snapper = ctx.makeSnapper(excluding: selected.union(movable)) {
+            gesture.snapper = snapper
+            gesture.bounds = movable.reduce(nil as CGRect?) { r, id in
+                guard let layer = doc.layer(id), let b = SnapBoundsCache.bounds(of: layer, documentBounds: doc.bounds) else { return r }
+                return r?.union(b) ?? b
+            }
+        }
+        return gesture
+    }
+
+    private func controlBounds(_ ctx: any ToolContext) -> IntRect? {
+        guard let layer = ctx.document.activeLayer, !layer.locks.contains(.position) else { return nil }
+        if layer.kind == .pixels, let selection = ctx.document.selection { return selection.bounds }
+        return transformBounds(layer)
+    }
+
+    private func transformBounds(_ layer: Layer) -> IntRect? {
+        if let raster = layer.raster,
+           let bounds = raster.surface.format == .rgba16u ? raster.planeBounds() : raster.contentBounds() { return bounds }
+        let rect: CGRect
+        switch layer.content {
+        case .text(let text, _):
+            let affine = CGAffineTransform(translationX: -text.origin.x, y: -text.origin.y)
+                .concatenating(text.transform)
+                .concatenating(CGAffineTransform(translationX: text.origin.x, y: text.origin.y))
+            rect = TextRenderer.bounds(of: text).applying(affine)
+        case .shape(let shape, _):
+            rect = ShapeRenderer.path(of: shape).boundingBoxOfPath
+        default:
+            return nil
+        }
+        return !rect.isNull && !rect.isInfinite && !rect.isEmpty ? IntRect(enclosing: rect) : nil
+    }
+
+
+    private static func movable(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> [LayerID] {
+        layers.flatMap { layer -> [LayerID] in
+            let applies = parentSelected || selected.contains(layer.id)
+            if layer.locks.contains(.position), applies { return [] }
+            if layer.artboard != nil, applies { return [layer.id] }
+            var result: [LayerID] = []
+            if applies && (layer.raster != nil || layer.mask?.isLinked == true) { result.append(layer.id) }
+            if let children = layer.children { result += movable(in: children, selected: selected, parentSelected: applies) }
+            return result
+        }
+    }
+}
+
+@MainActor
+private struct MoveGesture {
+    enum Target {
+        case lifted(LiftedPixels)
+        case exactSelection(LayerID, Selection)
+        case layers([LayerID])
+    }
+    let base: Document
+    let start: CGPoint
+    let target: Target
+    var delta: IntPoint = .zero
+    var artboardBounds: IntRect?
+    /// Snapping for this drag (nil for keyboard nudges or when snapping is off).
+    var snapper: Snapper?
+    /// Content bounds of what moves, at the start of the drag.
+    var bounds: CGRect?
+    var feedback: SnapFeedback?
+    /// Whether the pointer has left `start` during this drag.
+    var pointerMoved = false
+    /// Last pointer position and modifiers, to re-snap when ⌃ is pressed or released mid-drag.
+    var last: (location: CGPoint, modifiers: ToolModifiers)?
+
+    func clamped(_ delta: IntPoint) -> IntPoint {
+        guard let artboardBounds else { return delta }
+        return ArtboardTools.travel(delta, for: artboardBounds, in: base.bounds)
+    }
+
+    func apply(_ ctx: any ToolContext) {
+        var doc = base
+        if delta != .zero {
+            switch target {
+            case .lifted(let picked):
+                let affine = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
+                let quad = picked.sourceRect.cgRect.corners.map { $0.applying(affine) }
+                picked.apply(to: &doc, quad: quad, mapping: ImageMapping(affine), interpolation: .nearestNeighbor)
+            case .exactSelection(let id, let selection):
+                doc.updateLayer(id) { $0.withPixels { $0 = $0.movingExact16(selection, by: delta) } }
+                let shifted = selection.mask.coverage(in: doc.bounds.offset(by: .zero - delta))
+                let result = Selection(mask: shifted)
+                doc.selection = result.isEmpty ? nil : result
+            case .layers(let ids):
+                let colorSpace = doc.colorSpace
+                let format = doc.pixelFormat
+                for id in ids {
+                    doc.updateLayer(id) { layer in
+                        if layer.artboard != nil {
+                            ArtboardTools.translate(&layer, by: delta)
+                        } else {
+                            VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: format, linkedMasksOnly: true)
+                        }
+                    }
+                }
+            }
+        }
+        ctx.document = doc
+        ctx.invalidate(nil)
+        ctx.invalidateOverlay()
+    }
+}
+
+/// Move tool: a paragraph text box's handle dragged with transform controls shown. The box resizes and
+/// the text reflows live; the opposite edges stay put.
+@MainActor
+private struct TextBoxResize {
+    let id: LayerID
+    let base: Document
+    let original: TextContent
+    let handle: Int
+    let snapper: Snapper?
+    var feedback: SnapFeedback?
+    var changed = false
+    var last: CGPoint?
+
+    init?(_ ctx: any ToolContext, at point: CGPoint) {
+        guard let layer = ctx.document.activeLayer, case .text(let text, _) = layer.content, text.boxSize != nil,
+              !layer.locks.contains(.position), !layer.locks.contains(.pixels),
+              let handle = TextBoxGeometry.handle(at: point, of: text, zoom: ctx.viewport.zoom) else { return nil }
+        id = layer.id
+        base = ctx.document
+        original = text
+        self.handle = handle
+        snapper = ctx.makeSnapper(excluding: [layer.id])
+    }
+
+    mutating func drag(to location: CGPoint, modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        last = location
+        var p = location
+        if let snapper, !modifiers.disablesSnapping { p = snapper.snap(p, zoom: ctx.viewport.zoom) }
+        let resized = TextBoxGeometry.resize(original, handle: handle, to: p)
+        feedback = snapper?.feedback(forPoint: TextBoxGeometry.handles(of: resized)[handle])
+        changed = resized != original
+        var doc = base
+        if !changed, base.layer(id)?.raster?.surface.format == .rgba16u {
+            ctx.document = base
+            ctx.invalidate(nil)
+            ctx.invalidateOverlay()
+            return
+        }
+        let colorSpace = doc.colorSpace
+        let baseline = doc.layer(id)?.raster
+        let format = baseline?.surface.format == .rgba16u || doc.pixelFormat == .rgba16u
+            ? baseline?.surface.format ?? doc.pixelFormat : doc.pixelFormat
+        let raster = TextRenderer.render(resized, colorSpace: colorSpace, format: format, retaining: baseline)
+        doc.updateLayer(id) { $0.content = .text(resized, rendered: raster) }
+        ctx.document = doc
+        ctx.invalidate(nil)
+        ctx.invalidateOverlay()
+    }
+}

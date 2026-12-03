@@ -1,0 +1,283 @@
+import ChromaCore
+import Metal
+import OSLog
+import Synchronization
+
+/// Turns a layer stack into one image. Use each instance from a single serial executor.
+public final class Compositor: @unchecked Sendable {
+    public let context: MetalContext
+    static let textureLimit = 16_384
+    // A cancelled panel preview can still be draining its GPU work when the next preview starts.
+    // Return immutable display textures after serializing the per-document tile cache.
+    private let inkCanvas = Mutex<CMYKCanvas?>(nil)
+    private var target: DisplayTarget?
+    private var canvasTexture: (any MTLTexture)?
+    private var mipLevels: [any MTLTexture] = []
+    private var lastCommand: FrameCommand?
+    private var previousMode: ColorMode?
+    private var previousProfile: String?
+    private var previousStructure: [LayerSignature]?
+    private var damage = CompositeDamage()
+    private let viewportComposite = ViewportComposite()
+    let transformRenderer = TransformPreviewRenderer()
+    private let pyramid = LayerPyramid()
+    let benchmarkCanvas = CanvasPreparation()
+    /// Whether the last benchmark frame showed the final image (contract: `renderViewportFramesUntilRefined`).
+    var benchmarkFrameIsFinal = false
+    var benchmarkCapture: ViewportFrameCapture?
+    var benchmarkDrawable: (any MTLTexture)? {
+        didSet { benchmarkDrawableResidency = benchmarkDrawable.flatMap { context.registerDisplayResource($0) } }
+    }
+    private var benchmarkDrawableResidency: Metal4Residency.Lease?
+    var benchmarkAntsDrawable: (any MTLTexture)? {
+        didSet { benchmarkAntsDrawableResidency = benchmarkAntsDrawable.flatMap { context.registerDisplayResource($0) } }
+    }
+    private var benchmarkAntsDrawableResidency: Metal4Residency.Lease?
+    var benchmarkAntsSample: CanvasAntsSample?
+    /// Effect geometry cache for full-document renders (display, flatten, samples, thumbnails).
+    let layerStyles = LayerStyleCache()
+    private static let logger = Logger(subsystem: "Chroma", category: "Compositor")
+
+    public init(context: MetalContext = .shared) {
+        self.context = context
+    }
+
+    /// Enqueues compositing on `context.queue` and returns a premultiplied floating-point RGBA canvas.
+    /// Encode GPU consumers on that queue. Use `flatten` for synchronous CPU access. The texture
+    /// is owned by the compositor and its contents are valid until the next render.
+    public func render(_ document: Document, dirty: IntRect? = nil) throws -> any MTLTexture {
+        if document.colorMode == .cmyk { return try renderInks(document, target: CanvasTarget(rect: document.bounds, grid: .full), forCanvas: false) }
+        return try render(document, dirty: dirty, target: DisplayTarget(region: document.bounds,
+            size: document.size, mipmapped: false, storage: .shared,
+            format: document.pixelFormat == .rgba32f ? .rgba32Float : .rgba16Float))
+    }
+
+    /// Synchronously composites the whole visible document to CPU memory.
+    public func flatten(_ document: Document) -> PixelBuffer {
+        flatten(document, only: nil)
+    }
+
+    /// Synchronously composites the listed layers and descendants of listed groups. Hidden layers
+    /// and descendants of hidden groups are excluded. Pass nil to include the whole document.
+    /// Returns an empty buffer if Metal cannot render the document.
+    public func flatten(_ document: Document, only layers: Set<LayerID>?) -> PixelBuffer {
+        do {
+            return try readComposite(document, region: document.bounds, only: layers)
+        } catch {
+            Self.logger.error("Could not flatten document: \(String(describing: error), privacy: .public)")
+            return PixelBuffer(size: .zero)
+        }
+    }
+
+    /// Drops this compositor's canvas and incremental rendering state.
+    public func purgeCaches() {
+        inkCanvas.withLock { $0 = nil }
+        target = nil
+        canvasTexture = nil
+        mipLevels.removeAll()
+        lastCommand = nil
+        previousMode = nil
+        previousProfile = nil
+        previousStructure = nil
+        damage = CompositeDamage()
+        layerStyles.removeAll()
+        viewportComposite.removeAll()
+        transformRenderer.retainSource(for: nil)
+        pyramid.removeAll()
+        benchmarkFrameIsFinal = false
+        benchmarkDrawable = nil
+        benchmarkAntsDrawable = nil
+        benchmarkAntsSample = nil
+    }
+
+    var hasViewportFrame: Bool { viewportComposite.hasFrame }
+
+    func settledViewportTarget(for bounds: IntRect) -> CanvasTarget? {
+        viewportComposite.settledTarget(for: bounds)
+    }
+
+    func renderProgressive(_ document: Document, dirty: IntRect?, target: CanvasTarget,
+                           refinement: CanvasRefinement) throws -> (texture: any MTLTexture, isFinal: Bool) {
+        if document.colorMode == .cmyk { return (try renderInks(document, target: target, forCanvas: true), true) }
+        return try viewportComposite.renderFrame(document, target: target, dirty: dirty, compositor: self,
+                                          pyramid: pyramid, refinement: refinement)
+    }
+
+    func renderForDisplay(_ document: Document, dirty: IntRect?, target: CanvasTarget,
+                          coarseBootstrap: Bool = false, transform: TransformPreview? = nil) throws -> any MTLTexture {
+        if document.colorMode == .cmyk { return try renderInks(document, target: target, forCanvas: true) }
+        return try viewportComposite.render(document, target: target, dirty: dirty, compositor: self,
+                                     pyramid: pyramid, coarseBootstrap: coarseBootstrap, transform: transform)
+    }
+
+    func renderForDisplay(_ document: Document, dirty: IntRect?) throws -> any MTLTexture {
+        guard max(document.size.width, document.size.height) <= Self.textureLimit else {
+            let size = Self.previewSize(document.size, maxDimension: 1536)
+            return try renderForDisplay(document, dirty: dirty, region: document.bounds, size: size)
+        }
+        return try render(document, dirty: dirty, target: DisplayTarget(region: document.bounds,
+            size: document.size, mipmapped: true, storage: .shared))
+    }
+
+    func renderForDisplay(_ document: Document, dirty: IntRect?, region: IntRect,
+                          size: IntSize) throws -> any MTLTexture {
+        try render(document, dirty: dirty, target: DisplayTarget(region: region,
+            size: size, mipmapped: true, storage: .private))
+    }
+
+    func renderInks(_ document: Document, target: CanvasTarget, forCanvas: Bool) throws -> any MTLTexture {
+        try inkCanvas.withLock { state in
+            try Task.checkCancellation()
+            let cache = state ?? CMYKCanvas()
+            state = cache
+            return try cache.render(document, target: target, context: context, forCanvas: forCanvas)
+        }
+    }
+
+    private struct DisplayTarget: Equatable {
+        let region: IntRect
+        let size: IntSize
+        let mipmapped: Bool
+        let storage: MTLStorageMode
+        var format: MTLPixelFormat = .rgba16Float
+    }
+
+    private func render(_ document: Document, dirty: IntRect?, target next: DisplayTarget) throws -> any MTLTexture {
+        let bounds = next.region
+        let limit = Self.textureLimit
+        guard !bounds.isEmpty, !next.size.isEmpty, next.size.width <= limit, next.size.height <= limit else {
+            throw RenderError.canvasSize(next.size, limit: limit)
+        }
+
+        if lastCommand?.failed == true { purgeCaches() }
+        do {
+            let all = document.allLayers
+            let structure = all.map { LayerSignature($0, light: document.globalLight) }
+            let plan = RenderLayer.plan(document)
+            let alignmentChanged = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight,
+                                                       scopeChanged: false)
+            // Effects reach beyond their layer's pixels: a changed tile repaints its halo.
+            let padding = layerStyles.dirtyPadding
+            let recreate = next != target || canvasTexture == nil
+            let reset = recreate || document.colorMode != previousMode
+                || document.colorProfile.digest != previousProfile || structure != previousStructure || alignmentChanged
+            if reset { damage = CompositeDamage() }
+            let changed = damage.update(all, within: bounds.insetBy(dx: -padding, dy: -padding))
+                .flatMap { $0.isEmpty ? nil : $0.insetBy(dx: -padding, dy: -padding) }
+            let update = reset ? bounds : (dirty.union(changed) ?? .zero).intersection(bounds)
+
+            let texture: any MTLTexture
+            if let existing = canvasTexture, !recreate {
+                texture = existing
+            } else {
+                texture = try context.makeCompositeTexture(next.size, storage: next.storage, mipmapped: next.mipmapped, format: next.format)
+                mipLevels = try context.mipViews(of: texture)
+                canvasTexture = texture
+            }
+
+            if !update.isEmpty {
+                let output = CompositePlane(texture: mipLevels.first ?? texture, origin: bounds.origin)
+                if next.size != bounds.size {
+                    lastCommand = try fillPreview(plan, styles: layerStyles, region: bounds, output: output.texture,
+                                                  dirty: update, displayMipLevels: mipLevels, outputMode: document.colorMode)
+                } else {
+                    let command = try makeCompositeCommand()
+                    let localUpdate = update.offsetBy(dx: -bounds.x, dy: -bounds.y)
+                    try encode(plan, styles: layerStyles, into: output, region: update, command: command,
+                               mipLevels: mipLevels, mipDirty: localUpdate, outputMode: document.colorMode)
+                    command.commit()
+                    lastCommand = .legacy(command)
+                }
+                layerStyles.trim()
+            }
+            target = next
+            previousMode = document.colorMode
+            previousProfile = document.colorProfile.digest
+            previousStructure = structure
+            return texture
+        } catch {
+            purgeCaches()
+            throw error
+        }
+    }
+
+}
+
+struct RenderLayer {
+    let layer: Layer
+    let children: [RenderLayer]
+    /// An unselected ancestor keeps its children in their sibling scope without styling them.
+    let includesLayer: Bool
+
+    var transform: TransformPreview? = nil
+
+    /// Adjustments in the plan are resolved for the document's profile, so caches compare what they will draw.
+    static func plan(_ document: Document, only: Set<LayerID>? = nil, transform: TransformPreview? = nil) -> [RenderLayer] {
+        plan(document.layers, profile: document.colorProfile, only: only, transform: transform)
+    }
+
+    static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
+                     transform: TransformPreview? = nil) -> [RenderLayer] {
+        layers.map { layer in
+            let includesLayer = only?.contains(layer.id) ?? true
+            let children = layer.isVisible ? plan(layer.children ?? [], profile: profile,
+                                                  only: includesLayer ? nil : only, transform: transform) : []
+            return RenderLayer(layer: resolved(layer, for: profile), children: children, includesLayer: includesLayer,
+                               transform: layer.id == transform?.source.layerID ? transform : nil)
+        }
+    }
+
+    private static func resolved(_ layer: Layer, for profile: WorkingColorProfile) -> Layer {
+        guard case .adjustment(.exposure) = layer.content, case .adjustment(let adjustment) = layer.content else { return layer }
+        var layer = layer
+        layer.content = .adjustment(adjustment.resolved(for: profile))
+        return layer
+    }
+
+    var clipsToBase: Bool { (includesLayer || children.isEmpty) && layer.isClippingMask }
+    var isDrawn: Bool { layer.isVisible && (includesLayer || !children.isEmpty) }
+}
+
+struct LayerSignature: Equatable {
+    var id: LayerID
+    var kind: LayerKind
+    var childCount: Int
+    var isVisible: Bool
+    var isClippingMask: Bool
+    var opacity: Float
+    var fillOpacity: Float
+    var mode: BlendMode
+    var rasterOffset: IntPoint?
+    var adjustment: Adjustment?
+    var color: RGBA?
+    var artboard: Artboard?
+    var maskOrigin: IntPoint?
+    var maskSize: IntSize?
+    var maskDefault: UInt8?
+    var maskEnabled: Bool?
+    var style: LayerStyle?
+    var globalLight: GlobalLight?
+
+    init(_ layer: Layer, light: GlobalLight? = nil) {
+        id = layer.id
+        kind = layer.kind
+        childCount = layer.children?.count ?? 0
+        artboard = layer.artboard
+        isVisible = layer.isVisible
+        isClippingMask = layer.isClippingMask
+        opacity = layer.opacity
+        fillOpacity = layer.fillOpacity
+        mode = layer.blendMode
+        rasterOffset = layer.raster?.offset
+        if case .adjustment(let value) = layer.content { adjustment = value }
+        if case .solidColor(let value) = layer.content { color = value }
+        maskOrigin = layer.mask?.origin
+        maskSize = layer.mask?.size
+        maskDefault = layer.mask?.defaultValue
+        maskEnabled = layer.mask?.isEnabled
+        if layer.kind != .adjustment {
+            style = layer.style
+            if style?.hasVisibleEffects == true { globalLight = light }
+        }
+    }
+}

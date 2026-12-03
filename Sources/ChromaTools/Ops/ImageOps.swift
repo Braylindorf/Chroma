@@ -1,0 +1,574 @@
+// Image-menu operations on whole documents.
+import ChromaCore
+import CoreGraphics
+import Foundation
+
+public enum Anchor: String, Codable, Sendable, CaseIterable {
+    case topLeft, top, topRight, left, center, right, bottomLeft, bottom, bottomRight
+
+    fileprivate var fraction: IntPoint {
+        let x: Int = switch self {
+        case .topLeft, .left, .bottomLeft: 0
+        case .top, .center, .bottom: 1
+        case .topRight, .right, .bottomRight: 2
+        }
+        let y: Int = switch self {
+        case .topLeft, .top, .topRight: 0
+        case .left, .center, .right: 1
+        case .bottomLeft, .bottom, .bottomRight: 2
+        }
+        return IntPoint(x: x, y: y)
+    }
+}
+
+public enum CanvasRotation: Sendable, Equatable {
+    case clockwise90, counterClockwise90, half
+    case arbitrary(degrees: Double)
+}
+
+public enum ImageOps {
+    /// Resamples every layer, its mask, and the selection to `size`.
+    public static func resizeImage(_ doc: Document, to size: IntSize, interpolation: Interpolation, resolution: Double? = nil) -> Document {
+        guard InkOperation.imageSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
+              !size.isEmpty, !doc.size.isEmpty else { return doc }
+        let scale = CGSize(width: Double(size.width) / Double(doc.size.width),
+                           height: Double(size.height) / Double(doc.size.height))
+        let mapping = ImageMapping(CGAffineTransform(scaleX: scale.width, y: scale.height))
+        var out = mapped(doc, to: size, mapping: mapping, interpolation: interpolation,
+                         area: interpolation == .bicubic && (scale.width < 1 || scale.height < 1), scale: scale)
+        guard out.size == size else { return doc }
+        if let resolution, resolution.isFinite, resolution > 0 { out.resolution = resolution }
+        return out
+    }
+
+    /// Changes the canvas size, moving content by the anchor. Any fill is placed beneath existing pixels.
+    public static func resizeCanvas(_ doc: Document, to size: IntSize, anchor: Anchor, fill: RGBA?) -> Document {
+        guard InkOperation.canvasSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil else { return doc }
+        guard !size.isEmpty, size != doc.size else { return doc }
+        let fraction = anchor.fraction
+        let offset = IntPoint(x: anchoredDelta(size.width - doc.size.width, fraction.x),
+                              y: anchoredDelta(size.height - doc.size.height, fraction.y))
+        var out = crop(doc, to: IntRect(x: -offset.x, y: -offset.y, width: size.width, height: size.height),
+                       deletePixels: false)
+        if let fill, fill.a > 0 {
+            let oldBounds = doc.bounds.offset(by: offset).intersection(out.bounds)
+            let additions = [
+                IntRect(x: 0, y: 0, width: size.width, height: oldBounds.minY),
+                IntRect(x: 0, y: oldBounds.maxY, width: size.width, height: size.height - oldBounds.maxY),
+                IntRect(x: 0, y: oldBounds.minY, width: oldBounds.minX, height: oldBounds.height),
+                IntRect(x: oldBounds.maxX, y: oldBounds.minY, width: size.width - oldBounds.maxX, height: oldBounds.height)
+            ].filter { !$0.isEmpty }
+            if !additions.isEmpty {
+                if let bottom = out.layers.first, bottom.kind == .pixels, bottom.locks.contains(.position) {
+                    let format = out.pixelFormat
+                    out.updateLayer(bottom.id) { layer in
+                        layer.withPixels {
+                            if $0.surface.format != .rgba16u, format != .rgba16u {
+                                $0.surface = $0.surface.converted(to: format)
+                            }
+                            let color = $0.surface.format == .rgba16u ? doc.constrainColor(fill) : fill
+                            fillAreas(additions, color: color, raster: &$0)
+                        }
+                    }
+                } else {
+                    var layer = Layer.pixels("Canvas Fill", format: doc.pixelFormat)
+                    let color = doc.pixelFormat == .rgba16u ? doc.constrainColor(fill) : fill
+                    layer.withPixels { fillAreas(additions, color: color, raster: &$0) }
+                    out.layers.insert(layer, at: 0)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Rotates the canvas around its center and expands it to contain the rotated image.
+    public static func rotateCanvas(_ doc: Document, _ rotation: CanvasRotation, interpolation: Interpolation = .bicubic) -> Document {
+        guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
+              let geometry = rotationGeometry(doc.size, rotation), !geometry.size.isEmpty else { return doc }
+        guard !geometry.transform.isIdentity else { return doc }
+        return mapped(doc, to: geometry.size, mapping: ImageMapping(geometry.transform), interpolation: interpolation,
+                      boundedSolidFills: !geometry.isQuarterTurn)
+    }
+
+    /// Mirrors the image, including masks and selection, about the canvas center.
+    public static func flipCanvas(_ doc: Document, horizontal: Bool) -> Document {
+        return mapped(doc, to: doc.size, mapping: ImageMapping(flip(doc.size, horizontal: horizontal)),
+                      interpolation: .nearestNeighbor)
+    }
+
+    /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
+    public static func crop(_ doc: Document, to rect: IntRect, deletePixels: Bool = true) -> Document {
+        guard !rect.isEmpty else { return doc }
+        let delta = IntPoint(x: -rect.x, y: -rect.y)
+        var out = doc
+        out.size = rect.size
+        if let selection = doc.selection {
+            let cropped = Selection(mask: selection.mask.coverage(in: rect))
+            out.selection = cropped.isEmpty ? nil : cropped
+        }
+        let colorSpace = doc.colorSpace
+        let bounds = out.bounds
+        walk(&out.layers) { layer in
+            if var board = layer.artboard {
+                board.rect = board.rect.offset(by: delta)
+                layer.artboard = board
+            }
+            VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: doc.pixelFormat)
+            if deletePixels {
+                layer.withRaster { raster in
+                    if raster.surface.format == .rgba16u {
+                        raster = raster.clippingExact16(to: bounds)
+                        return
+                    }
+                    let format = doc.pixelFormat == .rgba16u ? raster.surface.format : doc.pixelFormat
+                    if let clipped = ImageResampler.raster(raster, source: bounds, mapping: ImageMapping(.identity),
+                                                           interpolation: .nearestNeighbor, format: format) {
+                        raster = clipped
+                    }
+                }
+                if var mask = layer.mask {
+                    let kept = mask.bounds.offset(by: mask.origin).intersection(bounds)
+                    let local = kept.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y)
+                    if let words = mask.wordBuffer {
+                        mask.setWordBuffer(words.cropped(to: local, outside: UInt16(mask.defaultValue) * 257))
+                    } else {
+                        mask.buffer = mask.buffer.coverage(in: local, outside: mask.defaultValue)
+                    }
+                    mask.origin = kept.isEmpty ? .zero : kept.origin
+                    mask.touch()
+                    layer.mask = mask
+                }
+            }
+        }
+        let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
+        out.guides = mappedGuides(doc.guides, by: shift)
+        out.mapAnnotations(by: shift)
+        return out
+    }
+
+    /// Rectifies a convex, canvas-bound quadrilateral. Preserves the layer stack and warps layer masks
+    /// with the same inverse homography as pixels. Text and shape layers become pixel layers.
+    static func perspectiveCrop(_ doc: Document, corners: [CGPoint], size: IntSize, resolution: Double,
+                                interpolation: Interpolation, shouldContinue: () -> Bool) throws -> (Document, String?) {
+        if let reason = ToolID.perspectiveCrop.unavailableReason(mode: doc.colorMode, depth: doc.bitDepth,
+                                                                exact16Reason: doc.exact16BitEditingUnavailableReason) {
+            throw PerspectiveCropError(reason: reason)
+        }
+        let maxSide = 300_000
+        let output = IntRect(size: size)
+        let docBounds = doc.bounds.cgRect
+        guard !output.isEmpty, size.width <= maxSide, size.height <= maxSide,
+              resolution.isFinite, resolution > 0,
+              corners.allSatisfy({ $0.x >= 0 && $0.y >= 0 && $0.x <= docBounds.maxX && $0.y <= docBounds.maxY }),
+              let mapping = ImageMapping(rectifying: corners, to: output) else {
+            throw PerspectiveCropError(reason: "Draw a convex crop quadrilateral inside the canvas.")
+        }
+        let layers = doc.allLayers
+        guard !layers.contains(where: { $0.inkRaster != nil }) else {
+            throw PerspectiveCropError(reason: "Perspective Crop cannot resample native CMYK layers.")
+        }
+        var result = doc
+        result.resolution = resolution
+        if output == doc.bounds, mapping.integerTranslation == .zero { return (result, nil) }
+        if doc.selection != nil, output.area > 67_108_864 {
+            throw PerspectiveCropError(reason: "The crop output is too large to transform the selection.")
+        }
+        result.size = size
+        let plane = closedPath(corners)
+        let source = IntRect(enclosing: boundingRect(corners)).intersection(doc.bounds)
+        var rasterized = false
+        func rectify(_ layer: inout Layer) throws {
+            guard shouldContinue() else { throw CancellationError() }
+            if var board = layer.artboard {
+                let rect = mapping.rectifiedBounds(of: board.rect, in: plane).intersection(output)
+                // A board completely outside the crop remains editable but contributes no pixels.
+                board.rect = rect.isEmpty
+                    ? IntRect(x: -board.rect.width, y: -board.rect.height, width: board.rect.width, height: board.rect.height)
+                    : rect
+                layer.artboard = board
+            }
+            if layer.kind == .text || layer.kind == .shape, let raster = layer.raster {
+                layer.content = .pixels(raster)
+                rasterized = true
+            }
+            try layer.withPixels { raster in
+                guard let warped = ImageResampler.raster(raster, source: source, mapping: mapping, interpolation: interpolation,
+                                                         clip: output, sourcePlane: plane, shouldContinue: shouldContinue) else {
+                    throw PerspectiveCropError(reason: "Couldn’t resample the crop at the requested size.")
+                }
+                raster = warped
+            }
+            if var mask = layer.mask {
+                let stored = mask.bounds.offset(by: mask.origin)
+                let bounds = mapping.rectifiedBounds(of: stored, in: plane).intersection(output)
+                guard bounds.area <= 67_108_864 else {
+                    throw PerspectiveCropError(reason: "The crop output is too large to transform a layer mask.")
+                }
+                if let words = mask.wordBuffer {
+                    mask.setWordBuffer(ImageResampler.gray16(words, origin: mask.origin, output: bounds, mapping: mapping,
+                                                            interpolation: interpolation, outside: UInt16(mask.defaultValue) * 257))
+                } else {
+                    mask.buffer = ImageResampler.gray(mask.buffer, origin: mask.origin, output: bounds, mapping: mapping,
+                                                      interpolation: interpolation, outside: mask.defaultValue, sourcePlane: plane)
+                }
+                mask.origin = bounds.isEmpty ? .zero : bounds.origin
+                mask.touch()
+                layer.mask = mask
+            }
+            try layer.withChildren { children in
+                for i in children.indices { try rectify(&children[i]) }
+            }
+        }
+        for i in result.layers.indices { try rectify(&result.layers[i]) }
+        guard shouldContinue() else { throw CancellationError() }
+        if let selection = doc.selection {
+            let mask = ImageResampler.gray(selection.mask, origin: .zero, output: output, mapping: mapping,
+                                           interpolation: interpolation, sourcePlane: plane)
+            let warped = Selection(mask: mask)
+            result.selection = warped.isEmpty ? nil : warped
+        }
+        result.guides = doc.guides.compactMap { guide in
+            let horizontal = guide.orientation == .horizontal
+            let p = mapping.point(CGPoint(x: horizontal ? 0 : guide.position, y: horizontal ? guide.position : 0))
+            let q = mapping.point(CGPoint(x: horizontal ? Double(doc.size.width) : guide.position,
+                                          y: horizontal ? guide.position : Double(doc.size.height)))
+            var mapped = guide
+            if abs(p.x - q.x) < 1e-6, (0...Double(size.width)).contains(p.x) {
+                mapped.orientation = .vertical
+                mapped.position = p.x
+            } else if abs(p.y - q.y) < 1e-6, (0...Double(size.height)).contains(p.y) {
+                mapped.orientation = .horizontal
+                mapped.position = p.y
+            } else { return nil }
+            return mapped
+        }
+        result.colorSamplers = doc.colorSamplers.compactMap { sampler in
+            guard plane.contains(sampler.location) else { return nil }
+            let point = mapping.point(sampler.location)
+            guard output.cgRect.contains(point) else { return nil }
+            return ColorSampler(id: sampler.id, at: ColorSampler.snapped(point))
+        }
+        result.slices = doc.slices.compactMap { slice in
+            let rect = mapping.rectifiedBounds(of: slice.rect, in: plane).intersection(output)
+            return rect.isEmpty ? nil : Slice(id: slice.id, rect: rect, name: slice.name)
+        }
+        var notices: [String] = []
+        if rasterized { notices.append("Rasterized text and shape layers.") }
+        if result.guides.count < doc.guides.count { notices.append("Removed guides that no longer fit the canvas axes.") }
+        if let transform = mapping.affine {
+            result.paths = doc.paths.map { $0.applying(transform) }
+            result.workPath = doc.workPath?.applying(transform)
+        } else if !doc.paths.isEmpty || doc.workPath != nil {
+            result.paths = []
+            result.workPath = nil
+            result.activePathID = nil
+            notices.append("Cleared paths that cannot represent the perspective transform.")
+        }
+        return (result, notices.isEmpty ? nil : notices.joined(separator: " "))
+    }
+
+    /// Trims transparent (or top-left-colored) borders of the visible composite.
+    public static func trim(_ doc: Document, transparent: Bool = true) -> Document {
+        guard !doc.size.isEmpty else { return doc }
+        if doc.exact16BitEditingUnavailableReason != nil {
+            guard let bounds = TrimComposite.exactBounds(doc, transparent: transparent), bounds != doc.bounds else { return doc }
+            return crop(doc, to: bounds)
+        }
+        let flat = TrimComposite.flatten(doc)
+        let bounds: IntRect?
+        if transparent {
+            bounds = flat.opaqueBounds()
+        } else {
+            let corner = flat.pixel(0, 0)
+            var x0 = flat.width, y0 = flat.height, x1 = -1, y1 = -1
+            flat.data.withUnsafeBufferPointer { pixels in
+                for y in 0..<flat.height {
+                    for x in 0..<flat.width {
+                        let i = (y * flat.width + x) * 4
+                        if Float(pixels[i]) != corner.x || Float(pixels[i + 1]) != corner.y
+                            || Float(pixels[i + 2]) != corner.z || Float(pixels[i + 3]) != corner.w {
+                            x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
+                        }
+                    }
+                }
+            }
+            bounds = x1 >= x0 ? IntRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1) : nil
+        }
+        guard let bounds, bounds != doc.bounds else { return doc }
+        return crop(doc, to: bounds)
+    }
+
+    /// Flips one layer's pixels about the canvas center, including a linked mask.
+    public static func flipLayer(_ doc: Document, _ id: LayerID, horizontal: Bool) -> Document {
+        let affine = flip(doc.size, horizontal: horizontal)
+        let mapping = ImageMapping(affine)
+        var out = doc
+        var mappedAll = true
+        out.updateLayer(id) { layer in
+            guard !layer.locks.contains(.position) else { return }
+            mappedAll = mapLayer(&layer, mapping: mapping, interpolation: .nearestNeighbor, area: false,
+                                 colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
+            layer.withChildren { children in
+                walk(&children) {
+                    if mappedAll {
+                        mappedAll = mapLayer(&$0, mapping: mapping, interpolation: .nearestNeighbor, area: false,
+                                             colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
+                    }
+                }
+            }
+        }
+        return mappedAll ? out : doc
+    }
+
+    /// Rotates one layer (and a group's children) by `degrees` clockwise on screen about the center of its
+    /// content, with its masks and editable text and shape geometry. Native ink documents are returned unchanged:
+    /// resampling has no native CMYK implementation.
+    public static func rotateLayer(_ doc: Document, _ id: LayerID, degrees: Double, interpolation: Interpolation) -> Document {
+        guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
+              degrees.isFinite, degrees.truncatingRemainder(dividingBy: 360) != 0, let target = doc.layer(id) else { return doc }
+        var content: CGRect?
+        func collect(_ layer: Layer) {
+            if let raster = layer.raster,
+               let b = raster.contentBounds() ?? (raster.surface.format == .rgba16u ? raster.planeBounds() : nil) {
+                content = content.map { $0.union(b.cgRect) } ?? b.cgRect
+            }
+            for child in layer.children ?? [] { collect(child) }
+        }
+        collect(target)
+        let pivot = content.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: Double(doc.size.width) / 2, y: Double(doc.size.height) / 2)
+        let affine = CGAffineTransform(translationX: -pivot.x, y: -pivot.y)
+            .concatenating(CGAffineTransform(rotationAngle: degrees * .pi / 180))
+            .concatenating(CGAffineTransform(translationX: pivot.x, y: pivot.y))
+        let mapping = ImageMapping(affine)
+        var out = doc
+        var mappedAll = true
+        out.updateLayer(id) { layer in
+            mappedAll = mapLayer(&layer, mapping: mapping, interpolation: interpolation, area: false,
+                                 colorSpace: doc.colorSpace, format: doc.pixelFormat)
+            layer.withChildren { children in
+                walk(&children) {
+                    if mappedAll {
+                        mappedAll = mapLayer(&$0, mapping: mapping, interpolation: interpolation, area: false,
+                                             colorSpace: doc.colorSpace, format: doc.pixelFormat)
+                    }
+                }
+            }
+        }
+        return mappedAll ? out : doc
+    }
+
+    /// Applies a transform to pixels in `sourceRect`. The destination quad is ordered TL, TR, BR, BL.
+    public static func transform(_ raster: RasterContent, sourceRect: IntRect, to quad: [CGPoint], interpolation: Interpolation) -> RasterContent {
+        transform(raster, sourceRect: sourceRect, to: quad, interpolation: interpolation, format: raster.surface.format)
+    }
+
+    static func transform(_ raster: RasterContent, sourceRect: IntRect, to quad: [CGPoint],
+                          interpolation: Interpolation, format: PixelFormat) -> RasterContent {
+        guard let mapping = ImageMapping(source: sourceRect, quad: quad) else { return raster }
+        return ImageResampler.raster(raster, source: sourceRect, mapping: mapping,
+                                     interpolation: interpolation, format: format) ?? raster
+    }
+
+    static func rotationGeometry(_ size: IntSize, _ rotation: CanvasRotation)
+    -> (transform: CGAffineTransform, size: IntSize, isQuarterTurn: Bool)? {
+        let degrees: Double = switch rotation {
+        case .clockwise90: 90
+        case .counterClockwise90: -90
+        case .half: 180
+        case .arbitrary(let degrees): degrees
+        }
+        guard degrees.isFinite else { return nil }
+        let turn = degrees.truncatingRemainder(dividingBy: 360)
+        let w = Double(size.width), h = Double(size.height)
+        switch turn {
+        case 0:
+            return (.identity, size, true)
+        case 90, -270:
+            return (CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0),
+                    IntSize(width: size.height, height: size.width), true)
+        case -90, 270:
+            return (CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w),
+                    IntSize(width: size.height, height: size.width), true)
+        case 180, -180:
+            return (CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h), size, true)
+        default:
+            let radians = turn * .pi / 180
+            let width = ceil(abs(w * cos(radians)) + abs(h * sin(radians)))
+            let height = ceil(abs(w * sin(radians)) + abs(h * cos(radians)))
+            let transform = CGAffineTransform(translationX: -w / 2, y: -h / 2)
+                .concatenating(CGAffineTransform(rotationAngle: radians))
+                .concatenating(CGAffineTransform(translationX: width / 2, y: height / 2))
+            return (transform, IntSize(width: Int(width), height: Int(height)), false)
+        }
+    }
+
+    static func mapMask(_ mask: inout LayerMask, mapping: ImageMapping, interpolation: Interpolation, area: Bool = false) {
+        if let delta = mapping.integerTranslation {
+            mask.origin = mask.origin + delta
+        } else if let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)),
+                  Double(output.width) * Double(output.height) <= 67_108_864 {
+            if let words = mask.wordBuffer {
+                let resampled = ImageResampler.gray16(words, origin: mask.origin, output: output, mapping: mapping,
+                                                     interpolation: interpolation, area: area,
+                                                     outside: UInt16(mask.defaultValue) * 257)
+                guard output.origin != mask.origin || resampled != words else { return }
+                mask.setWordBuffer(resampled)
+            } else {
+                mask.buffer = ImageResampler.gray(mask.buffer, origin: mask.origin, output: output, mapping: mapping,
+                                                   interpolation: interpolation, area: area, outside: mask.defaultValue)
+            }
+            mask.origin = output.origin
+        } else {
+            return
+        }
+        mask.touch()
+    }
+
+    private static func mapped(_ doc: Document, to size: IntSize, mapping: ImageMapping, interpolation: Interpolation,
+                               area: Bool = false, scale: CGSize? = nil, boundedSolidFills: Bool = false) -> Document {
+        if size == doc.size, mapping.integerTranslation == .zero { return doc }
+        if doc.layers.contains(where: { $0.contains16BitLayerMask }), mapping.integerTranslation == nil,
+           !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return doc }
+        var out = doc
+        out.size = size
+        let colorSpace = doc.colorSpace
+        var mappedAll = true
+        walk(&out.layers) { layer in
+            guard mappedAll else { return }
+            let rasterizingExactFill = boundedSolidFills && doc.pixelFormat == .rgba16u && layer.kind == .solidColor
+            if boundedSolidFills, case .solidColor(let color) = layer.content {
+                // A canvas-spanning fill has finite extent when rotating onto transparent corners.
+                if doc.pixelFormat == .rgba32f || rasterizingExactFill {
+                    var raster = RasterContent(format: .rgba32f)
+                    raster.surface.fill(premultiplied: color.premultiplied, in: doc.bounds)
+                    layer.content = .pixels(raster)
+                } else {
+                    layer.content = .pixels(doc.makeRaster(PixelBuffer(width: doc.size.width, height: doc.size.height, fill: color)))
+                }
+            }
+            if var board = layer.artboard, let affine = mapping.affine {
+                board.rect = IntRect(enclosing: board.rect.cgRect.applying(affine))
+                layer.artboard = board
+            }
+            mappedAll = mapLayer(&layer, mapping: mapping, interpolation: interpolation, area: area,
+                                 colorSpace: colorSpace, format: doc.pixelFormat, scale: scale)
+            if rasterizingExactFill { layer.withPixels { $0.surface = $0.surface.converted(to: .rgba16u) } }
+        }
+        guard mappedAll else { return doc }
+        if let selection = doc.selection {
+            let mask = ImageResampler.gray(selection.mask, origin: .zero, output: out.bounds, mapping: mapping,
+                                           interpolation: interpolation, area: area)
+            let result = Selection(mask: mask)
+            out.selection = result.isEmpty ? nil : result
+        }
+        if let affine = mapping.affine {
+            out.guides = mappedGuides(doc.guides, by: affine)
+            out.mapAnnotations(by: affine)
+        }
+        return out
+    }
+
+    static func canMapExactMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {
+        guard let mask, mask.is16Bit, !mask.bounds.isEmpty, mapping.integerTranslation == nil else { return true }
+        guard let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)) else { return false }
+        return Double(output.width) * Double(output.height) <= 67_108_864
+    }
+
+    @discardableResult
+    private static func mapLayer(_ layer: inout Layer, mapping: ImageMapping, interpolation: Interpolation, area: Bool,
+                                 colorSpace: CGColorSpace, format: PixelFormat, scale: CGSize? = nil,
+                                 linkedMasksOnly: Bool = false) -> Bool {
+        if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapExactMask(layer.mask, mapping: mapping) { return false }
+        var mappedRaster = true
+        layer.withPixels { raster in
+            if raster.surface.format == .rgba16u {
+                if let mapped = raster.permutingExact16(mapping) {
+                    raster = mapped
+                } else if let source = raster.planeBounds() {
+                    if let mapped = ImageResampler.raster(raster, source: source, mapping: mapping,
+                                                          interpolation: interpolation, area: area) { raster = mapped }
+                    else { mappedRaster = false }
+                }
+                return
+            }
+            let format = format == .rgba16u ? raster.surface.format : format
+            if let source = raster.surface.allocatedBounds?.offset(by: raster.offset),
+               let result = ImageResampler.raster(raster, source: source, mapping: mapping,
+                                                  interpolation: interpolation, area: area, format: format) {
+                raster = result
+            }
+        }
+        guard mappedRaster else { return false }
+        if let scale {
+            VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
+                                  interpolation: interpolation, area: area)
+        } else if let affine = mapping.affine {
+            VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: format, interpolation: interpolation)
+        }
+        if var mask = layer.mask, !linkedMasksOnly || mask.isLinked {
+            mapMask(&mask, mapping: mapping, interpolation: interpolation, area: area)
+            layer.mask = mask
+        }
+        return true
+    }
+
+    private static func walk(_ layers: inout [Layer], _ edit: (inout Layer) -> Void) {
+        for i in layers.indices {
+            edit(&layers[i])
+            layers[i].withChildren { walk(&$0, edit) }
+        }
+    }
+
+    private static func mappedGuides(_ guides: [Guide], by transform: CGAffineTransform) -> [Guide] {
+        guides.compactMap { guide in
+            let horizontal = guide.orientation == .horizontal
+            let p = CGPoint(x: horizontal ? 0 : guide.position, y: horizontal ? guide.position : 0).applying(transform)
+            let q = CGPoint(x: horizontal ? 1 : guide.position, y: horizontal ? guide.position : 1).applying(transform)
+            var out = guide
+            if abs(p.x - q.x) < 1e-10 { out.orientation = .vertical; out.position = p.x }
+            else if abs(p.y - q.y) < 1e-10 { out.orientation = .horizontal; out.position = p.y }
+            else { return nil } // Oblique guides aren't representable by the model.
+            return out
+        }
+    }
+
+    private static func flip(_ size: IntSize, horizontal: Bool) -> CGAffineTransform {
+        horizontal ? CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: Double(size.width), ty: 0)
+                   : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: Double(size.height))
+    }
+
+    private static func anchoredDelta(_ delta: Int, _ fraction: Int) -> Int {
+        fraction == 2 ? delta : fraction == 1 ? floorDiv(delta, 2) : 0
+    }
+
+    private static func fillAreas(_ areas: [IntRect], color: RGBA, raster: inout RasterContent) {
+        if raster.surface.format == .rgba16u {
+            let alpha = clamp(color.a, 0, 1)
+            let rgb = SIMD3(color.r, color.g, color.b)
+            let fill = SIMD4(Exact16.quantize(rgb.x), Exact16.quantize(rgb.y), Exact16.quantize(rgb.z), Exact16.quantize(alpha))
+            for area in areas {
+                raster.editExact16(in: area) { _, original in
+                    if original.w == 0 { return fill.w == 0 ? original : fill }
+                    guard original.w != .max else { return original }
+                    let above = Float(original.w) / 65535
+                    let below = alpha * (1 - above)
+                    let coverage = above + below
+                    let word = Exact16.quantize(coverage)
+                    guard word > 0 else { return original }
+                    let base = SIMD3<Float>(Float(original.x), Float(original.y), Float(original.z)) / 65535
+                    let result = (base * above + rgb * below) / coverage
+                    return SIMD4(Exact16.quantize(result.x), Exact16.quantize(result.y), Exact16.quantize(result.z), word)
+                }
+            }
+            return
+        }
+        for area in areas {
+            for tile in TiledSurface.tileCoords(covering: area) {
+                let block = area.intersection(TiledSurface.tileRect(tile))
+                var pixels = PixelBuffer(width: block.width, height: block.height, fill: color)
+                pixels.composite(raster.read(documentRect: block), at: .zero)
+                raster.write(pixels, atDocument: block.origin)
+            }
+        }
+    }
+}

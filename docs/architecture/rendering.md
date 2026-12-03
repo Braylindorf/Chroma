@@ -1,0 +1,328 @@
+# Rendering
+
+Read this before changing viewport compositing, presentation, GPU caches or readback. The format and
+lifetime of source pixels are described in [Pixels and color](pixels-and-color.md). File encoders and
+their buffering behavior are covered in [Files](files.md).
+
+## From an edit to a drawable
+
+1. On the main actor, [`CanvasRenderer.updateDocument(_:dirty:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) accepts the document
+   snapshot and its document-space damage together. `invalidate` unions pending rectangles. A full
+   invalidation supersedes smaller hints. `replaceDocument` updates the target when bounds change
+   and drops prepared and queued frames when the working ICC digest changes or the document enters
+   or leaves CMYK. The renderer tags the drawable layer with `Document.presentationColorSpace`.
+   See [RGB and Grayscale presentation](#rgb-and-grayscale-presentation).
+2. [`CanvasRenderer.schedulePreparation`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) coalesces setters from the same input event.
+   The main actor owns view and layer geometry, visibility, viewport, selection, frame scheduling and
+   in-flight presentation state. It captures the inputs for a slice of work on its serial preparation
+   queue. [`CanvasTarget.covering`](../../Sources/ChromaRender/Canvas/CanvasTarget.swift) maps the visible view back into document pixels and
+   selects a padded target and a power-of-two level from zoom, pixel aspect, backing scale and limits.
+3. On that queue, [`CanvasPreparation.prepare`](../../Sources/ChromaRender/Canvas/CanvasPreparation.swift) builds a `CanvasFrame` with an image,
+   its target, optional overview and selection edges, pipelines and refinement state. A large cold
+   viewport may present a coarser initial frame. Subsequent slices prioritize visible regions.
+   A small dab can update a settled coarse level while a finer target waits. Transform previews and
+   native inks have their own branches. See [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
+4. [`CanvasRenderer.draw(in:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pairs the captured view size with its drawable size,
+   viewport and prepared frame. Panning can reproject available pixels while new coverage is prepared.
+   The main actor schedules the draw on the same serial queue as preparation, ordering reads of the
+   current frame ahead of writes for the next revision.
+5. [`CanvasPresentation.submit`](../../Sources/ChromaRender/Canvas/CanvasPresentation.swift) acquires the drawable directly from the CAMetalLayer,
+   checks visibility and checks that its dimensions still match the captured geometry. A stale resize
+   drawable is dropped. [`encodeCanvasFrame`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) maps the document into the drawable.
+   The worker encodes any eligible ants overlay, presents and commits. Completion frees the presentation
+   slot. A drawable’s presented handler is the evidence that a sampled frame reached the display.
+
+A new window starts drawing after its first occlusion notification, so its first frame reaches the screen
+after the window does. Until then (`CanvasRenderer.onNextPresent`), [`CanvasNSView`](../../Sources/ChromaUI/Canvas/CanvasNSView.swift)
+has the overlay fill a new document's rectangle with `EditorSession.openingFill`, its opaque background,
+instead of showing pasteboard color.
+
+The worker can acquire a drawable and wait on GPU work without blocking input. Keep layer configuration
+on the main actor. In particular, [`CanvasRenderer.mtkView(_:drawableSizeWillChange:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift)
+updates the layer’s drawable size because the worker bypasses the view’s normal draw-and-resize path.
+
+At fractional zoom, `CanvasTarget.covering` retains the source grid down to two-thirds of a device
+pixel per document pixel when the texture budget allows it. When a texel covers more than one device
+pixel along both axes, `CanvasRegionShader` limits interpolation to the device-pixel footprint at texel
+edges. Minification uses mipmaps and zoom at 200% and above uses nearest sampling.
+For a level canvas at integer device magnification, `CanvasUniformsCPU` aligns the origin to the
+drawable's pixel grid. This prevents a fractional pan offset from blending neighboring source
+pixels at Actual Pixels. The viewport stays in points for input and geometry.
+
+## Queues, residency and lifetimes
+
+Use each [`Compositor`](../../Sources/ChromaRender/Compositor/Compositor.swift) instance from a single serial executor for stateful rendering.
+The [session](../../Sources/ChromaUI/Session/EditorSession.swift) owns the tools’ compositor. Its [panel sampler](../../Sources/ChromaUI/Components/ImageSampling.swift)
+uses the background `panelPreview` path. [`CanvasRenderer`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) gives
+its separate instance to `CanvasPreparation` on the serial preparation queue. Export creates a fresh compositor for
+the file worker or band producer. [Native-ink layer thumbnails](../../Sources/ChromaUI/Panels/LayerThumbnail.swift) also create their own.
+
+During affine Free Transform, `TransformPreviewRenderer` prepares drawing commands from the captured
+text or shape once per gesture. It includes ink outside the stored cache in display damage and paints
+affected chunks directly in the destination grid. The preview uses the same Core Text and Quartz
+drawing commands as the committed cache and goes through the ordinary mask, blend and style passes.
+Raster layers, lifted selections and retained
+UInt16 vector caches use the immutable raster preview source. The settled document is displayed from
+its document-resolution composite.
+
+The Metal 4 display queue is the default on supported GPUs, with the classic queue as fallback.
+See [`MetalContext.init`](../../Sources/ChromaRender/Metal/MetalContext.swift).
+
+| Work | Queue and ordering |
+| --- | --- |
+| Viewport composite, panel display preview and drawable presentation | [`MetalContext.makeFrameCommand`](../../Sources/ChromaRender/Metal/Metal4FrameQueue.swift) selects the Metal 4 display queue when the device supports the family and creates a queue. The classic queue handles fallback and the explicit `CHROMA_METAL_BACKEND=legacy` setting. [`FrameCommand`](../../Sources/ChromaRender/Metal/FrameCommand.swift) abstracts encoding and submission. |
+| Cold coarse bootstrap | [`Metal4FrameQueue.commitBootstrap`](../../Sources/ChromaRender/Metal/Metal4FrameQueue.swift) allows the classic queue to produce the initial image. A shared event orders subsequent Metal 4 reads after that submission. |
+| Exact CPU readback, filters and export bands | [`Compositor.makeCompositeCommand`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift), [`FilterEngine`](../../Sources/ChromaRender/Filters/FilterEngine.swift) and [`MetalCompositeBands`](../../Sources/ChromaRender/Export/MetalCompositeBands.swift) use the classic queue (`MetalContext.queue`). |
+
+[`Metal4Frame.prepareComputeWork`](../../Sources/ChromaRender/Metal/Metal4FrameQueue.swift) inserts device-visibility
+barriers between dependent operations because dispatches and copies can share one native encoder.
+[`Metal4FrameQueue`](../../Sources/ChromaRender/Metal/Metal4FrameQueue.swift) recycles completed encoding slots. It can attach a persistent
+residency set to the queue. [`Metal4Residency.Lease`](../../Sources/ChromaRender/Metal/Metal4Residency.swift) ties a binding to its backing
+allocation. The cache and the submission share a lease. A submitted frame must retain its leases until
+completion because eviction can occur while the GPU is still reading. Unregistered resources can use
+per-command residency. The drawable supplies its layer’s residency set at presentation.
+
+[`DisplayHeapPool`](../../Sources/ChromaRender/Metal/DisplayHeapPool.swift) packs display and scratch resources into private heap pages and
+parameter buffers into shared pages. It checks alignment, available space and a budget per usage.
+Released memory becomes reusable when Metal releases its resources. A tile’s no-copy CPU allocation
+has a separate lifetime from heap allocations. See [Pixels and color](pixels-and-color.md#ownership-versions-and-masks).
+On warning or critical memory pressure, `CanvasRenderer` purges its compositor caches, shared layer textures,
+the display overview and idle Metal 4 slots on the preparation queue.
+
+## Damage and reusable pixels
+
+A dirty rectangle is a hint from an editor. An undo can reinstate an
+old tile, a mask can move, and a layer property can change without writing any pixels. The following
+state lets two compositors use the same immutable uploads while updating their own frames.
+
+| State | What determines reuse |
+| --- | --- |
+| [`CompositeDamage`](../../Sources/ChromaRender/Compositor/Compositor+Damage.swift) | Each compositor tracks per-layer surface revisions, coordinate-to-version maps and enabled mask revisions. Added, edited and removed tiles damage their placed bounds. [`ViewportComposite.update`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift) also compares canvas, render plan, transform, style extent and target. |
+| [`LayerTextureStore`](../../Sources/ChromaRender/Compositor/LayerTextureCache.swift) | A bounded device-wide store keys ordinary tiles by format and version, uniform tiles by format and full pixel bits, and mask uploads by revision and crop. Each pass’s `LayerTextureCache` captures immutable bindings for its region. |
+| [`LayerPyramid`](../../Sources/ChromaRender/Compositor/LayerPyramid.swift) | Downsampled tiles depend on the source format, contributing tile versions, grid geometry and partial canvas edge. A box can cross into right, bottom and diagonal neighbors at a nonaligned offset. Mask keys include revision, crop, factor, origin, outside value and edge. |
+| [`ViewportComposite.CheckpointKey`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift) | A checkpoint covers a canvas, chunk, grid and layer-prefix count. Reuse also checks dependencies within the chunk. The split stays at a clipping-chain boundary so restoring a prefix preserves the clipping base. |
+| [`DisplayOverview.cached`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) | A shared immutable overview holds working-encoded pixels. Reuse checks bounds and display layer state, including global light. The overview can seed progressive display and supply a coarse image to panels. |
+| [`ThumbnailKey`](../../Sources/ChromaUI/Components/ImageSampling.swift) | Layer thumbnails key on the working profile for RGB-backed rasters or the ink profile for native ink rasters. |
+| [`LayerStyleCache.TileKey`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) | Geometry is indexed by layer and effect rectangle. Reuse checks layer signatures, source tile versions in the effect halo, mask and transform revisions and alignment. The backdrop can change independently. |
+
+Word layer masks upload as R16Unorm for direct sampling and use an R32Float box reduction for
+coarse display. `LayerTextureStore` caches whether a word-mask revision is fully revealing. A fully
+revealing plane with a white outside value uses the same constant coverage at every display level.
+Dedicated kernels sample word coverage in Float32. Byte-mask compositing and
+box reduction keep the half-precision sampling and writes used by existing documents. The composite
+target follows its normal display format.
+
+[`DisplayGrid`](../../Sources/ChromaRender/Compositor/DisplayGrid.swift) anchors every level at document (0, 0). Keep partial-edge and negative-origin
+handling consistent in downsampling and presentation. [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift)
+discards incremental state after a failed frame. A pending provisional region still needs refinement
+even if the next edit supplies an empty dirty hint.
+
+RGBA16U uses a shader-read `rgba16Unorm` texture over the tile allocation, with an upload in
+the same format if the linear binding fails. `CompositePlane.tileFormat` identifies raw tiles and
+their association. Both backends read UInt16 taps as float and associate each tap before compositing
+or filtering. Derived planes and pyramid levels are already premultiplied. The display may round in its
+half-float intermediates. Layered PSD export reads the original words from storage.
+
+### Clipping chains
+
+[`CompositePass.compositeClippingChain`](../../Sources/ChromaRender/Compositor/CompositePass.swift) applies
+consecutive clipped siblings in stack order to the base’s straight colors. Each adjustment mixes its blend
+result into those colors using its opacity and mask, preserving alpha. The stack takes the base’s coverage, mask, opacity and blend mode when it meets the
+backdrop. An unclipped adjustment acts on the composite below it. An adjustment has no independent
+coverage to serve as a clipping base. A clipped layer at the bottom of a sibling stack renders as
+unclipped and can serve as the base for the clips above it.
+[`CPUComposite`](../../Sources/ChromaCore/Blending/CPUComposite.swift) applies the same chain rules to point
+samples for `TrimComposite` and the native PNG preview.
+Layer effects and native inks use their dedicated renderers.
+
+### Artboard scopes
+
+`CompositePass` renders an artboard's children and background into an isolated plane bounded by the
+intersection of its rectangle, the canvas and the render region. The group mask, opacity and blend mode apply
+to the result. Artboard isolation keeps child adjustments inside the board even if its blend mode uses Pass
+Through. A selected-layer composite clips descendants to their containing board while leaving out that board's
+background unless the board itself is included. The rectangle and fill enter `LayerSignature` for damage and
+cache invalidation. `CPUComposite` uses the same scope for point sampling.
+
+### Layer effects
+
+`LayerStylePass` uses Float32 source, matte, mask and composition scratch for exact raster and word-mask
+effects and for exact composite output. The viewport rounds when the styled result reaches its display target.
+
+[`LayerStyle`](../../Sources/ChromaCore/Model/LayerStyle.swift) holds shadows, glows, bevel/emboss, satin, color and gradient overlays and
+stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
+direction. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
+ancestor padding. A layer-aligned gradient can change far from a dab when its content bounds change.
+During a style bake the effect domain includes off-canvas pixels. Document-aligned effects still
+use the document rectangle for their gradient coordinates.
+
+[`LayerStylePass`](../../Sources/ChromaRender/Compositor/LayerStylePass.swift) builds masks from the raw layer composite and applies the effect
+geometry against the current backdrop. When adding an effect, account for input pixels outside the
+output rectangle in `LayerStyleCache.contentRegion` and dependencies. Otherwise a chunk edge can cut off
+a shadow or retain stale geometry. Compare incremental display with a fresh render at the same grid.
+
+## RGB and Grayscale presentation
+
+RGB-backed viewport levels, transform previews and panel overviews composite in working encoding.
+`TransformPreviewRenderer` previews linked word masks in Float32 from `r16Unorm` and writes word
+coverage. The final transform samples the original CPU mask.
+
+`CompositePass.encode` neutralizes Grayscale and thresholds Bitmap after blending. Bitmap and
+32-bit Grayscale use an RGB working profile. For managed Grayscale (`Document.usesGrayProfile`),
+the presentation transform uses the gray ICC and reads the neutral device code from red.
+Lab blends its RGB carrier and follows that profile's presentation decision in
+`Document.convertsCompositeForDisplay`. Mode conversion, readouts and file interchange evaluate
+Lab separately. See [CompositePass.swift](../../Sources/ChromaRender/Compositor/CompositePass.swift),
+[Document+GrayProfile.swift](../../Sources/ChromaCore/Model/Document+GrayProfile.swift),
+[Document.swift](../../Sources/ChromaCore/Model/Document.swift) and [Lab interchange](files.md#lab-interchange).
+
+`WorkingColorProfile.canTag` calls PrismColor's `TaggedPresentation.probe` with the CoreGraphics
+space that supplies the layer tag. PrismColor owns eligibility and compares neutral, primary and
+secondary ramps to its evaluator. The absolute linear Display P3 channel tolerance is 0.00025,
+tightened to 0.000025 at sampled device levels up to and including 1/32. The profile stores the
+decision in `usesTaggedPresentation`. See [TaggedPresentation.swift](../../Sources/ChromaCore/Foundation/TaggedPresentation.swift)
+and [WorkingColorProfile.swift](../../Sources/ChromaCore/Foundation/WorkingColorProfile.swift).
+
+`WorkingColorProfile.displayConversion` keeps a small LRU of `ProfileDisplayConversion` values by
+ICC digest. The canvas kernels use these Display P3 transforms. `InterfaceColors` calls
+`displayColor` and `displayImage` so chips and picker previews follow the canvas's tagging or
+conversion. See [ProfileDisplayColor.swift](../../Sources/ChromaCore/Foundation/ProfileDisplayColor.swift)
+and [InterfaceColors.swift](../../Sources/ChromaUI/Components/InterfaceColors.swift).
+
+For profiles that need conversion, `ProfilePresentation.canvasPipeline` builds
+`canvasRegion(managed: true)` and caches success or failure by drawable pixel format. The fragment
+samples the frame or overview, unassociates the color, evaluates the linear Display P3 plan and
+reassociates before drawing the checkerboard. The device caches the last presentation by ICC
+digest. Each managed frame owns its kernel, and Metal 4 submissions retain the coefficient buffer
+and LUT texture through completion. See [ProfilePresentation.swift](../../Sources/ChromaRender/Canvas/ProfilePresentation.swift)
+and [CanvasRegionShader.swift](../../Sources/ChromaRender/Canvas/CanvasRegionShader.swift).
+
+`ProfileDisplayKernel` requires an owned ICC route, a recognized linear Display P3 plan, and
+successful `MetalProgram` and `MetalResources` creation. If the managed pipeline is unavailable,
+`CanvasPreparation.prepare` converts the frame and overview before the ordinary draw.
+`ProfilePresentation.converted` also serves managed thumbnails and panel previews. It exposes alpha
+to the compute kernel through a swizzled texture view. Without a kernel or view, it stages the
+composite in shared storage and converts CPU rows using the owned scalar reference or the delegated
+platform conversion. These fallbacks apply on both Metal queue backends.
+See [ProfileDisplayKernel.swift](../../Sources/ChromaRender/Canvas/ProfileDisplayKernel.swift) and
+[CanvasPreparation.swift](../../Sources/ChromaRender/Canvas/CanvasPreparation.swift).
+
+## Native-ink display
+
+`CMYKCanvas.render` validates the stack and composites visible Normal ink layers and Normal or
+Pass Through groups with their opacity and masks into associated Float32 process and coverage
+planes. `ProfileDisplayKernel` transforms those planes to associated linear Display P3 before
+destination transfer curves and clipping. It binds its tables through `FrameComputeEncoder` so
+Metal 4 retains them through completion. See [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swift)
+and [CMYKComposite.swift](../../Sources/ChromaRender/CMYK/CMYKComposite.swift).
+
+If the kernel is unavailable, `CMYKCanvas.cpuTile` composites with `Document.mergedInkRow` and
+uses the owned scalar reference when available. Delegated profiles use the ISO-compensated ColorSync
+legs in `InkColorTransform`, then decode Display P3 and associate coverage. The GPU and CPU paths
+map zero ink to relative paper white. Coarse levels filter the finished display color and normalize partial
+canvas edges. Averaging raw inks would change the result of a nonlinear ICC transform.
+See [CMYKCompositeSample.swift](../../Sources/ChromaCore/CMYK/CMYKCompositeSample.swift) and
+[InkColorTransform.swift](../../Sources/ChromaCore/CMYK/InkColorTransform.swift).
+
+`CMYKCanvas` caches raw bindings by tile version and resets finished proof tiles when the ink ICC
+digest changes. Proof tile keys include render dependencies such as layer placement, tile versions,
+masks, opacity, document dimensions and level. New textures stay in a batch-local map until the GPU
+command completes successfully. Publishing at encode time could expose unwritten pixels after
+cancellation. [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swift)
+
+## Choose a readback path
+
+For a canvas larger than `Compositor.textureLimit`, `CanvasTarget.covering` bounds the viewport texture by level of detail.
+RGB-backed exact readback and export render in chunks, including the halo each effect needs across chunk edges. See [LayerStyleChunkingTests](../../Tests/ChromaRenderTests/LayerStyleChunkingTests.swift).
+
+| Consumer | Entry point and result |
+| --- | --- |
+| Navigator, histogram or panel preview | [`Compositor.panelPreview`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads a coarse overview on a background executor. For RGB-backed documents it returns working and presentation samples, with a histogram of the working samples. For native CMYK, all three results come from the linear Display P3 proof. |
+| Tool sampling a rectangle | [`Compositor.sample`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a full-resolution working `PixelBuffer` clipped to document bounds. For native CMYK it returns the display proof. Use [`Document.mergedInks`](../../Sources/ChromaCore/CMYK/CMYKCompositeSample.swift) for process values. |
+| Eyedropper and Color Samplers | [`Compositor.samplePrecise`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a clipped rectangle of associated samples. Exact 16-bit and Float32 RGB-backed documents composite into a Float32 target. Other documents read through `sample`. `meanCompositeColor` averages in Double before unassociating. |
+| Foreground analysis | [`Compositor.foregroundAnalysisImage`](../../Sources/ChromaRender/Compositor/Compositor+Preview.swift) composites a bounded region. Managed conversion writes half-float and CoreGraphics produces an 8-bit sRGB image for analysis. Use `samplePrecise` for RGB-backed numeric sampling. The CMYK path returns the aligned display-grid rectangle so the mask lands on the same pixels. |
+| Whole-document or layer-subset composite | [`Compositor.flatten`](../../Sources/ChromaRender/Compositor/Compositor.swift) synchronously reads a full-resolution `PixelBuffer` and returns an empty buffer on failure. The underlying `readComposite` rejects CMYK subsets. |
+| File writer | [`Compositor.exportSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) supplies associated working samples. It materializes eligible small composites and streams other composites in [`MetalCompositeBands`](../../Sources/ChromaRender/Export/MetalCompositeBands.swift). The bands use Float32 for exact output or Float32 storage. The consumer borrows a band while the producer prepares the next slot. Writers choose the output encoding. See [Lab interchange](files.md#lab-interchange) and [CMYK interchange](files.md#cmyk-interchange). |
+| Layered placement | [`Compositor.placementSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) provides Float32 working bands. `EditorSession.transfer` passes the source and destination ICC profiles to `rasterizingTransfer`. See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision). |
+
+Exact Flatten Image, Merge Down, Merge Visible and Copy Merged use
+[`Compositor.rasterizingExact16`](../../Sources/ChromaRender/Compositor/Exact16Composite.swift).
+The compositor processes bounded chunks into Float32 textures and uses the same precision for group
+and clipping scratch, adjustment results and layer-style geometry. Exact readback prepares
+each layer's source within its own effect halo and builds geometry for the requested output.
+Rasterizing a single layer style aligns interior chunk edges to effect tiles and uses wider or
+taller chunks for thin regions within the same pixel budget.
+Adjustments can read the composite
+directly when the chunk starts at the texture origin. The compositor applies the Flatten white matte
+or Copy Merged selection coverage after the stack resolves. Metal encodes the straight words into a
+shared buffer for tiled writeback.
+
+## Filters and destructive adjustments
+
+[`FilterEngine`](../../Sources/ChromaRender/Filters/FilterEngine.swift) filters rasters, applies destructive adjustments and
+computes RGB and luma histograms. A filter can read neighbours outside a selection. Selection coverage weights
+the writeback. [FilterPasses](../../Sources/ChromaRender/Filters/FilterPasses.swift) schedules the kernels in
+[FilterShaders](../../Sources/ChromaRender/Shaders/FilterShaders.swift). Float32 raster edits read and write native components
+through [FloatRaster.swift](../../Sources/ChromaCore/Pixels/FloatRaster.swift) and use `rgba32Float` textures.
+[`Exact16Filter`](../../Sources/ChromaRender/Filters/Exact16Filter.swift) stages packed UInt16 words in
+shared buffers and converts to and from Float32 in Metal. Gaussian Blur bounds the working textures
+to tile-row bands with a sampling halo. The encoded output is complete before its native words are
+compared with the destination and published.
+
+[FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
+[`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the
+preview base and commits the final parameters as one history step. Cancel restores the base. See [Editing](editing.md#dialog-previews).
+
+## Shaders and backend checks
+
+Keep the CPU and Metal formulas in sync. [BlendMath](../../Sources/ChromaCore/Blending/BlendMath.swift) pairs with
+[CompositorShaders](../../Sources/ChromaRender/Shaders/CompositorShaders.swift). [AdjustmentMath](../../Sources/ChromaCore/Adjustments/AdjustmentMath.swift)
+pairs with [AdjustmentShaders](../../Sources/ChromaRender/Shaders/AdjustmentShaders.swift) and its parameter encoder,
+[AdjustmentGPU](../../Sources/ChromaRender/Filters/AdjustmentGPU.swift). [BlendMathParityTests](../../Tests/ChromaRenderTests/BlendMathParityTests.swift)
+and [AdjustmentGPUParityTests](../../Tests/ChromaRenderTests/AdjustmentGPUParityTests.swift) compare the two implementations.
+
+[`ShaderSources.complete`](../../Sources/ChromaRender/Shaders/ShaderSources.swift) is the source of the shared Metal library. Its `all` array starts
+with common definitions. The final assembly appends [`ShaderSources.preview`](../../Sources/ChromaRender/Compositor/Compositor+Preview.swift) and
+[`ShaderSources.canvasRegion`](../../Sources/ChromaRender/Canvas/CanvasRegionShader.swift) from outside the Shaders directory. Preserve order when
+adding shared declarations. The separately generated ICC kernel belongs to
+[`ProfileDisplayKernel`](../../Sources/ChromaRender/Canvas/ProfileDisplayKernel.swift), which creates a PrismColor program for a particular transform.
+
+When the Metal toolchain is available, [the app bundler](../../scripts/bundle.sh) compiles
+`ShaderSources.complete` and records SHA-256 digests for source and metallib. At launch,
+[`MetalContext.bundledLibrary`](../../Sources/ChromaRender/Metal/MetalContext.swift) verifies both digests and tries to load the bytes.
+A missing, stale or unusable bundle falls back to runtime compilation of the assembled source.
+
+For a shader change run the render suite and the affected integration presentation tests on the default
+backend, then force the classic queue. The parity suite exercises Metal 4 on capable hardware.
+See [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) and [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift).
+
+```sh
+swift test --filter ChromaRenderTests
+CHROMA_METAL_BACKEND=legacy swift test --filter ChromaRenderTests
+swift test --filter CanvasPresentationTests
+CHROMA_METAL_BACKEND=legacy swift test --filter CanvasPresentationTests
+```
+
+## Display pacing and power
+
+[`CanvasRenderer.presentationTick`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pauses the display link while waiting for preparation
+or completion and when no frame, viewport settling or overlay work remains. The completion path can
+present a ready small edit immediately. `setWindowVisible` suspends hidden or detached canvases.
+`updateAnimationState` gives ants their own cadence and observes reduced motion.
+
+[`CanvasRenderer.updatePowerPolicy`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) selects reduced quality under Low Power Mode or
+serious/critical thermal pressure. The policy affects viewport refinement and ants cadence. The
+`CHROMA_CANVAS_REDUCED_QUALITY` override selects this policy explicitly for diagnosis.
+
+## Tests that guard this
+
+| Test file | What it catches |
+| --- | --- |
+| [ProfilePresentationTests.swift](../../Tests/ChromaRenderTests/ProfilePresentationTests.swift) | Renders the canvas shader offscreen and compares managed output or CoreGraphics-tagged samples to the Double evaluator on ramps and patches, accounting for half-float rounding. Run it on both display backends when changing the plan, alpha binding or profile gate. |
+| [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift) | Checks the layer tag across profile changes, extended sRGB samples in a Metal drawable, and presentation after resize and pan. |
+| [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
+| [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |
+| [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) | `metal4ViewportMatchesLegacyBytes` and `queueResidencyRetainsAnEvictedTextureThroughSubmission` check backend agreement and lifetime. |
+| [CMYKCanvasTests.swift](../../Tests/ChromaRenderTests/CMYKCanvasTests.swift) | `fallbackPopulatesLinearP3Cache` and `cancelledDisplayBatchCannotPublishUnwrittenTiles` guard transform fallback and cache admission. |
+| [CMYKDisplayTests.swift](../../Tests/ChromaRenderTests/CMYKDisplayTests.swift) | Compares the GPU transform with the unclipped Double CPU reference for Generic CMYK at both depths and the press profiles Chroma ships at 16 bits. Random and structured samples must each have ΔE00 ≤ 0.07 at p99 and ≤ 0.12 at maximum. |
+| [ICCDisplayParityTests.swift](../../Tests/ChromaRenderTests/ICCDisplayParityTests.swift) | Checks exact opaque paper white, zero and fractional coverage, and ΔE00 ≤ 0.12 against the Double CPU reference after association and half-float storage. |

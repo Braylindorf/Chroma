@@ -1,0 +1,42 @@
+name: Bug report
+description: Something in Chroma is broken, slow or the wrong color
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What you expected, and what you got instead. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen
+      placeholder: |
+        1. Open a 16-bit CMYK document
+        2. Choose the Brush tool
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: document
+    attributes:
+      label: Document
+      description: Its size, color mode and bit depth, and the file type if it came from a file. Attach the file if you can share it, zipped if GitHub refuses it.
+      placeholder: 6000 × 4000, RGB, 16-bit, opened from a PSD
+  - type: input
+    id: version
+    attributes:
+      label: Chroma version
+      description: Chroma › About Chroma
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: macOS version and Mac model
+      placeholder: macOS 26.2, MacBook Pro 14-inch (M3 Pro)
+    validations:
+      required: true

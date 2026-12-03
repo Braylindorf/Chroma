@@ -1,0 +1,111 @@
+import AppKit
+import ChromaCore
+import ChromaTools
+import Foundation
+
+public extension EditorSession {
+    /// Fills the selection (or the whole canvas when nil) on the active pixel layer by tiling `pattern`,
+    /// recorded as a single undo step. Routes through `editActivePixels` so standard layer/lock/mode
+    /// checks apply uniformly.
+    func fillSelection(
+        with pattern: ChromaCore.Pattern,
+        origin: IntPoint = .zero,
+        opacity: Float = 1,
+        blendMode: ChromaCore.BlendMode = .normal,
+        preserveTransparency: Bool = false
+    ) {
+        guard allows(.patternFill) else { return }
+        guard !pattern.isEmpty else { showMessage("Select a pattern first."); return }
+        editActivePixels("Fill with Pattern", allowsExact16: true) { r, d in
+            PatternOps.fill(
+                &r, canvas: d.size, selection: d.selection, pattern: pattern,
+                origin: origin, opacity: opacity, blendMode: blendMode,
+                preserveTransparency: preserveTransparency || r.surface.format == .rgba16u
+                    && d.activeLayer?.locks.contains(.transparency) == true,
+                gray: d.colorProfile.graySpace
+            )
+        }
+    }
+
+    /// Edit ▸ Fill with Pattern: fills with the currently selected pattern in `store`.
+    func fillSelectionWithCurrentPattern(store: PatternPresetStore = .shared) {
+        guard let pattern = store.selectedPattern else {
+            showMessage("No pattern is available.")
+            return
+        }
+        fillSelection(with: pattern)
+    }
+
+    /// Captures a new `Pattern` from the active selection (or the active layer's visible pixels)
+    /// and saves it into `store`. Returns `nil` when there are no pixels to capture.
+    @discardableResult
+    func definePattern(named name: String, into store: PatternPresetStore = .shared) -> ChromaCore.Pattern? {
+        guard allows(.pattern) else { return nil }
+        guard let pattern = capturePattern(named: name) else {
+            showMessage("Nothing to define a pattern from.")
+            return nil
+        }
+        store.add(pattern)
+        showMessage("Defined pattern “\(pattern.name)” (\(pattern.width) × \(pattern.height)).")
+        return pattern
+    }
+
+    /// Edit ▸ Define Pattern…: prompts for a pattern name with a preview, then saves it to `store`.
+    func promptDefinePattern(into store: PatternPresetStore = .shared) {
+        guard allows(.pattern) else { return }
+        let defaultName = store.nextDefaultName()
+        guard let preview = capturePattern(named: defaultName) else {
+            showMessage("Nothing to define a pattern from.")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Pattern Name"
+        alert.informativeText = "\(preview.width) × \(preview.height) px from \(document.selection != nil ? "the current selection" : "the active layer")."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        // The captured samples as this document shows them.
+        if let cg = PatternPresetStore.preview(preview, side: 128, tiles: false, colors: layerRows.document.profile.interface.stored) {
+            alert.icon = NSImage(cgImage: cg, size: NSSize(width: 64, height: 64))
+        }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = defaultName
+        field.placeholderString = "Pattern name"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            var saved = preview
+            saved.name = trimmed.isEmpty ? defaultName : trimmed
+            store.add(saved)
+            self?.showMessage("Defined pattern “\(saved.name)” (\(saved.width) × \(saved.height)).")
+        }
+
+        if let window = SessionWindows.shared.window(for: self) {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
+        }
+    }
+
+    private func capturePattern(named name: String) -> ChromaCore.Pattern? {
+        endPendingToolEdits()
+        let d = document
+        if let raster = d.activeLayer?.raster {
+            return PatternOps.definePattern(name: name, from: raster, canvas: d.size, selection: d.selection)
+        }
+        guard d.activeLayer != nil else { return nil }
+        if d.exact16BitEditingUnavailableReason != nil {
+            do {
+                let area = (d.selection?.bounds ?? d.bounds).intersection(d.bounds)
+                let raster = try compositor.rasterizingExact16(d, selection: d.selection, region: area)
+                return PatternOps.captureExact16(name: name, from: raster, in: area)
+            } catch {
+                showMessage(error.localizedDescription)
+                return nil
+            }
+        }
+        return PatternOps.definePattern(name: name, from: compositeImage(), selection: d.selection)
+    }
+}

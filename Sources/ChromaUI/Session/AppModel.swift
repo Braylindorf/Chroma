@@ -1,0 +1,217 @@
+// CONTRACT.
+import ChromaCore
+import ChromaIO
+import ChromaTools
+import Foundation
+import Observation
+
+public enum BackgroundContents: Hashable, Sendable {
+    case white, black, transparent, backgroundColor
+    case custom(RGBA)
+}
+
+/// Parameters for File ▸ New.
+public struct NewDocumentSpec: Hashable, Sendable {
+    public var name: String
+    public var size: IntSize
+    public var resolution: Double
+    public var colorProfile: ColorProfile { workingProfile.legacyName ?? .sRGB }
+    public var workingProfile: WorkingColorProfile
+    public var background: BackgroundContents
+    /// Contract (`ColorMode.swift`): `createDocument` applies these when it builds the document.
+    public var colorMode: ColorMode = .rgb
+    public var bitDepth: BitDepth = .eight
+    public var pixelAspectRatio: PixelAspectRatio = .square
+
+    public init(name: String = "Untitled-1", size: IntSize = IntSize(width: 1920, height: 1080), resolution: Double = 72,
+                colorProfile: ColorProfile = .sRGB, background: BackgroundContents = .white,
+                colorMode: ColorMode = .rgb, bitDepth: BitDepth = .eight, pixelAspectRatio: PixelAspectRatio = .square) {
+        self.init(name: name, size: size, resolution: resolution, workingProfile: .system(colorProfile),
+                  background: background, colorMode: colorMode, bitDepth: bitDepth, pixelAspectRatio: pixelAspectRatio)
+    }
+
+    public init(name: String, size: IntSize, resolution: Double, workingProfile: WorkingColorProfile,
+                background: BackgroundContents, colorMode: ColorMode, bitDepth: BitDepth, pixelAspectRatio: PixelAspectRatio) {
+        self.name = name; self.size = size; self.resolution = resolution
+        self.workingProfile = workingProfile; self.background = background
+        self.colorMode = colorMode; self.bitDepth = bitDepth; self.pixelAspectRatio = pixelAspectRatio
+    }
+
+    public struct Preset: Hashable, Sendable, Identifiable {
+        public var id: String { name }
+        public var name: String
+        public var size: IntSize
+        public var resolution: Double
+    }
+    public static let presets: [Preset] = [
+        Preset(name: "Default (1920 × 1080)", size: IntSize(width: 1920, height: 1080), resolution: 72),
+        Preset(name: "4K UHD", size: IntSize(width: 3840, height: 2160), resolution: 72),
+        Preset(name: "Instagram Square", size: IntSize(width: 1080, height: 1080), resolution: 72),
+        Preset(name: "Instagram Story", size: IntSize(width: 1080, height: 1920), resolution: 72),
+        Preset(name: "US Letter (300 ppi)", size: IntSize(width: 2550, height: 3300), resolution: 300),
+        Preset(name: "A4 (300 ppi)", size: IntSize(width: 2480, height: 3508), resolution: 300),
+        Preset(name: "iPhone 17 Pro", size: IntSize(width: 1206, height: 2622), resolution: 460),
+        Preset(name: "MacBook Pro 14\"", size: IntSize(width: 3024, height: 1964), resolution: 254),
+        Preset(name: "Web Banner", size: IntSize(width: 1200, height: 628), resolution: 72),
+    ]
+}
+
+/// App-wide state shared by every window: open documents, tool options, colors, swatches.
+@Observable
+@MainActor
+public final class AppModel {
+    public static let shared = AppModel()
+
+    public private(set) var sessions: [EditorSession] = []
+    public var toolOptions = ToolOptions()
+    public var foregroundColor = RGBA.black
+    public var backgroundColor = RGBA.white
+    public var swatches: [RGBA] = AppModel.defaultSwatches
+    /// The catalog profiles the pickers list, and the Color Settings they remember located files in.
+    /// Tests give an app its own library and settings.
+    @ObservationIgnored var profileLibrary: ProfileLibrary = .shared
+    var colorSettings: ColorSettings { profileLibrary.settings }
+    /// Layer ▸ Layer Style ▸ Copy Layer Style clipboard.
+    public var copiedLayerStyle: LayerStyle? { didSet { copiedLayerStyleGrayProfile = nil } }
+    @ObservationIgnored var copiedLayerStyleGrayProfile: WorkingColorProfile?
+    /// Refreshes Paste availability across this app's windows after a clipboard write.
+    var imageClipboardRevision = 0
+    /// Tool selected in the palette (shared across windows).
+    public var activeToolID: ToolID = .brush
+    /// Set by the shell so models can open windows (e.g. after File ▸ New). Receives the session id.
+    @ObservationIgnored public var openWindow: ((UUID) -> Void)? {
+        didSet {
+            guard let open = openWindow, !pendingWindows.isEmpty else { return }
+            let ids = pendingWindows
+            pendingWindows.removeAll()
+            ids.forEach(open)
+        }
+    }
+    /// Sessions created before the shell installed `openWindow` (e.g. files opened from Finder at launch).
+    @ObservationIgnored private var pendingWindows: [UUID] = []
+
+    /// Shows the window for `id`, or remembers it until the shell can open windows.
+    public func showWindow(_ id: UUID) {
+        if let open = openWindow { open(id) } else { pendingWindows.append(id) }
+    }
+    /// The document in the main window (what menu commands act on); nil when the start window or no
+    /// document window is main. Maintained by the shell from window notifications.
+    public internal(set) var activeSession: EditorSession?
+    /// Last tool used in each palette group (the slot shows it; the group's shortcut selects it).
+    public var lastToolInGroup: [ToolID.Group: ToolID] = [:]
+    /// Set by the shell: shows / hides the start window.
+    @ObservationIgnored public var openStartWindow: (() -> Void)?
+    @ObservationIgnored public var closeStartWindow: (() -> Void)?
+    /// A document-less session that hosts dialogs presented from the start window (File ▸ New with no
+    /// document open). It is never listed in `sessions`.
+    @ObservationIgnored private var _startSession: EditorSession?
+    public var startSession: EditorSession {
+        if let s = _startSession { return s }
+        let s = EditorSession(document: Document(size: IntSize(width: 1, height: 1)), name: "Start", app: self)
+        _startSession = s
+        return s
+    }
+
+    public init() {}
+
+    public func session(_ id: UUID) -> EditorSession? { sessions.first { $0.id == id } }
+
+    @discardableResult
+    public func createDocument(_ spec: NewDocumentSpec) -> EditorSession {
+        if spec.colorMode == .cmyk {
+            do { return try createInkDocument(spec, profile: .generic()) }
+            catch {
+                let target = activeSession ?? startSession
+                target.showMessage(error.localizedDescription)
+                return target
+            }
+        }
+        let bg: RGBA?
+        switch spec.background {
+        case .white: bg = .white
+        case .black: bg = .black
+        case .transparent: bg = nil
+        case .backgroundColor: bg = backgroundColor
+        case .custom(let c): bg = c
+        }
+        let mode = spec.colorMode
+        let depth = mode.clampedDepth(spec.bitDepth)
+        let profile: WorkingColorProfile
+        if mode == .grayscale, depth != .thirtyTwo {
+            profile = spec.workingProfile.graySpace == nil ? .genericGray() : spec.workingProfile
+            do { try profile.requireGray(.createDocument, depth: depth) }
+            catch {
+                let target = activeSession ?? startSession
+                target.showMessage(error.localizedDescription)
+                return target
+            }
+        } else {
+            profile = spec.workingProfile.rgbRepresentation
+        }
+        let fill = bg.map { profile.graySpace?.chromeColor($0) ?? mode.constrained($0, in: profile.cgColorSpace) }
+        var doc = Document(size: spec.size, resolution: spec.resolution, workingProfile: profile,
+                           pixelFormat: mode.pixelFormat(for: depth), background: fill)
+        doc.colorMode = mode
+        doc.bitDepth = depth
+        doc.pixelAspectRatio = spec.pixelAspectRatio.isValid ? spec.pixelAspectRatio : .square
+        let s = EditorSession(document: doc, name: spec.name, app: self)
+        if let fill, fill.a >= 1 {
+            s.openingFill = try? doc.colorProfile.displayColor(fill)
+        }
+        return present(s)
+    }
+
+    @discardableResult
+    public func open(_ url: URL) throws -> EditorSession {
+        if let existing = sessions.first(where: { $0.fileURL == url }) { showWindow(existing.id); return existing }
+        profileLibrary.load()
+        let doc = assumingColorSettings(try DocumentIO.read(from: url, labProfile: { depth in
+            assumedRGBProfile(depth: depth) ?? .sRGB
+        }, labConversion: colorSettings.conversion))
+        let s = EditorSession(document: doc, name: url.deletingPathExtension().lastPathComponent, app: self)
+        s.fileURL = url
+        sessions.append(s)
+        showWindow(s.id)
+        return s
+    }
+
+    public func close(_ session: EditorSession) {
+        sessions.removeAll { $0 === session }
+        if activeSession === session { activeSession = nil }
+        if sessions.isEmpty { openStartWindow?() }
+    }
+
+    /// Opens a window for an already-built document (Image ▸ Duplicate, drag-outs).
+    @discardableResult
+    public func adopt(_ document: Document, name: String) -> EditorSession {
+        present(EditorSession(document: document, name: name, app: self))
+    }
+
+    /// Registers a new session and opens its window.
+    @discardableResult
+    func present(_ session: EditorSession) -> EditorSession {
+        sessions.append(session)
+        showWindow(session.id)
+        return session
+    }
+
+    /// File ▸ New: presents the New Document dialog on `session`'s window, or on the start window
+    /// when no document is focused.
+    public func presentNewDocument(from session: EditorSession?) {
+        if let session, sessions.contains(where: { $0 === session }) {
+            session.activeDialog = .newDocument
+        } else {
+            openStartWindow?()
+            startSession.activeDialog = .newDocument
+        }
+    }
+
+    public func swapColors() { swap(&foregroundColor, &backgroundColor) }
+    public func resetColors() { foregroundColor = .black; backgroundColor = .white }
+
+    public static let defaultSwatches: [RGBA] = [
+        "FFFFFF", "D9D9D9", "A6A6A6", "737373", "404040", "000000",
+        "FF3B30", "FF9500", "FFCC00", "34C759", "00C7BE", "30B0C7",
+        "007AFF", "5856D6", "AF52DE", "FF2D55", "A2845E", "8E8E93",
+    ].compactMap { RGBA(hex: $0) }
+}
