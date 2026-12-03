@@ -82,7 +82,7 @@ enum VectorGeometry {
         switch layer.content {
         case .text(var text, let rendered):
             text.origin = text.origin.applying(documentScale)
-            text.fontSize *= scalar
+            text = text.scalingCharacterSizes(by: scalar)
             if let box = text.boxSize {
                 text.boxSize = CGSize(width: box.width * scalar, height: box.height * scalar)
             }

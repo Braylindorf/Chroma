@@ -68,17 +68,28 @@ public enum TextBoxGeometry {
         guard let box = text.boxSize else { return text }
         let layout = TextLayout(text)
         let ns = text.string as NSString
-        var string = ""
-        for line in layout.lines where line.range.length > 0 {
-            var piece = ns.substring(with: line.range)
-            if !line.endsParagraph {
-                while let last = piece.unicodeScalars.last, last == " " || last == "\t" { piece.unicodeScalars.removeLast() }
-                piece += "\n"
-            }
-            string += piece
-        }
         var out = text
-        out.string = string
+        if text.runs.isEmpty {
+            var string = ""
+            for line in layout.lines where line.range.length > 0 {
+                var piece = ns.substring(with: line.range)
+                if !line.endsParagraph {
+                    while let last = piece.unicodeScalars.last, last == " " || last == "\t" {
+                        piece.unicodeScalars.removeLast()
+                    }
+                    piece += "\n"
+                }
+                string += piece
+            }
+            out.string = string
+        } else {
+            // Work backward so preceding line ranges still refer to their original offsets.
+            for line in layout.lines.reversed() where !line.endsParagraph {
+                let end = NSMaxRange(line.range)
+                let trimmed = trailingSpaces(in: line.range, string: ns)
+                out = out.replacingCharacters(in: NSRange(location: end - trimmed, length: trimmed), with: "\n")
+            }
+        }
         out.boxSize = nil
         let pointWidth = TextLayout(out).size.width
         let shift = (box.width - pointWidth) * flush(text.alignment)
@@ -96,12 +107,18 @@ public enum TextBoxGeometry {
             let end = line.range.location + line.range.length
             guard end <= index else { break }
             // Trailing spaces removed, one newline added.
-            var trimmed = 0
-            var i = end - 1
-            while i >= line.range.location, ns.character(at: i) == 0x20 || ns.character(at: i) == 0x09 { trimmed += 1; i -= 1 }
-            shift += 1 - trimmed
+            shift += 1 - trailingSpaces(in: line.range, string: ns)
         }
         return max(0, index + shift)
+    }
+
+    private static func trailingSpaces(in range: NSRange, string: NSString) -> Int {
+        let end = NSMaxRange(range)
+        var i = end
+        while i > range.location, string.character(at: i - 1) == 0x20 || string.character(at: i - 1) == 0x09 {
+            i -= 1
+        }
+        return end - i
     }
 
     static func flush(_ a: TextAlignment) -> CGFloat {

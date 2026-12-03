@@ -76,6 +76,11 @@ extension EditorSession {
     /// Sets the text being edited like `style`, in the open edit: it commits, cancels and undoes with the typing.
     func restyleEditedText(_ style: TextContent) { InlineTextEditorController.open(for: self)?.restyle(style) }
 
+    /// Sets a whole-layer character attribute inside the open edit.
+    func restyleEditedCharacter(_ change: TextRunStyle) {
+        InlineTextEditorController.open(for: self)?.restyleCharacter(change)
+    }
+
     /// A control finished its change: the next one is a new step.
     func finishRestylingEditedText() { InlineTextEditorController.open(for: self)?.finishRestyling() }
 

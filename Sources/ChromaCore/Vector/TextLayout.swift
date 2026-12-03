@@ -46,6 +46,7 @@ public struct TextLayout {
     public let size: CGSize
     /// UTF-16 length of the string.
     public let length: Int
+    let hasRuns: Bool
 
     /// The text frame in text-local coordinates.
     public var frame: CGRect { CGRect(origin: .zero, size: size) }
@@ -66,7 +67,10 @@ public struct TextLayout {
         if text.tracking != 0 {
             attributes[NSAttributedString.Key(kCTKernAttributeName as String)] = text.tracking / 1000 * Double(fontSize)
         }
-        let attributed = NSAttributedString(string: text.string, attributes: attributes)
+        let hasRuns = !text.runs.isEmpty
+        self.hasRuns = hasRuns
+        let attributed = hasRuns ? Self.mixedString(for: text, font: font, attributes: attributes)
+            : NSAttributedString(string: text.string, attributes: attributes)
         self.attributedString = attributed
         let ns = text.string as NSString
         length = ns.length
@@ -83,7 +87,9 @@ public struct TextLayout {
         var start = 0
         while start < length {
             var count = CTTypesetterSuggestLineBreak(typesetter, start, Double(wrapWidth))
-            if count <= 0 { count = 1 }
+            if count <= 0 {
+                count = hasRuns ? ns.rangeOfComposedCharacterSequence(at: start).length : 1
+            }
             count = min(count, length - start)
             let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
             var a: CGFloat = 0, d: CGFloat = 0, l: CGFloat = 0
@@ -98,13 +104,19 @@ public struct TextLayout {
                 if contentEnd > start, ns.character(at: contentEnd) == 0x0A, ns.character(at: contentEnd - 1) == 0x0D { contentEnd -= 1 }
             }
             raws.append(Raw(range: NSRange(location: start, length: count), contentEnd: contentEnd, line: line,
-                            ascent: max(a, fontAscent), descent: max(d, fontDescent), leading: max(l, fontLeading),
+                            ascent: hasRuns && a + d > 0 ? max(a, 0) : max(a, fontAscent),
+                            descent: hasRuns && a + d > 0 ? max(d, 0) : max(d, fontDescent),
+                            leading: hasRuns && a + d > 0 ? max(l, 0) : max(l, fontLeading),
                             width: visible, endsParagraph: hardBreak))
             start += count
         }
         if length == 0 || Self.isLineTerminator(ns.character(at: length - 1)) {
+            let style = hasRuns ? text.typingStyle(at: length) : TextRunStyle()
+            let face = hasRuns ? Self.font(named: style.fontName ?? text.fontName, size: style.fontSize ?? text.fontSize) : font
+            let shift = style.baselineShift ?? 0
             raws.append(Raw(range: NSRange(location: length, length: 0), contentEnd: length, line: nil,
-                            ascent: fontAscent, descent: fontDescent, leading: fontLeading, width: 0, endsParagraph: true))
+                            ascent: max(0, CTFontGetAscent(face) + shift), descent: max(0, CTFontGetDescent(face) - shift),
+                            leading: CTFontGetLeading(face), width: 0, endsParagraph: true))
         }
         if !raws.isEmpty { raws[raws.count - 1].endsParagraph = true }
 
@@ -222,7 +234,13 @@ public struct TextLayout {
         guard let ct = line.ctLine else { return line.range.location }
         let i = CTLineGetStringIndexForPosition(ct, CGPoint(x: x - line.x, y: 0))
         if i == kCFNotFound { return line.range.location }
-        return clamp(i, line.range.location, line.contentEnd)
+        let index = clamp(i, line.range.location, line.contentEnd)
+        guard hasRuns, index > line.range.location, index < line.contentEnd else { return index }
+        let cluster = (text.string as NSString).rangeOfComposedCharacterSequence(at: index)
+        guard cluster.location < index else { return index }
+        let start = max(cluster.location, line.range.location), end = min(NSMaxRange(cluster), line.contentEnd)
+        let startDistance = abs(x - caretX(start, inLine: n)), endDistance = abs(x - caretX(end, inLine: n))
+        return startDistance <= endDistance ? start : end
     }
 
     /// Selection highlight rectangles (text-local) for a UTF-16 range.
@@ -233,12 +251,46 @@ public struct TextLayout {
         for (n, line) in lines.enumerated() {
             let ls = line.range.location, le = ls + line.range.length
             guard lo < le, hi > ls else { continue }
-            let a = max(lo, ls), b = max(a, min(hi, line.contentEnd))
-            let x0 = caretX(a, inLine: n)
-            var x1 = caretX(b, inLine: n)
-            // Selected line terminator: show a sliver past the line end.
-            if hi > line.contentEnd, line.contentEnd < le { x1 += CGFloat(text.fontSize) * 0.25 }
-            if x1 > x0 { rects.append(CGRect(x: x0, y: line.top, width: x1 - x0, height: line.height)) }
+            let a = max(lo, ls), b = min(hi, line.contentEnd)
+            if !hasRuns {
+                let x0 = caretX(a, inLine: n)
+                var x1 = caretX(max(a, b), inLine: n)
+                if hi > line.contentEnd, line.contentEnd < le { x1 += CGFloat(text.fontSize) * 0.25 }
+                if x1 > x0 { rects.append(CGRect(x: x0, y: line.top, width: x1 - x0, height: line.height)) }
+                continue
+            }
+            var intervals: [ClosedRange<CGFloat>] = []
+            var endIsRTL = false
+            var trailingX = caretX(line.contentEnd, inLine: n)
+            if let ct = line.ctLine {
+                for run in CTLineGetGlyphRuns(ct) as! [CTRun] {
+                    guard let span = GlyphSpan(run) else { continue }
+                    if line.contentEnd > ls, span.range.contains(line.contentEnd - 1) {
+                        endIsRTL = span.rightToLeft
+                        trailingX = line.x + span.x(at: line.contentEnd, in: ct)
+                    }
+                    let start = max(span.range.lowerBound, a), end = min(span.range.upperBound, b)
+                    guard start < end else { continue }
+                    let x0 = line.x + span.x(at: start, in: ct)
+                    let x1 = line.x + span.x(at: end, in: ct)
+                    if x0 != x1 { intervals.append(min(x0, x1)...max(x0, x1)) }
+                }
+            }
+            if hi > line.contentEnd, line.contentEnd < le {
+                let width = CGFloat(text.typingStyle(at: line.contentEnd).fontSize ?? text.fontSize) * 0.25
+                intervals.append(endIsRTL ? (trailingX - width)...trailingX : trailingX...(trailingX + width))
+            }
+            var merged: [ClosedRange<CGFloat>] = []
+            for interval in intervals.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                if let last = merged.last, last.upperBound >= interval.lowerBound {
+                    merged[merged.count - 1] = last.lowerBound...max(last.upperBound, interval.upperBound)
+                } else {
+                    merged.append(interval)
+                }
+            }
+            rects.append(contentsOf: merged.map {
+                CGRect(x: $0.lowerBound, y: line.top, width: $0.upperBound - $0.lowerBound, height: line.height)
+            })
         }
         return rects
     }
@@ -252,7 +304,11 @@ public struct TextLayout {
             if !b.isEmpty {
                 r = r.union(CGRect(x: line.x + b.minX, y: line.baseline - b.maxY, width: b.width, height: b.height))
             }
-            for d in decorationRects(line) { r = r.union(d) }
+            if hasRuns {
+                for decoration in mixedDecorations(line) { r = r.union(decoration.rect) }
+            } else {
+                for d in decorationRects(line) { r = r.union(d) }
+            }
         }
         return r.isNull || r.isEmpty ? nil : r
     }
@@ -278,8 +334,16 @@ public struct TextLayout {
     /// Draws visible lines into a y-down context whose CTM maps text-local coordinates, using the
     /// context's current fill color.
     public func draw(in ctx: CGContext) {
+        draw(in: ctx, runColors: nil)
+    }
+
+    func draw(in ctx: CGContext, runColors: [CGColor]?) {
         ctx.textMatrix = .identity
         for line in lines where line.isVisible {
+            if hasRuns {
+                drawMixed(line, in: ctx, colors: runColors)
+                continue
+            }
             if let ct = line.ctLine {
                 ctx.saveGState()
                 ctx.translateBy(x: line.x, y: line.baseline)

@@ -187,10 +187,11 @@ public final class InlineTextEditorController {
         if autoNames.contains(layer.name), layer.name != newName {
             session.document.updateLayer(id) { $0.name = newName }
         }
+        let paint = UsedPaint.color(text.typingStyle(at: head).color ?? text.color)
         if isNew {
-            session.commit("Type Layer", painting: .color(text.color))
+            session.commit("Type Layer", painting: paint)
         } else if text != committedText || session.document.layer(id)?.name != committedLayer?.name {
-            session.commit("Edit Type Layer", painting: .color(text.color))
+            session.commit("Edit Type Layer", painting: paint)
         } else if let c = committedLayer {
             session.restoreCommittedLayer(c)   // unchanged: drop the re-rendered copy, no history step
         }
@@ -242,11 +243,13 @@ public final class InlineTextEditorController {
         appliedStyle = new
         guard new != old, syncWithDocument() else { return }
         var t = text
-        if new.fontName != old.fontName { t.fontName = new.fontName }
-        if new.fontSize != old.fontSize { t.fontSize = new.fontSize }
+        t = t.settingCharacterStyle(TextRunStyle(
+            fontName: new.fontName != old.fontName ? new.fontName : nil,
+            fontSize: new.fontSize != old.fontSize ? new.fontSize : nil,
+            color: new.color != old.color ? new.color : nil
+        ))
         if new.alignment != old.alignment { t.alignment = new.alignment }
         if new.antialiased != old.antialiased { t.antialiased = new.antialiased }
-        if new.color != old.color { t.color = new.color }
         guard t != text else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastOptionsBarChange > Self.optionsBarPause, case .optionsBarSetting = openStep { openStep = nil }
@@ -258,12 +261,29 @@ public final class InlineTextEditorController {
     /// A Type setting changed in the Properties panel: it applies to the text at once. Everything up to
     /// `finishRestyling` (a slider's drag, a number being typed) is one step.
     func restyle(_ style: TextContent) {
-        guard syncWithDocument(), let session else { return }
-        var t = text.styled(as: style)
-        t.color = session.document.constrainColor(t.color)
-        guard t != text else { return }
+        restyle { text in
+            var result = text
+            result.lineSpacing = style.lineSpacing
+            result.alignment = style.alignment
+            result.antialiased = style.antialiased
+            return result
+        }
+    }
+
+    func restyleCharacter(_ change: TextRunStyle) {
+        restyle { text in
+            var change = change
+            if let color = change.color, let session { change.color = session.document.constrainColor(color) }
+            return text.settingCharacterStyle(change)
+        }
+    }
+
+    private func restyle(_ edit: (TextContent) -> TextContent) {
+        guard syncWithDocument() else { return }
+        let result = edit(text)
+        guard result != text else { return }
         recordStep(.panelSetting)
-        show(t, anchor: anchor, head: head)
+        show(result, anchor: anchor, head: head)
     }
 
     func finishRestyling() {
@@ -391,8 +411,11 @@ public final class InlineTextEditorController {
         var p = session.viewport.viewToDocument(hostPoint, viewSize: host.bounds.size)
         let mods = CanvasNSView.modifiers(modifiers)
         if let snapper = r.snapper, !mods.disablesSnapping { p = snapper.snap(p, zoom: session.viewport.zoom) }
-        var resized = TextBoxGeometry.resize(r.start, handle: r.handle, to: p).styled(as: text)
-        resized.string = text.string
+        let geometry = TextBoxGeometry.resize(r.start, handle: r.handle, to: p)
+        var resized = text
+        resized.origin = geometry.origin
+        resized.boxSize = geometry.boxSize
+        resized.transform = geometry.transform
         snapFeedback = r.snapper?.feedback(forPoint: TextBoxGeometry.handles(of: resized)[r.handle])
         guard resized != text else { session.invalidateOverlay(); return }
         recordStep(.boxDrag)
@@ -428,11 +451,8 @@ public final class InlineTextEditorController {
         let r = clampRange(range)
         let normalized = replacement.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         recordStep(typing ? .typing : nil)
-        let ns = NSMutableString(string: text.string)
-        ns.replaceCharacters(in: r, with: normalized)
-        let after = selectAfter ?? NSRange(location: r.location + (normalized as NSString).length, length: 0)
-        var t = text
-        t.string = ns as String
+        let after = selectAfter ?? NSRange(location: r.location + normalized.utf16.count, length: 0)
+        var t = text.replacingCharacters(in: r, with: normalized)
         // Point text keeps its alignment anchor fixed (center/right text grows both ways / leftward).
         if t.boxSize == nil {
             let flush: CGFloat = switch t.alignment { case .center: 0.5; case .right: 1; default: 0 }

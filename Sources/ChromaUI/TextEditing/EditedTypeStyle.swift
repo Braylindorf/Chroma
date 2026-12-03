@@ -5,16 +5,13 @@ import Observation
 
 extension TextContent {
     /// The character and paragraph settings alone, without the words or where they are.
-    var style: TextContent { TextContent().styled(as: self) }
-
-    /// The same words in the same place, set like `other`.
-    func styled(as other: TextContent) -> TextContent {
-        var t = other
-        t.string = string
-        t.origin = origin
-        t.boxSize = boxSize
-        t.transform = transform
-        return t
+    var style: TextContent {
+        var result = withRuns([])
+        result.string = ""
+        result.origin = .zero
+        result.boxSize = nil
+        result.transform = .identity
+        return result
     }
 }
 

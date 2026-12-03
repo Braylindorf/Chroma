@@ -262,6 +262,11 @@ extended-range RGB space so authored components and antialiased coverage reach t
 Float32 precision. Rasterizing the editable layer keeps these tiles. Vector shapes have solid fills
 and strokes. Gradient overlays use the shared layer-effect pipeline.
 
+Text uses `TextLayout` for both the glyph positions and the inline editor's caret geometry. Character
+runs supply Core Text with font, tracking and baseline attributes. The renderer draws shaped runs and
+their decoration bars in the destination drawing space, including the associated Float32 intermediate for
+exact UInt16. Uniform text uses the single-color line drawing path.
+
 A cubic shape's `CubicOutline` stores subpaths and their handles in untransformed document pixels.
 `ShapeContent.transform` maps that outline to the canvas. Its `rect` does not define the outline.
 `CubicShapeDrawing` fills by nonzero winding, including the implicit closing edge of open contours,

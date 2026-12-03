@@ -154,19 +154,19 @@ public enum TextAlignment: String, Codable, Sendable, CaseIterable { case left, 
 
 /// Editable text. The layer also keeps a rendered raster (see `LayerContent.text`).
 public struct TextContent: Codable, Sendable, Equatable {
-    public var string: String
+    public var string: String { didSet { refreshRuns() } }
     /// PostScript font name, e.g. "HelveticaNeue-Bold".
-    public var fontName: String
+    public var fontName: String { didSet { refreshRuns() } }
     /// Point size in document pixels.
-    public var fontSize: Double
-    public var color: RGBA
+    public var fontSize: Double { didSet { refreshRuns() } }
+    public var color: RGBA { didSet { refreshRuns() } }
     public var alignment: TextAlignment
     /// Line height multiplier (1 = font default).
     public var lineSpacing: Double
     /// Extra spacing in 1/1000 em (tracking units).
-    public var tracking: Double
-    public var isUnderlined: Bool
-    public var isStrikethrough: Bool
+    public var tracking: Double { didSet { refreshRuns() } }
+    public var isUnderlined: Bool { didSet { refreshRuns() } }
+    public var isStrikethrough: Bool { didSet { refreshRuns() } }
     public var antialiased: Bool
     /// Top-left of the text frame in document coordinates.
     public var origin: CGPoint
@@ -174,6 +174,20 @@ public struct TextContent: Codable, Sendable, Equatable {
     public var boxSize: CGSize?
     /// Extra transform applied about `origin` (from Free Transform).
     public var transform: CGAffineTransform
+
+    /// Sorted, nonoverlapping UTF-16 overrides. The optional storage omits the key for uniform text.
+    public var runs: [TextRun] { storedRuns ?? [] }
+    var storedRuns: [TextRun]?
+
+    private enum CodingKeys: String, CodingKey {
+        case string, fontName, fontSize, color, alignment, lineSpacing, tracking, isUnderlined, isStrikethrough
+        case antialiased, origin, boxSize, transform
+        case storedRuns = "runs"
+    }
+
+    private mutating func refreshRuns() {
+        if let storedRuns { storeNormalizedRuns(storedRuns) }
+    }
 
     public init(string: String = "", fontName: String = "HelveticaNeue", fontSize: Double = 48,
                 color: RGBA = .black, alignment: TextAlignment = .left, origin: CGPoint = .zero) {

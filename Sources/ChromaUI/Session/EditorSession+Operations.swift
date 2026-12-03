@@ -274,8 +274,7 @@ public extension EditorSession {
         if let reason = toolUnavailableReason(.text) ?? document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         // The open editor follows its layer, so editing that layer's text keeps the edit going.
         endPendingToolEdits(sparing: id == textEditingLayerID ? .text : nil)
-        var text = text
-        text.color = document.constrainColor(text.color)
+        let text = text.mappingColors(document.constrainColor)
         let baseline = committedDocument.layer(id)?.raster
         let raster = TextRenderer.render(text, colorSpace: document.colorSpace, format: vectorRasterFormat(id), retaining: baseline)
         document.updateLayer(id) { $0.content = .text(text, rendered: raster) }

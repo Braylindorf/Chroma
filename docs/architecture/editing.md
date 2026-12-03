@@ -428,6 +428,14 @@ groups holding the target, before the gesture records its revision, so the click
 The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the same `autoSelectTarget`, so it
 always shows what a click would select.
 
+## Text character styles
+
+`TextContent` holds base character settings and optional UTF-16 runs. Range edits preserve unrelated
+attributes. Replacement inherits the character style before the insertion, or the first character's
+style at the start. Whole-layer character commands clear the corresponding override from every run.
+Image resizing scales run sizes and baseline shifts with the base font; affine transforms apply to the
+laid-out glyphs. Profile and mode edits convert base and run colors together.
+
 ## Workers
 
 Tools and contexts are main-actor. The following workers have different input and delivery rules. Do not copy

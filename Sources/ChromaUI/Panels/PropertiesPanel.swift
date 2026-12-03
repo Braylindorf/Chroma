@@ -109,6 +109,7 @@ private struct TextProperties: View {
                 // Being edited on the canvas: the changes belong to that edit.
                 TextEditorFields(text: Binding(get: { EditedTypeStyle.shared.style(of: layerID, in: session) ?? style },
                                                set: { session.restyleEditedText($0) }),
+                                 onCharacterChange: { session.restyleEditedCharacter($0) },
                                  onCommit: { session.finishRestylingEditedText() })
                     .onSubmit { session.focusEditedText() }
             } else {
@@ -129,7 +130,20 @@ private struct TextProperties: View {
 
 private struct TextEditorFields: View {
     @Binding var text: TextContent
+    var onCharacterChange: ((TextRunStyle) -> Void)? = nil
     var onCommit: () -> Void
+
+    private func character<V>(_ field: KeyPath<TextContent, V>,
+                              _ attribute: WritableKeyPath<TextRunStyle, V?>,
+                              commit: Bool = false) -> Binding<V> {
+        Binding(get: { text[keyPath: field] }, set: { value in
+            var change = TextRunStyle()
+            change[keyPath: attribute] = value
+            if let onCharacterChange { onCharacterChange(change) }
+            else { text = text.settingCharacterStyle(change) }
+            if commit { onCommit() }
+        })
+    }
 
     var body: some View {
         let family = NSFont(name: text.fontName, size: Theme.NS.textBody.pointSize)?.familyName ?? text.fontName
@@ -140,25 +154,25 @@ private struct TextEditorFields: View {
             }
         PanelSection(title: "Character") {
             LabeledContent {
-                FontFamilyPicker(fontName: Binding(get: { text.fontName }, set: { text.fontName = $0; onCommit() }))
+                FontFamilyPicker(fontName: character(\.fontName, \.fontName, commit: true))
             } label: {
                 Text("Font").font(Theme.textLabel).foregroundStyle(Theme.muted)
             }
-            ChromaMenuPicker(label: "Style", selection: Binding(get: { text.fontName }, set: { text.fontName = $0; onCommit() })) {
+            ChromaMenuPicker(label: "Style", selection: character(\.fontName, \.fontName, commit: true)) {
                 ForEach(members, id: \.ps) { Text($0.style).tag($0.ps) }
                 if !members.contains(where: { $0.ps == text.fontName }) { Text(text.fontName).tag(text.fontName) }
             }
-            NumericSliderRow(label: "Size", value: $text.fontSize, range: 1...1296, precision: 1, unit: "px", scale: .power(2.5), onCommit: onCommit)
-            ColorWellRow(label: "Color", color: $text.color, editsStoredColor: true, onCommit: onCommit)
-            NumericSliderRow(label: "Tracking", value: $text.tracking, range: -1000...10000, unit: "‰", scale: .linear, onCommit: onCommit)
+            NumericSliderRow(label: "Size", value: character(\.fontSize, \.fontSize), range: 1...1296, precision: 1, unit: "px", scale: .power(2.5), onCommit: onCommit)
+            ColorWellRow(label: "Color", color: character(\.color, \.color), editsStoredColor: true, onCommit: onCommit)
+            NumericSliderRow(label: "Tracking", value: character(\.tracking, \.tracking), range: -1000...10000, unit: "‰", scale: .linear, onCommit: onCommit)
             NumericSliderRow(label: "Line spacing", value: $text.lineSpacing, range: 0.5...4, precision: 2, unit: "×", onCommit: onCommit)
         }
         PanelSection(title: "Paragraph") {
             ChromaSegmented("Alignment", selection: Binding(get: { text.alignment }, set: { text.alignment = $0; onCommit() }),
                             options: [(TextAlign.left, "Left"), (.center, "Center"), (.right, "Right"), (.justified, "Justify")])
             HStack(spacing: Theme.space4) {
-                Toggle("Underline", isOn: Binding(get: { text.isUnderlined }, set: { text.isUnderlined = $0; onCommit() })).toggleStyle(.chroma)
-                Toggle("Strikethrough", isOn: Binding(get: { text.isStrikethrough }, set: { text.isStrikethrough = $0; onCommit() })).toggleStyle(.chroma)
+                Toggle("Underline", isOn: character(\.isUnderlined, \.isUnderlined, commit: true)).toggleStyle(.chroma)
+                Toggle("Strikethrough", isOn: character(\.isStrikethrough, \.isStrikethrough, commit: true)).toggleStyle(.chroma)
             }
             Toggle("Smooth edges", isOn: Binding(get: { text.antialiased }, set: { text.antialiased = $0; onCommit() })).toggleStyle(.chroma)
         }
@@ -172,8 +186,22 @@ private extension TextContent {
         func carry<V: Equatable>(_ field: WritableKeyPath<TextContent, V>) {
             if self[keyPath: field] != before[keyPath: field] { result[keyPath: field] = self[keyPath: field] }
         }
-        carry(\.string); carry(\.fontName); carry(\.fontSize); carry(\.color); carry(\.alignment)
-        carry(\.lineSpacing); carry(\.tracking); carry(\.isUnderlined); carry(\.isStrikethrough); carry(\.antialiased)
+        func changed<V: Equatable>(_ field: KeyPath<TextContent, V>,
+                                   _ attribute: KeyPath<TextRunStyle, V?>) -> V? {
+            let value = self[keyPath: field]
+            if value != before[keyPath: field] { return value }
+            // Selecting the existing base value can still clear overrides.
+            if before.runs.contains(where: { $0.style[keyPath: attribute] != nil }),
+               !runs.contains(where: { $0.style[keyPath: attribute] != nil }) { return value }
+            return nil
+        }
+        result = result.settingCharacterStyle(TextRunStyle(
+            fontName: changed(\.fontName, \.fontName), fontSize: changed(\.fontSize, \.fontSize),
+            color: changed(\.color, \.color), tracking: changed(\.tracking, \.tracking),
+            isUnderlined: changed(\.isUnderlined, \.isUnderlined),
+            isStrikethrough: changed(\.isStrikethrough, \.isStrikethrough)
+        ))
+        carry(\.alignment); carry(\.lineSpacing); carry(\.antialiased)
         carry(\.origin); carry(\.boxSize); carry(\.transform)
         return result
     }

@@ -38,16 +38,17 @@ public enum TextRenderer {
     }
 
     static func drawing(_ text: TextContent, colorSpace: CGColorSpace) -> VectorDrawing? {
-        guard text.color.a > 0 else { return nil }
+        guard text.hasVisibleCharacterColor else { return nil }
         let layout = TextLayout(text)
         guard let ink = layout.inkBounds else { return nil }
         let docRect = ink.applying(layout.localToDocument)
         guard docRect.minX.isFinite, docRect.minY.isFinite, docRect.maxX.isFinite, docRect.maxY.isFinite else { return nil }
+        let colors = layout.hasRuns ? layout.mixedColors(in: colorSpace) : nil
         return VectorDrawing(bounds: docRect) { ctx in
             configure(ctx, antialiased: text.antialiased)
             ctx.concatenate(layout.localToDocument)
             ctx.setFillColor(text.color.cgColor(in: colorSpace))
-            layout.draw(in: ctx)
+            layout.draw(in: ctx, runColors: colors)
         }
     }
 

@@ -66,7 +66,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 
 | Version emitted | First matching condition in [`NativeDocument.write`](../../Sources/ChromaIO/NativeDocument.swift) |
 | --- | --- |
-| 1.9 | Editable cubic shapes require the manifest feature `cubic-shapes`. |
+| 1.9 | Cubic shape layers declare `cubic-shapes`. Text layers with character overrides declare `text-runs`. |
 | 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
 | 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
@@ -96,8 +96,11 @@ Version 1.9 declares a `features` list and a `baseVersion` for the existing stor
 The reader rejects unknown feature names before decoding layer content and applies the base version's
 ICC, tile and mask checks. Cubic shapes use the `cubicPath` kind and require `cubic-shapes`, even in nested
 groups. Each outline is limited to 65,536 subpaths and 65,536 total anchors. Its coordinates and handles
-must be finite with magnitude at most one billion document pixels. Documents without cubic shapes use
-the corresponding base version and omit both feature fields.
+must be finite with magnitude at most one billion document pixels. Text overrides use the optional
+`runs` key. The reader requires `text-runs` for that key and rejects ranges outside the string, ranges that
+split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A document can
+declare both features. Documents without either feature use the corresponding base version and omit both
+feature fields. PSD exports editable text through its rendered layer pixels.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and

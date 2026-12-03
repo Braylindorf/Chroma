@@ -201,7 +201,7 @@ public enum LayerAlignment {
             if shape.stroke?.a == 0 { shape.stroke = nil }
             rect = ShapeRenderer.inkBounds(of: shape)
         case .text(let text, _):
-            guard text.color.a > 0, !text.string.allSatisfy(\.isWhitespace) else { return nil }
+            guard text.hasVisibleCharacterColor, !text.string.allSatisfy(\.isWhitespace) else { return nil }
             rect = TextRenderer.framePath(of: text).boundingBoxOfPath
         case .group(let group):
             if let board = group.artboard { return board.rect.cgRect }

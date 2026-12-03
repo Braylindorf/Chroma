@@ -184,6 +184,19 @@ private struct ModeProjection: @unchecked Sendable {
     }
 
     func tile(_ bytes: UnsafeMutableRawPointer, format: PixelFormat) -> Bool {
+        if format == .rgba16u, let gray {
+            let words = bytes.assumingMemoryBound(to: SIMD4<UInt16>.self)
+            var modified = false
+            for i in 0..<(Tile.size * Tile.size) {
+                let pixel = words[i]
+                if pixel.x == pixel.y, pixel.y == pixel.z { continue }
+                let color = RGBA(r: Float(pixel.x) / 65535, g: Float(pixel.y) / 65535, b: Float(pixel.z) / 65535)
+                let code = Exact16.quantize(gray.constrain(color).r)
+                words[i] = SIMD4(code, code, code, pixel.w)
+                modified = true
+            }
+            return modified
+        }
         if format == .rgba8, let gray {
             let rgba = bytes.assumingMemoryBound(to: UInt8.self)
             var modified = false
@@ -240,9 +253,14 @@ private extension Layer {
 
         var changed = false
         let oldRaster = previous?[id]?.raster
+        // Mixed text can contain intrinsic color glyphs even when its authored paint is neutral.
+        let mixedText: Bool = if case .text(let text, _) = content { !text.runs.isEmpty } else { false }
         withRaster { raster in
-            // The exact import and native reader validate neutral codes. Metadata edits keep the cache bytes.
-            guard (projectsExactSource || raster.surface.format != .rgba16u), format != .rgba16u else { return }
+            let projectsTextCache = mixedText && projection.gray != nil
+                && format == .rgba16u && raster.surface.format == .rgba16u
+            // Native exact imports already carry validated neutral codes.
+            guard projectsTextCache || ((projectsExactSource || raster.surface.format != .rgba16u) && format != .rgba16u)
+            else { return }
             if previous == nil, projection.gray == nil {
                 raster.surface = raster.surface.mapPixels(to: format, projection.pixel)
                 if projectsExactSource { raster.declaredExtent = nil }
@@ -268,11 +286,10 @@ private extension Layer {
         case .solidColor(let color):
             let value = projection.color(color)
             if value != color { content = .solidColor(value); changed = true }
-        case .text(var text, let raster):
-            let value = projection.color(text.color)
-            if value != text.color {
-                text.color = value
-                content = .text(text, rendered: raster)
+        case .text(let text, let raster):
+            let value = text.mappingColors(projection.color)
+            if value != text {
+                content = .text(value, rendered: raster)
                 changed = true
             }
         case .shape(var shape, let raster):
