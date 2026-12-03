@@ -217,13 +217,18 @@ struct BlendMenu: View {
     }
 }
 
+/// New, Add, Subtract and Intersect for `setting`: the mode the selection tools share, or a tool's own.
 struct SelectionModeControl: View {
+    var setting: WritableKeyPath<ToolOptions, SelectionMode> = \.selection.mode
+    /// The keys that add, as the Add button names them.
+    var addKeys = "⇧"
     @Environment(EditorSession.self) private var session
-    static func mode(for session: EditorSession) -> Binding<SelectionMode> {
-        Binding(get: { session.options.selection.mode }, set: { session.options.selection.mode = $0 })
+    static func mode(for session: EditorSession,
+                     setting: WritableKeyPath<ToolOptions, SelectionMode> = \.selection.mode) -> Binding<SelectionMode> {
+        Binding(get: { session.options[keyPath: setting] }, set: { session.options[keyPath: setting] = $0 })
     }
     var body: some View {
-        OptionSegments(selection: Self.mode(for: session),
+        OptionSegments(selection: Self.mode(for: session, setting: setting),
                        options: SelectionMode.allCases,
                        symbol: { m in
                            switch m {
@@ -236,7 +241,7 @@ struct SelectionModeControl: View {
                        title: { m in
                            switch m {
                            case .replace: "New selection"
-                           case .add: "Add to selection (hold ⇧)"
+                           case .add: "Add to selection (hold \(addKeys))"
                            case .subtract: "Subtract from selection (hold ⌥)"
                            case .intersect: "Intersect with selection (hold ⇧⌥)"
                            }

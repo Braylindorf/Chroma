@@ -1,7 +1,7 @@
 import ChromaCore
 import ChromaTools
 @testable import ChromaUI
-import CoreGraphics
+import Foundation
 import Testing
 
 @MainActor @Suite(.serialized)
@@ -277,6 +277,383 @@ struct SelectionBrushAndMarqueeTests {
         #expect(session.document.selection?.mask[15, 0] == 255)
         #expect(session.document.selection?.mask[155, size.height - 1] == 255)
         #expect(session.document.selection?.mask[70, 10] == 0)
+    }
+
+    // MARK: Selection Brush modes
+
+    /// Keys held at pointer-down.
+    nonisolated private static let keys: [ToolModifiers] = [[], [.shift], [.option], [.shift, .option]]
+
+    /// What a stroke does for each setting (row) and `keys` entry (column).
+    nonisolated private static let strokeModes: [(setting: SelectionMode, strokes: [SelectionMode])] = [
+        (.replace, [.replace, .add, .subtract, .intersect]),
+        (.add, [.add, .add, .subtract, .intersect]),
+        (.subtract, [.subtract, .add, .add, .intersect]),
+        (.intersect, [.intersect, .add, .subtract, .intersect]),
+    ]
+
+    /// Every mode combines the stroke's strongest coverage with the selection, on a path that crosses and retraces itself.
+    @Test(arguments: SelectionMode.allCases, [1, 0.5, 0])
+    func brushModeCombinesTheWholeStrokeOnce(_ mode: SelectionMode, _ hardness: Double) throws {
+        let path = [CGPoint(x: 8.5, y: 14.5), CGPoint(x: 40.5, y: 14.5), CGPoint(x: 24.5, y: 30.25),
+                    CGPoint(x: 24.5, y: 6.5), CGPoint(x: 24.5, y: 30.25)]
+        for base in [nil, Self.softSelection(IntSize(width: 64, height: 48))] {
+            let session = makeSession()
+            session.setSelection(base, name: "Initial Selection")
+            let steps = session.history.entries.count
+            let tool = try selectBrush(mode, diameter: 11, hardness: hardness, in: session)
+            paint(path, with: tool, in: session)
+            let footprint = Self.footprint(path, diameter: 11, hardness: hardness, size: session.document.size)
+            let expected = Self.combine(footprint, with: base, mode: mode)
+            #expect(session.document.selection?.mask == expected)
+            #expect(session.document.selection?.bounds == expected?.nonZeroBounds())
+            // Without a selection there is nothing to subtract from or to share.
+            let changes = base != nil || mode == .replace || mode == .add
+            #expect(session.history.entries.count == steps + (changes ? 1 : 0))
+            guard changes else { continue }
+            #expect(session.history.current.name == "Selection Brush")
+            session.undo()
+            #expect(session.document.selection?.mask == base?.mask)
+            session.redo()
+            #expect(session.document.selection?.mask == expected)
+        }
+    }
+
+    @Test func brushModifiersFollowTheOtherSelectionTools() throws {
+        for (setting, strokes) in Self.strokeModes {
+            for (held, mode) in zip(Self.keys, strokes) {
+                let session = makeSession()
+                let base = Self.softSelection(session.document.size)
+                session.setSelection(base, name: "Initial Selection")
+                let tool = try selectBrush(setting, diameter: 11, hardness: 0.5, in: session)
+                // Keys that change after pointer-down don't change the stroke.
+                let other: ToolModifiers = held.isEmpty ? [.option] : []
+                let path = [CGPoint(x: 14.5, y: 14.5), CGPoint(x: 30.5, y: 20.5)]
+                tool.mouseDown(event(path[0].x, path[0].y, held), session)
+                tool.modifiersChanged(other, session)
+                tool.mouseDragged(event(path[1].x, path[1].y, other), session)
+                tool.mouseUp(event(path[1].x, path[1].y, other), session)
+                let footprint = Self.footprint(path, diameter: 11, hardness: 0.5, size: session.document.size)
+                let same = session.document.selection?.mask == Self.combine(footprint, with: base, mode: mode)
+                #expect(same, "\(setting) with keys \(held.rawValue) should paint \(mode)")
+                #expect(session.options.selection.selectionBrushMode.rawValue == setting.rawValue, "keys changed the setting")
+            }
+        }
+    }
+
+    /// The brush adds by default whatever the other tools are set to, and its own setting doesn't reach them.
+    @Test func brushKeepsItsOwnModeAndDefault() throws {
+        #expect(SelectionBrushMode.allCases.map(\.rawValue).sorted() == ["add", "intersect", "replace", "subtract"])
+        #expect(SelectionOptions().selectionBrushMode.rawValue == "add")
+        for mode in SelectionMode.allCases {
+            let session = makeSession()
+            session.options.selection.mode = mode
+            let tool = select(.selectionBrush, in: session)
+            for x in [10.5, 50.5] { paint([CGPoint(x: x, y: 20.5)], with: tool, in: session) }
+            #expect(session.document.selection?.mask[10, 20] == 255, "two strokes with the other tools in \(mode)")
+            #expect(session.document.selection?.mask[50, 20] == 255)
+            _ = try selectBrush(.intersect, in: session)
+            #expect(session.options.selection.mode == mode)
+        }
+    }
+
+    /// Settings saved with the Add and Subtract values open, and every value saves under its name.
+    @Test func brushModeKeepsItsPersistedValues() throws {
+        let saved = String(decoding: try JSONEncoder().encode(SelectionOptions()), as: UTF8.self)
+        try #require(saved.contains("\"selectionBrushMode\":\"add\""))
+        for name in ["add", "subtract", "replace", "intersect"] {
+            let text = saved.replacing("\"selectionBrushMode\":\"add\"", with: "\"selectionBrushMode\":\"\(name)\"")
+            let options = try JSONDecoder().decode(SelectionOptions.self, from: Data(text.utf8))
+            #expect(options.selectionBrushMode.rawValue == name)
+            #expect(String(decoding: try JSONEncoder().encode(options), as: UTF8.self)
+                .contains("\"selectionBrushMode\":\"\(name)\""))
+        }
+    }
+
+    @Test func brushStrokesThatLeaveNothingDeselectInOneStep() throws {
+        for (mode, x) in [(SelectionMode.replace, -40.0), (.intersect, 50.5), (.intersect, -40), (.subtract, 14.5)] {
+            let session = makeSession()
+            let tool = try selectBrush(mode, diameter: 24, in: session)
+            let base = Selection(rect: IntRect(x: 12, y: 12, width: 6, height: 6), canvas: session.document.size)
+            // Nothing selected and nothing to select: no step.
+            if mode != .replace || x < 0 {
+                paint([CGPoint(x: x, y: 14.5)], with: tool, in: session)
+                #expect(session.document.selection == nil)
+                #expect(session.history.entries.count == 1, "\(mode) at \(x)")
+            }
+            session.setSelection(base, name: "Initial Selection")
+            paint([CGPoint(x: x, y: 14.5)], with: tool, in: session)
+            #expect(session.document.selection == nil, "\(mode) at \(x)")
+            #expect(session.history.entries.map(\.name).suffix(2) == ["Initial Selection", "Selection Brush"])
+            session.undo()
+            #expect(session.document.selection?.mask == base.mask)
+        }
+    }
+
+    /// Strokes beside, above and below the canvas reach no pixel, so only New and Intersect change the selection.
+    @Test(arguments: SelectionMode.allCases, [CGPoint(x: -40, y: 14.5), CGPoint(x: 104, y: 14.5),
+                                              CGPoint(x: 14.5, y: -40), CGPoint(x: 14.5, y: 88)])
+    func brushStrokesOffTheCanvas(_ mode: SelectionMode, _ point: CGPoint) throws {
+        for base in [nil, Self.softSelection(IntSize(width: 64, height: 48))] {
+            let session = makeSession()
+            session.setSelection(base, name: "Initial Selection")
+            let steps = session.history.entries.count
+            let tool = try selectBrush(mode, diameter: 24, in: session)
+            paint([point, CGPoint(x: point.x, y: point.y + 4)], with: tool, in: session)
+            let deselects = base != nil && (mode == .replace || mode == .intersect)
+            #expect(session.document.selection?.mask == (deselects ? nil : base?.mask))
+            #expect(session.history.entries.count == steps + (deselects ? 1 : 0))
+        }
+    }
+
+    /// A stroke that leaves the selection as it was records nothing.
+    @Test func brushStrokesThatChangeNothingRecordNothing() throws {
+        let session = makeSession()
+        for mode in [SelectionMode.replace, .replace, .add, .intersect] {
+            let tool = try selectBrush(mode, diameter: 12, in: session)
+            // The intersecting stroke covers more than the selection at full strength.
+            if mode == .intersect { session.options.selection.selectionBrushDiameter = 40 }
+            paint([CGPoint(x: 24.5, y: 24.5)], with: tool, in: session)
+            #expect(session.document.selection?.mask[24, 24] == 255)
+            #expect(session.history.entries.count == 2, "\(mode)")
+        }
+        // A soft stroke over all of it keeps the bounds and lowers the coverage, which is a change.
+        let before = try #require(session.document.selection)
+        let soft = try selectBrush(.intersect, diameter: 40, hardness: 0, in: session)
+        paint([CGPoint(x: 24.5, y: 24.5)], with: soft, in: session)
+        #expect(session.document.selection?.bounds == before.bounds)
+        #expect(session.document.selection?.mask != before.mask)
+        #expect(session.history.entries.count == 3)
+    }
+
+    /// The tint says what happens to the pixels under the brush: only Subtract takes them out of the selection.
+    @Test func brushTintShowsWhetherPaintedPixelsStaySelected() throws {
+        for (setting, strokes) in Self.strokeModes {
+            for (held, mode) in zip(Self.keys, strokes) {
+                let session = makeSession()
+                let tool = try selectBrush(setting, in: session)
+                tool.mouseDown(event(20.5, 20.5, held), session)
+                guard case .selectionStroke(_, _, let subtracting)? = tool.overlay(session).first else {
+                    Issue.record("no stroke is drawn")
+                    continue
+                }
+                #expect(subtracting == (mode == .subtract), "\(setting) with keys \(held.rawValue)")
+                tool.cancelPending(session)
+            }
+        }
+    }
+
+    /// Strokes released before the first one is built each keep the mode they were released with, in order.
+    @Test func brushStrokesReleasedBackToBackKeepTheirOwnModes() async throws {
+        let size = IntSize(width: 650, height: 420)
+        // Crossing strokes, so any other order or any shared mode gives another selection.
+        let strokes: [(SelectionMode, ToolModifiers, SelectionMode, [CGPoint])] = [
+            (.add, [], .add, [CGPoint(x: 80, y: 80), CGPoint(x: 500, y: 80)]),
+            (.subtract, [], .subtract, [CGPoint(x: 200, y: 40), CGPoint(x: 200, y: 130)]),
+            (.subtract, [.option], .add, [CGPoint(x: 200, y: 90), CGPoint(x: 420, y: 250)]),
+            (.intersect, [], .intersect, [CGPoint(x: 180, y: 85), CGPoint(x: 400, y: 85)]),
+            (.intersect, [.shift], .add, [CGPoint(x: 560, y: 300)]),
+            (.replace, [], .replace, [CGPoint(x: 100, y: 200), CGPoint(x: 400, y: 200)]),
+            (.replace, [.shift, .option], .intersect, [CGPoint(x: 250, y: 120), CGPoint(x: 250, y: 260)]),
+            (.add, [.option], .subtract, [CGPoint(x: 250, y: 200)]),
+        ]
+        for commandFinishesThem in [false, true] {
+            let session = EditorSession(document: Document(size: size, background: nil), name: "Modes", app: AppModel())
+            var expected: [GrayBuffer?] = [nil]
+            for (setting, held, mode, path) in strokes {
+                let diameter = mode == .subtract ? 20.0 : 60
+                let tool = try selectBrush(setting, diameter: diameter, hardness: 0.6, in: session)
+                paint(path, held, with: tool, in: session)
+                #expect(tool.hasPendingState, "a large stroke is built off the main actor")
+                let footprint = Self.footprint(path, diameter: diameter, hardness: 0.6, size: size)
+                expected.append(Self.combine(footprint, with: expected.last?.map { Selection(mask: $0) }, mode: mode))
+            }
+            #expect(session.history.entries.count == 1, "the strokes were still being built")
+            if commandFinishesThem { session.endPendingToolEdits() } else { try await waitForSelectionTool(session.activeTool) }
+            #expect(session.history.entries.map(\.name).suffix(strokes.count) == Array(repeating: "Selection Brush", count: strokes.count))
+            #expect(session.history.entries.count == strokes.count + 1)
+            for (step, mask) in expected.enumerated().reversed() {
+                let same = session.document.selection?.mask == mask
+                #expect(same, "after stroke \(step) of \(strokes.count)")
+                if step > 0 { session.undo() }
+            }
+        }
+    }
+
+    /// Delete pressed right after a stroke clears what the stroke selected, even on the only layer.
+    @Test(arguments: SelectionMode.allCases)
+    func deleteRightAfterABrushStrokeClearsItsPixels(_ mode: SelectionMode) throws {
+        let size = IntSize(width: 300, height: 300)
+        let session = EditorSession(document: Document(size: size, background: .white), name: "Delete", app: AppModel())
+        session.setSelection(Selection(rect: IntRect(x: 100, y: 100, width: 150, height: 100), canvas: size), name: "Initial Selection")
+        let tool = try selectBrush(mode, diameter: 80, in: session)
+        paint([CGPoint(x: 100, y: 150)], with: tool, in: session)
+        try #require(tool.hasPendingState)
+        #expect(session.deleteSelectedPixelsIfPossible())
+        #expect(session.document.layers.count == 1)
+        func alpha(_ x: Int) -> Float? { session.document.activeLayer?.raster?.pixel(atDocument: IntPoint(x: x, y: 150)).w }
+        // Left of the old selection, inside both, and in the old selection beyond the stroke.
+        let cleared = [alpha(80), alpha(120), alpha(200)].map { $0 == 0 }
+        let expected: [Bool] = switch mode {
+        case .replace: [true, true, false]
+        case .add: [true, true, true]
+        case .subtract: [false, false, true]
+        case .intersect: [false, true, false]
+        }
+        #expect(cleared == expected)
+    }
+
+    @Test(arguments: SelectionMode.allCases)
+    func escapeAndToolChangesAbandonOnlyTheStrokeUnderThePointer(_ mode: SelectionMode) throws {
+        let size = IntSize(width: 300, height: 300)
+        let base = Selection(rect: IntRect(x: 100, y: 100, width: 100, height: 100), canvas: size)
+        let session = EditorSession(document: Document(size: size, background: .white), name: "Escape", app: AppModel())
+        session.setSelection(base, name: "Initial Selection")
+        let tool = try selectBrush(mode, diameter: 80, in: session)
+        let path = [CGPoint(x: 90, y: 150), CGPoint(x: 120, y: 150)]
+        for released in [false, true] {
+            if released { paint(path, with: tool, in: session) } else { tool.mouseDown(event(90, 150), session) }
+            #expect(tool.hasPendingState)
+            #expect(tool.keyDown(.escape, modifiers: [], session))
+            #expect(!tool.hasPendingState && tool.overlay(session).isEmpty)
+            #expect(session.document.selection?.mask == base.mask)
+            #expect(session.history.entries.count == 2)
+        }
+        #expect(!tool.keyDown(.escape, modifiers: [], session), "Escape has nothing left to cancel")
+
+        paint(path, with: tool, in: session)
+        tool.mouseDown(event(250, 250), session)
+        session.setActiveTool(.lasso)
+        #expect(!tool.hasPendingState)
+        let footprint = Self.footprint(path, diameter: 80, hardness: 1, size: size)
+        #expect(session.document.selection?.mask == Self.combine(footprint, with: base, mode: mode))
+        #expect(session.history.entries.count == 3)
+    }
+
+    /// A native CMYK document keeps its own options, so the brush's mode there is set and read separately.
+    @Test(arguments: CMYKFormat.allCases)
+    func brushModesWorkInNativeInk(_ format: CMYKFormat) throws {
+        let size = IntSize(width: 64, height: 48)
+        for (setting, strokes) in Self.strokeModes {
+            for (held, mode) in zip(Self.keys, strokes) {
+                let session = EditorSession(document: Document(size: size, inkFormat: format, profile: try .generic()),
+                                            name: "Ink modes", app: AppModel())
+                let base = Self.softSelection(size)
+                session.setSelection(base, name: "Initial Selection")
+                let ink = session.document.activeLayer?.inkRaster?.revision
+                let tool = try selectBrush(setting, diameter: 11, hardness: 0.5, in: session)
+                var e = inkEvent(14.5, 14.5, tool: tool, format: format, in: session)
+                e.modifiers = held
+                tool.mouseDown(e, session)
+                tool.mouseUp(e, session)
+                let footprint = Self.footprint([e.location], diameter: 11, hardness: 0.5, size: size)
+                let same = session.document.selection?.mask == Self.combine(footprint, with: base, mode: mode)
+                #expect(same, "\(setting) with keys \(held.rawValue) should paint \(mode)")
+                #expect(session.document.activeLayer?.inkRaster?.revision == ink)
+                #expect(session.app.toolOptions.selection.selectionBrushMode.rawValue == "add")
+            }
+        }
+    }
+
+    // MARK: Selection Brush options bar
+
+    /// The bar offers the other tools' four buttons for the brush's own setting, says what the keys do and ends with
+    /// Select and Mask.
+    @Test(arguments: [ColorMode.rgb, .cmyk])
+    func brushBarOffersTheFourModesAndSelectAndMask(_ colorMode: ColorMode) throws {
+        let session = makeSession(mode: colorMode)
+        let brush = select(.selectionBrush, in: session)
+        session.options.selection.mode = .intersect
+        let modes: [(title: String, mode: SelectionMode)] = [
+            ("New selection", .replace), ("Add to selection (hold ⇧, or ⌥ in Subtract)", .add),
+            ("Subtract from selection (hold ⌥)", .subtract), ("Intersect with selection (hold ⇧⌥)", .intersect),
+        ]
+        let bar = Bar(session)
+        defer { bar.close() }
+        #expect(bar.labels.contains("Selection mode"), "\(bar.labels)")
+        #expect(bar.selected(modes.map(\.title)) == [modes[1].title], "Add is the brush's default")
+        for (title, mode) in modes {
+            #expect(bar.press(title), "no “\(title)” in \(bar.labels)")
+            #expect(session.options.selection.selectionBrushMode.rawValue == mode.rawValue)
+            #expect(session.options.selection.mode == .intersect, "the other tools keep their mode")
+            #expect(bar.selected(modes.map(\.title)) == [title])
+            #expect(bar.help(title) == title)
+        }
+        #expect(!bar.labels.contains("Mode"), "the buttons replace the menu: \(bar.labels)")
+
+        #expect(bar.isEnabled("Select and Mask…") == false, "there is no selection to refine: \(bar.labels)")
+        _ = try selectBrush(.add, in: session)
+        paint([CGPoint(x: 20.5, y: 20.5)], with: brush, in: session)
+        #expect(bar.isEnabled("Select and Mask…", settlingOn: true) == true)
+        #expect(bar.press("Select and Mask…"))
+        let opened = if case .selectAndMask? = session.activeDialog { true } else { false }
+        #expect(opened)
+    }
+
+    /// The other tools' buttons still drive the shared setting and name their own keys.
+    @Test func otherBarsKeepTheSharedMode() {
+        let session = makeSession()
+        _ = select(.lasso, in: session)
+        let bar = Bar(session)
+        defer { bar.close() }
+        #expect(bar.press("Add to selection (hold ⇧)"), "\(bar.labels)")
+        #expect(session.options.selection.mode == .add)
+        #expect(bar.press("Subtract from selection (hold ⌥)"))
+        #expect(session.options.selection.mode == .subtract)
+        #expect(session.options.selection.selectionBrushMode.rawValue == "add")
+    }
+
+    // MARK: Support
+
+    /// Sets the brush's options and returns the active brush. The mode goes through its persisted value.
+    private func selectBrush(_ mode: SelectionMode, diameter: Double = 12, hardness: Double = 1,
+                             in session: EditorSession) throws -> any Tool {
+        let tool = session.activeToolID == .selectionBrush ? session.activeTool : select(.selectionBrush, in: session)
+        session.options.selection.selectionBrushMode = try #require(SelectionBrushMode(rawValue: mode.rawValue),
+                                                                    "the brush has no \(mode) mode")
+        session.options.selection.selectionBrushDiameter = diameter
+        session.options.selection.selectionBrushHardness = hardness
+        return tool
+    }
+
+    /// One released stroke.
+    private func paint(_ path: [CGPoint], _ held: ToolModifiers = [], with tool: any Tool, in session: EditorSession) {
+        tool.mouseDown(ToolEvent(location: path[0], modifiers: held), session)
+        for point in path.dropFirst() { tool.mouseDragged(ToolEvent(location: point, modifiers: held), session) }
+        tool.mouseUp(ToolEvent(location: path[path.count - 1], modifiers: held), session)
+    }
+
+    /// Partial coverage that varies by pixel, so scaling shows.
+    private static func softSelection(_ size: IntSize) -> Selection {
+        var mask = GrayBuffer(size: size)
+        for y in 8..<28 { for x in 6..<34 { mask[x, y] = UInt8(255 - (x * 7 + y * 5) % 200) } }
+        return Selection(mask: mask)
+    }
+
+    /// The brush's coverage by definition: each pixel takes the falloff at its distance to the nearest segment.
+    private static func footprint(_ path: [CGPoint], diameter: Double, hardness: Double, size: IntSize) -> GrayBuffer {
+        var mask = GrayBuffer(size: size)
+        let outer = diameter / 2 + 0.5, inner = max(0, diameter / 2 * hardness - 0.5)
+        let segments = path.count == 1 ? [(path[0], path[0])] : Array(zip(path, path.dropFirst()))
+        for y in 0..<size.height {
+            for x in 0..<size.width {
+                let p = CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
+                let distance = segments.map { a, b in
+                    let d = CGPoint(x: b.x - a.x, y: b.y - a.y), length = d.x * d.x + d.y * d.y
+                    let t = length > 0 ? min(1, max(0, ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / length)) : 0
+                    return hypot(p.x - a.x - t * d.x, p.y - a.y - t * d.y)
+                }.min() ?? .infinity
+                mask[x, y] = UInt8((255 * min(1, max(0, (outer - distance) / (outer - inner)))).rounded())
+            }
+        }
+        return mask
+    }
+
+    /// What every selection tool does with new coverage. Nil when no pixel is left.
+    private static func combine(_ coverage: GrayBuffer, with base: Selection?, mode: SelectionMode) -> GrayBuffer? {
+        var result = base ?? Selection(size: coverage.size)
+        result.combine(Selection(mask: coverage), mode: mode)
+        return result.isEmpty ? nil : result.mask
     }
 
     private func selectFixedSizeMarquee(_ id: ToolID, in session: EditorSession) -> any Tool {

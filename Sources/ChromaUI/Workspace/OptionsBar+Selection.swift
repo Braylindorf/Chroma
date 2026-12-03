@@ -14,12 +14,12 @@ struct SelectionFamilyControls: View {
             ScrubField(label: "Feather", value: bind(\.selection.feather), range: 0...1000, unit: "px", precision: 1,
                        help: "Soften the new selection's edge")
         case .selectionBrush:
-            OptionMenu(label: "Mode", selection: bind(\.selection.selectionBrushMode), options: SelectionBrushMode.allCases,
-                       title: { $0 == .add ? "Add" : "Subtract" }, help: "Hold Option to subtract with the brush")
+            SelectionModeControl(setting: \.selection.selectionBrushMode, addKeys: "⇧, or ⌥ in Subtract")
             ScrubField(label: "Size", value: bind(\.selection.selectionBrushDiameter), range: 1...5000, unit: "px",
                        help: "Brush diameter ([ and ] change it)")
             ScrubField(label: "Hardness", value: percentage(\.selection.selectionBrushHardness), range: 0...100, unit: "%",
                        help: "Control how soft the selection is at the edge of the brush")
+            SelectAndMaskButton()
         case .magneticLasso:
             SelectionModeControl()
             ScrubField(label: "Feather", value: bind(\.selection.feather), range: 0...1000, unit: "px", precision: 1,

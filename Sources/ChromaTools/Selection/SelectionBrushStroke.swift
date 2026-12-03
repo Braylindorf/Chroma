@@ -5,11 +5,16 @@ struct SelectionBrushStroke: Sendable {
     var points: [CGPoint]
     let diameter: Double
     let hardness: Double
-    let subtracting: Bool
+    let mode: SelectionMode
 
+    /// Combines the stroke's coverage with `base` as `SelectionGesture.combine` does, visiting only the pixels the
+    /// brush passes over.
     func apply(to base: Selection?, size: IntSize) throws -> SelectionChange {
-        guard let first = points.first, !size.isEmpty, !subtracting || base != nil else { return .unchanged }
-        var mask = base?.mask ?? GrayBuffer(size: size)
+        // With nothing selected there is nothing to subtract from or to share.
+        guard let first = points.first, !size.isEmpty, base != nil || mode == .replace || mode == .add else { return .unchanged }
+        // Add and Subtract edit the selection. New and Intersect start empty, so pixels the brush misses are dropped.
+        let kept = mode == .add || mode == .subtract ? base : nil
+        var mask = kept?.mask ?? GrayBuffer(size: size)
         let radius = diameter / 2
         let hardRadius = radius * (hardness.isFinite ? clamp(hardness, 0, 1) : 1)
         var changed: IntRect?
@@ -19,14 +24,31 @@ struct SelectionBrushStroke: Sendable {
                 for end in points {
                     let segment = Segment(start: start, end: end)
                     changed = changed.union(try segment.paint(size: size, radius: radius, hardRadius: hardRadius,
-                                                              subtracting: subtracting, base: input, output: output))
+                                                              mode: mode, base: input, output: output))
                     start = end
                 }
             }
         }
-        guard let changed else { return .unchanged }
-        let result = Selection(mask: mask, nonZeroWithin: changed.union(base?.bounds ?? changed))
+        guard let changed else { return kept == nil && base != nil ? .replace(nil) : .unchanged }
+        let result = Selection(mask: mask, nonZeroWithin: changed.union(kept?.bounds ?? changed))
+        // A stroke that changed `kept` changed the selection. One that started empty can rebuild the same one.
+        if kept == nil, let base, Self.sameCoverage(result, base) { return .unchanged }
         return .replace(result.isEmpty ? nil : result)
+    }
+
+    /// Reads only inside the bounds: a command that follows a stroke finishes it on the main actor.
+    private static func sameCoverage(_ a: Selection, _ b: Selection) -> Bool {
+        guard a.bounds == b.bounds else { return false }
+        guard let bounds = a.bounds else { return true }
+        let width = a.size.width
+        return a.mask.data.withUnsafeBufferPointer { a in
+            b.mask.data.withUnsafeBufferPointer { b in
+                (bounds.minY..<bounds.maxY).allSatisfy { y in
+                    let row = y * width + bounds.minX..<y * width + bounds.maxX
+                    return a[row].elementsEqual(b[row])
+                }
+            }
+        }
     }
 
     private struct Segment {
@@ -40,7 +62,7 @@ struct SelectionBrushStroke: Sendable {
             lengthSquared = delta.x * delta.x + delta.y * delta.y
         }
 
-        func paint(size: IntSize, radius: Double, hardRadius: Double, subtracting: Bool,
+        func paint(size: IntSize, radius: Double, hardRadius: Double, mode: SelectionMode,
                    base: UnsafeBufferPointer<UInt8>, output: UnsafeMutableBufferPointer<UInt8>) throws -> IntRect? {
             guard lengthSquared.isFinite else { return nil }
             let end = start + delta
@@ -59,6 +81,7 @@ struct SelectionBrushStroke: Sendable {
                 let xa = start.x + a * delta.x, xb = start.x + b * delta.x
                 let left = Int(clamp(floor(min(xa, xb) - outer), 0, Double(size.width)))
                 let right = Int(clamp(ceil(max(xa, xb) + outer), 0, Double(size.width)))
+                guard left < right else { continue }  // The stroke passes beside the canvas here.
                 var first = right, last = left
                 for x in left..<right {
                     let cx = Double(x) + 0.5 - start.x
@@ -71,8 +94,11 @@ struct SelectionBrushStroke: Sendable {
                     let index = y * size.width + x
                     let before = output[index]
                     // A crossing or overlapping segment uses the strongest footprint once per stroke.
-                    let after = subtracting ? min(before, UInt8(Int(base[index]) * (255 - coverage) / 255))
-                        : max(before, UInt8(coverage))
+                    let after: UInt8 = switch mode {
+                    case .replace, .add: max(before, UInt8(coverage))
+                    case .subtract: min(before, UInt8(Int(base[index]) * (255 - coverage) / 255))
+                    case .intersect: max(before, UInt8(Int(base[index]) * coverage / 255))
+                    }
                     if after != before {
                         output[index] = after
                         first = min(first, x)

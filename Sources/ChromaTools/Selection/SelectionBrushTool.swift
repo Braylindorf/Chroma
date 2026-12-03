@@ -19,7 +19,7 @@ final class SelectionBrushTool: Tool {
         let options = (e.input?.options ?? ctx.options).selection
         stroke = SelectionBrushStroke(points: [e.location], diameter: Self.diameter(options.selectionBrushDiameter),
                                       hardness: options.selectionBrushHardness,
-                                      subtracting: e.modifiers.contains(.option) || options.selectionBrushMode == .subtract)
+                                      mode: Self.mode(setting: options.selectionBrushMode, held: e.modifiers))
         ctx.invalidateOverlay()
     }
 
@@ -37,8 +37,10 @@ final class SelectionBrushTool: Tool {
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
         guard let preview = stroke ?? edits.preview else { return [] }
+        // The tint is about the pixels under the brush. New and Intersect show the adding color, because those
+        // pixels are the ones that can end up selected. Only Subtract takes them out.
         return [.selectionStroke(points: Array(preview.points.suffix(128)), diameter: preview.diameter,
-                                 subtracting: preview.subtracting)]
+                                 subtracting: preview.mode == .subtract)]
     }
 
     func commitPending(_ ctx: any ToolContext) {
@@ -78,6 +80,12 @@ final class SelectionBrushTool: Tool {
         let size = ctx.document.size
         let small = size.area <= 65_536 && stroke.points.count <= 8 && stroke.diameter <= 64
         edits.submit(.init(preview: stroke, canRunInline: small) { try stroke.apply(to: $0, size: size) }, in: ctx)
+    }
+
+    /// The rule of the other selection tools, except that Option alone flips Subtract to Add.
+    private static func mode(setting: SelectionMode, held: ToolModifiers) -> SelectionMode {
+        if setting == .subtract, held.contains(.option), !held.contains(.shift) { return .add }
+        return SelectionMode(starting: held, fallback: setting)
     }
 
     private static func diameter(_ value: Double) -> Double { value.isFinite ? clamp(value, 1, 5000) : 20 }

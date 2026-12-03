@@ -6,7 +6,7 @@ import Foundation
 import SwiftUI
 import Testing
 
-/// The options bars for Move (idle and transforming), Artboard, the marquees, Line and the Eraser's modes, and the Select and Mask dialog,
+/// The options bars for Move (idle and transforming), Artboard, the marquees, Lasso, Selection Brush, Line and the Eraser's modes, and the Select and Mask dialog,
 /// in light and dark. Dialog previews computed in `.task` don't run in this offscreen host; check those in the app. Opt-in: `CHROMA_PANEL_SNAPSHOTS=<dir> swift test --filter OptionsBarSnapshots`.
 @MainActor
 @Suite(.serialized) struct OptionsBarSnapshots {
@@ -45,7 +45,7 @@ import Testing
             d.setActiveLayer(b.id)
         }
         let bar = CGSize(width: 1400, height: OptionMetrics.barHeight)
-        for tool in [ToolID.move, .artboard, .rectangularMarquee, .ellipticalMarquee, .lasso] {
+        for tool in [ToolID.move, .artboard, .rectangularMarquee, .ellipticalMarquee, .lasso, .selectionBrush] {
             app.activeToolID = tool
             try capture(OptionsBar(), s, size: bar, dir: dir, name: tool.rawValue)
         }

@@ -275,7 +275,7 @@ import Testing
 /// An options bar in an offscreen window, read and operated through accessibility. SwiftUI builds its accessibility
 /// elements only once an assistive app asks for them, which `assistive` stands in for while the bar is open.
 @MainActor
-private final class Bar {
+final class Bar {
     private let window: NSWindow
     private let host: NSView
 
@@ -343,6 +343,24 @@ private final class Bar {
     }
     /// Nil when no control has this label.
     func isEnabled(_ label: String) -> Bool? { element(label)?.value(forKey: "accessibilityEnabled") as? Bool }
+
+    func isEnabled(_ label: String, settlingOn expected: Bool) -> Bool? {
+        for _ in 0..<50 where isEnabled(label) != expected { settle() }
+        return isEnabled(label)
+    }
+    func help(_ label: String) -> String? { element(label).flatMap { Self.attribute($0, "accessibilityHelp") as? String } }
+    /// The buttons among `labels` shown as chosen.
+    func selected(_ labels: [String]) -> [String] {
+        labels.filter { element($0)?.value(forKey: "accessibilitySelected") as? Bool == true }
+    }
+
+    /// Presses a button, as an assistive app does. False when there is no such button.
+    func press(_ label: String) -> Bool {
+        guard let button = element(label), button.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+              button.value(forKey: "accessibilityPerformPress") as? Bool == true else { return false }
+        settle()
+        return true
+    }
 
     /// Types into a numeric field and leaves it, as clicking elsewhere does. False when there is no such field.
     func type(_ text: String, into label: String) -> Bool {

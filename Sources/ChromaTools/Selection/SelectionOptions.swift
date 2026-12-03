@@ -13,7 +13,8 @@ public enum CropRatio: Codable, Sendable, Equatable, Hashable {
     case ratio(Double, Double)
 }
 
-public enum SelectionBrushMode: String, Codable, Sendable, CaseIterable { case add, subtract }
+/// The Selection Brush offers the modes of the other selection tools, kept in its own setting.
+public typealias SelectionBrushMode = SelectionMode
 public enum ObjectSelectionShape: String, Codable, Sendable, CaseIterable { case rectangle, lasso }
 /// What a Move-tool click picks with Auto-Select on: the topmost layer under the pointer, or the outermost group
 /// that holds it (inside an artboard, the outermost group within the board).
@@ -40,7 +41,7 @@ public struct SelectionOptions: Codable, Sendable, Equatable {
     // Quick Selection
     public var quickSelectionDiameter: Double = 20
     public var quickSelectionSampleAllLayers = false
-    // Selection Brush
+    // Selection Brush. Adds by default, whatever `mode` is: a selection is usually painted in several strokes.
     public var selectionBrushMode: SelectionBrushMode = .add
     public var selectionBrushDiameter: Double = 20
     public var selectionBrushHardness: Double = 1
