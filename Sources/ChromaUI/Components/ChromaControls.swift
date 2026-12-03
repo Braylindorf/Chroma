@@ -270,6 +270,9 @@ struct Drafting<Value: Equatable, Content: View>: View {
     /// What the value belongs to (e.g. a layer id). A change drops any draft, like recreating the view,
     /// without rebuilding the controls.
     var identity: AnyHashable? = nil
+    /// Runs as an edit starts, with the value it starts from and the edited one. Something else may have to finish
+    /// first and change the source; return its new value and the edit made to that, or nil to go on as is.
+    var begin: ((_ before: Value, _ edited: Value) -> (source: Value, edited: Value)?)? = nil
     var apply: (Value, _ commit: Bool) -> Void
     @ViewBuilder var content: (Binding<Value>, _ commit: @escaping () -> Void) -> Content
     @State private var draft: Value?
@@ -280,7 +283,13 @@ struct Drafting<Value: Equatable, Content: View>: View {
             get: { draft ?? source },
             set: { v in
                 guard v != (draft ?? source) else { return }
-                if committed == nil { committed = draft ?? source }
+                var v = v
+                if committed == nil {
+                    let before = draft ?? source
+                    let rebased = begin?(before, v)
+                    committed = rebased?.source ?? before
+                    v = rebased?.edited ?? v
+                }
                 draft = v
                 apply(v, false)
             })

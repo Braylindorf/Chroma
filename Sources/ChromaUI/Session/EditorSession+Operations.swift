@@ -254,6 +254,7 @@ public extension EditorSession {
 
     /// Live adjustment-layer edit (Properties panel). `commit: true` records history.
     func updateAdjustment(_ id: LayerID, _ adjustment: Adjustment, commit: Bool) {
+        if let reason = document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         endPendingToolEdits()
         document.updateLayer(id) { $0.content = .adjustment(adjustment) }
         onInvalidate?(nil)
@@ -261,6 +262,7 @@ public extension EditorSession {
     }
 
     func updateSolidColor(_ id: LayerID, _ color: RGBA, commit: Bool) {
+        if let reason = document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         endPendingToolEdits()
         document.updateLayer(id) { $0.content = .solidColor(color) }
         onInvalidate?(nil)
@@ -269,7 +271,7 @@ public extension EditorSession {
 
     /// Text/shape edits: re-renders the layer's raster cache.
     func updateText(_ id: LayerID, _ text: TextContent, commit name: String?) {
-        if let reason = toolUnavailableReason(.text) { showMessage(reason); return }
+        if let reason = toolUnavailableReason(.text) ?? document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         // The open editor follows its layer, so editing that layer's text keeps the edit going.
         endPendingToolEdits(sparing: id == textEditingLayerID ? .text : nil)
         var text = text
@@ -282,7 +284,7 @@ public extension EditorSession {
     }
 
     func updateShape(_ id: LayerID, _ shape: ShapeContent, commit name: String?) {
-        if let reason = toolUnavailableReason(.rectangle) { showMessage(reason); return }
+        if let reason = toolUnavailableReason(.rectangle) ?? document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         endPendingToolEdits()
         var shape = shape
         shape.fill = shape.fill.map(document.constrainColor)
@@ -297,6 +299,24 @@ public extension EditorSession {
         document.updateLayer(id) { $0.place(shape, from: committed, colorSpace: space, format: format) }
         onInvalidate?(nil)
         if let name, changed { commit(name) }
+    }
+
+    /// Why the settings of an adjustment, a fill, type or a shape can't change (nil: they can).
+    static func contentLockReason(_ layer: Layer) -> String? {
+        layer.locks.contains(.pixels) ? "“\(layer.name)” is locked." : nil
+    }
+
+    /// Finishes a transform or a drag still open on the canvas before a Properties edit of the layer starts.
+    /// Returns the layer's content when that changed it.
+    func settleBeforeEditing(_ id: LayerID) -> LayerContent? {
+        let before = document.layer(id)
+        endPendingToolEdits()
+        guard let after = document.layer(id) else { return nil }
+        return switch (before?.content, after.content) {
+        case (.shape(let a, _)?, .shape(let b, _)): a == b ? nil : after.content
+        case (.text(let a, _)?, .text(let b, _)): a == b ? nil : after.content
+        default: nil
+        }
     }
 
     /// Why a shape can't be moved or resized (nil: it can).

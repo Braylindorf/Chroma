@@ -22,11 +22,12 @@ enum PropertiesEditors {
         case .adjustment(let a):
             AdjustmentLayerProperties(layer: layer, adjustment: a).id(layer.id)
         case .text(let t, _):
-            TextProperties(layerID: layer.id, text: t)
+            TextProperties(layerID: layer.id, text: t).disabled(because: EditorSession.contentLockReason(layer))
         case .shape(let s, _):
             ShapeProperties(layerID: layer.id, shape: s, lockReason: EditorSession.shapeLockReason(layer))
+                .disabled(because: EditorSession.contentLockReason(layer))
         case .solidColor(let c):
-            SolidColorProperties(layerID: layer.id, color: c)
+            SolidColorProperties(layerID: layer.id, color: c).disabled(because: EditorSession.contentLockReason(layer))
         case .group(let g):
             if let board = g.artboard {
                 ArtboardProperties(layerID: layer.id, board: board, lockReason: EditorSession.artboardLockReason(layer))
@@ -66,6 +67,7 @@ private struct AdjustmentLayerProperties: View {
             } content: { b, commit in
                 AdjustmentEditor(adjustment: b, source: source, onCommit: commit)
             }
+            .disabled(because: EditorSession.contentLockReason(layer))
         }
         .task(id: adjustment.kind.showsHistogram ? CompositeRevision(session) : nil) {
             if adjustment.kind.showsHistogram { source.refresh(session) }
@@ -110,7 +112,10 @@ private struct TextProperties: View {
                                  onCommit: { session.finishRestylingEditedText() })
                     .onSubmit { session.focusEditedText() }
             } else {
-                Drafting(source: text) { v, commit in
+                Drafting(source: text, begin: { before, edited in
+                    guard case .text(let now, _)? = session.settleBeforeEditing(layerID) else { return nil }
+                    return (now, edited.carried(from: before, onto: now))
+                }) { v, commit in
                     session.updateText(layerID, v, commit: commit ? "Edit Type" : nil)
                 } content: { b, commit in
                     TextEditorFields(text: b, onCommit: commit)
@@ -160,6 +165,33 @@ private struct TextEditorFields: View {
     }
 }
 
+private extension TextContent {
+    /// This edit of `before`, made to `now` instead: every field it left alone has the value in `now`.
+    func carried(from before: TextContent, onto now: TextContent) -> TextContent {
+        var result = now
+        func carry<V: Equatable>(_ field: WritableKeyPath<TextContent, V>) {
+            if self[keyPath: field] != before[keyPath: field] { result[keyPath: field] = self[keyPath: field] }
+        }
+        carry(\.string); carry(\.fontName); carry(\.fontSize); carry(\.color); carry(\.alignment)
+        carry(\.lineSpacing); carry(\.tracking); carry(\.isUnderlined); carry(\.isStrikethrough); carry(\.antialiased)
+        carry(\.origin); carry(\.boxSize); carry(\.transform)
+        return result
+    }
+}
+
+private extension ShapeContent {
+    /// This edit of `before`, made to `now` instead: every field it left alone has the value in `now`.
+    func carried(from before: ShapeContent, onto now: ShapeContent) -> ShapeContent {
+        var result = now
+        func carry<V: Equatable>(_ field: WritableKeyPath<ShapeContent, V>) {
+            if self[keyPath: field] != before[keyPath: field] { result[keyPath: field] = self[keyPath: field] }
+        }
+        carry(\.kind); carry(\.rect); carry(\.fill); carry(\.stroke); carry(\.strokeWidth)
+        carry(\.strokeAlignment); carry(\.transform); carry(\.antialiased)
+        return result
+    }
+}
+
 // MARK: - Shape layer
 
 private struct ShapeProperties: View {
@@ -170,7 +202,10 @@ private struct ShapeProperties: View {
     @Environment(EditorSession.self) private var session
 
     var body: some View {
-        Drafting(source: shape) { v, commit in
+        Drafting(source: shape, begin: { before, edited in
+            guard case .shape(let now, _)? = session.settleBeforeEditing(layerID) else { return nil }
+            return (now, edited.carried(from: before, onto: now))
+        }) { v, commit in
             session.updateShape(layerID, v, commit: commit ? "Edit Shape" : nil)
         } content: { b, commit in
             ShapeEditorFields(layerID: layerID, shape: b, lockReason: lockReason, onCommit: commit)

@@ -322,6 +322,10 @@ import Testing
 
     // MARK: Locks
 
+    private static func lockMessage(_ locks: LayerLocks) -> String {
+        locks.contains(.pixels) ? "“Shape” is locked." : "“Shape” is locked. Unlock its position to move or resize it."
+    }
+
     @Test(arguments: [LayerLocks.position, .all]) func aLockedShapeCantBePlaced(_ locks: LayerLocks) throws {
         let p = try Panel(Kind.rectangle.shape)
         defer { p.close() }
@@ -330,7 +334,7 @@ import Testing
         p.session.setLocks(p.id, locks)
         #expect(p.panel.wait { fields.allSatisfy { p.panel.field($0)?.isEnabled == false } })
         for field in fields {
-            #expect(p.panel.field(field)?.help == "“Shape” is locked. Unlock its position to move or resize it.", "\(field)")
+            #expect(p.panel.field(field)?.help == Self.lockMessage(locks), "\(field)")
         }
         p.session.setLocks(p.id, [])
         #expect(p.panel.wait { fields.allSatisfy { p.panel.field($0)?.isEnabled == true } })
@@ -350,7 +354,7 @@ import Testing
             p.session.updateShape(p.id, moved, commit: name)
             #expect(p.shape == Kind.rectangle.shape)
             #expect(p.ink == IntRect(x: 20, y: 30, width: 60, height: 40))
-            #expect(p.session.statusMessage == "“Shape” is locked. Unlock its position to move or resize it.")
+            #expect(p.session.statusMessage == Self.lockMessage(locks))
         }
         moved = p.shape
         moved.transform = CGAffineTransform(translationX: 5, y: 0)
