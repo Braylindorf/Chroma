@@ -231,6 +231,8 @@ final class ExactCompositeRead {
 }
 
 struct ColorRangeDialog: View {
+    /// Replaces the sampler's own read of the composite.
+    var read: CompositeSampler.Read?
     @Environment(EditorSession.self) private var session
     @Environment(AppModel.self) private var app
     @Environment(\.closeDialog) private var close
@@ -246,7 +248,7 @@ struct ColorRangeDialog: View {
         let exact = session.menuFacts.exact16Reason != nil
         let revision = CompositeRevision(session)
         let colors = session.layerRows.document.profile.interface
-        let problem = exact ? exactRead.problem : nil
+        let problem = session.inkReason(.colorSelection) ?? (exact ? exactRead.problem : sampler.problem)
         DialogFrame(title: "Color Range", okDisabledReason: problem, width: 380, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 HStack {
@@ -279,10 +281,10 @@ struct ColorRangeDialog: View {
             }
         }
         .task(id: revision) {
-            if exact, let source = session.exactCompositeSource() {
-                await exactRead.read(session.document.bounds, from: source)
+            if exact {
+                if let source = session.exactCompositeSource() { await exactRead.read(session.document.bounds, from: source) }
             } else {
-                sampler.refresh(session, debounce: .zero)
+                sampler.refresh(session, debounce: .zero, read: read)
             }
         }
         .task(id: PreviewKey(color: color, fuzz: fuzziness, ready: exact ? exactRead.raster != nil : sampler.preview != nil, revision: revision)) {

@@ -184,12 +184,20 @@ extension AppModel {
 
 extension EditorSession {
     func inkReason(_ operation: InkOperation) -> String? {
-        (operation.supportsExact16Raster ? nil : menuFacts.exact16Reason) ?? operation.reason(mode: menuFacts.colorMode, depth: menuFacts.bitDepth)
+        Self.reason(operation, exact16: menuFacts.exact16Reason, mode: menuFacts.colorMode, depth: menuFacts.bitDepth)
+    }
+
+    private static func reason(_ operation: InkOperation, exact16: String?, mode: ColorMode, depth: BitDepth) -> String? {
+        if let exact16 {
+            if !operation.supportsExact16Raster { return exact16 }
+            if operation.readsComposite, mode != .cmyk, let reason = Document.exactCompositeReason(mode: mode, depth: depth) { return reason }
+        }
+        return operation.reason(mode: mode, depth: depth)
     }
 
     func allows(_ operation: InkOperation) -> Bool {
-        if let reason = (operation.supportsExact16Raster ? nil : document.exact16BitEditingUnavailableReason)
-            ?? operation.reason(mode: document.colorMode, depth: document.bitDepth) {
+        if let reason = Self.reason(operation, exact16: document.exact16BitEditingUnavailableReason,
+                                    mode: document.colorMode, depth: document.bitDepth) {
             showMessage(reason)
             return false
         }

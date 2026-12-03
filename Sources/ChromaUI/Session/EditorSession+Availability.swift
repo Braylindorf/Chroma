@@ -116,20 +116,18 @@ public extension EditorSession {
             guard below.kind == .pixels else { return "The layer below isn't a pixel layer." }
             // A hidden layer isn't in the composite, so merging would throw its pixels away.
             guard doc.isEffectivelyVisible(id), doc.isEffectivelyVisible(below.id) else { return "Show both layers to merge them." }
-            return exactComposite
+            return doc.exactCompositeReason
         }
 
-        private var exactComposite: String? { exact16Reason == nil ? nil : EditorSession.exactCompositeReason(in: doc) }
-
         public var mergeVisible: String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactComposite { return reason }
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? doc.exactCompositeReason { return reason }
             var visible = 0
             for l in doc.layers where l.isVisible { visible += 1; if visible > 1 { return nil } }
             return "Only one layer is visible."
         }
 
         public var flatten: String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactComposite { return reason }
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? doc.exactCompositeReason { return reason }
             return isFlat ? "The image is already flat." : nil
         }
 
@@ -141,6 +139,9 @@ public extension EditorSession {
         }
 
         public var rasterize: String? { rasterize(for: doc.activeLayerID) }
+
+        /// A layer with pixels defines a pattern from them. Any other layer uses the composite.
+        var definePattern: String? { needsLayer ?? (activeLayer?.raster == nil ? doc.exactCompositeReason : nil) }
 
         func rasterize(for id: LayerID?) -> String? {
             guard let l = layer(id) else { return "Select a layer first." }
@@ -265,7 +266,7 @@ extension EditorSession {
 
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
         if let raster = layer.raster, raster.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {
-            if let reason = exactCompositeReason(in: document) ?? Compositor.exactStyleBakeReason(layer) { return reason }
+            if let reason = document.exactCompositeReason ?? Compositor.exactStyleBakeReason(layer) { return reason }
             // Menu facts ask after every commit, so this stops at the first stored sample instead of measuring the plane.
             let hasSamples = raster.declaredExtent != nil || raster.surface.tiles.values.contains { tile in
                 tile.uniformPixelBits.map { $0 != 0 } ?? tile.withUnsafeBytes { bytes in bytes.contains { $0 != 0 } }
@@ -276,12 +277,6 @@ extension EditorSession {
         case .text, .shape, .solidColor: return nil
         default: return "Only type, shape and fill layers can be rasterized."
         }
-    }
-
-    /// Merging 16-bit layers and rasterizing their effects use `Compositor.rasterizingExact16`.
-    static func exactCompositeReason(in document: Document) -> String? {
-        document.bitDepth == .sixteen && (document.colorMode == .rgb || document.colorMode == .grayscale)
-            ? nil : "This needs a 16-bit RGB or Grayscale document."
     }
 
     static func exactAlphaLockReason(_ layer: Layer?) -> String? {
@@ -348,7 +343,7 @@ public struct MenuFacts: Equatable, Sendable {
         reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
                    a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels,
-                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group]
+                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group, a.definePattern]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
         if session.paintTarget == .mask { maskEditReason = a.fill }

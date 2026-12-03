@@ -33,7 +33,7 @@ final class PaintBucket: Tool {
         let merged = options.fillSampleAllLayers && !destination.isMask
         let exactComposite = merged && exactDocument ? ctx.exactCompositeSource() : nil
         if merged && exactDocument && exactComposite == nil {
-            ctx.showMessage("Exact 16-bit composite sampling is unavailable.")
+            ctx.showMessage(ctx.document.exactCompositeReason ?? "Exact 16-bit composite sampling is unavailable.")
             return
         }
         let source = merged && !exactDocument ? ctx.paintCompositeSource() : nil

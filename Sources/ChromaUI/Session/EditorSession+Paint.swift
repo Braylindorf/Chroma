@@ -34,7 +34,7 @@ extension EditorSession {
     }
 
     public func exactCompositeSource(for snapshot: Document) -> (@Sendable (IntRect) throws -> RasterContent)? {
-        guard snapshot.exact16BitEditingUnavailableReason != nil else { return nil }
+        guard snapshot.exact16BitEditingUnavailableReason != nil, snapshot.exactCompositeReason == nil else { return nil }
         return { try Compositor().rasterizingExact16(snapshot, region: $0) }
     }
 }

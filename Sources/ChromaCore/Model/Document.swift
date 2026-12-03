@@ -143,6 +143,15 @@ public struct Document: Sendable {
         return exact ? PixelFormat.exact16BitEditingUnavailableReason : nil
     }
 
+    /// Why the layers of a document that edits exact 16-bit pixels can't be composited without losing samples.
+    package var exactCompositeReason: String? {
+        exact16BitEditingUnavailableReason == nil ? nil : Self.exactCompositeReason(mode: colorMode, depth: bitDepth)
+    }
+
+    package static func exactCompositeReason(mode: ColorMode, depth: BitDepth) -> String? {
+        depth == .sixteen && (mode == .rgb || mode == .grayscale) ? nil : "This needs a 16-bit RGB or Grayscale document."
+    }
+
     /// Parent group id, or nil for top-level layers.
     public func parentID(of id: LayerID) -> LayerID? {
         guard let path = indexPath(of: id), path.count > 1 else { return nil }

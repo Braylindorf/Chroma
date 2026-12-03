@@ -39,7 +39,7 @@ final class MagneticLassoTool: Tool {
                     return .image(sample.image, sample.region)
                 }
             } else {
-                ctx.showMessage("The visible image is unavailable for edge tracing.")
+                ctx.showMessage(ctx.document.exactCompositeReason ?? "The visible image is unavailable for edge tracing.")
                 return
             }
             edits.beginGesture(in: ctx)

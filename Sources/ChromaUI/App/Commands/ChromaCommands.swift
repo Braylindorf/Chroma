@@ -229,8 +229,7 @@ struct EditCommands: Commands {
                 Button("Fill with Pattern") { s?.fillSelectionWithCurrentPattern() }
                     .disabledMenuItem(because: a?.patternFill ?? (PatternPresetStore.shared.selectedPattern == nil ? "Define a pattern first." : nil))
                 Button("Define Pattern…") { s?.promptDefinePattern() }
-                    .disabled(a?.needsLayer != nil)
-                    .disabledMenuItem(because: s?.inkReason(.pattern))
+                    .disabledMenuItem(because: s?.inkReason(.pattern) ?? a?.definePattern)
                 Button("Stroke…") { s?.activeDialog = .stroke }
                     .disabledMenuItem(because: a?.stroke)
                 Divider()

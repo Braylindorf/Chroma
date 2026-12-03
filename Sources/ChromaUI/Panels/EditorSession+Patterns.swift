@@ -47,6 +47,7 @@ public extension EditorSession {
     @discardableResult
     func definePattern(named name: String, into store: PatternPresetStore = .shared) -> ChromaCore.Pattern? {
         guard allows(.pattern) else { return nil }
+        if let reason = availability.definePattern { showMessage(reason); return nil }
         guard let pattern = capturePattern(named: name) else {
             showMessage("Nothing to define a pattern from.")
             return nil
@@ -59,6 +60,7 @@ public extension EditorSession {
     /// Edit ▸ Define Pattern…: prompts for a pattern name with a preview, then saves it to `store`.
     func promptDefinePattern(into store: PatternPresetStore = .shared) {
         guard allows(.pattern) else { return }
+        if let reason = availability.definePattern { showMessage(reason); return }
         let defaultName = store.nextDefaultName()
         guard let preview = capturePattern(named: defaultName) else {
             showMessage("Nothing to define a pattern from.")

@@ -7,6 +7,14 @@ public enum InkOperation: Sendable {
         }
     }
 
+    /// Reads the merged image, which in a 16-bit document means the exact composite.
+    package var readsComposite: Bool {
+        switch self {
+        case .colorSelection, .copyMerged, .merge: true
+        default: false
+        }
+    }
+
     case adjustment(AdjustmentKind)
     case filter, transform, canvasSize, imageSize, rotate, freeTransform, clipboard, paste, copyMerged, layerEffects, adjustmentLayer
     case pattern, patternFill

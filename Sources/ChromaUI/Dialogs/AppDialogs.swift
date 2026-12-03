@@ -33,6 +33,20 @@ struct ExportDepth: Equatable {
     }
 }
 
+extension ExportFormat {
+    /// Why Scale can't change the file. Nil when it can.
+    func scaleReason(in mode: ColorMode) -> String? {
+        if isLayered { return "\(displayName) saves at full size." }
+        return mode == .cmyk ? "CMYK documents export at full size." : nil
+    }
+
+    /// Why the file always holds its color profile. Nil when Embed color profile decides.
+    func profileReason(in mode: ColorMode) -> String? {
+        if self == .chroma { return "\(displayName) always keeps the document's color profile." }
+        return mode == .cmyk ? "CMYK files embed the working profile." : nil
+    }
+}
+
 struct ExportDialog: View {
     @Environment(EditorSession.self) private var session
     @Environment(\.closeDialog) private var close
@@ -48,6 +62,7 @@ struct ExportDialog: View {
         let doc = session.snapshot
         let exact = session.menuFacts.exact16Reason != nil
         let depth = ExportDepth(format, depth: doc.bitDepth, requested: sixteenBit)
+        let profileReason = format.profileReason(in: doc.colorMode)
         let w = max(1, Int((Double(doc.size.width) * scale / 100).rounded()))
         let h = max(1, Int((Double(doc.size.height) * scale / 100).rounded()))
         DialogFrame(title: "Export", okTitle: "Export…", okDisabledReason: format.unavailableReason(in: doc.colorMode), width: 400, onOK: export, onCancel: { close() }) {
@@ -58,11 +73,12 @@ struct ExportDialog: View {
                 NumericSliderRow(label: "Quality", value: $quality, range: 0...100, unit: "%")
                     .disabled(because: format.supportsQuality ? nil : "\(format.displayName) is lossless; quality doesn't apply.")
                 NumericSliderRow(label: "Scale", value: $scale, range: 1...400, unit: "%", scale: .power(1.5))
-                    .disabled(because: doc.colorMode == .cmyk || format.isLayered ? "This format saves at full size." : nil)
+                    .disabled(because: format.scaleReason(in: doc.colorMode))
                 Toggle("16 bits per channel", isOn: Binding(get: { depth.isSixteenBit }, set: { sixteenBit = $0 })).toggleStyle(.chroma)
                     .disabled(because: depth.fixedReason)
-                Toggle("Embed color profile", isOn: $embedProfile).toggleStyle(.chroma)
-                    .disabled(because: doc.colorMode == .cmyk ? "CMYK files embed the working profile." : nil)
+                Toggle("Embed color profile", isOn: Binding(get: { profileReason != nil || embedProfile }, set: { embedProfile = $0 }))
+                    .toggleStyle(.chroma)
+                    .disabled(because: profileReason)
                 FactRow(label: "Output", value: format.isLayered ? "\(doc.size.width) × \(doc.size.height) px, with layers"
                                                                   : "\(w) × \(h) px")
                 if !format.supportsTransparency {
@@ -98,7 +114,7 @@ struct ExportDialog: View {
         opts.quality = quality / 100
         opts.scale = format.isLayered ? 1 : scale / 100
         opts.sixteenBit = ExportDepth(format, depth: session.document.bitDepth, requested: sixteenBit).isSixteenBit
-        opts.embedColorProfile = embedProfile
+        opts.embedColorProfile = embedProfile || format.profileReason(in: session.document.colorMode) != nil
         opts.labConversion = session.app.colorSettings.conversion
         let format = self.format
         let options = opts

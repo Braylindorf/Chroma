@@ -69,6 +69,35 @@ import Testing
         #expect(toggle.help == expected.fixedReason ?? "")
     }
 
+    /// Scale and Embed color profile are offered when they change the file, and say why when they can't.
+    @Test(arguments: documents) func profileAndScaleReasonsMatchTheExportedFile(mode: ColorMode, depth: BitDepth) throws {
+        var document = try Self.document(mode, depth)
+        if mode == .rgb { document.colorProfile = .displayP3 }
+        let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
+        for format in ExportFormat.allCases where format.unavailableReason(in: mode) == nil {
+            if format == .webp, !encoders.contains("org.webmproject.webp") { continue }
+            let profile = format.profileReason(in: mode), scale = format.scaleReason(in: mode)
+            if profile == nil, mode == .rgb {
+                let files = try [true, false].map { embed in try Self.exported(document, format, embedProfile: embed) { try Data(contentsOf: $0) } }
+                #expect(files[0] != files[1], "\(format) from \(mode) \(depth) ignores Embed color profile")
+            }
+            if scale == nil {
+                let width = try Self.exported(document, format, scale: 0.5) { url in
+                    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+                    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                    return properties?[kCGImagePropertyPixelWidth] as? Int
+                }
+                #expect(width == Self.size.width / 2, "\(format) from \(mode) \(depth)")
+            }
+            #expect((profile != nil) == (format == .chroma || mode == .cmyk))
+            #expect(scale == (format.isLayered ? "\(format.displayName) saves at full size." : mode == .cmyk ? "CMYK documents export at full size." : nil))
+        }
+        if mode != .cmyk {
+            let copy = try Self.exported(document, .chroma, embedProfile: false) { try DocumentIO.read(from: $0) }
+            #expect(copy.colorProfile == document.colorProfile, "Chroma always keeps the profile")
+        }
+    }
+
     // MARK: Color Range
 
     private struct Unreadable: Error, CustomStringConvertible { var description: String { "The tile is missing." } }
@@ -148,13 +177,35 @@ import Testing
         #expect(read.problem == nil && read.raster == nil)
     }
 
-    /// The exact compositor refuses Lab, so a 16-bit Lab document is one whose composite can't be read.
-    @Test func colorRangeDialogShowsTheProblemAndDisablesOK() async throws {
-        let session = try Self.session(.lab, .sixteen)
-        let source = try #require(session.exactCompositeSource())
-        let failure = #expect(throws: RenderError.self) { try source(session.document.bounds) }
-        let problem = "Couldn’t sample the composite: \(try #require(failure))"
-        let host = HostedDialog(ColorRangeDialog().environment(session).environment(session.app))
+    @Test func aFailedPreviewKeepsItsReasonUntilTheNextRead() async throws {
+        let session = try Self.session(.rgb, .eight)
+        let sampler = session.compositeSampler
+        #expect(sampler.problem == nil)
+        await sampler.refresh(session, debounce: .zero) { _ in throw Unreadable() }?.value
+        #expect(sampler.problem == "Couldn’t sample the composite: The tile is missing." && sampler.preview == nil)
+        let next = sampler.refresh(session, debounce: .zero)
+        #expect(sampler.problem == nil, "The problem clears when the new read starts")
+        await next?.value
+        #expect(sampler.problem == nil && sampler.preview != nil)
+        #expect(sampler.refresh(session, debounce: .zero) == nil, "Nothing changed since the last read")
+    }
+
+    @Test func aReplacedPreviewReadIsNotAProblem() async throws {
+        let session = try Self.session(.rgb, .eight)
+        let sampler = session.compositeSampler
+        let old = sampler.refresh(session, debounce: .zero) { _ in throw Unreadable() }
+        session.newLayer()
+        let new = sampler.refresh(session, debounce: .zero)
+        await old?.value
+        await new?.value
+        #expect(new != nil && sampler.problem == nil && sampler.preview != nil)
+    }
+
+    /// The exact composite refuses Lab, and any other preview can fail to read.
+    @Test(arguments: [false, true]) func colorRangeDialogShowsTheProblemAndDisablesOK(lab: Bool) async throws {
+        let session = try Self.session(lab ? .lab : .rgb, lab ? .sixteen : .eight)
+        let problem = lab ? "This needs a 16-bit RGB or Grayscale document." : "Couldn’t sample the composite: The tile is missing."
+        let host = HostedDialog(ColorRangeDialog(read: { _ in throw Unreadable() }).environment(session).environment(session.app))
         defer { host.close() }
         let ok = try await host.element("OK") { !$0.isEnabled }
         #expect(!ok.isEnabled)
@@ -291,12 +342,15 @@ import Testing
         return try #require(layer.raster).surface.tiles.mapValues { $0.withUnsafeBytes { Array($0) } }
     }
 
-    private static func exported<T>(_ document: ChromaCore.Document, _ format: ExportFormat, sixteenBit: Bool,
+    private static func exported<T>(_ document: ChromaCore.Document, _ format: ExportFormat, sixteenBit: Bool = false,
+                                    scale: Double = 1, embedProfile: Bool = true,
                                     _ read: (URL) throws -> T) throws -> T {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format.fileExtension)")
         defer { try? FileManager.default.removeItem(at: url) }
         var options = ExportOptions()
         options.sixteenBit = sixteenBit
+        options.scale = scale
+        options.embedColorProfile = embedProfile
         try DocumentActions.exportDocument(document, format: format, options: options, to: url)
         return try read(url)
     }

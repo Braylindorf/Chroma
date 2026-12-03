@@ -93,7 +93,7 @@ final class AreaRetouchTool: Tool {
             let exact = merged && ctx.document.exact16BitEditingUnavailableReason != nil
             let exactSource = exact ? ctx.exactCompositeSource() : nil
             if exact && exactSource == nil {
-                ctx.showMessage("Exact 16-bit composite sampling is unavailable.")
+                ctx.showMessage(ctx.document.exactCompositeReason ?? "Exact 16-bit composite sampling is unavailable.")
                 return
             }
             let source = merged && !exact ? ctx.retouchCompositeSource() : nil

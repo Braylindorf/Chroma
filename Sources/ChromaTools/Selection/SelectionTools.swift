@@ -116,7 +116,7 @@ enum SelectionGesture {
             guard exact else { return SelectionColors(ctx.compositeImage()) }
             do {
                 guard let source = ctx.exactCompositeSource() else {
-                    ctx.showMessage("Exact 16-bit composite sampling is unavailable.")
+                    ctx.showMessage(ctx.document.exactCompositeReason ?? "Exact 16-bit composite sampling is unavailable.")
                     return nil
                 }
                 return SelectionColors(raster: try source(IntRect(size: size)), canvas: size)

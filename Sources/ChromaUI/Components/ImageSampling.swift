@@ -107,43 +107,58 @@ final class CompositeSampler {
     private(set) var histogram: Histogram?
     /// Size of the document the preview was made from.
     private(set) var documentSize: IntSize = .zero
+    /// Why the last read failed. Cleared when the next one starts.
+    private(set) var problem: String?
     @ObservationIgnored private var revision: CompositeRevision?
     @ObservationIgnored private var requestedRevision: CompositeRevision?
     @ObservationIgnored private var task: Task<Void, Never>?
 
     nonisolated static let previewSide = 512
 
-    /// Schedules a refresh for the session's current pixels. Cheap to call repeatedly.
-    func refresh(_ session: EditorSession, debounce: Duration = .milliseconds(200)) {
+    typealias Reading = (preview: PixelBuffer, histogram: Histogram, image: CGImage?)
+    typealias Read = @Sendable (ChromaCore.Document) throws -> Reading
+
+    /// Schedules a refresh for the session's current pixels. Cheap to call repeatedly. Returns the read it started.
+    @discardableResult
+    func refresh(_ session: EditorSession, debounce: Duration = .milliseconds(200),
+                 read: Read? = nil) -> Task<Void, Never>? {
         let rev = CompositeRevision(session)
-        guard rev != revision, rev != requestedRevision else { return }
+        guard rev != revision, rev != requestedRevision else { return nil }
         task?.cancel()
         requestedRevision = rev
-        task = Task { [weak self, weak session] in
+        if problem != nil { problem = nil }
+        let work = Task { [weak self, weak session] in
             if self?.image != nil { try? await Task.sleep(for: debounce) }
             guard !Task.isCancelled, let self, let session else { return }
             let document = session.document
             let size = document.size
             let compositor = session.compositor
-            let previewTask = Task.detached(priority: .utility) {
+            let previewTask = Task.detached(priority: .utility) { () throws -> Reading in
+                if let read { return try read(document) }
                 let (small, display, histogram) = try compositor.panelPreview(document, maxDimension: CompositeSampler.previewSide)
                 try Task.checkCancellation()
                 return (small, histogram, display.makeCGImage(colorSpace: document.presentationColorSpace))
             }
-            let result = try? await withTaskCancellationHandler {
-                try await previewTask.value
+            let result = await withTaskCancellationHandler {
+                await previewTask.result
             } onCancel: {
                 previewTask.cancel()
             }
             guard !Task.isCancelled else { return }
             self.requestedRevision = nil
-            guard let result else { return }
-            self.preview = result.0
-            self.histogram = result.1
-            self.image = result.2
-            self.documentSize = size
-            self.revision = rev
+            switch result {
+            case .success(let reading):
+                self.preview = reading.preview
+                self.histogram = reading.histogram
+                self.image = reading.image
+                self.documentSize = size
+                self.revision = rev
+            case .failure(let error):
+                self.problem = "Couldn’t sample the composite: \(error)"
+            }
         }
+        task = work
+        return work
     }
 
     func color(at point: IntPoint, revision: CompositeRevision) -> RGBA? {
