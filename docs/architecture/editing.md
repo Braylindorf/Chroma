@@ -743,6 +743,11 @@ base rather than from the previous step, then `endPreview(commit:)` with a name 
 values through their binding and call `onCommit` once per gesture, so a dialog or panel edit is one history
 step.
 
+`LayerPreview` (`Dialogs/DialogChrome.swift`) does this for Filter and Image ▸ Adjustments. Its `Edit` has one closure
+per target: pixels, mask and native CMYK plates. Plates are edited by `CMYKRaster.apply` on a worker that reads the
+committed document. A newer value, turning the preview off, OK, Cancel or closing the dialog cancels its task, so
+an older result never reaches the canvas. OK edits with the final value itself when its preview isn't on the canvas yet.
+
 Filter and Image ▸ Adjustments use the selected layer thumbnail or mask thumbnail as their target.
 Masks accept the grayscale adjustments Brightness/Contrast, Levels, Curves, Exposure, Invert, Posterize
 and Threshold, including in CMYK documents. Color Halftone and the color adjustments require color pixels.

@@ -39,7 +39,8 @@ struct AdjustmentEditor: View {
                 SelectiveColorEditor(p: bind(p) { if case .selectiveColor(let x) = $0 { x } else { nil } } wrap: { .selectiveColor($0) }, onCommit: onCommit)
             case .posterize(let levels):
                 NumericSliderRow(label: "Levels", int: bind(levels) { if case .posterize(let x) = $0 { x } else { nil } } wrap: { .posterize(levels: $0) },
-                                 range: 2...255, scale: .power(2), onCommit: onCommit)
+                                 range: 2...255, scale: .power(2), help: "How many steps each channel or ink keeps, 2 to 255",
+                                 onCommit: onCommit)
                 resetRow
             case .threshold(let level):
                 HistogramView(histogram: source?.histogram, channel: .luminosity, neutral: false)

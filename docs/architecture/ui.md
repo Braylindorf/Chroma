@@ -229,7 +229,9 @@ the edit made a history step (`Panels/EditorSession+ColorPanel.swift`).
 
 CMYK paint colors are edited as inks. For a native recipe, `DialogHost` presents `SampledInkDialog`, which resolves
 a pending sample off the main thread before showing `InkColorDialog` (`Dialogs/InkDialogs.swift`). That dialog
-edits plate percentages; Convert sRGB separates a hex color through the document's profile and reports
+edits plate percentages with the Color panel's `ColorChannelRow` and gradients, and shows the press preview of the new
+ink above the one it opened with. Its fields have the decimals to name every code of the document's depth, and an ink
+the person doesn't change keeps its code. Convert sRGB separates a hex color through the document's profile and reports
 `CMYKProfile.gamutDistance` for the quantized recipe. The threshold and policy are in [Native inks and ICC
 profiles](pixels-and-color.md#native-inks-and-icc-profiles).
 
@@ -508,6 +510,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
 | `ColorPanelTests.swift`, `ColorPanelHostedTests.swift` | Color panel numbers and gradients against the engine in every mode; one slider moving another; inexact inks; conversions compiled during a drag; what joins the recent colors; mode and recents persistence; the smallest dock |
+| `InkDialogTests.swift` | The ink picker's sliders, fields and chips against the document's profile, and untouched codes; Posterize on CMYK plates: preview, late results, every way to close, OK, Undo, refusals, in both depths |
 | `LabReadoutTests.swift` | Sampler and pointer Lab readouts drifting from the native samples |
 | `ColorProfileInterfaceTests.swift` | Every picker row against the engine's checks for every catalog entry at every depth; Assign and Convert in RGB, Grayscale and CMYK through the dispatch; cancelling; Color Settings persistence and located files; untagged files; swatch conversion |
 | `PanelSnapshots.swift`, `PathsPanelSnapshots.swift`, `StartSnapshots.swift` (opt-in) | Visual before/after in light and dark |

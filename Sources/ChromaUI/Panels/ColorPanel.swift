@@ -155,10 +155,11 @@ public struct ColorPanel: View {
 }
 
 /// One number of a color: its letter, a slider drawn with the colors it gives, and the exact number.
-private struct ColorChannelRow: View {
+struct ColorChannelRow: View {
     var channel: ColorPanelMode.Channel
     var gradient: CGImage?
     @Binding var value: Double
+    var fieldWidth: CGFloat = 52
 
     var body: some View {
         HStack(spacing: Theme.space2) {
@@ -166,7 +167,7 @@ private struct ColorChannelRow: View {
                 .accessibilityHidden(true)
             ChromaSlider(value: $value, range: channel.range, trackImage: gradient, accessibilityName: channel.name)
                 .help("Drag to change \(description).")
-            NumericField(value: $value, range: channel.range, precision: channel.precision, unit: channel.unit, width: 52,
+            NumericField(value: $value, range: channel.range, precision: channel.precision, unit: channel.unit, width: fieldWidth,
                          accessibilityName: channel.name)
                 .help("\(channel.name), \(NumberText.format(channel.range.lowerBound, precision: 0)) to "
                       + "\(NumberText.format(channel.range.upperBound, precision: 0)). ↑ and ↓ step, ⇧ for bigger steps.")

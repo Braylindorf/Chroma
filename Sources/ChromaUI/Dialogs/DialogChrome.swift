@@ -83,12 +83,15 @@ struct InfoDialogFrame<Content: View>: View {
 
 /// Live preview of a destructive edit on the active layer or mask. Debounces parameter changes,
 /// re-derives the canvas from the state before the dialog opened, and commits or discards on close.
+/// CMYK plates are worked out off the main thread, and only the newest result reaches the canvas.
 @Observable
 @MainActor
 final class LayerPreview {
     struct Edit {
         var pixels: (inout RasterContent, IntSize, Selection?) throws -> Void
         var mask: ((inout LayerMask, IntSize, Selection?) throws -> Bool)? = nil
+        /// The edit of a native CMYK layer.
+        var inks: (@Sendable (inout CMYKRaster, IntSize, Selection?) throws -> Void)? = nil
     }
 
     private(set) var error: String?
@@ -123,7 +126,23 @@ final class LayerPreview {
         task = Task { [weak self, weak session] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, let session else { return }
-            self.apply(session, edit, version: v)
+            guard let work = self.inkWork(session, edit) else { return self.apply(session, edit, version: v) }
+            let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+            // A newer value, Cancel or OK came while this one was being worked out.
+            guard !Task.isCancelled else { return }
+            self.install(session, version: v) { layer, _, _ in try layer.withInks { $0 = try result.get() } }
+        }
+    }
+
+    /// The plates' edit from the state before the dialog, on a worker. Nil when the target isn't plates.
+    private func inkWork(_ session: EditorSession, _ edit: Edit) -> Task<CMYKRaster, any Error>? {
+        let base = session.committedDocument
+        guard !editsMask, let inks = edit.inks, let id = layerID, let original = base.layer(id)?.inkRaster else { return nil }
+        let size = base.size, selection = base.selection
+        return Task.detached(priority: .userInitiated) {
+            var raster = original
+            try inks(&raster, size, selection)
+            return raster
         }
     }
 
@@ -139,24 +158,31 @@ final class LayerPreview {
     }
 
     private func apply(_ session: EditorSession, _ edit: Edit, version v: Int) {
+        install(session, version: v) { layer, size, sel in
+            if editsMask {
+                guard var mask = layer.mask, let editMask = edit.mask else {
+                    throw FilterError.notEditable("Select a layer mask first.")
+                }
+                if try editMask(&mask, size, sel) {
+                    layer.mask = mask
+                    maskChanged = true
+                }
+            } else if let inks = edit.inks, layer.inkRaster != nil {
+                try layer.withInks { try inks(&$0, size, sel) }
+            } else {
+                try layer.withPixels { try edit.pixels(&$0, size, sel) }
+            }
+        }
+    }
+
+    /// Shows the state before the dialog with `change` made to the target layer.
+    private func install(_ session: EditorSession, version v: Int, _ change: (inout Layer, IntSize, Selection?) throws -> Void) {
         guard let id = layerID, session.isPreviewing else { return }
         maskChanged = false
         do {
             try session.updatePreview { d in
                 let size = d.size, sel = d.selection
-                _ = try d.updateLayer(id) { layer in
-                    if editsMask {
-                        guard var mask = layer.mask, let editMask = edit.mask else {
-                            throw FilterError.notEditable("Select a layer mask first.")
-                        }
-                        if try editMask(&mask, size, sel) {
-                            layer.mask = mask
-                            maskChanged = true
-                        }
-                    } else {
-                        try layer.withPixels { try edit.pixels(&$0, size, sel) }
-                    }
-                }
+                _ = try d.updateLayer(id) { try change(&$0, size, sel) }
             }
             error = nil
             appliedVersion = v

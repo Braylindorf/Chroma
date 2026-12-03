@@ -194,7 +194,7 @@ final class HostedPanel {
         return false
     }
 
-    enum Key { case upArrow, downArrow, space, `return`, delete }
+    enum Key { case upArrow, downArrow, space, `return`, delete, escape }
     func key(_ key: Key) {
         let (code, characters): (UInt16, String) = switch key {
         case .upArrow: (126, "\u{F700}")
@@ -202,6 +202,7 @@ final class HostedPanel {
         case .space: (49, " ")
         case .return: (36, "\r")
         case .delete: (51, "\u{7F}")
+        case .escape: (53, "\u{1B}")
         }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

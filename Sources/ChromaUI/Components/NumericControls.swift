@@ -348,6 +348,8 @@ struct NumericSliderRow: View {
     var scale: SliderScale = .linear
     var track: [Color]? = nil
     var fieldWidth: CGFloat = 64
+    /// What the value does, for the slider and the field.
+    var help = ""
     var onCommit: () -> Void = {}
 
     var body: some View {
@@ -362,9 +364,11 @@ struct NumericSliderRow: View {
                 Spacer(minLength: Theme.space2)
                 NumericField(value: quantized, range: range, precision: precision, unit: unit, step: s,
                              width: fieldWidth, accessibilityName: label, onCommit: onCommit)
+                    .help(help)
             }
             ChromaSlider(value: quantized, range: range, step: s, scale: scale, track: track,
                          accessibilityName: label) { editing in if !editing { onCommit() } }
+                .help(help)
         }
         .accessibilityElement(children: .contain)
     }
@@ -379,9 +383,9 @@ extension NumericSliderRow {
     }
     /// Int-backed convenience.
     init(label: String, int: Binding<Int>, range: ClosedRange<Int>, unit: String = "", scale: SliderScale = .linear,
-         onCommit: @escaping () -> Void = {}) {
+         help: String = "", onCommit: @escaping () -> Void = {}) {
         self.init(label: label, value: Binding(get: { Double(int.wrappedValue) }, set: { int.wrappedValue = Int($0.rounded()) }),
-                  range: Double(range.lowerBound)...Double(range.upperBound), precision: 0, unit: unit, scale: scale, onCommit: onCommit)
+                  range: Double(range.lowerBound)...Double(range.upperBound), precision: 0, unit: unit, scale: scale, help: help, onCommit: onCommit)
     }
 }
 

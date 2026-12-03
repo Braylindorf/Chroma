@@ -199,7 +199,8 @@ struct AdjustmentDialog: View {
         let resolved = a.resolved(for: session.document.colorProfile)
         return LayerPreview.Edit(
             pixels: { try engine.applyAdjustment(resolved, to: &$0, canvas: $1, selection: $2, mode: mode) },
-            mask: { try engine.applyAdjustment(a, to: &$0, canvas: $1, selection: $2) }
+            mask: { try engine.applyAdjustment(a, to: &$0, canvas: $1, selection: $2) },
+            inks: { try $0.apply(a, bounds: IntRect(size: $1), selection: $2) }
         )
     }
 
