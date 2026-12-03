@@ -13,8 +13,15 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
         var options: SelectionOptions
         var mode: SelectionMode
         var modifiers: ToolModifiers = []
+        /// Keys that chose how to combine and are still down. They shape nothing until they are pressed again.
+        var combining: ToolModifiers = []
         var snapper: Snapper?
         var feedback: SnapFeedback?
+
+        mutating func hold(_ modifiers: ToolModifiers) {
+            combining.formIntersection(modifiers)
+            self.modifiers = modifiers.subtracting(combining)
+        }
 
         var hasShape: Bool { dragged || options.marqueeStyle == .fixedSize }
     }
@@ -30,8 +37,12 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
         let options = (e.input?.options ?? ctx.options).selection
         let snapper = e.input.map { $0.snapper } ?? ctx.makeSnapper()
         let origin = e.modifiers.disablesSnapping ? e.location : snapper?.snap(e.location, zoom: e.input?.zoom ?? ctx.viewport.zoom) ?? e.location
+        // With nothing selected there is nothing to combine with, and the keys shape the marquee from the start.
+        let combines = (e.input.map { $0.selection } ?? ctx.document.selection) != nil
         gesture = Gesture(origin: origin, end: origin, last: e.location, input: e.input, options: options,
-                          mode: SelectionMode(starting: e.modifiers, fallback: options.mode), snapper: snapper)
+                          mode: combines ? SelectionMode(starting: e.modifiers, fallback: options.mode) : options.mode,
+                          modifiers: combines ? [] : e.modifiers,
+                          combining: combines ? e.modifiers.intersection([.shift, .option]) : [], snapper: snapper)
         ctx.invalidateOverlay()
     }
 
@@ -53,7 +64,7 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
                 state.end = snapper.snap(e.location, zoom: e.input?.zoom ?? ctx.viewport.zoom)
             }
             state.feedback = state.snapper?.feedback(forPoint: state.end)
-            state.modifiers = e.modifiers
+            state.hold(e.modifiers)
         }
         state.last = e.location
         gesture = state
@@ -66,11 +77,14 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
-        // Pointer-down modifiers set the selection mode. Geometry modifiers apply once dragging starts.
-        if gesture?.dragged == true, !modifiers.contains(.space) {
-            gesture?.modifiers = modifiers
-            ctx.invalidateOverlay()
+        guard var state = gesture, !modifiers.contains(.space) else { return }
+        if state.dragged {
+            state.hold(modifiers)
+        } else {
+            state.combining.formIntersection(modifiers)
         }
+        gesture = state
+        ctx.invalidateOverlay()
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {

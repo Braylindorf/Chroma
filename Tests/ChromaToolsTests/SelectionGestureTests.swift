@@ -7,7 +7,8 @@ import Testing
 @Suite struct SelectionGestureTests {
     private let canvas = IntSize(width: 80, height: 60)
 
-    @Test func marqueeUsesStartingModifiersForCombineAndDragModifiersForGeometry() {
+    /// Keys held at the press say how to combine. They shape the marquee once they are let go and pressed again.
+    @Test func marqueeKeysCombineFirstAndShapeWhenPressedAgain() {
         var doc = Document(size: canvas, background: nil)
         doc.selection = Selection(rect: IntRect(x: 0, y: 0, width: 10, height: 10), canvas: canvas)
         let ctx = SelectionTestContext(doc)
@@ -16,14 +17,25 @@ import Testing
         tool.mouseDragged(pointer(28, 24, .shift), ctx)
         #expect(tool.overlay(ctx).count == 2)
         tool.mouseUp(pointer(28, 24, .shift), ctx)
-        #expect(ctx.document.selection?.mask[5, 5] == 255)
-        #expect(ctx.document.selection?.mask[27, 27] == 255)
-        #expect(ctx.document.selection?.mask[28, 27] == 0)
+        func selected(_ x: Int, _ y: Int) -> Bool { ctx.document.selection?.mask[x, y] == 255 }
+        #expect(selected(5, 5) && selected(27, 23) && !selected(27, 24), "8 by 4, not a square")
+
+        tool.mouseDown(pointer(20, 20, .shift), ctx)
+        tool.mouseDragged(pointer(22, 21, .shift), ctx)
+        tool.modifiersChanged([], ctx)
+        tool.modifiersChanged(.shift, ctx)
+        tool.mouseUp(pointer(28, 24, .shift), ctx)
+        #expect(selected(27, 27) && !selected(28, 27), "pressed again, it is a square")
 
         tool.mouseDown(pointer(24, 24, .option), ctx)
-        tool.mouseUp(pointer(27, 27), ctx)
-        #expect(ctx.document.selection?.mask[25, 25] == 0)
-        #expect(ctx.document.selection?.mask[23, 23] == 255)
+        tool.mouseUp(pointer(27, 27, .option), ctx)
+        #expect(!selected(25, 25) && selected(23, 23), "taken from the corner, not the center")
+
+        // Let go and pressed again before the pointer moves.
+        tool.mouseDown(pointer(24, 24, .option), ctx)
+        tool.modifiersChanged([], ctx)
+        tool.mouseUp(pointer(27, 27, .option), ctx)
+        #expect(!selected(21, 21) && selected(20, 20), "around the center")
 
         tool.mouseDown(pointer(20, 20, [.shift, .option]), ctx)
         tool.mouseUp(pointer(24, 24), ctx)
@@ -31,7 +43,22 @@ import Testing
         tool.mouseDown(pointer(55, 55), ctx)
         tool.mouseUp(pointer(55, 55), ctx)
         #expect(ctx.document.selection == nil)
-        #expect(ctx.commits == Array(repeating: "Rectangular Marquee", count: 4))
+        #expect(ctx.commits == Array(repeating: "Rectangular Marquee", count: 6))
+    }
+
+    /// There is nothing to combine with, so the keys shape the marquee from the press on.
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee])
+    func marqueeKeysShapeTheFirstSelectionAtOnce(_ id: ToolID) {
+        let cases: [(ToolModifiers, IntRect)] = [(.shift, IntRect(x: 30, y: 30, width: 12, height: 12)),
+                                                 (.option, IntRect(x: 18, y: 24, width: 24, height: 12)),
+                                                 ([.shift, .option], IntRect(x: 18, y: 18, width: 24, height: 24))]
+        for (keys, expected) in cases {
+            let ctx = SelectionTestContext(Document(size: canvas, background: nil)), tool = ctx.tool(for: id)
+            tool.mouseDown(pointer(30, 30, keys), ctx)
+            tool.mouseDragged(pointer(42, 36, keys), ctx)
+            tool.mouseUp(pointer(42, 36, keys), ctx)
+            #expect(ctx.document.selection?.bounds == expected)
+        }
     }
 
     @Test func marqueeSupportsCenterSpaceFixedRatioAndFixedSize() {

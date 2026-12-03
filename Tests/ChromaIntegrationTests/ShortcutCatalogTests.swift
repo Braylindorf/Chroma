@@ -292,7 +292,6 @@ import Testing
                 func has(_ p: IntPoint) -> Bool { s.document.selection?.mask[p.x, p.y] == 255 }
                 func expect(_ old: Bool, _ both: Bool, _ new: Bool) throws {
                     s.performImmediately("Select") { $0.selection = Selection(rect: IntRect(x: 10, y: 10, width: 30, height: 30), canvas: $0.size) }
-                    // From (55, 55), so the new box covers (30, 30) to (55, 55) also when ⌥ draws it from its center.
                     try stage.drag([CGPoint(x: 55, y: 55), CGPoint(x: 30, y: 30)], chord)
                     #expect([has(inOld), has(inBoth), has(inNew)] == [old, both, new], "\(entry)")
                 }
@@ -300,6 +299,11 @@ import Testing
                 case "Add to the selection": try expect(true, true, true)
                 case "Subtract from the selection": try expect(true, false, false)
                 case "Intersect with the selection": try expect(false, true, false)
+                case "Draw a square or circle", "Draw a marquee from its center":
+                    let square = entry.name == "Draw a square or circle"
+                    try stage.drag([CGPoint(x: 40, y: 40), CGPoint(x: 60, y: 50)], chord)
+                    #expect(s.document.selection?.bounds == (square ? IntRect(x: 40, y: 40, width: 20, height: 20)
+                                                                    : IntRect(x: 20, y: 30, width: 40, height: 20)), "\(entry)")
                 case "Move a marquee while drawing it":
                     // The canvas reads Space from the keyboard itself, so the tool gets the event here.
                     #expect(chord.modifiers == .space)

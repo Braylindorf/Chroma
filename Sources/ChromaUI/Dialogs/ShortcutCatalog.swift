@@ -290,6 +290,8 @@ enum ShortcutCatalog {
         row("Selection tools", "Add to the selection", .gesture(.shift, "drag")),
         row("Selection tools", "Subtract from the selection", .gesture(.option, "drag")),
         row("Selection tools", "Intersect with the selection", .gesture([.option, .shift], "drag")),
+        row("Selection tools", "Draw a square or circle", .gesture(.shift, "while drawing")),
+        row("Selection tools", "Draw a marquee from its center", .gesture(.option, "while drawing")),
         row("Selection tools", "Move a marquee while drawing it", .gesture(.space, "drag")),
         row("Selection tools", "Take back the last lasso point", KeyChord("⌫")),
 
