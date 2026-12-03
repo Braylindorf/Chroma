@@ -38,6 +38,63 @@ import Testing
         }
     }
 
+    /// Preserve Luminosity on extended colors: a luminance past black or white has only that color to keep.
+    @Test func preservedLuminosityPastTheRangeIsBlackOrWhite() throws {
+        let white = SIMD3<Float>(repeating: 1), black = SIMD3<Float>.zero
+        let cases: [(color: SIMD3<Float>, expected: SIMD3<Float>?)] = [
+            (SIMD3(2, 2, 2), white), (SIMD3(1.01, 1.01, 1.01), white), (SIMD3(64, 64, 64), white),
+            (SIMD3(4, 2, 1), white), (SIMD3(0.5, 3, -0.25), white),
+            (SIMD3(-0.5, -0.5, -0.5), black), (SIMD3(-0.01, -0.01, -0.01), black),
+            (SIMD3(-2, 0.25, 0), black), (SIMD3(0.5, -1, 0.25), black),
+            (white, white), (black, black),
+            // The luminance is inside the range even though a channel is not, so the color is fitted around it.
+            (SIMD3(1.5, 0.25, 0.25), nil), (SIMD3(-0.25, 0.75, 0.5), nil), (SIMD3(0.5, 0.5, 0.5), nil),
+        ]
+        var balance = ColorBalanceParams()
+        balance.shadows = SIMD3(27, 56, -14)
+        balance.midtones = SIMD3(-20, -9, 13)
+        balance.highlights = SIMD3(-9, 80, -20)
+        var photo = PhotoFilterParams()
+        photo.density = 55
+
+        let context = MetalContext.shared
+        let gpu = AdjustmentGPU(context: context)
+        var pixels = PixelBuffer(width: cases.count, height: 1)
+        for (x, sample) in cases.enumerated() { pixels.setPixel(x, 0, SIMD4(sample.color, 1)) }
+        let source = try context.makeTexture(pixels)
+        let out = try context.makeTexture(width: pixels.width, height: 1)
+        // Both start from neutral settings too, where only the luminosity step can change a pixel.
+        for adjustment in [Adjustment.colorBalance(ColorBalanceParams()), .colorBalance(balance),
+                           .photoFilter(PhotoFilterParams()), .photoFilter(photo)] {
+            var cpu = pixels
+            AdjustmentMath.apply(adjustment, to: &cpu)
+            let command = try #require(context.queue.makeCommandBuffer())
+            try gpu.encode(adjustment, input: source, output: out, commandBuffer: command)
+            command.commit()
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+            let rendered = context.readback(out)
+            for (x, sample) in cases.enumerated() {
+                let onCPU = cpu.pixel(x, 0), onGPU = rendered.pixel(x, 0)
+                #expect((onCPU - onGPU).max() <= 1 / 255 && (onGPU - onCPU).max() <= 1 / 255,
+                        "\(adjustment) on \(sample.color): CPU \(onCPU), GPU \(onGPU)")
+                let weights = SIMD3<Float>(0.299, 0.587, 0.114)
+                let luma = { (c: SIMD4<Float>) in c.x * weights.x + c.y * weights.y + c.z * weights.z }
+                let wanted = sample.expected ?? SIMD3(repeating: luma(SIMD4(sample.color, 1)))
+                for (name, result) in [("CPU", onCPU), ("GPU", onGPU)] {
+                    if sample.expected != nil {
+                        #expect(abs(result.x - wanted.x) <= 1 / 255 && abs(result.y - wanted.y) <= 1 / 255
+                                    && abs(result.z - wanted.z) <= 1 / 255,
+                                "\(name) \(adjustment) turned \(sample.color) into \(result)")
+                    } else {
+                        #expect(abs(luma(result) - wanted.x) <= 1 / 255,
+                                "\(name) \(adjustment) moved the luminance of \(sample.color): \(result)")
+                    }
+                }
+            }
+        }
+    }
+
     private func configuredAdjustments() -> [Adjustment] {
         let brightness = BrightnessContrastParams(brightness: 105, contrast: 70)
         var legacy = brightness

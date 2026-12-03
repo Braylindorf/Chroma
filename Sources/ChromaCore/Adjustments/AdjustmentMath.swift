@@ -222,6 +222,9 @@ public enum AdjustmentMath {
     }
 
     private static func setLuma(_ c: SIMD3<Float>, _ target: Float) -> SIMD3<Float> {
+        // Only black and white have the luminance extremes of the unit RGB cube.
+        if target <= 0 { return .zero }
+        if target >= 1 { return SIMD3(repeating: 1) }
         let shifted = c + (target - luma(c))
         let low = shifted.min(), high = shifted.max()
         var scale: Float = 1

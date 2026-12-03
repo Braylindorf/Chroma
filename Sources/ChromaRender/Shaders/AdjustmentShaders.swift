@@ -29,6 +29,8 @@ extension ShaderSources {
     }
 
     float3 adj_set_luma(float3 c, float target) {
+        if (target <= 0) return float3(0);
+        if (target >= 1) return float3(1);
         float3 shifted = c + (target - chroma_luma(c));
         float low = adj_min(shifted), high = adj_max(shifted);
         float scale = 1;
