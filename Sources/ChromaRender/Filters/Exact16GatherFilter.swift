@@ -5,16 +5,14 @@ import simd
 /// A bounded output tile can sample anywhere in the immutable native raster. Only the
 /// four words needed for a bilinear tap are gathered, with no dense source rectangle.
 struct Exact16FilterSource {
-    private let raster: RasterContent?
+    private var tiles: FilterRasterTiles?
     private let maskWords: UnsafeBufferPointer<UInt16>?
     private let maskBounds: IntRect
     private let maskOutside: UInt16
     let domain: IntRect
-    private var cachedCoord: TileCoord?
-    private var cachedStorage: TileStorage?
 
     init(raster: RasterContent, domain: IntRect) {
-        self.raster = raster
+        tiles = FilterRasterTiles(raster)
         maskWords = nil
         maskBounds = .zero
         maskOutside = 0
@@ -22,7 +20,7 @@ struct Exact16FilterSource {
     }
 
     init(mask: LayerMask, words: UnsafeBufferPointer<UInt16>, domain: IntRect) {
-        self.raster = nil
+        tiles = nil
         maskWords = words
         maskBounds = mask.bounds.offset(by: mask.origin)
         maskOutside = UInt16(mask.defaultValue) * 257
@@ -39,17 +37,7 @@ struct Exact16FilterSource {
                 ? maskWords[v * maskBounds.width + u] : maskOutside
             return SIMD4(code, code, code, .max)
         }
-        guard let raster else { return .zero }
-        let u = x - raster.offset.x
-        let v = y - raster.offset.y
-        let coord = TileCoord(x: floorDiv(u, Tile.size), y: floorDiv(v, Tile.size))
-        if cachedCoord != coord {
-            cachedCoord = coord
-            cachedStorage = raster.surface.tiles[coord]?.storage
-        }
-        guard let storage = cachedStorage else { return .zero }
-        let i = (v - coord.y * Tile.size) * Tile.size + u - coord.x * Tile.size
-        return storage.baseAddress.load(fromByteOffset: i * 8, as: SIMD4<UInt16>.self)
+        return tiles?.word(x, y) ?? .zero
     }
 
     @inline(__always)
@@ -69,13 +57,14 @@ struct Exact16FilterSource {
     }
 }
 
-struct Exact16GatherFilter: Sendable {
+struct GatheredFilter: Sendable {
     enum Effect: Sendable {
         case radial(center: SIMD2<Double>, taps: [Rotation])
         case twirl(angle: Double)
         case pinch(amount: Double)
         case spherize(amount: Double)
         case halftone(radius: Double)
+        case displacement(wavelength: Double, amplitude: Double, bothAxes: Bool)
     }
 
     struct Rotation: Sendable {
@@ -121,6 +110,14 @@ struct Exact16GatherFilter: Sendable {
         case .spherize(let amount):
             guard amount.isFinite, amount != 0 else { return nil }
             effect = .spherize(amount: Double(clamp(amount, -100, 100)) / 100)
+        case .ripple(let amount, let size):
+            guard amount.isFinite, size.isFinite else { return nil }
+            effect = .displacement(wavelength: Double(clamp(size, 1, 3)) * 8,
+                                   amplitude: Double(amount) * 0.03, bothAxes: true)
+        case .wave(let wavelength, let amplitude):
+            guard wavelength.isFinite, amplitude.isFinite else { return nil }
+            effect = .displacement(wavelength: max(Double(wavelength), 1),
+                                   amplitude: Double(amplitude), bothAxes: false)
         case .colorHalftone(let radius):
             guard radius > 0 else { return nil }
             effect = .halftone(radius: Double(max(1, radius)))
@@ -131,11 +128,22 @@ struct Exact16GatherFilter: Sendable {
 
     @inline(__always)
     func pixel(_ p: SIMD2<Double>, _ original: SIMD4<Float>, in source: inout Exact16FilterSource) -> SIMD4<Float> {
+        pixel(p, original, sample: { source.sample($0) })
+    }
+
+    @inline(__always)
+    func pixel(_ p: SIMD2<Double>, _ original: SIMD4<Float>,
+               sample: (SIMD2<Double>) -> SIMD4<Float>) -> SIMD4<Float> {
         switch effect {
+        case .displacement(let wavelength, let amplitude, let bothAxes):
+            func shift(_ position: Double) -> Double {
+                sin(position.truncatingRemainder(dividingBy: wavelength) * (2 * .pi / wavelength)) * amplitude
+            }
+            return sample(p + SIMD2(bothAxes ? shift(p.y) : 0, shift(p.x)))
         case .radial(let center, let taps):
             var sum = SIMD4<Double>.zero
             let delta = p - center
-            for tap in taps { sum += SIMD4<Double>(source.sample(center + tap.apply(delta))) }
+            for tap in taps { sum += SIMD4<Double>(sample(center + tap.apply(delta))) }
             return SIMD4<Float>(sum / Double(taps.count))
         case .halftone(let radius):
             guard original.w > 0 else { return original }
@@ -145,7 +153,7 @@ struct Exact16GatherFilter: Sendable {
                 let point = rotation.apply(p)
                 let size = radius * 2
                 let cell = (SIMD2(floor(point.x / size), floor(point.y / size)) + 0.5) * size
-                let center = source.sample(rotation.inverse(cell))
+                let center = sample(rotation.inverse(cell))
                 let ink = clamp(Double(center.w - center[channel]), 0, 1)
                 let r = radius * sqrt(ink)
                 let dot = 1 - smoothStep(max(0, r - 0.5), r + 0.5, simd_length(point - cell))
@@ -168,7 +176,7 @@ struct Exact16GatherFilter: Sendable {
             default:
                 break
             }
-            return source.sample(halfSize + n * halfSize)
+            return sample(halfSize + n * halfSize)
         }
     }
 

@@ -740,8 +740,11 @@ public extension EditorSession {
         recordLastFilter(filter)
         do {
             try editActivePixels(filter.kind.displayName, allowsExact16: true) { r, d in
-                try engine.apply(filter, to: &r, canvas: d.size, selection: d.selection, mode: d.colorMode)
-                if d.exact16BitEditingUnavailableReason == nil { r.surface = r.surface.converted(to: d.pixelFormat) }
+                try engine.applyDocumentFilter(filter, to: &r, canvas: d.size, selection: d.selection,
+                                               mode: d.colorMode, pixelFormat: d.pixelFormat)
+                if d.exact16BitEditingUnavailableReason == nil, d.pixelFormat != .rgba32f {
+                    r.surface = r.surface.converted(to: d.pixelFormat)
+                }
             }
         } catch { showMessage("\(error)") }
     }

@@ -45,8 +45,9 @@ struct FilterDialog: View {
     private func edit(_ f: Filter) -> LayerPreview.Edit {
         let engine = session.filterEngine
         let mode = session.document.colorMode
+        let format = session.document.pixelFormat
         return LayerPreview.Edit(
-            pixels: { try engine.apply(f, to: &$0, canvas: $1, selection: $2, mode: mode) },
+            pixels: { try engine.applyDocumentFilter(f, to: &$0, canvas: $1, selection: $2, mode: mode, pixelFormat: format) },
             mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) }
         )
     }

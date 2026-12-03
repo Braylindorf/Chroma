@@ -1,6 +1,7 @@
 import ChromaCore
 import Foundation
 import Metal
+import simd
 
 public enum FilterError: Error, CustomStringConvertible {
     case notEditable(String)
@@ -41,22 +42,71 @@ public final class FilterEngine: @unchecked Sendable {
     // Synchronous calls share textures. The lock covers upload through readback.
     private let lock = NSLock()
     private let textures = FilterTextures()
+    let filterTiles: FilterTiles
 
     public init(context: MetalContext = .shared) {
         self.context = context
         adjustments = AdjustmentGPU(context: context)
+        filterTiles = FilterTiles(limit: FilterTiles.textureLimit)
+    }
+
+    // Force the large-source path on small fixtures without changing global engine state.
+    init(context: MetalContext = .shared, tileLimit: Int) {
+        self.context = context
+        adjustments = AdjustmentGPU(context: context)
+        filterTiles = FilterTiles(limit: clamp(tileLimit, 1, FilterTiles.textureLimit))
     }
 
     /// Filters a whole buffer (no selection masking). Convolutions clamp edge pixels.
     public func apply(_ filter: Filter, to buffer: PixelBuffer) throws -> PixelBuffer {
         guard !buffer.size.isEmpty else { throw FilterError.notEditable("There are no pixels to filter.") }
-        return try render(filter.validatedSampling, source: buffer, origin: .zero, canvas: buffer.size,
-                          domain: buffer.size, outputRect: buffer.bounds)
+        let filter = filter.validatedSampling
+        if filterTiles.fits(buffer.size) {
+            return try render(filter, source: buffer, origin: .zero, canvas: buffer.size,
+                              domain: buffer.size, outputRect: buffer.bounds)
+        }
+        var result = PixelBuffer(size: buffer.size)
+        if filter.needsGather(in: buffer.bounds) {
+            guard let gather = FilterGather(filter, canvas: buffer.size, domain: buffer.bounds) else { return buffer }
+            try filterTiles.gathered.forEach(in: buffer.bounds, source: buffer.bounds) { _, output in
+                let pixels = try gather.halfPixels(in: output, source: buffer)
+                result.paste(pixels, at: output.origin)
+            }
+        } else {
+            try filterTiles.forEach(in: buffer.bounds, source: buffer.bounds,
+                                    halo: filter.tileHalo, grid: filter.textureGrid) { input, output in
+                let pixels = try render(filter, source: buffer.cropped(to: input), origin: input.origin,
+                                        canvas: buffer.size, domain: buffer.size,
+                                        outputRect: output.offset(by: .zero - input.origin))
+                result.paste(pixels, at: output.origin)
+            }
+        }
+        return result
     }
 
     /// Filters a layer in document space, reading neighboring pixels outside the selection for sampling.
     public func apply(_ filter: Filter, to raster: inout RasterContent, canvas: IntSize, selection: Selection?,
                       mode: ColorMode = .rgb) throws {
+        let range = AdjustmentMath.Range(filterFormat: raster.surface.format, mode: mode)
+        try applyRasterFilter(filter, to: &raster, canvas: canvas, selection: selection, mode: mode, range: range)
+    }
+
+    package func applyDocumentFilter(_ filter: Filter, to raster: inout RasterContent, canvas: IntSize,
+                                     selection: Selection?, mode: ColorMode, pixelFormat: PixelFormat) throws {
+        let range = AdjustmentMath.Range(filterFormat: pixelFormat, mode: mode)
+        if range == .unbounded, raster.surface.format != .rgba32f {
+            var native = raster
+            native.surface = native.surface.converted(to: pixelFormat)
+            let baseline = native.surface.storageRevision
+            try applyRasterFilter(filter, to: &native, canvas: canvas, selection: selection, mode: mode, range: range)
+            if native.surface.storageRevision != baseline { raster = native }
+        } else {
+            try applyRasterFilter(filter, to: &raster, canvas: canvas, selection: selection, mode: mode, range: range)
+        }
+    }
+
+    private func applyRasterFilter(_ filter: Filter, to raster: inout RasterContent, canvas: IntSize,
+                                   selection: Selection?, mode: ColorMode, range: AdjustmentMath.Range) throws {
         let exact = raster.surface.format == .rgba16u
         guard !exact || filter.kind.supportsExact16Raster else {
             throw FilterError.notEditable(PixelFormat.exact16BitEditingUnavailableReason)
@@ -72,8 +122,11 @@ public final class FilterEngine: @unchecked Sendable {
         }
         let domain = bounds.union(content ?? .zero)
         let padding = exact ? filter.exactSampleRadius(domain: domain.size) : max(0, filter.sampleRadius)
-        let affected = selection?.bounds ?? (filter.isCanvasGeometric
-            ? domain : (content ?? .zero).insetBy(dx: -padding, dy: -padding).intersection(domain))
+        let affected = (selection?.bounds ?? (filter.isCanvasGeometric
+            ? domain : (content ?? .zero).insetBy(dx: -padding, dy: -padding))).intersection(domain)
+
+        guard !affected.isEmpty else { throw FilterError.notEditable("The selection misses the layer.") }
+        let sourceRect = filter.sourceRect(affected: affected, domain: domain, padding: padding)
 
         if exact, case .offset(let dx, let dy, let wrap) = filter {
             try applyExact16Offset(to: &raster, dx: dx, dy: dy, wrap: wrap, canvas: bounds,
@@ -81,14 +134,16 @@ public final class FilterEngine: @unchecked Sendable {
             return
         }
         if exact {
-            switch filter {
-            case .radialBlur, .twirl, .pinch, .spherize, .colorHalftone:
-                guard let operation = Exact16GatherFilter(filter, canvas: canvas) else { return }
+            let alwaysGather = [.radialBlur, .twirl, .pinch, .spherize, .colorHalftone].contains(filter.kind)
+            if alwaysGather || (!filterTiles.fits(sourceRect.size) && filter.needsGather(in: sourceRect)) {
+                guard let operation = GatheredFilter(filter, canvas: canvas) else { return }
                 try applyExact16TileFilter(to: &raster, domain: domain, affected: affected, selection: selection,
                                            gray: mode == .grayscale) { source, p, original in
                     operation.pixel(SIMD2(Double(p.x) + 0.5, Double(p.y) + 0.5), original, in: &source)
                 }
                 return
+            }
+            switch filter {
             case .median, .oilPaint:
                 guard let operation = Exact16RankFilter(filter) else { return }
                 try applyExact16TileFilter(to: &raster, domain: domain, affected: affected, selection: selection,
@@ -101,37 +156,127 @@ public final class FilterEngine: @unchecked Sendable {
             }
         }
         let scale = filter.gaussianScale
-        let sourceRect = filter.sourceRect(affected: affected, domain: domain, padding: padding)
-        let local = affected.offsetBy(dx: -sourceRect.x, dy: -sourceRect.y)
         if exact {
             try applyExact16(to: &raster, source: sourceRect, affected: affected, selection: selection,
-                             padding: padding, scale: scale, gridOrigin: domain.origin,
+                             padding: padding, scale: scale, gridOrigin: domain.origin, filter: filter,
                              generatesPixels: filter.kind == .clouds, gray: mode == .grayscale) { frame, texture, input in
                 try frame.run(filter, input: texture, origin: input.origin, canvas: canvas,
                               domain: domain.size, precise: true)
             }
             return
         }
-        if raster.surface.format == .rgba32f {
-            let source = raster.readFloatPixels(in: sourceRect)
-            guard filter.kind == .clouds || source.contains(where: { $0.w > 0 }) else {
-                throw FilterError.notEditable("There are no layer pixels in the filter area.")
+        if filterTiles.fits(sourceRect.size) {
+            let local = affected.offset(by: .zero - sourceRect.origin)
+            if raster.surface.format == .rgba32f {
+                let pixels = try renderFloatFilter(filter, raster: raster, input: sourceRect, output: affected,
+                                                   canvas: canvas, domain: domain.size, range: range)
+                guard let pixels else { throw FilterError.notEditable("There are no layer pixels in the filter area.") }
+                Self.writeFloatFilter(pixels, in: affected, selection: selection, range: range, to: &raster)
+            } else {
+                let source = raster.read(documentRect: sourceRect)
+                guard filter.kind == .clouds || !source.isFullyTransparent else {
+                    throw FilterError.notEditable("There are no layer pixels in the filter area.")
+                }
+                let filtered = try render(filter, source: source, origin: sourceRect.origin, canvas: canvas,
+                                          domain: domain.size, outputRect: local)
+                let original = local == source.bounds ? source : source.cropped(to: local)
+                let result = Self.mix(original: original, filtered: filtered, selection: selection, origin: affected.origin)
+                Self.writeChanges(original: original, result: result, at: affected.origin, to: &raster)
             }
-            let pixels = try renderFloat(source, size: sourceRect.size, outputRect: local) { frame, input in
-                try frame.run(filter, input: input, origin: sourceRect.origin, canvas: canvas, domain: domain.size)
-            }
-            raster.writeFloatPixels(pixels, in: affected, selection: selection)
             return
         }
-        let source = raster.read(documentRect: sourceRect)
-        guard filter.kind == .clouds || !source.isFullyTransparent else {
-            throw FilterError.notEditable("There are no layer pixels in the filter area.")
+        try applyTiledFilter(filter, to: &raster, source: sourceRect, affected: affected,
+                             canvas: canvas, domain: domain.size, selection: selection, range: range)
+    }
+
+    private func applyTiledFilter(_ filter: Filter, to raster: inout RasterContent, source: IntRect,
+                                  affected: IntRect, canvas: IntSize, domain: IntSize, selection: Selection?,
+                                  range: AdjustmentMath.Range) throws {
+        let gathers = filter.needsGather(in: source)
+        let gather = gathers ? FilterGather(filter, canvas: canvas, domain: source) : nil
+        if gathers, gather == nil { return }
+
+        let baseline = raster
+        var edited = raster
+        var visible = gathers || filter.kind == .clouds
+        // Gathers address the baseline directly, so their output can use a smaller footprint.
+        let tileSource = gathers ? affected : source
+        let tiles = gathers ? filterTiles.gathered : filterTiles
+        try tiles.forEach(in: affected, source: tileSource, halo: gathers ? .zero : filter.tileHalo,
+                                grid: filter.textureGrid) { input, output in
+            if baseline.surface.format == .rgba32f {
+                let pixels: [SIMD4<Float>]?
+                if let gather {
+                    pixels = try gather.floatPixels(in: output, source: RasterGatherSource(baseline, extended: range == .unbounded))
+                } else {
+                    pixels = try renderFloatFilter(filter, raster: baseline, input: input, output: output,
+                                                   canvas: canvas, domain: domain, range: range)
+                }
+                guard let pixels else { return }
+                visible = true
+                Self.writeFloatFilter(pixels, in: output, selection: selection, range: range, to: &edited)
+            } else {
+                let original: PixelBuffer
+                let filtered: PixelBuffer
+                if let gather {
+                    original = baseline.read(documentRect: output)
+                    filtered = try gather.halfPixels(in: output, source: RasterGatherSource(baseline))
+                } else {
+                    let pixels = baseline.read(documentRect: input)
+                    guard filter.kind == .clouds || !pixels.isFullyTransparent else { return }
+                    let local = output.offset(by: .zero - input.origin)
+                    filtered = try render(filter, source: pixels, origin: input.origin, canvas: canvas,
+                                          domain: domain, outputRect: local)
+                    original = local == pixels.bounds ? pixels : pixels.cropped(to: local)
+                }
+                visible = true
+                let result = Self.mix(original: original, filtered: filtered, selection: selection, origin: output.origin)
+                Self.writeChanges(original: original, result: result, at: output.origin, to: &edited)
+            }
         }
-        let filtered = try render(filter, source: source, origin: sourceRect.origin, canvas: canvas,
-                                  domain: domain.size, outputRect: local)
-        let original = local == source.bounds ? source : source.cropped(to: local)
-        let result = Self.mix(original: original, filtered: filtered, selection: selection, origin: affected.origin)
-        Self.writeChanges(original: original, result: result, at: affected.origin, to: &raster)
+        guard visible else { throw FilterError.notEditable("There are no layer pixels in the filter area.") }
+        try Task.checkCancellation()
+        raster = edited
+    }
+
+    private func renderFloatFilter(_ filter: Filter, raster: RasterContent, input: IntRect, output: IntRect,
+                                   canvas: IntSize, domain: IntSize, range: AdjustmentMath.Range) throws -> [SIMD4<Float>]? {
+        var source = raster.readFloatPixels(in: input)
+        if range == .unbounded {
+            Self.sanitizeFilterPixels(&source, size: input.size)
+        }
+        guard filter.kind == .clouds || source.contains(where: { $0.w > 0 }) else { return nil }
+        var pixels = try renderFloat(source, size: input.size, outputRect: output.offset(by: .zero - input.origin)) { frame, texture in
+            try frame.run(filter, input: texture, origin: input.origin, canvas: canvas, domain: domain, range: range)
+        }
+        if range == .unbounded {
+            Self.sanitizeFilterPixels(&pixels, size: output.size)
+        }
+        return pixels
+    }
+
+    private static func sanitizeFilterPixels(_ pixels: inout [SIMD4<Float>], size: IntSize) {
+        pixels.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let address = buffer.baseAddress!
+            forFilterRows(in: IntRect(size: size)) { rows in
+                for i in (rows.lowerBound * size.width)..<(rows.upperBound * size.width) {
+                    let pixel = address[i]
+                    if pixel.w > 0, pixel.w <= 1, all(simd_abs(pixel) .<= SIMD4(repeating: Float.greatestFiniteMagnitude)) {
+                        continue
+                    }
+                    if pixel != .zero { address[i] = finiteFilterPixel(pixel) }
+                }
+            }
+        }
+    }
+
+    private static func writeFloatFilter(_ pixels: [SIMD4<Float>], in output: IntRect, selection: Selection?,
+                                         range: AdjustmentMath.Range, to raster: inout RasterContent) {
+        if selection == nil, range == .unbounded {
+            pixels.withUnsafeBufferPointer { raster.writeFloatPixels($0, stride: output.width, in: output) }
+        } else {
+            raster.writeFloatPixels(pixels, in: output, selection: selection, finiteBaseline: range == .unbounded)
+        }
     }
 
     /// Applies an adjustment on the GPU, blending with the original by selection coverage.

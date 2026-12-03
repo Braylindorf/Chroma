@@ -8,7 +8,8 @@ extension FilterEngine {
         let shift = Self.filterOffset(dx: dx, dy: dy, wrap: wrap, canvas: canvas)
         guard shift != .zero else { return }
         let baseline = raster
-        try editExact16Bands(&raster, source: affected, affected: affected, generatesPixels: true) { frame, words, _, band in
+        try editExact16Bands(&raster, source: affected, affected: affected, filter: .offset(dx: dx, dy: dy, wrap: wrap),
+                             generatesPixels: true) { frame, words, _, band in
             try renderExact16Offset(frame: frame, words: words, band: band, shift: shift, wrap: wrap,
                                     canvas: canvas, selection: selection, gray: gray) { area, address, stride in
                 _ = baseline.copyExact16Words(in: area, to: address, pixelsPerRow: stride)
@@ -64,11 +65,12 @@ extension FilterEngine {
     }
 
     func applyExact16(to raster: inout RasterContent, source: IntRect, affected: IntRect, selection: Selection?,
-                      padding: Int = 0, scale: Int = 1, gridOrigin: IntPoint = .zero, generatesPixels: Bool = false,
+                      padding: Int = 0, scale: Int = 1, gridOrigin: IntPoint = .zero, filter: Filter? = nil,
+                      generatesPixels: Bool = false,
                       gray: Bool = false,
                       render: (FilterFrame, any MTLTexture, IntRect) throws -> any MTLTexture) throws {
         try editExact16Bands(&raster, source: source, affected: affected, padding: padding,
-                             scale: scale, gridOrigin: gridOrigin, generatesPixels: generatesPixels) { frame, words, input, output in
+                             scale: scale, gridOrigin: gridOrigin, filter: filter, generatesPixels: generatesPixels) { frame, words, input, output in
             try renderExact16Filter(frame: frame, words: words, input: input, output: output,
                                     selection: selection, gray: gray, render: render)
         }
@@ -87,24 +89,38 @@ extension FilterEngine {
 
     // Bands meet at native tile rows. The halo is aligned to the whole-image Gaussian pyramid.
     func editExact16Bands(_ raster: inout RasterContent, source: IntRect, affected: IntRect,
-                          padding: Int = 0, scale: Int = 1, gridOrigin: IntPoint = .zero, generatesPixels: Bool = false,
+                          padding: Int = 0, scale: Int = 1, gridOrigin: IntPoint = .zero, filter: Filter? = nil,
+                          generatesPixels: Bool = false,
                           render: (FilterFrame, any MTLBuffer, IntRect, IntRect) throws -> (any MTLBuffer)?) throws {
         let baseline = raster
         var edited = raster
         try renderExact16Bands(source: source, affected: affected, padding: padding, scale: scale,
-                               gridOrigin: gridOrigin, bandOriginY: baseline.offset.y, generatesPixels: generatesPixels,
+                               gridOrigin: gridOrigin, bandOriginY: baseline.offset.y, filter: filter,
+                               generatesPixels: generatesPixels,
                                read: { baseline.copyExact16Words(in: $0, to: $1) },
                                write: { edited.writeExact16Words(in: $0, from: $1) }, render: render)
         raster = edited
     }
 
     func renderExact16Bands(source: IntRect, affected: IntRect, padding: Int = 0, scale: Int = 1,
-                            gridOrigin: IntPoint = .zero, bandOriginY: Int = 0, generatesPixels: Bool = false,
+                            gridOrigin: IntPoint = .zero, bandOriginY: Int = 0, filter: Filter? = nil,
+                            generatesPixels: Bool = false,
                             read: (IntRect, UnsafeMutableRawPointer) -> Bool,
                             write: (IntRect, UnsafeRawPointer) throws -> Void,
                             render: (FilterFrame, any MTLBuffer, IntRect, IntRect) throws -> (any MTLBuffer)?) throws {
         guard !affected.isEmpty else { throw FilterError.notEditable("The selection misses the layer.") }
         var visible = false
+        func run(_ input: IntRect, _ output: IntRect) throws {
+            try withFilterFrame(format: .rgba32Float) { frame in
+                let words = try frame.textures.exactWords(for: input, context: context)
+                let hasAlpha = read(input, words.contents())
+                guard hasAlpha || generatesPixels else { return }
+                visible = true
+                guard let result = try render(frame, words, input, output) else { return }
+                try frame.complete()
+                try write(output, result.contents())
+            }
+        }
         let targetHeight = max(Tile.size * 2, padding * 4)
         var y = affected.minY
         while y < affected.maxY {
@@ -115,14 +131,13 @@ extension FilterEngine {
             let lo = max(source.minY, gridOrigin.y + floorDiv(y - padding - gridOrigin.y, scale) * scale)
             let hi = min(source.maxY, end + padding)
             let input = IntRect(x: source.x, y: lo, width: source.width, height: hi - lo)
-            try withFilterFrame(format: .rgba32Float) { frame in
-                let words = try frame.textures.exactWords(for: input, context: context)
-                let hasAlpha = read(input, words.contents())
-                guard hasAlpha || generatesPixels else { return }
-                visible = true
-                guard let result = try render(frame, words, input, output) else { return }
-                try frame.complete()
-                try write(output, result.contents())
+            if let filter, !filterTiles.fits(input.size) {
+                // Keep the whole filter source as the outer boundary. A sub-tile near
+                // this band's edge can read its halo from the adjacent band.
+                try filterTiles.forEach(in: output, source: source, halo: filter.tileHalo,
+                                        grid: filter.textureGrid, run)
+            } else {
+                try run(input, output)
             }
             y = end
         }

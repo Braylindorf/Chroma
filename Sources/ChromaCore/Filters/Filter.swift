@@ -85,12 +85,12 @@ public enum Filter: Codable, Sendable, Equatable {
         case .emboss(_, let h, _): Int(h.rounded(.up)) + 1
         case .sharpen, .findEdges: 2
         case .oilPaint(let s, _): Int(s.rounded(.up)) * 2 + 2
-        default: 0  // whole-canvas or point filters: caller passes the full layer
+        default: 0  // point filters and filters with geometry-specific sampling
         }
     }
 
     /// Filters whose output depends on the full canvas geometry (distortions, radial blur, vignette,
-    /// clouds, offset). Callers process the whole layer at canvas size for these.
+    /// clouds, offset). The selection limits the write area without moving the canvas coordinate system.
     public var isCanvasGeometric: Bool {
         switch self {
         case .radialBlur, .twirl, .pinch, .spherize, .ripple, .wave, .clouds, .vignette, .offset: true

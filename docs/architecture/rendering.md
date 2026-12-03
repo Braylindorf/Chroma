@@ -327,19 +327,45 @@ color with a channel above white places that channel's endpoint at 1 and retains
 computes RGB and luma histograms. A filter can read neighbours outside a selection. Selection coverage weights
 the writeback. [FilterPasses](../../Sources/ChromaRender/Filters/FilterPasses.swift) schedules the
 [FilterShaders](../../Sources/ChromaRender/Shaders/FilterShaders.swift) kernels. Destructive adjustments and
-adjustment layers share [AdjustmentShaders](../../Sources/ChromaRender/Shaders/AdjustmentShaders.swift). Float32 raster edits read and write native components
-through [FloatRaster.swift](../../Sources/ChromaCore/Pixels/FloatRaster.swift) and use `rgba32Float` textures.
-[`Exact16Filter`](../../Sources/ChromaRender/Filters/Exact16Filter.swift) stages packed UInt16 words in
-shared buffers and converts to and from Float32 in Metal. Gaussian Blur bounds the working textures
-to tile-row bands with a sampling halo. The encoded output is complete before its native words are
-compared with the destination and published.
+adjustment layers share [AdjustmentShaders](../../Sources/ChromaRender/Shaders/AdjustmentShaders.swift).
 
-[MaskFilter](../../Sources/ChromaRender/Filters/MaskFilter.swift) feeds opaque gray coverage to those same passes.
-Beyond an offset mask’s stored rectangle, the input reads the mask’s outside default. A selection limits
-and blends the output on the canvas. Without a selection, output covers the canvas and the stored rectangle.
-Only changed coverage extends storage, and equal output leaves the
-mask revision and storage intact. Byte masks upload and read back a single coverage plane through the
-half-float raster filter passes. Word masks use the Float32 bands or native sample gathers.
+RGB Float32 documents read and write native premultiplied components through
+[FloatRaster](../../Sources/ChromaCore/Pixels/FloatRaster.swift) and use `rgba32Float` textures.
+Blur, sharpen, Unsharp Mask, High Pass, Add and Reduce Noise, Median, Mosaic, distortions, Offset,
+Vignette, Minimum and Maximum preserve signed and over-range color. Median ranks the original
+samples by premultiplied Float32 luma across the signed range, with row-major ties. High Pass
+uses neutral 0.5 in straight color. Color Halftone, Solarize, Find Edges, Oil Paint and Emboss
+use bounded tone for the screen, response, quadrant selection or relief. Float32 RGB sampling
+replaces non-finite components with zero, clears samples with invalid alpha, and keeps alpha
+within 0…1. Bounded document formats use their bounded filter math.
+
+[FilterTiles](../../Sources/ChromaRender/Filters/FilterTiles.swift) divides large work into
+two-dimensional output rectangles. Each reads its halo from the immutable original and
+clamps at the same outer source edges as a single texture. Gaussian reduction shares the
+full-image grid, Box Blur shares its 64-pixel run boundaries, and Mosaic uses document
+coordinates. Ripple and Wave normally read a displacement halo. Radial Blur, Twirl, Pinch,
+Spherize, Offset and very wide displacements can gather source taps directly for each output
+tile. Clouds can render independently in each output tile from document coordinates and a seed.
+
+A source whose sides fit Metal’s 16,384-pixel limit uses the single-texture path when the
+filter has a whole-texture implementation. Its staging and texture memory scale with the
+source area. The area budget sizes subdivided passes for oversized sources. Their read region
+normally stays within 2,048 pixels per side, and a broad kernel can expand it by its validated
+halo. A subdivided Gaussian tile stays under 7,000 pixels per side including alignment and
+both halos. At maximum radius, one Float32 tile uses up to about 2.4 GiB of staging and active
+texture storage. Byte and Float32 gathers work on at most 512 × 512 output pixels at a time.
+Parallel row workers cache source tile reads, and the operation checks cancellation between
+tiles. The input raster, copy-on-write output, and undo storage scale with the affected document.
+[Exact16Filter](../../Sources/ChromaRender/Filters/Exact16Filter.swift) stages packed UInt16
+words in shared buffers and converts to and from Float32 in Metal. Local filters use bands
+that subdivide in both axes as needed. Word output is quantized once after selection blending.
+
+[MaskFilter](../../Sources/ChromaRender/Filters/MaskFilter.swift) feeds opaque gray coverage to
+the same passes. Beyond an offset mask’s stored rectangle, the input reads the mask’s outside
+default. A selection limits and blends the output on the canvas. Without a selection, output
+covers the canvas and the stored rectangle. Only changed coverage extends storage, and equal
+output leaves the mask revision and storage intact. Byte masks use half-float passes. Word masks
+use Float32 passes or native sample gathers. Both use the same large-source planning for filters.
 
 Hue/Saturation weights each edited range by the pixel's original hue. The two outer angles define
 linear fades into and out of the inner angles, including across 0°. The CPU and Metal evaluators

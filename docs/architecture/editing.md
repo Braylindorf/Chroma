@@ -79,7 +79,7 @@ or target raster’s format.
 - Destructive Invert blends straight color with the inverse at Float32 using the selection
   coverage. Alpha and zero-alpha words are conserved. Gaussian Blur expands packed native
   words to associated Float32 on the GPU, keeps the filter axes and reduction textures in
-  Float32, and quantizes once after blending with the pre-edit sample. Each write band samples
+  Float32, and quantizes once after blending with the pre-edit sample. Each output band or tile samples
   the immutable raster with a halo aligned to the full Gaussian grid. Encoded candidates retain
   hidden color when coverage rounds to zero. Independent Double references cover the gradient, invert,
   Gaussian blur with and without reduction, and feathered Move within one UInt16 code.
@@ -88,7 +88,7 @@ or target raster’s format.
   result agrees with a Double reference within one UInt16 code. Alpha and hidden color are conserved.
 - Box, Motion and Surface Blur, Sharpen, Unsharp Mask, Add and Reduce Noise, Mosaic, Emboss,
   Find Edges, Clouds, Vignette, High Pass, Minimum, Maximum, Ripple, Wave and Offset use the packed-word Float32
-  band path. Motion Blur and Emboss separate integer displacement from fractional interpolation
+  path with one or more output regions. Motion Blur and Emboss separate integer displacement from fractional interpolation
   for precision across the canvas. Box Blur and Mosaic sum bounded blocks. Clouds can generate
   pixels in empty bands. The tests check a band seam and selection coverage against Double
   references within one UInt16 code. Ripple and Wave use bounded halos and compute their phase in

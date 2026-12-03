@@ -57,7 +57,9 @@ package extension RasterContent {
         }
     }
 
-    mutating func writeFloatPixels(_ pixels: [SIMD4<Float>], in rect: IntRect, selection: Selection?) {
+    /// Process corrupt baseline samples like the filter input when blending a feathered edit.
+    mutating func writeFloatPixels(_ pixels: [SIMD4<Float>], in rect: IntRect, selection: Selection?,
+                                   finiteBaseline: Bool = false) {
         precondition(surface.format == .rgba32f && pixels.count == rect.area)
         let offset = self.offset
         let region = rect.offsetBy(dx: -offset.x, dy: -offset.y)
@@ -73,7 +75,14 @@ package extension RasterContent {
                     let coverage = selection?.mask[x + offset.x, y + offset.y] ?? 255
                     guard coverage != 0 else { continue }
                     let i = (y - bounds.y) * Tile.size + x - bounds.x
-                    let before = tile[i]
+                    var before = tile[i]
+                    if finiteBaseline {
+                        if !before.w.isFinite || before.w <= 0 { before = .zero }
+                        else {
+                            for channel in 0..<3 where !before[channel].isFinite { before[channel] = 0 }
+                            before.w = min(1, before.w)
+                        }
+                    }
                     let new = pixels[(y - region.y) * region.width + x - region.x]
                     let weight = Float(coverage) / 255
                     var result = coverage == 255 ? new : before + (new - before) * weight
@@ -84,7 +93,7 @@ package extension RasterContent {
                             result[channel] = clamp(before[channel] * (1 - weight) + new[channel] * weight, -limit, limit)
                         }
                     }
-                    if result != before {
+                    if result != tile[i] {
                         tile[i] = result
                         changed = true
                     }

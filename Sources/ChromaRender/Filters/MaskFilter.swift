@@ -34,15 +34,21 @@ extension FilterEngine {
         guard !area.isEmpty else { return false }
         let padding = mask.is16Bit ? filter.exactSampleRadius(domain: domain.size) : max(0, filter.sampleRadius)
         let source = filter.sourceRect(affected: area, domain: domain, padding: padding)
+        let tiled = !filterTiles.fits(source.size)
+        let gathers = tiled && filter.needsGather(in: source)
         var result = mask
         if mask.is16Bit {
-            switch filter {
-            case .radialBlur, .twirl, .pinch, .spherize:
-                guard let effect = Exact16GatherFilter(filter, canvas: canvas) else { return false }
+            if let effect = GatheredFilter(filter, canvas: canvas),
+               gathers || [.radialBlur, .twirl, .pinch, .spherize].contains(filter.kind) {
                 try Self.filterMaskTiles(mask, into: &result, domain: domain, area: area, selection: selection) {
                     source, p, original in
                     effect.pixel(SIMD2(Double(p.x) + 0.5, Double(p.y) + 0.5), original, in: &source)
                 }
+                return mask.acceptFiltered(result)
+            }
+            switch filter {
+            case .radialBlur, .twirl, .pinch, .spherize:
+                return false
             case .median, .oilPaint:
                 guard let effect = Exact16RankFilter(filter) else { return false }
                 try Self.filterMaskTiles(mask, into: &result, domain: domain, area: area, selection: selection) {
@@ -51,7 +57,7 @@ extension FilterEngine {
             case .offset(let dx, let dy, let wrap):
                 let shift = Self.filterOffset(dx: dx, dy: dy, wrap: wrap, canvas: bounds)
                 guard shift != .zero else { return false }
-                try renderMaskBands(mask, into: &result, source: area, area: area) { frame, words, _, band in
+                try renderMaskBands(mask, into: &result, source: area, area: area, filter: filter) { frame, words, _, band in
                     try renderExact16Offset(frame: frame, words: words, band: band, shift: shift, wrap: wrap,
                                             canvas: bounds, selection: selection, gray: true) {
                         mask.copyFilterWords(in: $0, to: $1, stride: $2)
@@ -59,7 +65,7 @@ extension FilterEngine {
                 }
             default:
                 try renderMaskBands(mask, into: &result, source: source, area: area, padding: padding,
-                                    scale: filter.gaussianScale, gridOrigin: domain.origin) { frame, words, input, output in
+                                    scale: filter.gaussianScale, gridOrigin: domain.origin, filter: filter) { frame, words, input, output in
                     try renderExact16Filter(frame: frame, words: words, input: input, output: output,
                                             selection: selection, gray: true) { frame, texture, rect in
                         try frame.run(filter, input: texture, origin: rect.origin, canvas: canvas,
@@ -71,9 +77,18 @@ extension FilterEngine {
             let fallback: Float?
             if case .offset = filter { fallback = Float(mask.defaultValue) / 255 }
             else { fallback = nil }
-            try renderByteMask(mask, into: &result, source: source, area: area, selection: selection, fallback: fallback) {
-                frame, input in
-                try frame.run(filter, input: input, origin: source.origin, canvas: canvas, domain: domain.size)
+            let gather = gathers ? FilterGather(filter, canvas: canvas, domain: source) : nil
+            if gathers, gather == nil { return false }
+            let reader = ByteMaskGatherSource(mask)
+            let tileSource = gathers ? area : source
+            let tiles = gathers ? filterTiles.gathered : filterTiles
+            try tiles.forEach(in: area, source: tileSource, halo: gathers ? .zero : filter.tileHalo,
+                                    grid: filter.textureGrid) { input, output in
+                let candidate = try gather?.halfPixels(in: output, source: reader)
+                try renderByteMask(mask, into: &result, source: input, area: output,
+                                   selection: selection, fallback: fallback, candidate: candidate) { frame, texture in
+                    try frame.run(filter, input: texture, origin: input.origin, canvas: canvas, domain: domain.size)
+                }
             }
         }
         return mask.acceptFiltered(result)
@@ -115,9 +130,9 @@ extension FilterEngine {
     }
 
     private func renderMaskBands(_ mask: LayerMask, into result: inout LayerMask, source: IntRect, area: IntRect,
-                                 padding: Int = 0, scale: Int = 1, gridOrigin: IntPoint = .zero,
+                                 padding: Int = 0, scale: Int = 1, gridOrigin: IntPoint = .zero, filter: Filter? = nil,
                                  render: (FilterFrame, any MTLBuffer, IntRect, IntRect) throws -> (any MTLBuffer)?) throws {
-        try renderExact16Bands(source: source, affected: area, padding: padding, scale: scale, gridOrigin: gridOrigin,
+        try renderExact16Bands(source: source, affected: area, padding: padding, scale: scale, gridOrigin: gridOrigin, filter: filter,
                                read: { rect, address in
                                    mask.copyFilterWords(in: rect, to: address, stride: rect.width)
                                    return true
@@ -132,12 +147,11 @@ extension FilterEngine {
         render: @Sendable (inout Exact16FilterSource, IntPoint, SIMD4<Float>) -> SIMD4<Float>
     ) throws {
         guard let plane = mask.wordBuffer else { return }
-        for y in stride(from: area.minY, to: area.maxY, by: Tile.size) {
-            try Task.checkCancellation()
-            let band = IntRect(x: area.x, y: y, width: area.width, height: min(Tile.size, area.maxY - y))
+        let tiles = FilterTiles(limit: 2048, areaLimit: 2048 * Tile.size)
+        try tiles.forEach(in: area, source: area) { _, band in
             let words = [UInt16](unsafeUninitializedCapacity: band.area) { buffer, initialized in
                 nonisolated(unsafe) let output = buffer.baseAddress!
-                forMaskRows(in: band) { rows in
+                forFilterRows(in: band) { rows in
                     plane.data.withUnsafeBufferPointer { words in
                         var source = Exact16FilterSource(mask: mask, words: words, domain: domain)
                         for y in rows {
@@ -162,7 +176,7 @@ extension FilterEngine {
     }
 
     private func renderByteMask(_ mask: LayerMask, into result: inout LayerMask, source: IntRect, area: IntRect,
-                                selection: Selection?, fallback: Float? = nil,
+                                selection: Selection?, fallback: Float? = nil, candidate: PixelBuffer? = nil,
                                 render: (FilterFrame, any MTLTexture) throws -> any MTLTexture) throws {
         try withFilterFrame(format: .rgba16Float) { frame in
             let stored = mask.bounds.offset(by: mask.origin)
@@ -179,12 +193,18 @@ extension FilterEngine {
                 original.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
             }
             let input = try frame.texture(source.size, slot: .input)
-            try context.encodeFilterGrid("chroma_decode_filter_mask8", on: frame.command, width: source.width, height: source.height) {
-                $0.setBuffer(original, offset: 0, index: 0)
-                $0.setTexture(input, index: 0)
+            let filtered: any MTLTexture
+            if let candidate {
+                context.upload(candidate, to: input, at: .zero)
+                filtered = input
+            } else {
+                try context.encodeFilterGrid("chroma_decode_filter_mask8", on: frame.command, width: source.width, height: source.height) {
+                    $0.setBuffer(original, offset: 0, index: 0)
+                    $0.setTexture(input, index: 0)
+                }
+                filtered = try render(frame, input)
+                guard filtered !== input else { return }
             }
-            let filtered = try render(frame, input)
-            guard filtered !== input else { return }
             let output = try frame.textures.maskBytes(for: area, context: context, result: true)
             let weights = try frame.exactSelectionBuffer(selection, in: area)
             let local = area.origin - source.origin
@@ -236,7 +256,7 @@ private extension LayerMask {
         let outsidePixel = SIMD4(outside, outside, outside, .max)
         wordBuffer.data.withUnsafeBufferPointer { plane in
             nonisolated(unsafe) let source = plane
-            forMaskRows(in: rect) { rows in
+            forFilterRows(in: rect) { rows in
                 for y in rows {
                     let row = (y - rect.y) * stride
                     guard !hit.isEmpty, y >= hit.minY, y < hit.maxY else {
@@ -306,16 +326,5 @@ private extension LayerMask {
         guard result.revision != revision else { return false }
         self = result
         return true
-    }
-}
-
-/// Lanes work on disjoint, contiguous rows until the backing pointers leave scope.
-private func forMaskRows(in rect: IntRect, _ work: @Sendable (Range<Int>) -> Void) {
-    let lanes = min(8, rect.height, max(1, rect.area / (32 * 1024)))
-    if lanes == 1 { work(rect.minY..<rect.maxY); return }
-    DispatchQueue.concurrentPerform(iterations: lanes) { lane in
-        let start = rect.y + rect.height * lane / lanes
-        let end = rect.y + rect.height * (lane + 1) / lanes
-        work(start..<end)
     }
 }

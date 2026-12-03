@@ -6,6 +6,7 @@ final class FilterTextures {
     enum Slot: Hashable { case input, output, reduced(Int), horizontal, blurred, mosaic }
     private var slots: [Slot: any MTLTexture] = [:]
     private var sourceSize = IntSize.zero
+    private var sourceFormat: MTLPixelFormat = .invalid
     private var exactInput: (any MTLBuffer)?
     private var exactOutput: (any MTLBuffer)?
     private var exactOffset: (any MTLBuffer)?
@@ -42,12 +43,13 @@ final class FilterTextures {
     }
 
     func get(_ size: IntSize, slot: Slot, context: MetalContext, format: MTLPixelFormat) throws -> any MTLTexture {
-        if slot == .input && size != sourceSize {
+        if slot == .input && (size != sourceSize || format != sourceFormat) {
             sourceSize = size
+            sourceFormat = format
             slots.removeAll(keepingCapacity: true)
         }
         if let texture = slots[slot], texture.width == size.width, texture.height == size.height, texture.pixelFormat == format { return texture }
-        guard size.width <= 16_384, size.height <= 16_384 else { throw RenderError.textureAllocation(size) }
+        guard size.width <= FilterTiles.textureLimit, size.height <= FilterTiles.textureLimit else { throw RenderError.textureAllocation(size) }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size.width,
                                                                   height: size.height, mipmapped: false)
         descriptor.usage = [.shaderRead, .shaderWrite]
@@ -91,7 +93,8 @@ struct FilterFrame {
     }
 
     func run(_ filter: Filter, input: any MTLTexture, origin: IntPoint, canvas: IntSize, domain: IntSize,
-             precise: Bool = false) throws -> any MTLTexture {
+             precise: Bool = false, range: AdjustmentMath.Range = .bounded) throws -> any MTLTexture {
+        let extended = range == .unbounded
         let size = IntSize(width: input.width, height: input.height)
         var args = FilterArguments()
         args.geometry = SIMD4(Int32(clamping: origin.x), Int32(clamping: origin.y),
@@ -101,16 +104,16 @@ struct FilterFrame {
         switch filter {
         case .gaussianBlur(let radius):
             return try gaussian(radius: radius, scale: filter.gaussianScale, input: input, domain: domain,
-                                mode: 0, preciseTaps: precise)
+                                mode: 0, preciseTaps: precise || extended, extended: extended)
         case .unsharpMask(let amount, let radius, let threshold):
             guard amount > 0 else { return input }
             return try gaussian(radius: radius, scale: filter.gaussianScale, input: input, domain: domain,
-                                mode: 1, amount: amount / 100, threshold: threshold / 255, preciseTaps: precise)
+                                mode: 1, amount: amount / 100, threshold: threshold / 255, preciseTaps: precise || extended, extended: extended)
         case .highPass(let radius):
             return try gaussian(radius: radius, scale: filter.gaussianScale, input: input, domain: domain,
-                                mode: 2, preciseTaps: precise)
+                                mode: 2, preciseTaps: precise || extended, extended: extended)
         case .boxBlur(let radius):
-            return try box(radius: Int(radius.rounded()), input: input, precise: precise)
+            return try box(radius: Int(radius.rounded()), input: input, precise: precise || extended, extended: extended)
         case .minimum(let radius):
             return try morphology(radius: Int(radius.rounded()), maximum: false, input: input)
         case .maximum(let radius):
@@ -120,7 +123,7 @@ struct FilterFrame {
             operation = .motion
             let radians = angle * (.pi / 180)
             args.values = SIMD4(cos(radians) * distance, sin(radians) * distance, distance, 0)
-            if precise {
+            if precise || extended {
                 let count = clamp(Int(ceil(distance)) + 1, 2, 128)
                 let radians = Double(angle) * (.pi / 180)
                 let x = cos(radians) * Double(distance), y = sin(radians) * Double(distance)
@@ -156,7 +159,7 @@ struct FilterFrame {
             operation = .reduceNoise
             args.values = SIMD4(clamp(strength, 0, 10) / 10, clamp(preserveDetails, 0, 100) / 100, 0, 0)
         case .mosaic(let cellSize):
-            return try mosaic(cellSize: cellSize, origin: origin, input: input, precise: precise)
+            return try mosaic(cellSize: cellSize, origin: origin, input: input, precise: precise || extended)
         case .colorHalftone(let maxRadius):
             guard maxRadius > 0 else { return input }
             operation = .halftone
@@ -197,7 +200,7 @@ struct FilterFrame {
             args.values.x = clamp(amount, -100, 100) / 100
         case .ripple(let amount, let size):
             guard amount != 0 else { return input }
-            if precise {
+            if precise || extended {
                 return try displace(input: input, origin: origin, wavelength: Double(clamp(size, 1, 3)) * 8,
                                     amplitude: Double(amount) * 0.03, inBothAxes: true)
             }
@@ -205,7 +208,7 @@ struct FilterFrame {
             args.values = SIMD4(amount / 100, clamp(size, 1, 3), 0, 0)
         case .wave(let wavelength, let amplitude):
             guard amplitude != 0 else { return input }
-            if precise {
+            if precise || extended {
                 return try displace(input: input, origin: origin, wavelength: max(Double(wavelength), 1),
                                     amplitude: Double(amplitude), inBothAxes: false)
             }
@@ -229,9 +232,10 @@ struct FilterFrame {
         }
         args.options.x = operation.rawValue
         let output = try texture(size, slot: .output)
-        try pass(precise ? "chroma_filter_exact16" : "chroma_filter", input, output) { encoder in
+        let kernel = extended ? "chroma_filter_float32" : (precise ? "chroma_filter_exact16" : "chroma_filter")
+        try pass(kernel, input, output) { encoder in
             encoder.setBytes(&args, length: MemoryLayout<FilterArguments>.stride, index: 0)
-            if precise {
+            if precise || extended {
                 if motionOffsets.isEmpty { motionOffsets = [.zero] }
                 motionOffsets.withUnsafeBytes { bytes in
                     if let base = bytes.baseAddress { encoder.setBytes(base, length: bytes.count, index: 1) }
@@ -268,7 +272,7 @@ struct FilterFrame {
         let buffer = offsets.withUnsafeBytes { bytes in
             bytes.baseAddress.flatMap { context.device.makeBuffer(bytes: $0, length: bytes.count, options: .storageModeShared) }
         }
-        guard let buffer else { throw FilterError.gpu("Couldn’t allocate exact distortion offsets.") }
+        guard let buffer else { throw FilterError.gpu("Couldn’t allocate distortion offsets.") }
         try pass("chroma_displace_exact16", input, output) {
             var rowOffsets: UInt32 = inBothAxes ? UInt32(size.width) : 0
             $0.setBuffer(buffer, offset: 0, index: 0)
@@ -278,7 +282,7 @@ struct FilterFrame {
     }
 
     private func gaussian(radius: Float, scale requestedScale: Int, input: any MTLTexture, domain: IntSize, mode: UInt32,
-                          amount: Float = 0, threshold: Float = 0, preciseTaps: Bool = false) throws -> any MTLTexture {
+                          amount: Float = 0, threshold: Float = 0, preciseTaps: Bool = false, extended: Bool = false) throws -> any MTLTexture {
         if radius < 0.1 && mode != 2 { return input }
         // For a broad blur on a small image, the edge pixels carry much of the weight.
         // Keep them exact and collapse the off-image taps into a single weighted edge read.
@@ -323,7 +327,7 @@ struct FilterFrame {
             }
         }
         if scale == 1 && mode == 0 { return output }
-        try pass("chroma_blur_result", input, output) { encoder in
+        try pass(extended ? "chroma_blur_result_float32" : "chroma_blur_result", input, output) { encoder in
             var args = SIMD4(Float(scale), Float(mode), amount, threshold)
             encoder.setTexture(blurred, index: 2)
             encoder.setBytes(&args, length: MemoryLayout.size(ofValue: args), index: 0)
@@ -377,7 +381,7 @@ struct FilterFrame {
         }
     }
 
-    private func box(radius: Int, input: any MTLTexture, precise: Bool) throws -> any MTLTexture {
+    private func box(radius: Int, input: any MTLTexture, precise: Bool, extended: Bool) throws -> any MTLTexture {
         guard radius > 0 else { return input }
         let size = IntSize(width: input.width, height: input.height)
         let horizontal = try texture(size, slot: .horizontal)
@@ -386,7 +390,7 @@ struct FilterFrame {
             let length = vertical ? size.height : size.width
             let lines = vertical ? size.width : size.height
             try context.encodeFilterGrid("chroma_box_axis", on: command, width: (length + 63) / 64, height: lines) {
-                var args = SIMD4(Int32(radius), Int32(length), vertical ? 1 : 0, precise ? 1 : 0)
+                var args = SIMD4(Int32(radius), Int32(length), vertical ? 1 : 0, (precise ? 1 : 0) | (extended ? 2 : 0))
                 $0.setTexture(source, index: 0)
                 $0.setTexture(destination, index: 1)
                 $0.setBytes(&args, length: MemoryLayout.size(ofValue: args), index: 0)

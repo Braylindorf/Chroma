@@ -32,6 +32,10 @@ extension ShaderSources {
         return mix(a, b, f.y);
     }
 
+    float4 filter_sample32(texture2d<float, access::sample> source, float2 p) {
+        return filter_sample_offset(source, int2(0), p - 0.5f);
+    }
+
     float3 filter_rgb(float4 pixel) {
         return pixel.a > 0 ? pixel.rgb / pixel.a : float3(0);
     }
@@ -163,6 +167,27 @@ extension ShaderSources {
         }
     }
 
+    kernel void chroma_blur_result_float32(texture2d<float, access::read> input [[texture(0)]],
+                                            texture2d<float, access::write> output [[texture(1)]],
+                                            texture2d<float, access::sample> blurred [[texture(2)]],
+                                            constant float4 &args [[buffer(0)]],
+                                            uint2 xy [[thread_position_in_grid]]) {
+        float4 low = filter_sample32(blurred, (float2(xy) + 0.5f) / args.x);
+        if (args.y == 0) {
+            output.write(low, xy);
+            return;
+        }
+        float4 original = input.read(xy);
+        // Express the detail at the original coverage. Thresholds are in straight color.
+        float3 detail = low.a > 0 ? original.rgb - filter_rgb(low) * original.a : float3(0);
+        if (args.y == 1) {
+            detail = select(float3(0), detail, abs(detail) >= args.w * original.a);
+            output.write(float4(original.rgb + args.z * detail, original.a), xy);
+        } else {
+            output.write(float4(0.5f * original.a + detail, original.a), xy);
+        }
+    }
+
     kernel void chroma_gaussian_long_axis(texture2d<float, access::read> input [[texture(0)]],
                                          texture2d<float, access::write> output [[texture(1)]],
                                          device const float2 *weights [[buffer(0)]],
@@ -193,7 +218,7 @@ extension ShaderSources {
         int lo = max(start - r, 0), hi = min(start + r, last);
         float4 sum = float4(input.read(uint2(base))) * max(0, r - start);
         sum += float4(input.read(uint2(base + axis * last))) * max(0, start + r - last);
-        if (args.w) {
+        if (args.w & 1) {
             for (int block = lo; block <= hi; block += 32) {
                 float4 partial = 0;
                 for (int i = block; i <= min(block + 31, hi); ++i) {
@@ -209,7 +234,7 @@ extension ShaderSources {
         for (int i = start; i < end; ++i) {
             float4 value = sum * divisor;
             value.a = saturate(value.a);
-            value.rgb = clamp(value.rgb, 0.0f, value.a);
+            if (!(args.w & 2)) value.rgb = clamp(value.rgb, 0.0f, value.a);
             output.write(float4(value), uint2(base + axis * i));
             uint2 add = uint2(base + axis * min(i + r + 1, last));
             uint2 remove = uint2(base + axis * max(i - r, 0));
@@ -281,20 +306,20 @@ extension ShaderSources {
         return total / count;
     }
 
-    float4 filter_radial(texture2d<float, access::sample> input, float2 center, float2 delta, float4 args) {
+    float4 filter_radial(texture2d<float, access::sample> input, float2 center, float2 delta, float4 args, bool extended) {
         uint count = uint(ceil(abs(args.x) * 48)) + 8;
         float4 total = 0;
         for (uint i = 0; i < count; ++i) {
             float t = (float(i) + 0.5f) / float(count);
             float2 sample = args.y ? delta * (1 - args.x * t * 0.75f)
                                    : filter_rotate(delta, args.x * (t - 0.5f) * effects_pi);
-            total += filter_sample(input, center + sample);
+            total += extended ? filter_sample32(input, center + sample) : filter_sample(input, center + sample);
         }
         return total / count;
     }
 
     float4 filter_bilateral(texture2d<float, access::sample> input, int2 p, float4 center, int radius,
-                            float threshold, bool hardEdge) {
+                            float threshold, bool hardEdge, bool extended) {
         float3 color = filter_rgb(center);
         float4 total = center;
         float weight = 1;
@@ -308,7 +333,16 @@ extension ShaderSources {
                 int squaredDistance = d.x * d.x + d.y * d.y;
                 if (squaredDistance == 0 || squaredDistance > radius * radius) continue;
                 float4 neighbor = filter_read(input, p + d);
-                float3 diff = abs(filter_rgb(neighbor) - color) * min(center.a, neighbor.a);
+                float commonAlpha = min(center.a, neighbor.a);
+                float3 diff;
+                if (extended) {
+                    // Compare at the lower coverage before forming a straight-alpha color.
+                    // Both ratios stay in 0...1 for near-transparent HDR samples.
+                    diff = commonAlpha > 0 ? abs(neighbor.rgb * (commonAlpha / neighbor.a) -
+                                                center.rgb * (commonAlpha / center.a)) : float3(0);
+                } else {
+                    diff = abs(filter_rgb(neighbor) - color) * commonAlpha;
+                }
                 float range = max(adj_max(diff), abs(neighbor.a - center.a)) / threshold;
                 float tone = hardEdge ? 1 - saturate(range) : exp(-0.5f * range * range);
                 float w = exp(-float(squaredDistance) * inverseSigma) * tone;
@@ -361,6 +395,41 @@ extension ShaderSources {
         return closest;
     }
 
+    float4 filter_median_float32(texture2d<float, access::sample> input, int2 p, int radius) {
+        // Sort by associated luma across the complete Float32 range. The original tap
+        // index breaks ties in row-major order and lets us return its original components.
+        uint2 keys[169];
+        int step = max(1, (radius + 5) / 6), extent = radius / step;
+        int side = 2 * extent + 1;
+        int count = side * side;
+        for (int i = 0; i < count; ++i) {
+            float4 sample = filter_read(input, p + int2(i % side - extent, i / side - extent) * step);
+            float luma = chroma_luma(sample.rgb);
+            uint bits = luma == 0 ? 0u : as_type<uint>(luma);
+            keys[i] = uint2(bits ^ ((bits & 0x80000000u) ? 0xffffffffu : 0x80000000u), uint(i));
+        }
+        int middle = count / 2;
+        int lo = 0, hi = count - 1;
+        while (lo < hi) {
+            uint2 pivot = keys[(lo + hi) / 2];
+            int left = lo, right = hi;
+            while (left <= right) {
+                while (keys[left].x < pivot.x || (keys[left].x == pivot.x && keys[left].y < pivot.y)) ++left;
+                while (keys[right].x > pivot.x || (keys[right].x == pivot.x && keys[right].y > pivot.y)) --right;
+                if (left <= right) {
+                    uint2 temp = keys[left];
+                    keys[left++] = keys[right];
+                    keys[right--] = temp;
+                }
+            }
+            if (middle <= right) hi = right;
+            else if (middle >= left) lo = left;
+            else break;
+        }
+        int tap = int(keys[middle].y);
+        return filter_read(input, p + int2(tap % side - extent, tap / side - extent) * step);
+    }
+
     float filter_noise_value(uint2 p, uint seed, bool gaussian) {
         float u = chroma_effect_random(p, seed);
         if (!gaussian) return 2 * u - 1;
@@ -390,23 +459,26 @@ extension ShaderSources {
     }
 
     float filter_screen(texture2d<float, access::sample> input, float2 local, float2 origin,
-                        float radius, float angle, uint channel) {
+                        float radius, float angle, uint channel, bool boundedTone) {
         float size = radius * 2;
         float2 point = filter_rotate(local + origin, angle);
         float2 cell = (floor(point / size) + 0.5f) * size;
         float4 center = filter_sample(input, filter_rotate(cell, -angle) - origin);
-        float ink = (1 - filter_rgb(center)[channel]) * center.a;
+        float tone = filter_rgb(center)[channel];
+        float ink = (1 - (boundedTone ? saturate(tone) : tone)) * center.a;
         float r = radius * sqrt(ink);
         float dotMask = 1 - smoothstep(max(0.0f, r - 0.5f), r + 0.5f, length(point - cell));
         // Fade in subpixel dots and cover the whole cell at full ink.
         return 1 - mix(dotMask * min(1.0f, r * 2), 1.0f, smoothstep(0.7f, 1.0f, ink));
     }
 
-    float filter_edge(texture2d<float, access::sample> input, int2 p, float3 center) {
+    float filter_edge(texture2d<float, access::sample> input, int2 p, float3 center, bool boundedTone) {
         float gx = 0, gy = 0;
         for (int y = -1; y <= 1; ++y) {
             for (int x = -1; x <= 1; ++x) {
-                float tone = chroma_luma(filter_neighbor(filter_read(input, p + int2(x, y)), center));
+                float4 neighbor = filter_read(input, p + int2(x, y));
+                if (boundedTone) neighbor.rgb = clamp(neighbor.rgb, 0.0f, neighbor.a);
+                float tone = chroma_luma(filter_neighbor(neighbor, center));
                 gx += x * (y == 0 ? 2 : 1) * tone;
                 gy += y * (x == 0 ? 2 : 1) * tone;
             }
@@ -414,7 +486,7 @@ extension ShaderSources {
         return 1 - saturate(length(float2(gx, gy)) * 0.5f);
     }
 
-    float4 filter_oil(texture2d<float, access::sample> input, int2 p, int radius, float cleanliness) {
+    float4 filter_oil(texture2d<float, access::sample> input, int2 p, int radius, float cleanliness, bool boundedTone) {
         float minimum = 1e6f;
         float4 best = filter_read(input, p);
         float4 average = 0;
@@ -425,6 +497,7 @@ extension ShaderSources {
                 for (int y = 0; y <= radius; ++y) {
                     for (int x = 0; x <= radius; ++x) {
                         float4 pixel = filter_read(input, p + int2(sx * x, sy * y));
+                        if (boundedTone) pixel.rgb = clamp(pixel.rgb, 0.0f, pixel.a);
                         float tone = chroma_luma(pixel.rgb);
                         sum += pixel;
                         mean += tone;
@@ -445,8 +518,9 @@ extension ShaderSources {
         return (pixel % size + size) % size;
     }
 
+    template <bool precise, bool extended>
     float4 filter_apply(texture2d<float, access::sample> input, uint2 xy, constant FilterArguments &params,
-                        bool precise, constant float4 *motionOffsets) {
+                        constant float4 *motionOffsets) {
         float4 args = params.values;
         int2 origin = params.geometry.xy;
         int2 doc = int2(xy) + origin;
@@ -457,7 +531,7 @@ extension ShaderSources {
 
         switch (params.options.x) {
         case 0: {
-            if (!precise) return filter_motion(input, p, args);
+            if (!precise && !extended) return filter_motion(input, p, args);
             uint count = uint(args.w);
             float4 sum = 0;
             for (uint i = 0; i < count; ++i) {
@@ -468,13 +542,17 @@ extension ShaderSources {
         }
         case 1: {
             float2 center = args.zw * float2(canvas) - float2(origin);
-            return filter_radial(input, center, p - center, args);
+            return filter_radial(input, center, p - center, args, extended);
         }
-        case 2: return filter_bilateral(input, int2(xy), original, int(args.x), args.y, true);
+        case 2: return filter_bilateral(input, int2(xy), original, int(args.x), args.y, true, extended);
         case 3: {
             int2 q = int2(xy);
             float4 average = (filter_read(input, q + int2(-1, 0)) + filter_read(input, q + int2(1, 0)) +
                               filter_read(input, q + int2(0, -1)) + filter_read(input, q + int2(0, 1))) * 0.25f;
+            if (extended) {
+                float3 detail = original.rgb * average.a - average.rgb * original.a;
+                return float4(original.rgb + detail, original.a);
+            }
             float3 detail = rgb - filter_neighbor(average, rgb);
             return filter_rgba(rgb + detail, original.a);
         }
@@ -487,19 +565,22 @@ extension ShaderSources {
                 noise.y = filter_noise_value(uint2(doc), seed ^ 0x632be59b, gaussian);
                 noise.z = filter_noise_value(uint2(doc), seed ^ 0x94d049bb, gaussian);
             }
+            if (extended) return float4(original.rgb + noise * args.x * original.a, original.a);
             return filter_rgba(rgb + noise * args.x, original.a);
         }
-        case 5: return filter_median(input, int2(xy), int(args.x));
+        case 5: return extended ? filter_median_float32(input, int2(xy), int(args.x))
+                                : filter_median(input, int2(xy), int(args.x));
         case 6: {
             float threshold = mix(0.25f, 0.025f, args.y) * (0.25f + 0.75f * args.x);
-            float4 blurred = filter_bilateral(input, int2(xy), original, 4, threshold, false);
+            float4 blurred = filter_bilateral(input, int2(xy), original, 4, threshold, false, extended);
+            if (extended) return float4(mix(original.rgb, filter_rgb(blurred) * original.a, args.x), original.a);
             return filter_rgba(mix(rgb, filter_rgb(blurred), args.x), original.a);
         }
         case 7: {
             float2 offset = float2(origin);
-            float3 screened = float3(filter_screen(input, p, offset, args.x, 108 * effects_pi / 180, 0),
-                                     filter_screen(input, p, offset, args.x, 162 * effects_pi / 180, 1),
-                                     filter_screen(input, p, offset, args.x, 90 * effects_pi / 180, 2));
+            float3 screened = float3(filter_screen(input, p, offset, args.x, 108 * effects_pi / 180, 0, extended),
+                                     filter_screen(input, p, offset, args.x, 162 * effects_pi / 180, 1, extended),
+                                     filter_screen(input, p, offset, args.x, 90 * effects_pi / 180, 2, extended));
             return filter_rgba(screened, original.a);
         }
         case 8: {
@@ -512,9 +593,10 @@ extension ShaderSources {
             float3 b = filter_neighbor(back, rgb);
             return filter_rgba(float3(0.5f + chroma_luma(a - b) * args.z), original.a);
         }
-        case 9: return filter_rgba(float3(filter_edge(input, int2(xy), rgb)), original.a);
+        // Screen dots, Sobel edges, Solarize, and Oil Paint use bounded tone.
+        case 9: return filter_rgba(float3(filter_edge(input, int2(xy), extended ? saturate(rgb) : rgb, extended)), original.a);
         case 10: return filter_rgba(min(rgb, 1 - rgb), original.a);
-        case 11: return filter_oil(input, int2(xy), int(args.x), args.y);
+        case 11: return filter_oil(input, int2(xy), int(args.x), args.y, extended);
         case 12:
         case 13:
         case 14: {
@@ -531,7 +613,7 @@ extension ShaderSources {
                 float mapped = args.x > 0 ? asin(r) * (2 / effects_pi) : sin(r * effects_pi / 2);
                 n *= mix(r, mapped, abs(args.x)) / r;
             }
-            return filter_sample(input, center + n * halfSize);
+            return extended ? filter_sample32(input, center + n * halfSize) : filter_sample(input, center + n * halfSize);
         }
         case 15: {
             float2 absolute = p + float2(origin);
@@ -552,6 +634,10 @@ extension ShaderSources {
             float distance = length(normalized);
             float end = args.y + max(0.001f, args.z * 0.9f);
             float weight = smoothstep(args.y, end, distance) * args.x;
+            if (extended) {
+                float3 delta = weight < 0 ? original.rgb : original.a - original.rgb;
+                return float4(original.rgb + delta * weight, original.a);
+            }
             return filter_rgba(rgb + (weight < 0 ? rgb : (1 - rgb)) * weight, original.a);
         }
         case 19: {
@@ -572,7 +658,7 @@ extension ShaderSources {
                                texture2d<float, access::write> output [[texture(1)]],
                                constant FilterArguments &params [[buffer(0)]],
                                uint2 xy [[thread_position_in_grid]]) {
-        output.write(float4(filter_apply(input, xy, params, false, nullptr)), xy);
+        output.write(float4(filter_apply<false, false>(input, xy, params, nullptr)), xy);
     }
 
     kernel void chroma_filter_exact16(texture2d<float, access::sample> input [[texture(0)]],
@@ -580,7 +666,15 @@ extension ShaderSources {
                                      constant FilterArguments &params [[buffer(0)]],
                                      constant float4 *motionOffsets [[buffer(1)]],
                                      uint2 xy [[thread_position_in_grid]]) {
-        output.write(filter_apply(input, xy, params, true, motionOffsets), xy);
+        output.write(filter_apply<true, false>(input, xy, params, motionOffsets), xy);
+    }
+
+    kernel void chroma_filter_float32(texture2d<float, access::sample> input [[texture(0)]],
+                                     texture2d<float, access::write> output [[texture(1)]],
+                                     constant FilterArguments &params [[buffer(0)]],
+                                     constant float4 *motionOffsets [[buffer(1)]],
+                                     uint2 xy [[thread_position_in_grid]]) {
+        output.write(filter_apply<false, true>(input, xy, params, motionOffsets), xy);
     }
 
     kernel void chroma_displace_exact16(texture2d<float, access::sample> input [[texture(0)]],
