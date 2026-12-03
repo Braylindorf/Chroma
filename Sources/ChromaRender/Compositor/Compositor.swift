@@ -36,10 +36,21 @@ public final class Compositor: @unchecked Sendable {
     var benchmarkAntsSample: CanvasAntsSample?
     /// Effect geometry cache for full-document renders (display, flatten, samples, thumbnails).
     let layerStyles = LayerStyleCache()
+    // Readback geometry can overlap display tiles in document space while using different precision.
+    private lazy var preciseReadbackStyles = LayerStyleCache(budget: 24 * 1024 * 1024)
+    private var samplesFloat32Document = false
     private static let logger = Logger(subsystem: "Chroma", category: "Compositor")
 
     public init(context: MetalContext = .shared) {
         self.context = context
+    }
+
+    func sampleStyleCache(float32: Bool) -> LayerStyleCache {
+        if samplesFloat32Document != float32 {
+            preciseReadbackStyles.removeAll()
+            samplesFloat32Document = float32
+        }
+        return preciseReadbackStyles
     }
 
     /// Enqueues compositing on `context.queue` and returns a premultiplied floating-point RGBA canvas.
@@ -81,6 +92,7 @@ public final class Compositor: @unchecked Sendable {
         previousStructure = nil
         damage = CompositeDamage()
         layerStyles.removeAll()
+        preciseReadbackStyles.removeAll()
         viewportComposite.removeAll()
         transformRenderer.retainSource(for: nil)
         pyramid.removeAll()

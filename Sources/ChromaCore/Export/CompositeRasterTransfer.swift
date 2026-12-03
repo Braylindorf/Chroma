@@ -4,7 +4,8 @@ import PrismColorCore
 extension CompositeBandSource {
     /// Converts an associated Float32 composite directly into placed tiles. The input scratch is one tile row.
     package func rasterizingTransfer(from source: WorkingColorProfile, to destination: WorkingColorProfile,
-                                     format: PixelFormat, settings: InkConversionSettings, selection: Selection? = nil) throws -> RasterContent {
+                                     format: PixelFormat, settings: InkConversionSettings, selection: Selection? = nil,
+                                     whiteMatte: Bool = false) throws -> RasterContent {
         var surface = TiledSurface(format: format)
         let conversion: Exact16ColorConversion? = if source.digest == destination.digest {
             nil
@@ -30,16 +31,22 @@ extension CompositeBandSource {
                     let samples = UnsafeBufferPointer(start: (base + offset).assumingMemoryBound(to: SIMD4<Float>.self),
                                                       count: stride * (end - row))
                     let area = IntRect(x: 0, y: row, width: size.width, height: end - row)
-                    if let selection {
-                        let clipped = [SIMD4<Float>](unsafeUninitializedCapacity: area.area) { pixels, count in
+                    if selection != nil || whiteMatte {
+                        let resolved = [SIMD4<Float>](unsafeUninitializedCapacity: area.area) { pixels, count in
                             for y in 0..<area.height {
                                 for x in 0..<area.width {
-                                    pixels[y * area.width + x] = samples[y * stride + x] * selection.coverage(x, row + y)
+                                    var pixel = samples[y * stride + x]
+                                    if let selection { pixel *= selection.coverage(x, row + y) }
+                                    if whiteMatte && pixel.w != 1 {
+                                        let white = 1 - pixel.w
+                                        pixel += SIMD4<Float>(repeating: white)
+                                    }
+                                    pixels[y * area.width + x] = pixel
                                 }
                             }
                             count = pixels.count
                         }
-                        clipped.withUnsafeBufferPointer { scratch.writeFloatPixels($0, stride: area.width, in: area) }
+                        resolved.withUnsafeBufferPointer { scratch.writeFloatPixels($0, stride: area.width, in: area) }
                     } else {
                         scratch.writeFloatPixels(samples, stride: stride, in: area)
                     }

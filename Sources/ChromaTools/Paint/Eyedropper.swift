@@ -30,7 +30,8 @@ final class Eyedropper: Tool {
         let doc = ctx.document
         let source: Source
         if options.eyedropperSampleAllLayers {
-            source = doc.exact16BitEditingUnavailableReason != nil ? .composite(doc) : .image(.buffer(ctx.compositeImage()))
+            let precise = doc.pixelFormat == .rgba32f || doc.exact16BitEditingUnavailableReason != nil
+            source = precise ? .composite(doc) : .image(.buffer(ctx.compositeImage()))
         } else if let layer = doc.activeLayer {
             if ctx.paintTarget == .mask, let mask = layer.mask {
                 source = .image(.mask(mask))
@@ -105,6 +106,12 @@ final class Eyedropper: Tool {
         case .image(let image):
             if case .raster(let raster) = image, let codes = raster.meanExact16Pixel(in: rect) {
                 color = RGBA(SIMD4<Float>(codes / 65535))
+            } else if case .raster(let raster) = image, raster.surface.format == .rgba32f {
+                let sum = raster.readFloatPixels(in: rect).reduce(SIMD4<Double>.zero) { $0 + SIMD4<Double>($1) }
+                color = sum.w > 0
+                    ? RGBA(r: Float(sum.x / sum.w), g: Float(sum.y / sum.w), b: Float(sum.z / sum.w),
+                           a: Float(sum.w / Double(rect.area)))
+                    : .clear
             } else {
                 let pixels = image.read(rect)
                 let sum = pixels.data.withUnsafeBufferPointer { pixels in

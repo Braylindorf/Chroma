@@ -190,10 +190,17 @@ extension EditorSession {
         Self.reason(operation, exact16: menuFacts.exact16Reason, mode: menuFacts.colorMode, depth: menuFacts.bitDepth)
     }
 
-    private static func reason(_ operation: InkOperation, exact16: String?, mode: ColorMode, depth: BitDepth) -> String? {
+    static func reason(_ operation: InkOperation, exact16: String?, mode: ColorMode, depth: BitDepth) -> String? {
         if let exact16 {
             if !operation.supportsExact16Raster { return exact16 }
-            if operation.readsComposite, mode != .cmyk, let reason = Document.exactCompositeReason(mode: mode, depth: depth) { return reason }
+            if operation.readsComposite, mode != .cmyk {
+                switch (operation, depth) {
+                case (.merge, .thirtyTwo), (.copyMerged, .thirtyTwo):
+                    break // Native Float32 compositing can apply word masks without rounding them.
+                default:
+                    if let reason = Document.exactCompositeReason(mode: mode, depth: depth) { return reason }
+                }
+            }
         }
         return operation.reason(mode: mode, depth: depth)
     }

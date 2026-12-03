@@ -22,8 +22,10 @@ final class CompositePass {
     private let adjustments: AdjustmentGPU
     private let styles: LayerStyleCache
     private let stylePass: LayerStylePass
-    private lazy var exactStylePass = LayerStylePass(context: context, command: command, exactOutput: true)
+    private lazy var floatStylePass = LayerStylePass(context: context, command: command, float32: true)
     private let exactOutput: Bool
+    private let float32Readback: Bool
+    private let preciseReadback: Bool
     private var encoder: (FrameComputeEncoder)?
     private var scratchFormat: MTLPixelFormat = .rgba16Float
     private struct ScratchKey: Hashable {
@@ -33,13 +35,15 @@ final class CompositePass {
     private var scratch: [ScratchKey: [any MTLTexture]] = [:]
 
     init(context: MetalContext, command: FrameCommand, cache: LayerTextureCache,
-         styles: LayerStyleCache, exactOutput: Bool = false) throws {
+         styles: LayerStyleCache, exactOutput: Bool = false, float32Readback: Bool = false) throws {
         self.context = context
         self.command = command
         self.cache = cache
         self.styles = styles
         self.exactOutput = exactOutput
-        stylePass = LayerStylePass(context: context, command: command, exactOutput: exactOutput)
+        self.float32Readback = float32Readback
+        preciseReadback = exactOutput || float32Readback
+        stylePass = LayerStylePass(context: context, command: command, float32: preciseReadback)
         pipeline = try context.computePipeline("chroma_composite")
         dummy = try context.compositeDummy()
         adjustments = AdjustmentGPU(context: context)
@@ -203,17 +207,17 @@ final class CompositePass {
     private func compositeStyled(_ node: RenderLayer, style: LayerStyleParameters, into target: CompositePlane,
                                  region: IntRect, clippedColors: CompositePlane? = nil) throws {
         let layer = node.layer
-        let exact = exactOutput || layer.containsExact16BitRaster || layer.contains16BitLayerMask
-        let pass = exact && !exactOutput ? exactStylePass : stylePass
-        let format: MTLPixelFormat? = exact ? .rgba32Float : nil
+        let float32 = preciseReadback || layer.containsExact16BitRaster || layer.contains16BitLayerMask
+        let pass = float32 && !preciseReadback ? floatStylePass : stylePass
+        let format: MTLPixelFormat? = float32 ? .rgba32Float : nil
         var appearance = layer
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
         let region = region.intersection(styles.domain)
         for coord in TiledSurface.tileCoords(covering: styles.effectTiles.documentRect(region)) {
-            // Exact readback consumes this rectangle once. Keep the source halo but
+            // Precise readback consumes this rectangle once. Keep the source halo but
             // build effect geometry only for the portion the readback will use.
             let core = styles.effectTiles.covering(TiledSurface.tileRect(coord))
-                .intersection(exactOutput ? region : styles.domain)
+                .intersection(preciseReadback ? region : styles.domain)
             let pad = style.padding
             let sampled = core.insetBy(dx: -pad, dy: -pad)
             let key = LayerStyleCache.TileKey(layer: layer.id, rect: core)
@@ -344,7 +348,8 @@ final class CompositePass {
         let mask = layer.flatMap { cache.masks[$0.id] }
         let mode = layer?.blendMode ?? .normal
         let byteSource = source?.tileFormat == .rgba8
-        let fullAssociation = source?.tileFormat == .rgba16u || (byteSource && exactOutput)
+        let roundByteSource = byteSource && !preciseReadback
+        let fullAssociation = source?.tileFormat == .rgba16u || (byteSource && !roundByteSource)
         var uniforms = CompositeUniforms(
             color: color, origin: vector(region.origin), targetOrigin: vector(target.origin),
             sourceOrigin: vector(source?.origin ?? .zero),
@@ -354,15 +359,15 @@ final class CompositePass {
             maskDefault: mask?.defaultValue ?? 1,
             blendMode: mode.shaderIndex, operation: operation.rawValue,
             flags: (source == nil ? 0 : 1) | (mask == nil ? 0 : 2) | (mask?.texture == nil ? 0 : 4)
-                | (coverage == nil ? 0 : 8) | (byteSource && !exactOutput ? 16 : 0)
+                | (coverage == nil ? 0 : 8) | (roundByteSource ? 16 : 0)
                 | (source?.isConstant == true ? 32 : 0) | (fullAssociation ? 64 : 0),
             dissolveSeed: mode == .dissolve ? layer.map { BlendMath.dissolveSeed($0.id) } ?? 0 : 0,
             gridFactor: UInt32(cache.grid.factor))
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
-        let wordMask = mask?.is16Bit == true && mask?.texture != nil
-        if wordMask {
-            dispatchPipeline = try context.computePipeline("chroma_composite_word_mask")
+        let floatMask = mask?.texture != nil && (float32Readback || mask?.is16Bit == true)
+        if floatMask {
+            dispatchPipeline = try context.computePipeline("chroma_composite_float_mask")
             compute.setComputePipelineState(dispatchPipeline)
         }
         compute.setTexture(target.texture, index: 0, residency: target.residency)
@@ -372,7 +377,7 @@ final class CompositePass {
         try compute.setBytes(&uniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
         dispatch(compute, pipeline: dispatchPipeline, size: region.size)
         if barrier { compute.textureBarrier() }
-        if wordMask { compute.setComputePipelineState(pipeline) }
+        if floatMask { compute.setComputePipelineState(pipeline) }
     }
 
     func updateMipmaps(_ levels: [any MTLTexture], dirty: IntRect) throws {

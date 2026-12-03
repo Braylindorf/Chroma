@@ -13,10 +13,11 @@ final class MetalCompositeBands: CompositeBandSource {
     private var next: Readback?
     private var buffers: [BandStorage] = []
 
-    init(_ document: Document, context: MetalContext, region: IntRect? = nil, exactOutput: Bool = false) throws {
+    init(_ document: Document, context: MetalContext, region: IntRect? = nil, exactOutput: Bool = false,
+         only layers: Set<LayerID>? = nil) throws {
         let region = region ?? document.bounds
         size = region.size
-        renderer = try Renderer(document, context: context, region: region, exactOutput: exactOutput)
+        renderer = try Renderer(document, context: context, region: region, exactOutput: exactOutput, only: layers)
         let readbackDevice: (any MTLDevice)? = renderer.format == .rgba32f ? context.device : nil
         for _ in 0..<2 {
             buffers.append(try BandStorage(byteCount: renderer.bytesPerRow * renderer.bandHeight,
@@ -126,20 +127,23 @@ final class MetalCompositeBands: CompositeBandSource {
         private let plan: [RenderLayer]
         private let scratch: any MTLTexture
         private let exactOutput: Bool
+        private let float32Readback: Bool
 
-        init(_ document: Document, context: MetalContext, region: IntRect, exactOutput: Bool) throws {
+        init(_ document: Document, context: MetalContext, region: IntRect, exactOutput: Bool,
+             only layers: Set<LayerID>?) throws {
             let size = region.size
             guard !size.isEmpty, size.width <= 300_000, size.height <= 300_000 else {
                 throw RenderError.textureAllocation(size)
             }
             bounds = region
             self.exactOutput = exactOutput
+            float32Readback = document.pixelFormat == .rgba32f
             mode = document.colorMode
-            plan = RenderLayer.plan(document)
+            plan = RenderLayer.plan(document, only: layers)
             compositor = Compositor(context: context)
             _ = styles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)
             // Aligned staging rows let each chunk copy directly to its horizontal offset.
-            format = exactOutput || document.pixelFormat == .rgba32f ? .rgba32f : .rgba16f
+            format = exactOutput || float32Readback ? .rgba32f : .rgba16f
             bytesPerRow = (size.width * format.bytesPerPixel + 255) / 256 * 256
             bandHeight = min(size.height, 512, max(1, 24 * 1024 * 1024 / bytesPerRow))
             scratch = try context.makeCompositeTexture(
@@ -170,7 +174,8 @@ final class MetalCompositeBands: CompositeBandSource {
             command.label = "Chroma export chunk"
             try compositor.encode(plan, styles: styles,
                                   into: CompositePlane(texture: scratch, origin: rect.origin),
-                                  region: rect, command: command, outputMode: mode, exactOutput: exactOutput)
+                                  region: rect, command: command, outputMode: mode, exactOutput: exactOutput,
+                                  float32Readback: float32Readback)
             let offset = (rect.x - bounds.x) * format.bytesPerPixel
             if let buffer = output.buffer {
                 guard let blit = command.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }

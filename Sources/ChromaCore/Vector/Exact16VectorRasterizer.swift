@@ -54,19 +54,6 @@ package enum Exact16VectorRasterizer {
     }
 
     package static func drawBand(_ rect: IntRect, colorSpace: CGColorSpace, _ draw: (CGContext) -> Void) -> [SIMD4<Float>]? {
-        var pixels = [SIMD4<Float>](repeating: .zero, count: rect.area)
-        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
-            let info = CGBitmapInfo.floatComponents.union(.byteOrder32Little)
-                .union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
-            guard let context = CGContext(data: bytes.baseAddress, width: rect.width, height: rect.height,
-                                          bitsPerComponent: 32, bytesPerRow: rect.width * 16,
-                                          space: colorSpace, bitmapInfo: info.rawValue) else { return false }
-            context.translateBy(x: 0, y: Double(rect.height))
-            context.scaleBy(x: 1, y: -1)
-            context.translateBy(x: -Double(rect.x), y: -Double(rect.y))
-            draw(context)
-            return true
-        }
-        return drawn ? pixels : nil
+        VectorDrawing.drawFloatBand(rect, colorSpace: colorSpace, draw)
     }
 }

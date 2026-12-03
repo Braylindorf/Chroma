@@ -231,7 +231,7 @@ extension ShaderSources {
         chroma_composite_at(target, source, mask, coverage, u, tid);
     }
 
-    kernel void chroma_composite_word_mask(
+    kernel void chroma_composite_float_mask(
         texture2d<float, access::read_write> target [[texture(0)]],
         texture2d<float, access::read> source [[texture(1)]],
         texture2d<float, access::read> mask [[texture(2)]],

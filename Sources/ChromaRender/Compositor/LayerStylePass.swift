@@ -26,25 +26,25 @@ final class LayerStylePass {
 
     private let context: MetalContext
     private let command: FrameCommand
-    private let exactOutput: Bool
+    private let float32: Bool
     private var scratch: [ScratchKey: any MTLTexture] = [:]
     private var gradients: [LayerID: any MTLBuffer] = [:]
     private var curves: (any MTLBuffer)?
     private var dummyMasks: (any MTLTexture)?
     private var blurTaps: [Float: [SIMD2<Float>]] = [:]
 
-    init(context: MetalContext, command: FrameCommand, exactOutput: Bool = false) {
+    init(context: MetalContext, command: FrameCommand, float32: Bool = false) {
         self.context = context
         self.command = command
-        self.exactOutput = exactOutput
+        self.float32 = float32
     }
 
     func sourceTexture(_ size: IntSize) throws -> any MTLTexture {
-        try makeTexture(size, format: exactOutput ? .rgba32Float : .rgba16Float)
+        try makeTexture(size, format: float32 ? .rgba32Float : .rgba16Float)
     }
 
-    private var matteFormat: MTLPixelFormat { exactOutput ? .r32Float : .r16Float }
-    private var maskFormat: MTLPixelFormat { exactOutput ? .rg32Float : .rg16Float }
+    private var matteFormat: MTLPixelFormat { float32 ? .r32Float : .r16Float }
+    private var maskFormat: MTLPixelFormat { float32 ? .rg32Float : .rg16Float }
 
     func masks(source: CompositePlane, region: IntRect, style: LayerStyleParameters) throws -> (any MTLTexture)? {
         guard style.sliceCount > 0 else { return nil }
@@ -83,7 +83,7 @@ final class LayerStylePass {
                 matte = try blur(matte, size: size, radius: effect.blurRadius, compute: compute)
             }
             var offset = Self.vector(region.origin - source.origin)
-            let kernel = exactOutput ? "chroma_style_mask_float" : "chroma_style_mask"
+            let kernel = float32 ? "chroma_style_mask_float" : "chroma_style_mask"
             try run(kernel, compute, size: region.size, textures: [source.texture, matte, field, result]) {
                 try $0.setBytes(&effect, length: MemoryLayout<StyleEffect>.stride, index: 0)
                 try $0.setBytes(&offset, length: MemoryLayout<SIMD2<Int32>>.stride, index: 1)

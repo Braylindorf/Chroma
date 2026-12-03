@@ -26,7 +26,9 @@ extension Compositor {
         guard document.colorMode != .cmyk else {
             throw RenderError.commandFailure("Layered placement across CMYK document profiles is unavailable.")
         }
-        return try autoreleasepool { try MetalCompositeBands(document, context: .shared, exactOutput: true) }
+        return try autoreleasepool {
+            try MetalCompositeBands(document, context: .shared, exactOutput: document.pixelFormat != .rgba32f)
+        }
     }
 
     /// Premultiplied composite colors of a small `region` (readouts such as Color Samplers), at the document's
@@ -36,7 +38,8 @@ extension Compositor {
         let region = requested.intersection(document.bounds)
         guard !region.isEmpty else { return (region, []) }
         let exact = document.bitDepth == .sixteen && document.exact16BitEditingUnavailableReason != nil
-        guard (exact || document.pixelFormat == .rgba32f), document.colorMode != .cmyk else {
+        let float32 = document.pixelFormat == .rgba32f
+        guard (exact || float32), document.colorMode != .cmyk else {
             let pixels = try sample(document, in: region)
             var colors: [SIMD4<Float>] = []
             colors.reserveCapacity(pixels.width * pixels.height)
@@ -44,8 +47,9 @@ extension Compositor {
             return (region, colors)
         }
         let plan = RenderLayer.plan(document)
-        _ = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)
-        defer { layerStyles.trim() }
+        let styles = sampleStyleCache(float32: float32)
+        _ = styles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)
+        defer { styles.trim() }
         let step = Self.compositeChunk
         let texture = try context.makeCompositeTexture(
             IntSize(width: min(region.width, step), height: min(region.height, step)), storage: .shared, format: .rgba32Float)
@@ -56,8 +60,9 @@ extension Compositor {
             try region.forEachChunk(width: step, height: step) { rect in
                 try autoreleasepool {
                     let command = try makeCompositeCommand()
-                    try encode(plan, styles: layerStyles, into: CompositePlane(texture: texture, origin: rect.origin),
-                               region: rect, command: command, outputMode: document.colorMode, exactOutput: exact)
+                    try encode(plan, styles: styles, into: CompositePlane(texture: texture, origin: rect.origin),
+                               region: rect, command: command, outputMode: document.colorMode, exactOutput: exact,
+                               float32Readback: float32)
                     try complete(command)
                     let offset = rect.origin - region.origin
                     let destination = UnsafeMutableRawPointer(base + offset.y * region.width + offset.x)
@@ -87,7 +92,7 @@ extension Compositor {
         return try autoreleasepool {
             // Small exports can afford a bounded allocation and skip the staging and spill files.
             let (area, overflow) = document.size.width.multipliedReportingOverflow(by: document.size.height)
-            let exact = document.exact16BitEditingUnavailableReason != nil
+            let exact = document.pixelFormat != .rgba32f && document.exact16BitEditingUnavailableReason != nil
             if !exact, document.pixelFormat != .rgba32f, !document.size.isEmpty, !overflow, area <= 3_000_000 {
                 // A small canvas fits a single compositor pass at 2048 px. Avoid four
                 // submissions for a typical 1080p export.
@@ -101,7 +106,20 @@ extension Compositor {
     /// Renders the visible composite in associated Float32, including for integer source documents.
     package static func exportFloatSource(for document: Document) throws -> any CompositeBandSource {
         guard document.colorMode != .cmyk else { throw RenderError.commandFailure("CMYK export requires native ink bands.") }
-        return try autoreleasepool { try MetalCompositeBands(document, context: .shared, exactOutput: true) }
+        return try autoreleasepool {
+            try MetalCompositeBands(document, context: .shared, exactOutput: document.pixelFormat != .rgba32f)
+        }
+    }
+
+    /// Resolves a visible stack or layer subset into native Float32 tiles.
+    package func rasterizingFloat32(_ document: Document, only layers: Set<LayerID>? = nil,
+                                    whiteMatte: Bool = false) throws -> RasterContent {
+        guard document.pixelFormat == .rgba32f, document.colorMode != .cmyk else {
+            throw RenderError.commandFailure("A Float32 composite requires a 32-bit RGB-backed document.")
+        }
+        let source = try autoreleasepool { try MetalCompositeBands(document, context: context, only: layers) }
+        return try source.rasterizingTransfer(from: document.colorProfile, to: document.colorProfile,
+                                             format: .rgba32f, settings: .init(), whiteMatte: whiteMatte)
     }
 
     /// Renders an area of the canvas in bounded bands, for a page that prints it. Create and consume it on one thread.
@@ -109,7 +127,7 @@ extension Compositor {
         guard document.colorMode != .cmyk else { throw RenderError.commandFailure("CMYK printing requires native ink bands.") }
         return try autoreleasepool {
             try MetalCompositeBands(document, context: .shared, region: region,
-                                    exactOutput: document.exact16BitEditingUnavailableReason != nil)
+                                    exactOutput: document.pixelFormat != .rgba32f && document.exact16BitEditingUnavailableReason != nil)
         }
     }
 
@@ -124,7 +142,7 @@ extension Compositor {
         var isolated = document
         isolated.layers = [layer]
         return try autoreleasepool {
-            let exact = document.exact16BitEditingUnavailableReason != nil
+            let exact = document.pixelFormat != .rgba32f && document.exact16BitEditingUnavailableReason != nil
             if !exact, isolated.pixelFormat != .rgba32f, region.area <= 3_000_000 {
                 return SmallExportComposite(try Compositor().readComposite(isolated, region: region, only: nil, chunkSize: 2048))
             }
@@ -191,7 +209,8 @@ extension Compositor {
     /// (`LayerStyleCache.prepare`), so each chunk can load the extra source pixels its effects reach.
     func encode(_ plan: [RenderLayer], styles: LayerStyleCache, into output: CompositePlane, region: IntRect,
                 command: any MTLCommandBuffer, mipLevels: [any MTLTexture] = [],
-                mipDirty: IntRect = .zero, outputMode: ColorMode = .rgb, exactOutput: Bool = false) throws {
+                mipDirty: IntRect = .zero, outputMode: ColorMode = .rgb, exactOutput: Bool = false,
+                float32Readback: Bool = false) throws {
         // Effects sample source pixels beyond the chunk (and beyond the canvas). Keep a tile of
         // extra input for effect tiles shared by nested group appearances.
         let padding = styles.dirtyPadding
@@ -200,13 +219,13 @@ extension Compositor {
         // The command retains each snapshot's textures through GPU execution.
         try region.forEachChunk(width: 2048, height: 2048) { rect in
             let cache = LayerTextureCache()
-            if exactOutput {
+            if exactOutput || float32Readback {
                 try cache.prepare(plan, region: rect, context: context, styleBounds: styles)
             } else {
                 try cache.prepare(plan, region: rect.insetBy(dx: -sourcePadding, dy: -sourcePadding), context: context)
             }
             let pass = try CompositePass(context: context, command: .legacy(command), cache: cache, styles: styles,
-                                         exactOutput: exactOutput)
+                                         exactOutput: exactOutput, float32Readback: float32Readback)
             defer { pass.finish() }
             try pass.encode(plan, into: output, region: rect, outputMode: outputMode)
         }

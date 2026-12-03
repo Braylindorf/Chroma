@@ -341,7 +341,7 @@ public extension EditorSession {
                         raster.surface = raster.surface.converted(to: format)
                     }
                     layer.content = .pixels(raster)
-                case .solidColor(let color) where format == .rgba16u:
+                case .solidColor(let color) where format == .rgba16u || format == .rgba32f:
                     var raster = RasterContent(format: format)
                     raster.surface.fill(premultiplied: color.premultiplied, in: IntRect(size: size))
                     layer.content = .pixels(raster)
@@ -491,9 +491,16 @@ public extension EditorSession {
         endPendingToolEdits()
         if let reason = availability.flatten { showMessage(reason); return }
         let raster: RasterContent
-        if document.exact16BitEditingUnavailableReason != nil {
+        if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
             do {
                 raster = try compositor.rasterizingExact16(document, whiteMatte: true)
+            } catch {
+                showMessage("\(error)")
+                return
+            }
+        } else if document.pixelFormat == .rgba32f {
+            do {
+                raster = try compositor.rasterizingFloat32(document, whiteMatte: true)
             } catch {
                 showMessage("\(error)")
                 return
@@ -518,11 +525,18 @@ public extension EditorSession {
         guard allows(.merge) else { return }
         endPendingToolEdits()
         let raster: RasterContent
-        if document.exact16BitEditingUnavailableReason != nil {
+        if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
             let previous = document.layer(target)?.raster
             let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: document.bounds) : nil
             do {
                 raster = try compositor.rasterizingExact16(document, only: ids, retaining: baseline)
+            } catch {
+                showMessage("\(error)")
+                return
+            }
+        } else if document.pixelFormat == .rgba32f {
+            do {
+                raster = try compositor.rasterizingFloat32(document, only: ids)
             } catch {
                 showMessage("\(error)")
                 return
@@ -768,7 +782,7 @@ public extension EditorSession {
             return
         }
         guard allows(merged ? .copyMerged : .clipboard) else { return }
-        if merged, document.exact16BitEditingUnavailableReason != nil {
+        if merged, document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
             copyExact16Merged(to: pasteboard)
             return
         }

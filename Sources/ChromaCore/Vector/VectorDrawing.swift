@@ -28,4 +28,44 @@ package struct VectorDrawing {
         }) == true else { return nil }
         return buffer
     }
+
+    /// Named RGB paints use the working profile's extended range for Quartz drawing.
+    /// If the profile cannot be extended, an extended RGB context carries the component
+    /// values as authored because both the drawing colors and destination use that context.
+    static func float32DrawingSpace(_ space: CGColorSpace) -> CGColorSpace {
+        if CGColorSpaceUsesExtendedRange(space) { return space }
+        return CGColorSpaceCreateExtended(space) ?? CGColorSpace(name: CGColorSpace.extendedSRGB) ?? space
+    }
+
+    /// Draws into associated Float32 and copies the borrowed rows straight into native tiles.
+    func rasterizingFloat32(in rect: IntRect, colorSpace: CGColorSpace) -> RasterContent? {
+        var raster = RasterContent(format: .rgba32f, at: rect.origin)
+        let bytesPerRow = rect.width * MemoryLayout<SIMD4<Float>>.stride
+        let rowBudget = max(1, (16 << 20) / bytesPerRow)
+        let step = rowBudget >= Tile.size ? (rowBudget / Tile.size) * Tile.size : rowBudget
+        for y in stride(from: rect.minY, to: rect.maxY, by: step) {
+            let band = IntRect(x: rect.x, y: y, width: rect.width, height: min(step, rect.maxY - y))
+            guard let pixels = Self.drawFloatBand(band, colorSpace: colorSpace, draw) else { return nil }
+            pixels.withUnsafeBufferPointer { raster.writeFloatPixels($0, stride: rect.width, in: band) }
+        }
+        raster.surface.prune()
+        return raster
+    }
+
+    static func drawFloatBand(_ rect: IntRect, colorSpace: CGColorSpace, _ draw: (CGContext) -> Void) -> [SIMD4<Float>]? {
+        var pixels = [SIMD4<Float>](repeating: .zero, count: rect.area)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            let info = CGBitmapInfo.floatComponents.union(.byteOrder32Little)
+                .union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+            guard let context = CGContext(data: bytes.baseAddress, width: rect.width, height: rect.height,
+                                          bitsPerComponent: 32, bytesPerRow: rect.width * 16,
+                                          space: colorSpace, bitmapInfo: info.rawValue) else { return false }
+            context.translateBy(x: 0, y: Double(rect.height))
+            context.scaleBy(x: 1, y: -1)
+            context.translateBy(x: -Double(rect.x), y: -Double(rect.y))
+            draw(context)
+            return true
+        }
+        return drawn ? pixels : nil
+    }
 }

@@ -109,8 +109,8 @@ state lets two compositors use the same immutable uploads while updating their o
 Word layer masks upload as R16Unorm for direct sampling and use an R32Float box reduction for
 coarse display. `LayerTextureStore` caches whether a word-mask revision is fully revealing. A fully
 revealing plane with a white outside value uses the same constant coverage at every display level.
-Dedicated kernels sample word coverage in Float32. Byte-mask compositing and
-box reduction keep the half-precision sampling and writes used by existing documents. The composite
+Float32 readback of 32-bit documents samples both byte and word coverage in Float32. Display
+compositing samples word coverage in Float32 and byte coverage in half precision. The composite
 target follows its normal display format.
 
 [`DisplayGrid`](../../Sources/ChromaRender/Compositor/DisplayGrid.swift) anchors every level at document (0, 0). Keep partial-edge and negative-origin
@@ -148,7 +148,10 @@ cache invalidation. `CPUComposite` uses the same scope for point sampling.
 ### Layer effects
 
 `LayerStylePass` uses Float32 source, matte, mask and composition scratch for exact raster and word-mask
-effects and for exact composite output. The viewport rounds when the styled result reaches its display target.
+effects, exact integer output, and retained or sampled composites of Float32 documents. The Float32
+readback path selects effect precision independently of integer output. It builds only the effect
+geometry needed for each readback region, including its sampling halo. Numeric readback and
+interactive display have separate geometry caches. The viewport uses its display formats.
 
 [`LayerStyle`](../../Sources/ChromaCore/Model/LayerStyle.swift) holds shadows, glows, bevel/emboss, satin, color and gradient overlays and
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
@@ -234,7 +237,13 @@ cancellation. [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swif
 ## Choose a readback path
 
 For a canvas larger than `Compositor.textureLimit`, `CanvasTarget.covering` bounds the viewport texture by level of detail.
-RGB-backed exact readback and export render in chunks, including the halo each effect needs across chunk edges. See [LayerStyleChunkingTests](../../Tests/ChromaRenderTests/LayerStyleChunkingTests.swift).
+Editable text and shapes in Float32 documents use [`VectorDrawing`](../../Sources/ChromaCore/Vector/VectorDrawing.swift)
+to draw associated Float32 bands with Quartz. Drawing colors and the context use the same
+extended-range RGB space so authored components and antialiased coverage reach the cache at
+Float32 precision. Rasterizing the editable layer keeps these tiles. Vector shapes have solid fills
+and strokes. Gradient overlays use the shared layer-effect pipeline.
+
+RGB-backed precise readback and export render in chunks, including the halo each effect needs across chunk edges. See [LayerStyleChunkingTests](../../Tests/ChromaRenderTests/LayerStyleChunkingTests.swift).
 
 | Consumer | Entry point and result |
 | --- | --- |
@@ -244,9 +253,10 @@ RGB-backed exact readback and export render in chunks, including the halo each e
 | Eyedropper and Color Samplers | [`Compositor.samplePrecise`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a clipped rectangle of associated samples. Exact 16-bit and Float32 RGB-backed documents composite into a Float32 target. Other documents read through `sample`. `meanCompositeColor` averages in Double before unassociating. |
 | Foreground analysis | [`Compositor.foregroundAnalysisImage`](../../Sources/ChromaRender/Compositor/Compositor+Preview.swift) composites a bounded region. Managed conversion writes half-float and CoreGraphics produces an 8-bit sRGB image for analysis. Use `samplePrecise` for RGB-backed numeric sampling. The CMYK path returns the aligned display-grid rectangle so the mask lands on the same pixels. |
 | Whole-document or layer-subset composite | [`Compositor.flatten`](../../Sources/ChromaRender/Compositor/Compositor.swift) synchronously reads a full-resolution `PixelBuffer` and returns an empty buffer on failure. The underlying `readComposite` rejects CMYK subsets. |
-| File writer | [`Compositor.exportSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) supplies associated working samples. It materializes eligible small composites and streams other composites in [`MetalCompositeBands`](../../Sources/ChromaRender/Export/MetalCompositeBands.swift). The bands use Float32 for exact output or Float32 storage. The consumer borrows a band while the producer prepares the next slot. Writers choose the output encoding. See [Lab interchange](files.md#lab-interchange) and [CMYK interchange](files.md#cmyk-interchange). |
+| File writer | [`Compositor.exportSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) supplies associated working samples. It materializes eligible small composites and streams other composites in [`MetalCompositeBands`](../../Sources/ChromaRender/Export/MetalCompositeBands.swift). The bands use Float32 for exact output or Float32 storage. `exportFloatSource` supplies Float32 bands for HDR encoders. The consumer borrows a band while the producer prepares the next slot. Writers choose the output encoding. See [Lab interchange](files.md#lab-interchange) and [CMYK interchange](files.md#cmyk-interchange). |
 | Printed page | [`Compositor.printSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) streams one page's area of the canvas in `MetalCompositeBands`. See [Printing](files.md#printing). |
-| Layered placement | [`Compositor.placementSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) provides Float32 working bands. `EditorSession.transfer` passes the source and destination ICC profiles to `rasterizingTransfer`. See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision). |
+| Flatten Image, Merge Down and Merge Visible in 32-bit documents | `Compositor.rasterizingFloat32` streams the visible stack or layer subset into native tiles. Flatten applies a white matte after blend modes resolve. |
+| Layered placement and Copy Merged in 32-bit documents | [`Compositor.placementSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) provides Float32 working bands. `EditorSession.transfer` passes the source and destination ICC profiles to `rasterizingTransfer`. Copy Merged borrows the same Float32 bands and writes its private clipboard image. See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision). |
 
 Exact Flatten Image, Merge Down, Merge Visible and Copy Merged use
 [`Compositor.rasterizingExact16`](../../Sources/ChromaRender/Compositor/Exact16Composite.swift).

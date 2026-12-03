@@ -25,14 +25,18 @@ public enum ShapeRenderer {
 
     package static func render(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat,
                                retaining baseline: RasterContent?) -> RasterContent {
-        guard let drawing = drawing(shape, colorSpace: colorSpace) else { return RasterContent(format: format) }
+        let space = format == .rgba32f ? VectorDrawing.float32DrawingSpace(colorSpace) : colorSpace
+        guard let drawing = drawing(shape, colorSpace: space) else { return RasterContent(format: format) }
         let r = IntRect(enclosing: drawing.bounds).insetBy(dx: -1, dy: -1)
         guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide else { return RasterContent(format: format) }
         if format == .rgba16u {
             return Exact16VectorRasterizer.render(in: r, colorSpace: colorSpace, retaining: baseline, drawing.draw)
                 ?? baseline ?? RasterContent(format: format)
         }
-        guard let buffer = drawing.pixels(in: r, colorSpace: colorSpace) else { return RasterContent(format: format) }
+        if format == .rgba32f {
+            return drawing.rasterizingFloat32(in: r, colorSpace: space) ?? RasterContent(format: format)
+        }
+        guard let buffer = drawing.pixels(in: r, colorSpace: space) else { return RasterContent(format: format) }
         return RasterContent(buffer: buffer, at: r.origin, format: format)
     }
 

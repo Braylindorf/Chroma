@@ -121,18 +121,22 @@ public extension EditorSession {
             guard below.kind == .pixels else { return "The layer below isn't a pixel layer." }
             // A hidden layer isn't in the composite, so merging would throw its pixels away.
             guard doc.isEffectivelyVisible(id), doc.isEffectivelyVisible(below.id) else { return "Show both layers to merge them." }
-            return doc.exactCompositeReason
+            return mergeCompositeReason
+        }
+
+        private var mergeCompositeReason: String? {
+            EditorSession.reason(.merge, exact16: doc.exact16BitEditingUnavailableReason, mode: doc.colorMode, depth: doc.bitDepth)
         }
 
         public var mergeVisible: String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? doc.exactCompositeReason { return reason }
+            if let reason = mergeCompositeReason { return reason }
             var visible = 0
             for l in doc.layers where l.isVisible { visible += 1; if visible > 1 { return nil } }
             return "Only one layer is visible."
         }
 
         public var flatten: String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? doc.exactCompositeReason { return reason }
+            if let reason = mergeCompositeReason { return reason }
             return isFlat ? "The image is already flat." : nil
         }
 
