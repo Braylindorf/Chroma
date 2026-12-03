@@ -18,6 +18,8 @@ struct ScrubField: View {
     var fieldWidth = OptionMetrics.fieldWidth
 
     @State private var text = ""
+    /// Whether the person has typed since the last number was applied.
+    @State private var typed = false
     @State private var dragStart: Double?
     @FocusState private var focused: Bool
 
@@ -58,7 +60,10 @@ struct ScrubField: View {
         .help(help)
         .onAppear { text = format(value) }
         .onChange(of: value) { _, v in if !focused { text = format(v) } }
+        .onChange(of: text) { _, t in if focused, t != format(value) { typed = true } }
         .onChange(of: focused) { _, f in if !f { commitText() } }
+        // The field went before it was left, with what it edits. The number was for that.
+        .onDisappear { if typed { commitText() } }
     }
 
     private var scrub: some Gesture {
@@ -99,6 +104,7 @@ struct ScrubField: View {
     }
 
     private func commitText() {
+        typed = false
         let cleaned = text.replacingOccurrences(of: unit, with: "").trimmingCharacters(in: .whitespaces)
         if let v = Double(cleaned), v.isFinite { set(display: v) } else { text = format(value) }
     }

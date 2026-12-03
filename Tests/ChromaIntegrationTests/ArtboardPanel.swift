@@ -23,7 +23,8 @@ final class ArtboardPanel {
         session.setActiveTool(tool)
         let controller = PropertiesController(session: session, app: app, prefs: prefs)
         panel = HostedPanel(Host(controller: controller), size: CGSize(width: 300, height: 900), hasKeyboard: true)
-        bar = HostedPanel(OptionsBar().environment(session).environment(app), size: CGSize(width: 1600, height: OptionMetrics.barHeight))
+        bar = HostedPanel(OptionsBar().environment(session).environment(app), size: CGSize(width: 1600, height: OptionMetrics.barHeight),
+                          hasKeyboard: true)
         _ = panel.wait { panel.elements.contains { $0.label == "Canvas" } }
         for _ in 0..<5 { panel.settle() }
     }
@@ -56,7 +57,8 @@ final class ArtboardPanel {
     func type(_ text: String?, into field: String) -> Bool { panel.type(text, into: field) }
 
     /// Puts a number in a field and leaves the insertion point there.
-    func typeWithoutLeaving(_ text: String, into name: String) -> Bool {
+    func typeWithoutLeaving(_ text: String, into name: String) -> Bool { typeWithoutLeaving(text, into: name, in: panel) }
+    func typeWithoutLeaving(_ text: String, into name: String, in panel: HostedPanel) -> Bool {
         guard let field = (panel.field(name)?.node as? NSCell)?.controlView as? NSTextField,
               panel.wait(until: { field.window != nil }), panel.window.makeFirstResponder(field),
               let editor = field.currentEditor() as? NSTextView else { return false }

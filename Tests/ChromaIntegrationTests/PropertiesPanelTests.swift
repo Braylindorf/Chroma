@@ -626,6 +626,39 @@ import Testing
         }
     }
 
+    /// The options bar's numbers belong to their board too.
+    @Test(arguments: ["W", "H"], [true, false]) func anOptionsBarNumberStaysWithItsBoard(_ field: String, _ leavesTheFieldFirst: Bool) throws {
+        let (d, ids) = boards()
+        let p = try ArtboardPanel(d)
+        defer { p.close() }
+        let other = try #require(p.board(ids[1]))
+        let size = field == "W" ? IntSize(width: 50, height: frame.height) : IntSize(width: frame.width, height: 50)
+        #expect(p.typeWithoutLeaving("50", into: field, in: p.bar))
+        #expect(p.steps.isEmpty && p.board(ids[0])?.rect == frame)
+        if leavesTheFieldFirst { p.bar.window.makeFirstResponder(nil) }
+        p.session.selectLayer(ids[1])
+        #expect(p.bar.wait { p.board(ids[0])?.rect.size == size }, "\(String(describing: p.board(ids[0])?.rect))")
+        for _ in 0..<35 { p.bar.settle() }
+        #expect(p.board(ids[1]) == other && p.steps == ["Resize Artboard"] && p.session.document.activeLayerID == ids[1])
+        #expect(p.agreement.0, "\(p.agreement.1)")
+    }
+
+    /// Undo that leaves the board isn't followed by the number that was being typed for it in the options bar.
+    @Test func undoAwayFromABoardDropsTheOptionsBarsNumber() throws {
+        let (d, ids) = boards()
+        let p = try ArtboardPanel(d)
+        defer { p.close() }
+        p.session.perform("Select B") { $0.setActiveLayer(ids[1]) }
+        p.session.perform("Select A") { $0.setActiveLayer(ids[0]) }
+        #expect(p.agreement.0, "\(p.agreement.1)")
+        #expect(p.typeWithoutLeaving("50", into: "W", in: p.bar))
+        p.session.undo()
+        for _ in 0..<35 { p.bar.settle() }
+        #expect(p.session.document.activeLayerID == ids[1] && p.session.undoRedo.canRedo)
+        #expect(p.board(ids[0])?.rect == frame && p.board(ids[1])?.rect.width == 50)
+        #expect(p.agreement.0, "\(p.agreement.1)")
+    }
+
     /// Arrow keys step a pixel and are recorded a moment later, once, on the board they were pressed for.
     @Test(arguments: [true, false]) func arrowKeysStepABoardByPixels(_ switches: Bool) async throws {
         let (d, ids) = boards()
