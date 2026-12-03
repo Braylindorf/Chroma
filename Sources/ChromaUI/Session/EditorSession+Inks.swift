@@ -123,7 +123,7 @@ extension EditorSession {
                 }
                 do {
                     let (converted, message) = try result.get()
-                    if flattenedCopy { app.adopt(converted, name: displayName + " CMYK") }
+                    if flattenedCopy { app.adopt(converted, name: displayName + " CMYK").markNeverSaved() }
                     else {
                         // The image transfer already projected its inserted layers on the worker.
                         performImmediately(action, constrainingEdits: !imageTransfer) { $0 = converted }

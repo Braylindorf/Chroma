@@ -20,6 +20,11 @@ struct FocusRing: ViewModifier {
     }
 }
 
+extension KeyEquivalent {
+    /// The Delete key above Return types U+007F. `.delete` is U+0008 and never matches it.
+    static let backspace = KeyEquivalent("\u{7F}")
+}
+
 extension View {
     func focusRing(_ focused: Bool, radius: CGFloat = Theme.radius) -> some View {
         modifier(FocusRing(isFocused: focused, radius: radius))

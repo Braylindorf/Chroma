@@ -312,6 +312,17 @@ import Testing
         #expect(s.history.current.id == chosen.id && s.document.resolution == resolution)
     }
 
+    /// Image ▸ Duplicate makes a document no file holds, so closing it asks to save.
+    @Test func aDuplicateCountsAsUnsaved() throws {
+        let s = try session(.rgb8), open = s.app.sessions.count
+        s.duplicateDocument()
+        let copy = try #require(s.app.sessions.last)
+        #expect(s.app.sessions.count == open + 1 && copy !== s && copy.isDirty)
+        #expect(copy.history.entries.count == 1 && Print(copy.document) == Print(s.document))
+        copy.markSavedAtCurrentState()
+        #expect(!copy.isDirty)
+    }
+
     // MARK: Modes
 
     /// Restoring across a mode or depth change leaves the window as a jump to the same state does.

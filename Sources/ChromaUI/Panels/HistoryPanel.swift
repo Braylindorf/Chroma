@@ -63,8 +63,7 @@ private struct SnapshotsSection: View {
             .focused($focused)
             .focusEffectDisabled()
             .overlay(Rectangle().strokeBorder(Theme.fg, lineWidth: 2).opacity(focused && renaming == nil ? 1 : 0).allowsHitTesting(false))
-            // The Delete key types U+007F, which `.delete` (U+0008) doesn't match.
-            .onKeyPress(keys: [.upArrow, .downArrow, .space, .return, KeyEquivalent("\u{7F}"), .deleteForward]) { press in
+            .onKeyPress(keys: [.upArrow, .downArrow, .space, .return, .backspace, .deleteForward]) { press in
                 guard renaming == nil else { return .ignored }
                 key(press.key, in: rows)
                 return .handled

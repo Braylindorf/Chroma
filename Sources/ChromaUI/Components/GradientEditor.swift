@@ -194,7 +194,7 @@ struct GradientEditor: View {
         switch press.key {
         case .leftArrow: gradient.stops[i].location = clamp(gradient.stops[i].location - d, 0, 1)
         case .rightArrow: gradient.stops[i].location = clamp(gradient.stops[i].location + d, 0, 1)
-        case .delete, .deleteForward: remove(i); return .handled
+        case .backspace, .deleteForward: remove(i); return .handled
         default: return .ignored
         }
         keyCommit?.cancel()

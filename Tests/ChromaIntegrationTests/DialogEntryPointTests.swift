@@ -57,10 +57,13 @@ import Testing
     }
 
     /// Replaces the text of the field showing `old`, as typing over it does, until `took`. Other suites' windows can
-    /// take the focus between two steps, so a lost field is focused again.
+    /// take the focus between two steps, so a lost field is focused again. It gives up after the time and the tries, as
+    /// `eventually` does.
     private func type(_ text: String, over old: String, in window: NSWindow, until took: () -> Bool) async throws {
         let end = Date().addingTimeInterval(30)
-        while !took(), Date() < end {
+        var tries = 0
+        while !took(), Date() < end || tries < 100 {
+            tries += 1
             if let field = fields(in: window.contentView).first(where: { [old, text].contains($0.stringValue) }),
                window.makeFirstResponder(field) {
                 await pump(0.1)

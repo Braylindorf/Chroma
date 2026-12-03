@@ -350,7 +350,7 @@ public extension EditorSession {
         endPendingToolEdits()
         var copy = committedDocument
         if copy.exact16BitEditingUnavailableReason == nil { copy.convertPixelFormat(to: copy.pixelFormat) }
-        app.adopt(copy, name: displayName + " copy")
+        app.adopt(copy, name: displayName + " copy").markNeverSaved()
     }
 
     /// Places pixels already in the document’s working space.
