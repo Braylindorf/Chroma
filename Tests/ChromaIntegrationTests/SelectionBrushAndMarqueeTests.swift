@@ -590,6 +590,16 @@ struct SelectionBrushAndMarqueeTests {
         #expect(opened)
     }
 
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee, .lasso, .polygonalLasso,
+                      .magneticLasso, .objectSelection, .quickSelection, .magicWand, .selectionBrush])
+    func everySelectionToolOffersSelectAndMask(_ tool: ToolID) {
+        let session = makeSession()
+        _ = select(tool, in: session)
+        let bar = Bar(session)
+        defer { bar.close() }
+        #expect(bar.isEnabled("Select and Mask…") == false, "\(bar.labels)")
+    }
+
     /// The other tools' buttons still drive the shared setting and name their own keys.
     @Test func otherBarsKeepTheSharedMode() {
         let session = makeSession()

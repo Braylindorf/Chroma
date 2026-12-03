@@ -51,7 +51,8 @@ final class QuickSelectionTool: Tool {
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         let options = ctx.options.selection
         guard let colors = SelectionGesture.colors(ctx, allLayers: options.quickSelectionSampleAllLayers) else { return }
-        let mode = e.modifiers.contains(.option) ? .subtract : options.mode == .replace ? .add : options.mode
+        // New adds too: a selection is usually built from several strokes.
+        let mode = SelectionMode(starting: e.modifiers, fallback: options.mode == .replace ? .add : options.mode)
         stroke = Stroke(source: colors, base: ctx.document.selection, mode: mode,
                         diameter: diameter(options.quickSelectionDiameter), region: GrayBuffer(size: colors.size),
                         last: e.location, written: ctx.document.selection?.revision)

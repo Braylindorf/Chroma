@@ -51,6 +51,20 @@ import Testing
         #expect(s.committedDocument.selection?.mask == s.document.selection?.mask)
     }
 
+    /// The keys its mode buttons name work in every mode. New adds, so a selection can be built from several strokes.
+    @Test(arguments: SelectionMode.allCases, [[], .shift, .option, [.shift, .option]] as [ToolModifiers])
+    func quickSelectionFollowsTheSelectionModifiers(_ setting: SelectionMode, _ held: ToolModifiers) {
+        let s = makeSession()
+        s.setSelection(Selection(rect: IntRect(x: 100, y: 0, width: 200, height: 300), canvas: s.document.size), name: "Rectangular Marquee")
+        s.selectTool(.quickSelection)
+        s.options.selection.mode = setting
+        s.activeTool.mouseDown(event(50, 150, held), s)   // red: everything left of 200
+        s.activeTool.mouseUp(event(50, 150, held), s)
+        let mode: SelectionMode = held == .shift ? .add : held == .option ? .subtract : held.isEmpty ? (setting == .replace ? .add : setting) : .intersect
+        let expected: [Float] = mode == .subtract ? [0, 0, 1] : mode == .intersect ? [0, 1, 0] : [1, 1, 1]
+        #expect([50, 150, 250].map { coverage(s, $0, 150) } == expected, "\(setting) with keys \(held.rawValue) should act as \(mode)")
+    }
+
     /// Bug: a canvas size change during the stroke combined masks of different sizes (a precondition crash).
     @Test func quickSelectionEndsWhenTheCanvasChangesSize() {
         let s = makeSession()

@@ -13,6 +13,7 @@ struct SelectionFamilyControls: View {
             SelectionModeControl()
             ScrubField(label: "Feather", value: bind(\.selection.feather), range: 0...1000, unit: "px", precision: 1,
                        help: "Soften the new selection's edge")
+            SelectAndMaskButton()
         case .selectionBrush:
             SelectionModeControl(setting: \.selection.selectionBrushMode, addKeys: "⇧, or ⌥ in Subtract")
             ScrubField(label: "Size", value: bind(\.selection.selectionBrushDiameter), range: 1...5000, unit: "px",
