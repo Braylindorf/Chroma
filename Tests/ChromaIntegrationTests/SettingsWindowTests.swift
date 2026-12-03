@@ -77,6 +77,31 @@ import Testing
         }
     }
 
+    /// A scene can bring its own File items, which take the place of Chroma's when it comes after the one with the commands.
+    @Test func theFileMenuKeepsItsItemsWithEveryScene() async {
+        await #expect(processExitsWith: .success) {
+            await SettingsApp.run { ui in
+                @MainActor func titles() -> [String] { (ui.item("File")?.submenu?.items ?? []).filter { !$0.isSeparatorItem && !$0.isHidden }.map(\.title) }
+                let expected = ["New…", "Open…", "Open Recent", "Close", "Close All", "Save", "Save As…", "Export", "Page Setup…", "Print…"]
+                #expect(titles() == expected, "no document")
+                let s = await ui.open("Front")
+                // An app that never takes focus has no main window to make it the active one.
+                AppModel.shared.activeSession = s
+                await ui.expect("Save is ready") { ui.item("File", "Save")?.isEnabled == true && ui.item("File", "Save As…")?.isEnabled == true }
+                #expect(titles() == expected, "a document")
+                let keys = [ui.item("File", "Save")?.keyEquivalent, ui.item("File", "Close")?.keyEquivalent]
+                #expect(keys == ["s", "w"])
+                let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).chroma")
+                defer { try? FileManager.default.removeItem(at: url) }
+                s.fileURL = url
+                s.newLayer()
+                await ui.expect("the new layer can be saved") { s.isDirty }
+                ui.choose("File", "Save")
+                await ui.expect("the file is written") { FileManager.default.fileExists(atPath: url.path) && !s.isDirty }
+            }
+        }
+    }
+
     /// With every scene, the menus have the items SwiftUI and AppKit add for them, such as Settings…
     @Test func theShortcutsListHasTheWholeAppsMenus() async {
         await #expect(processExitsWith: .success) {

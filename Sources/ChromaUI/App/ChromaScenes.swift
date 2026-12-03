@@ -19,7 +19,6 @@ public struct ChromaScenes: Scene {
         .defaultPosition(.center)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.presented)
-        .commands { ChromaCommands(app: app) }
 
         WindowGroup("Document", id: SceneID.document, for: UUID.self) { $sessionID in
             DocumentWindowRoot(sessionID: $sessionID)
@@ -29,6 +28,8 @@ public struct ChromaScenes: Scene {
         .windowToolbarStyle(.unifiedCompact(showsTitle: true))
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.suppressed)
+        // A document group adds File items of its own, which replace the commands of any scene before it.
+        .commands { ChromaCommands(app: app) }
 
         SettingsScene(app: app)
     }
