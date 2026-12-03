@@ -222,7 +222,7 @@ struct EditCommands: Commands {
                 Divider()
                 Button("Fill…") { s?.activeDialog = .fill }
                     .keyboardShortcut(FunctionKey.f5, modifiers: .shift)
-                    .disabledMenuItem(because: a?.exactPixelEdit)
+                    .disabledMenuItem(because: a?.fill)
                 // DOCK & WORKSPACE: Pattern commands
                 Button("Fill with Pattern") { s?.fillSelectionWithCurrentPattern() }
                     .disabled(a?.exactPixelEdit != nil || PatternPresetStore.shared.selectedPattern == nil)
@@ -231,8 +231,7 @@ struct EditCommands: Commands {
                     .disabled(a?.needsLayer != nil)
                     .disabledMenuItem(because: s?.inkReason(.pattern))
                 Button("Stroke…") { s?.activeDialog = .stroke }
-                    .disabledMenuItem(because: a?.needsSelection ?? a?.exactPixelEdit)
-                    .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.stroke) : nil)
+                    .disabledMenuItem(because: (s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.stroke) : nil) ?? a?.needsSelection ?? a?.exactPixelEdit)
                 Divider()
                 Button("Free Transform") { if let s { SelectionTools.beginFreeTransform(s) } }
                     .keyboardShortcut("t")

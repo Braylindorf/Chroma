@@ -16,8 +16,8 @@ struct AnnotationFamilyControls: View {
             OptionDivider()
             Button("Clear All") { session.clearColorSamplers() }
                 .buttonStyle(OptionButtonStyle())
-                .disabled(because: session.snapshot.colorSamplers.isEmpty ? "There are no color samplers." : nil)
                 .help("Delete every color sampler")
+                .disabled(because: session.snapshot.colorSamplers.isEmpty ? "There are no color samplers." : nil)
         case .ruler:
             RulerControls()
         case .slice:
@@ -94,8 +94,8 @@ private struct RulerControls: View {
             .help(reason ?? "Rotate the active layer so the measured line is level")
         Button("Clear") { session.clearRuler() }
             .buttonStyle(OptionButtonStyle())
-            .disabled(because: line == nil ? "There is no ruler line." : nil)
             .help("Remove the ruler line")
+            .disabled(because: line == nil ? "There is no ruler line." : nil)
     }
 
     /// A document distance in the ruler unit (percent of `reference` pixels for Percent).
@@ -143,8 +143,8 @@ private struct SliceSelectControls: View {
         let none = slice == nil ? "Click a slice to select it." : nil
         Button("Delete") { if let slice { session.deleteSlice(slice.id) } }
             .buttonStyle(OptionButtonStyle())
-            .disabled(because: none)
             .help("Delete the selected slice (Delete)")
+            .disabled(because: none)
         OptionDivider()
         HStack(spacing: Theme.space1) {
             Text("Name").font(Theme.textLabel).foregroundStyle(Theme.muted)

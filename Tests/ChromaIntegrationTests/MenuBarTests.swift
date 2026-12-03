@@ -50,6 +50,7 @@ import Testing
                     "File ▸ Export ▸ Export Slices…": "Draw slices with the Slice tool first.",
                     "File ▸ Export ▸ Artboards to Files…": "Create a visible artboard first.",
                     "Edit ▸ Cut": "Make a selection first.",
+                    "Edit ▸ Stroke…": "Make a selection first.",
                     "Image ▸ Mode ▸ 1 Bit": "RGB Color does not support 1 bit.",
                     "Layer ▸ New ▸ Layer via Cut": "Make a selection first.",
                     "Layer ▸ Delete Layer": "A document needs at least one layer.",

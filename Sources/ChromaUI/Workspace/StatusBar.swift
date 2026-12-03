@@ -95,9 +95,9 @@ private struct ProfileFactMenu: View {
     var body: some View {
         Menu {
             Button("Assign Profile…") { session.activeDialog = .colorProfile(convert: false) }
-                .disabled(because: session.profileCommandReason(.assign))
+                .disabledMenuItem(because: session.profileCommandReason(.assign))
             Button("Convert to Profile…") { session.activeDialog = .colorProfile(convert: true) }
-                .disabled(because: session.profileCommandReason(.convert))
+                .disabledMenuItem(because: session.profileCommandReason(.convert))
             Divider()
             Button("Color Settings…") { ColorSettingsWindow.show() }
         } label: {

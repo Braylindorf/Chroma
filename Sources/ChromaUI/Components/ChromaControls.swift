@@ -25,9 +25,13 @@ extension View {
         modifier(FocusRing(isFocused: focused, radius: radius))
     }
 
-    /// Help text for a control that is disabled for a reason (Aurora: disabled controls say why).
+    /// Disables a control, or everything in a container, and says why in its help tag (Aurora: disabled controls say why).
+    /// SwiftUI shows only the outermost help tag, even an empty one, so the tag is there only with a reason: without one
+    /// the controls keep their own. Menu items ignore overlays; they take `disabledMenuItem(because:)`.
     func disabled(because reason: String?) -> some View {
-        self.disabled(reason != nil).help(reason ?? "")
+        self.disabled(reason != nil)
+            .overlay { if let reason { Color.clear.contentShape(Rectangle()).help(reason).accessibilityHidden(true) } }
+            .accessibilityHint(Text(reason ?? ""), isEnabled: reason != nil)
     }
 }
 

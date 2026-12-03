@@ -122,12 +122,12 @@ private struct LayersBottomBarContent: View, Equatable {
                 .disabled(because: !hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : nil))
                 .help(!hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : "Add layer mask"))
             Menu {
-                Button("Solid Color…") { session.addSolidColorLayer(session.document.grayCodeFromInterface(app.foregroundColor)) }
+                Button("Solid Color") { session.addSolidColorLayer(session.document.grayCodeFromInterface(app.foregroundColor)) }
                 Divider()
                 ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
                     if i > 0 { Divider() }
                     ForEach(section.filter(\.supportsLayer)) { k in
-                        Button("\(k.displayName)…") {
+                        Button(k.displayName) {
                             session.addAdjustmentLayer(k.defaultValue, clipToBelow: ClickModifiers.option)
                         }
                     }

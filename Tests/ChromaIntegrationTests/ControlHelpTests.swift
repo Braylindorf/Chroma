@@ -1,0 +1,198 @@
+import AppKit
+import ChromaCore
+import ChromaTools
+@testable import ChromaUI
+import SwiftUI
+import Testing
+
+/// Every control says what it does, or why it is disabled, when the pointer rests on it and to assistive apps.
+@MainActor
+@Suite(.serialized) struct ControlHelpTests {
+    /// A tool's controls explain themselves whether or not the document lets them work.
+    @Test(arguments: ToolID.allCases) func everyOptionHasHelp(_ tool: ToolID) throws {
+        let session = try Self.session(tool)
+        let bar = Hosted(OptionsBar().environment(session).environment(session.app), size: CGSize(width: 2400, height: 60))
+        defer { bar.close() }
+        for control in bar.controls { #expect(!control.help.isEmpty, "\(tool.rawValue): \(control.label)") }
+    }
+
+    @Test func anOptionSaysWhyItIsDisabledAndOtherwiseWhatItDoes() throws {
+        for (mode, help) in [(ColorMode.rgb, "Show handles around the active layer"), (.cmyk, nil)] {
+            let session = try Self.session(.move, mode)
+            let bar = Hosted(OptionsBar().environment(session).environment(session.app), size: CGSize(width: 2400, height: 60))
+            defer { bar.close() }
+            let control = try #require(bar.controls.first { $0.label == "Show Transform Controls" })
+            let expected = try #require(help ?? session.inkReason(.freeTransform))
+            #expect(control.isEnabled == (mode == .rgb))
+            #expect(control.help == expected)
+            #expect(bar.tag(over: control) == expected)
+        }
+    }
+
+    @Test(arguments: [(ToolID.colorSampler, "Clear All", "There are no color samplers."), (.ruler, "Clear", "There is no ruler line."),
+                      (.sliceSelect, "Delete", "Click a slice to select it.")])
+    func clearingNothingSaysThereIsNothingToClear(_ tool: ToolID, _ label: String, _ reason: String) throws {
+        let session = try Self.session(tool)
+        let bar = Hosted(OptionsBar().environment(session).environment(session.app), size: CGSize(width: 2400, height: 60))
+        defer { bar.close() }
+        let control = try #require(bar.controls.first { $0.label == label })
+        #expect(!control.isEnabled)
+        #expect(bar.tag(over: control) == reason)
+    }
+
+    /// The palette's icons have no other name on screen than their help tag.
+    @Test(arguments: [ColorMode.rgb, .cmyk]) func toolButtonsNameTheToolOrSayWhyItIsUnavailable(_ mode: ColorMode) throws {
+        let session = try Self.session(.move, mode)
+        let palette = Hosted(ToolPalette().environment(session).environment(session.app), size: CGSize(width: 60, height: 1400))
+        defer { palette.close() }
+        var checked: Set<Bool> = []
+        for group in ToolPalette.clusters.flatMap({ $0 }) {
+            let names = Dictionary(uniqueKeysWithValues: ToolID.tools(in: group).map { ($0.displayName, $0) })
+            let button = try #require(palette.controls.first { names[$0.label] != nil }, "\(group)")
+            let tool = try #require(names[button.label])
+            let reason = session.observedToolUnavailableReason(tool)
+            #expect(button.isEnabled == (reason == nil))
+            let tag = palette.tag(over: button)
+            if let reason {
+                #expect(tag == reason, "\(tool.rawValue)")
+                #expect(button.help == reason, "\(tool.rawValue)")
+            } else {
+                // The label already names the tool to assistive apps, so their help can say how to reach the others.
+                #expect(tag.hasPrefix("\(tool.displayName) ("), "\(tool.rawValue)")
+                #expect(!button.help.isEmpty, "\(tool.rawValue)")
+            }
+            checked.insert(reason == nil)
+        }
+        #expect(checked.contains(true) && (mode == .rgb || checked.contains(false)), "a mode with nothing to disable proves nothing")
+    }
+
+    /// The reason covers a control, or everything in a container, and gives way to their own help when it goes.
+    @Test func aReasonReplacesHelpOnlyWhileItHolds() throws {
+        let state = ReasonState()
+        let host = Hosted(ReasonView(state: state), size: CGSize(width: 300, height: 200))
+        defer { host.close() }
+        func read(_ expected: [String: String]) {
+            for _ in 0..<50 where host.controls.contains(where: { expected[$0.label] != $0.help }) { host.settle() }
+            for (label, help) in expected {
+                guard let control = host.controls.first(where: { $0.label == label }) else { Issue.record("no \(label)"); continue }
+                #expect(control.help == help, "\(label)")
+                #expect(host.tag(over: control) == help, "\(label)")
+                #expect(control.isEnabled == (state.reason == nil), "\(label)")
+            }
+        }
+        read(["Own": "Own help", "Inside": "Inside help", "Plain": ""])
+        state.reason = "Not now."
+        read(["Own": "Not now.", "Inside": "Not now.", "Plain": "Not now."])
+        state.reason = nil
+        read(["Own": "Own help", "Inside": "Inside help", "Plain": ""])
+        // The controls are the same ones throughout, so focus, typing and open popovers survive.
+        #expect(state.appearances == 1)
+    }
+
+    @Observable @MainActor final class ReasonState {
+        var reason: String?
+        var appearances = 0
+    }
+
+    private struct ReasonView: View {
+        let state: ReasonState
+        var body: some View {
+            VStack {
+                Button("Own") {}.help("Own help").onAppear { state.appearances += 1 }.disabled(because: state.reason)
+                VStack { Button("Inside") {}.help("Inside help") }.disabled(because: state.reason)
+                Button("Plain") {}.disabled(because: state.reason)
+            }
+        }
+    }
+
+    private static func session(_ tool: ToolID, _ mode: ColorMode = .rgb) throws -> EditorSession {
+        let app = AppModel()
+        app.openWindow = nil
+        let spec = NewDocumentSpec(size: IntSize(width: 64, height: 48), colorMode: mode)
+        let session = mode == .cmyk ? try app.createInkDocument(spec, profile: .generic()) : app.createDocument(spec)
+        session.setActiveTool(tool)
+        return session
+    }
+}
+
+/// A view in an offscreen window, read as a person gets it: the tag the pointer brings up and the help assistive apps
+/// read. SwiftUI builds its accessibility elements only once an assistive app asks for them.
+@MainActor
+private final class Hosted {
+    struct Control { var label: String; var help: String; var isEnabled: Bool; var frame: NSRect }
+
+    private let window: NSWindow
+    private let host: NSView
+
+    init(_ view: some View, size: CGSize) {
+        _ = NSApplication.shared
+        host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        assistive(true)
+        for _ in 0..<50 where tags == nil || controls.isEmpty { settle() }
+    }
+
+    func close() {
+        assistive(false)
+        window.close()
+    }
+
+    private func assistive(_ on: Bool) {
+        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on),
+                                         with: "AXEnhancedUserInterface")
+    }
+
+    func settle() {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        host.layoutSubtreeIfNeeded()
+    }
+
+    private static let operable: Set<NSAccessibility.Role> = [.button, .checkBox, .popUpButton, .menuButton, .textField, .slider, .radioButton]
+
+    var controls: [Control] {
+        var found: [Control] = []
+        func visit(_ item: Any, _ level: Int) {
+            guard level < 40, let node = item as? NSObject else { return }
+            if let role = Self.text(node, "accessibilityRole"), Self.operable.contains(NSAccessibility.Role(rawValue: role)) {
+                let label = ["accessibilityLabel", "accessibilityTitle"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? ""
+                found.append(Control(label: label, help: Self.text(node, "accessibilityHelp") ?? "",
+                                     isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
+                                     frame: (node as AnyObject).accessibilityFrame?() ?? .zero))
+            }
+            (Self.attribute(node, "accessibilityChildren") as? [Any])?.forEach { visit($0, level + 1) }
+        }
+        visit(host, 0)
+        return found
+    }
+
+    private static func attribute(_ node: NSObject, _ name: String) -> Any? {
+        let selector = NSSelectorFromString(name)
+        return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
+    }
+
+    private static func text(_ node: NSObject, _ name: String) -> String? {
+        let value = attribute(node, name)
+        return value as? String ?? (value as? NSAttributedString)?.string
+    }
+
+    private static let tagAtPoint = NSSelectorFromString("dynamicToolTipStringAtPoint:trackingRect:")
+
+    /// What AppKit asks for the tag under the pointer. It joins the view with the tracking areas, after the first pass.
+    private var tags: NSObject? {
+        host.trackingAreas.lazy.compactMap { $0.owner as? NSObject }.first { $0.responds(to: Self.tagAtPoint) }
+    }
+
+    /// The help tag the pointer brings up near the middle of a control: its label and its box can have a gap between them.
+    func tag(over control: Control) -> String {
+        guard let tags else { Issue.record("SwiftUI gave the view no help tags to ask for"); return "" }
+        typealias Read = @convention(c) (NSObject, Selector, CGPoint, UnsafeMutablePointer<CGRect>) -> NSString?
+        let read = unsafeBitCast(tags.method(for: Self.tagAtPoint), to: Read.self)
+        let frame = host.convert(window.convertFromScreen(control.frame), from: nil)
+        var rect = CGRect.zero
+        return [0, 4, 8].lazy.compactMap { read(tags, Self.tagAtPoint, CGPoint(x: frame.midX + $0, y: frame.midY), &rect) as String? }.first ?? ""
+    }
+}

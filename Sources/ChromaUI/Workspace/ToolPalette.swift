@@ -77,10 +77,10 @@ private struct ToolSlot: View {
         }
         .buttonStyle(ChromaIconButtonStyle(isSelected: selected, size: Theme.toolButton, isHighlighted: showsFlyout))
         .help("\(tool.displayName) (\(String(tool.shortcut).uppercased()))" + (tools.count > 1 ? " — hold or right-click for more tools" : ""))
+        .accessibilityHint(Text("Shift-\(String(tool.shortcut).uppercased()) cycles the tools in this slot"), isEnabled: tools.count > 1)
         .disabled(because: reason(tool))
         .accessibilityLabel(tool.displayName)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(tools.count > 1 ? "Shift-\(String(tool.shortcut).uppercased()) cycles the tools in this slot" : "")
         .accessibilityAction(named: "Show more tools") { if tools.count > 1 { showsFlyout = true } }
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in if tools.count > 1 { showsFlyout = true } })
         .overlay { if tools.count > 1 { SecondaryClickCatcher { showsFlyout = true } } }

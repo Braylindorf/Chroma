@@ -421,7 +421,7 @@ private struct AddToProjectMenu: View {
                 let loc = ProjectLocation(projectID: p.id, folderID: nil)
                 let already = library.files.contains { $0.projectID == p.id && $0.path == url.standardizedFileURL.path }
                 Button(p.name) { library.add([url], to: loc) }
-                    .disabled(because: already ? "It's already in this project." : nil)
+                    .disabledMenuItem(because: already ? "It's already in this project." : nil)
             }
             if !library.projects.isEmpty { Divider() }
             Button("New Project…", action: newProject)

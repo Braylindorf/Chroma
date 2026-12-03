@@ -224,7 +224,7 @@ struct ProjectPane: View {
         return ProjectFileItem(file: f, isMissing: missing, grid: grid, open: { open(f) }) {
             Button(missing ? "Locate…" : "Open") { missing ? locate(f) : open(f) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([f.url]) }
-                .disabled(because: missing ? "Chroma can't find this document." : nil)
+                .disabledMenuItem(because: missing ? "Chroma can't find this document." : nil)
             MoveToMenu(projectID: projectID, moving: .file(f.id), current: ProjectLocation(projectID: projectID, folderID: f.folderID))
             Divider()
             Button("Remove from Project") { withAnimation(Theme.ease(Theme.dur2)) { library.removeFile(f.id) } }
@@ -369,7 +369,7 @@ struct MoveToMenu: View {
         return Button(title) {
             withAnimation(Theme.ease(Theme.dur2)) { _ = library.accept([moving], at: loc) }
         }
-        .disabled(because: reason)
+        .disabledMenuItem(because: reason)
     }
 }
 
