@@ -446,9 +446,12 @@ private struct ShapeControls: View {
             ScrubField(label: "Star", value: bind(\.vector.starInset), range: 0...1, scale: 100, unit: "%", help: "Indent sides to make a star (0% = polygon)")
         case .line:
             ScrubField(label: "Weight", value: bind(\.vector.lineWeight), range: 0.5...1000, unit: "px", precision: 1, help: "Line thickness")
+            OptionToggle(title: "Arrow at start", isOn: bind(\.vector.arrowStart), help: "Put an arrowhead where the line starts")
+            OptionToggle(title: "Arrow at end", isOn: bind(\.vector.arrowEnd), help: "Put an arrowhead where the line ends")
         default:
             EmptyView()
         }
+        OptionToggle(title: "Smooth edges", isOn: bind(\.vector.shapeAntialiased), help: "Soften the shape's edges (off gives hard pixels)")
     }
 }
 

@@ -60,7 +60,7 @@ import Testing
 }
 
 /// The Properties panel alone in each kind of state (document, group, pixel layer with its mask as the paint
-/// target, adjustment, text, color fill), light and dark. Opt-in:
+/// target, adjustment, text, shape), light and dark. Opt-in:
 /// `CHROMA_PANEL_SNAPSHOTS=<dir> swift test --filter PropertiesSnapshots`.
 @MainActor
 @Suite struct PropertiesSnapshots {
@@ -83,6 +83,7 @@ import Testing
         let curves = try #require(all.first { if case .adjustment(.curves) = $0.content { true } else { false } }?.id)
         let levels = try #require(all.first { if case .adjustment(.levels) = $0.content { true } else { false } }?.id)
         let text = try #require(all.first { $0.kind == .text }?.id)
+        let shape = try #require(all.first { $0.kind == .shape }?.id)
         session.addMask(pixel, .revealAll)
         let states: [(String, () -> Void)] = [
             ("document", { session.modifyWithoutHistory { $0.activeLayerID = nil; $0.selectedLayerIDs = [] } }),
@@ -92,6 +93,8 @@ import Testing
             ("curves", { session.selectLayer(curves) }),
             ("curves-clipped", { session.toggleClippingMask(curves) }),
             ("text", { session.selectLayer(text) }),
+            ("shape", { session.selectLayer(shape) }),
+            ("shape-locked", { session.setLocks(shape, .position) }),
         ]
         for (name, setUp) in states {
             setUp()

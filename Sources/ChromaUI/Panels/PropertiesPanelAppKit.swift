@@ -634,7 +634,8 @@ final class PropertiesContentView: NSView {
         editor.rootView = AnyView(KindEditor(model: controller.session.layerRows)
             .id(id)
             .environment(controller.session)
-            .environment(controller.app))
+            .environment(controller.app)
+            .environment(controller.prefs))
         editor.view.isHidden = false
     }
 

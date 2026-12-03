@@ -287,11 +287,21 @@ public extension EditorSession {
         var shape = shape
         shape.fill = shape.fill.map(document.constrainColor)
         shape.stroke = shape.stroke.map(document.constrainColor)
-        let baseline = committedDocument.layer(id)?.raster
-        let raster = ShapeRenderer.render(shape, colorSpace: document.colorSpace, format: vectorRasterFormat(id), retaining: baseline)
-        document.updateLayer(id) { $0.content = .shape(shape, rendered: raster) }
+        let committed = committedDocument.layer(id)
+        var changed = true
+        if case .shape(let old, _)? = committed?.content {
+            if !shape.isPlaced(like: old), let reason = committed.flatMap(Self.shapeLockReason) { showMessage(reason); return }
+            changed = shape != old
+        }
+        let space = document.colorSpace, format = vectorRasterFormat(id)
+        document.updateLayer(id) { $0.place(shape, from: committed, colorSpace: space, format: format) }
         onInvalidate?(nil)
-        if let name { commit(name) }
+        if let name, changed { commit(name) }
+    }
+
+    /// Why a shape can't be moved or resized (nil: it can).
+    static func shapeLockReason(_ layer: Layer) -> String? {
+        layer.locks.contains(.position) ? "“\(layer.name)” is locked. Unlock its position to move or resize it." : nil
     }
 
     func vectorRasterFormat(_ id: LayerID) -> PixelFormat {

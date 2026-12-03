@@ -299,6 +299,15 @@ The Hue/Saturation editor in Properties and the destructive dialog selects Maste
 range above the three sliders. The picker marks edited ranges and is disabled during Colorize,
 when the sliders edit Master. Reset restores the entire adjustment.
 
+A shape's X, Y, W and H in Properties (`ShapeFrameFields`) show `ShapeContent.frame`
+([`ShapeFrame.swift`](../../Sources/ChromaTools/Vector/ShapeFrame.swift)): the box of the outline as drawn, with the
+layer's transform and without the stroke, and for a line the box between its ends. They use the ruler unit and the
+Canvas section's link. `settingFrame` works out each value from the shape the edit started with, so the digits on the
+way to a number don't change its proportions or corners. It changes `rect`, which keeps the stroke and corner sizes,
+unless the shape is turned or slanted; then it stretches `transform`, as Free Transform does.
+`Layer.place` moves a linked mask along and reuses the pixels of a shape moved by whole pixels. A position lock
+disables the fields, and `EditorSession.updateShape` refuses the change (`shapeLockReason`).
+
 ## Panels and the dock
 
 `PanelKind` (`Panels/Panels.swift`) is the registry: add a case, a title, an SF Symbol and the view in
@@ -412,6 +421,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | --- | --- |
 | `Tests/ChromaIntegrationTests/CommitObservationTests.swift`, `ResponsivenessTests.swift` | A commit or pointer move writing an observable it should leave alone |
 | `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
+| `ShapePropertiesTests.swift` | A shape's fields disagreeing with its drawn outline, in every kind, mode and depth; lines turning around; a locked shape moving; a linked mask left behind |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
 | `SwatchStoreTests.swift`, `SwatchesPanelTests.swift`, `SwatchDragTests.swift` | Swatches lost between launches or to damaged data; `AppModel.swatches` losing names or groups; the panel's clicks, menus, popover and drops; swatch conversion in each mode |

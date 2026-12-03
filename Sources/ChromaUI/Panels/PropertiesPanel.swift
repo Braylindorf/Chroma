@@ -1,6 +1,7 @@
 // Properties panel: context-sensitive editor for the active layer (or the document).
 import AppKit
 import ChromaCore
+import ChromaTools
 import SwiftUI
 
 public struct PropertiesPanel: View {
@@ -23,7 +24,7 @@ enum PropertiesEditors {
         case .text(let t, _):
             TextProperties(layerID: layer.id, text: t)
         case .shape(let s, _):
-            ShapeProperties(layerID: layer.id, shape: s)
+            ShapeProperties(layerID: layer.id, shape: s, lockReason: EditorSession.shapeLockReason(layer))
         case .solidColor(let c):
             SolidColorProperties(layerID: layer.id, color: c)
         case .pixels, .inks, .group:
@@ -154,20 +155,24 @@ private struct TextEditorFields: View {
 private struct ShapeProperties: View {
     var layerID: LayerID
     var shape: ShapeContent
+    /// Why the shape can't be moved or resized (nil: it can).
+    var lockReason: String?
     @Environment(EditorSession.self) private var session
 
     var body: some View {
         Drafting(source: shape) { v, commit in
             session.updateShape(layerID, v, commit: commit ? "Edit Shape" : nil)
         } content: { b, commit in
-            ShapeEditorFields(shape: b, onCommit: commit)
+            ShapeEditorFields(layerID: layerID, shape: b, lockReason: lockReason, onCommit: commit)
         }
         .id(layerID)
     }
 }
 
 private struct ShapeEditorFields: View {
+    var layerID: LayerID
     @Binding var shape: ShapeContent
+    var lockReason: String?
     var onCommit: () -> Void
 
     var body: some View {
@@ -197,8 +202,8 @@ private struct ShapeEditorFields: View {
             Toggle("Smooth edges", isOn: Binding(get: { shape.antialiased }, set: { shape.antialiased = $0; onCommit() })).toggleStyle(.chroma)
         }
         PanelSection(title: "Geometry") {
-            FactRow(label: "Size", value: "\(Int(abs(shape.rect.width).rounded())) × \(Int(abs(shape.rect.height).rounded())) px")
-            FactRow(label: "Position", value: "\(Int(shape.rect.minX.rounded())), \(Int(shape.rect.minY.rounded()))")
+            ShapeFrameFields(layerID: layerID, shape: $shape, onCommit: onCommit)
+                .disabled(because: lockReason)
             switch shape.kind {
             case .rectangle(let r):
                 let maxR = Double(min(abs(shape.rect.width), abs(shape.rect.height)) / 2)
@@ -216,6 +221,109 @@ private struct ShapeEditorFields: View {
                 EmptyView()
             }
         }
+    }
+}
+
+/// Where the shape's outline sits and how big it is, in the ruler unit. The link is the Canvas section's.
+private struct ShapeFrameFields: View {
+    var layerID: LayerID
+    @Binding var shape: ShapeContent
+    var onCommit: () -> Void
+    @Environment(EditorSession.self) private var session
+    @Environment(CanvasPreferences.self) private var prefs
+    /// The shape this edit started from and what the edit has made of it. Every value is worked out from the start, so
+    /// the digits on the way to a number don't wear down the proportions or the corners.
+    @State private var edit: (start: ShapeContent, result: ShapeContent)?
+
+    var body: some View {
+        let linked = prefs.canvasAspectLocked
+        HStack(spacing: Theme.space2) {
+            VStack(spacing: Theme.space1) {
+                field("X", .x, name: "X", help: "Left edge of the outline, without its stroke")
+                field("Y", .y, name: "Y", help: "Top edge of the outline, without its stroke")
+            }
+            Spacer(minLength: 0)
+            VStack(spacing: Theme.space1) {
+                field("W", .width, name: "width", help: "Width of the outline, without its stroke")
+                field("H", .height, name: "height", help: "Height of the outline, without its stroke")
+            }
+            Button { prefs.canvasAspectLocked.toggle() } label: { Image(systemName: "link") }
+                .buttonStyle(ChromaIconButtonStyle(isSelected: linked))
+                .help(linked ? "Width and height are linked. Click to unlink." : "Link width and height")
+                .accessibilityLabel("Link shape width and height")
+                .accessibilityValue(linked ? "On" : "Off")
+        }
+    }
+
+    private func field(_ label: String, _ edge: ShapeFrameEdge, name: String, help: String) -> some View {
+        let unit = prefs.rulerUnit
+        let value = Binding(get: { shown(edge, of: shape) }, set: { set(edge, to: $0) })
+        let range = range(edge)
+        return HStack(spacing: Theme.space1) {
+            ScrubLabel(title: label, name: name, value: value, range: range, perPoint: inUnit(1, edge), precision: precision,
+                       onCommit: finish)
+                .frame(width: Theme.space3, alignment: .leading)
+            NumericField(value: value, range: range, precision: precision, unit: unit.suffix, step: unit.fieldStep, width: 74,
+                         accessibilityName: "Shape \(name)", onCommit: finish)
+                .help(help)
+        }
+    }
+
+    // MARK: Units
+
+    /// Lines of an odd weight run through pixel centers, so pixels show their half.
+    private var precision: Int { max(prefs.rulerUnit.fieldPrecision, 1) }
+
+    private func reference(_ edge: ShapeFrameEdge) -> Double {
+        let size = session.layerRows.document.size
+        return Double(edge == .x || edge == .width ? size.width : size.height)
+    }
+    private func inUnit(_ pixels: Double, _ edge: ShapeFrameEdge) -> Double {
+        prefs.rulerUnit.fromPixels(pixels, resolution: session.layerRows.document.resolution, reference: reference(edge))
+    }
+    private func shown(_ edge: ShapeFrameEdge, of shape: ShapeContent) -> Double {
+        let frame = shape.frame
+        let pixels = switch edge {
+        case .x: frame.minX
+        case .y: frame.minY
+        case .width: frame.width
+        case .height: frame.height
+        }
+        return NumberText.quantize(inUnit(pixels, edge), precision: precision)
+    }
+    private func range(_ edge: ShapeFrameEdge) -> ClosedRange<Double> {
+        if edge == .x || edge == .y {
+            let limit = inUnit(maxDocumentSide, edge)
+            return -limit...limit
+        }
+        let shortest = shape.shortestSide(edge, keepingAspect: prefs.canvasAspectLocked)
+        return NumberText.quantize(inUnit(shortest, edge), precision: precision)...inUnit(ShapeContent.maxFrameSide, edge)
+    }
+
+    // MARK: Editing
+
+    private func set(_ edge: ShapeFrameEdge, to value: Double) {
+        guard value != shown(edge, of: shape) else { return }
+        if edit?.result != shape {
+            // A transform or a drag still open on the canvas ends first, and may have moved the shape.
+            session.endPendingToolEdits()
+            var start = shape
+            if case .shape(let current, _)? = session.document.layer(layerID)?.content { start = current }
+            edit = (start, start)
+        }
+        guard let start = edit?.start else { return }
+        var result = start
+        if value != shown(edge, of: start) {
+            let pixels = prefs.rulerUnit.toPixels(value, resolution: session.layerRows.document.resolution, reference: reference(edge))
+            result = start.settingFrame(edge, to: pixels, keepingAspect: prefs.canvasAspectLocked)
+        }
+        edit = (start, result)
+        shape = result
+    }
+
+    private func finish() {
+        edit = nil
+        onCommit()
     }
 }
 

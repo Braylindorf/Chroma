@@ -178,6 +178,63 @@ import Testing
         }
     }
 
+    /// Arrowheads are the Line tool's own.
+    @Test func lineArrowsAreSetBeforeDrawing() throws {
+        for (label, arrow, kind) in [("Arrow at start", \VectorOptions.arrowStart, ShapeKind.line(arrowStart: true, arrowEnd: false)),
+                                     ("Arrow at end", \.arrowEnd, .line(arrowStart: false, arrowEnd: true))] {
+            let (_, session) = Self.session(.line)
+            let bar = Bar(session)
+            defer { bar.close() }
+            #expect(bar.isEnabled(label) == true, "\(bar.labels)")
+            #expect(bar.help(label)?.isEmpty == false)
+            #expect(bar.press(label))
+            #expect(session.options.vector[keyPath: arrow])
+            #expect(try Self.draw(session).kind == kind)
+            #expect(bar.press(label))
+            #expect(try Self.draw(session).kind == .line(arrowStart: false, arrowEnd: false))
+        }
+        for tool in [ToolID.rectangle, .ellipse, .polygon] {
+            let (_, session) = Self.session(tool)
+            let bar = Bar(session)
+            defer { bar.close() }
+            #expect(Set(bar.labels).isDisjoint(with: ["Arrow at start", "Arrow at end"]), "\(tool.rawValue): \(bar.labels)")
+        }
+    }
+
+    @Test(arguments: [ToolID.rectangle, .ellipse, .polygon, .line]) func smoothEdgesAreSetBeforeDrawing(_ tool: ToolID) throws {
+        let (_, session) = Self.session(tool)
+        let bar = Bar(session)
+        defer { bar.close() }
+        #expect(bar.isEnabled("Smooth edges") == true, "\(tool.rawValue): \(bar.labels)")
+        #expect(bar.help("Smooth edges")?.isEmpty == false)
+        #expect(try Self.draw(session).antialiased)
+        #expect(bar.press("Smooth edges"))
+        #expect(!session.options.vector.shapeAntialiased)
+        #expect(try !Self.draw(session).antialiased)
+        // Hard edges: every pixel is fully covered or empty.
+        let raster = try #require(session.document.activeLayer?.raster)
+        let bounds = try #require(raster.contentBounds())
+        let soft = (bounds.minY..<bounds.maxY).contains { y in
+            (bounds.minX..<bounds.maxX).contains { x in ![0, 1].contains(raster.pixel(atDocument: IntPoint(x: x, y: y)).w) }
+        }
+        #expect(!soft)
+        // The bar keeps its height.
+        #expect(Bar.contentHeight(session) == OptionMetrics.barHeight)
+    }
+
+    /// A shape dragged with the session's tool.
+    private static func draw(_ session: EditorSession) throws -> ShapeContent {
+        let tool = session.activeTool
+        tool.mouseDown(ToolEvent(location: CGPoint(x: 8, y: 8)), session)
+        tool.mouseDragged(ToolEvent(location: CGPoint(x: 43, y: 31)), session)
+        tool.mouseUp(ToolEvent(location: CGPoint(x: 43, y: 31)), session)
+        guard case .shape(let shape, _)? = session.document.activeLayer?.content else {
+            throw NoShape()
+        }
+        return shape
+    }
+    private struct NoShape: Error {}
+
     // MARK: Eraser
 
     /// Pencil and Block erase with a hard edge, so their bar has no Hardness and Shift-bracket leaves it alone.
@@ -349,6 +406,12 @@ final class Bar {
     private func assistive(_ on: Bool) {
         let selector = NSSelectorFromString("accessibilitySetValue:forAttribute:")
         _ = NSApplication.shared.perform(selector, with: NSNumber(value: on), with: "AXEnhancedUserInterface")
+    }
+
+    /// The height the bar asks for when nothing sets it, at the width of a small window.
+    static func contentHeight(_ session: EditorSession) -> CGFloat {
+        let free = NSHostingView(rootView: OptionsBar().environment(session).environment(session.app).frame(width: 600))
+        return free.fittingSize.height
     }
 
     private func settle() {

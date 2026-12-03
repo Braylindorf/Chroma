@@ -273,6 +273,8 @@ struct NumericField: View {
 /// A label you can drag left/right to change its value (cursor shows ↔). Commits on release.
 struct ScrubLabel: View {
     var title: String
+    /// What the help tag calls it, when the title is only a letter.
+    var name: String?
     @Binding var value: Double
     var range: ClosedRange<Double>
     /// Value change per point dragged.
@@ -309,7 +311,7 @@ struct ScrubLabel: View {
                         onCommit()
                     }
             )
-            .help("Drag to change \(title.lowercased()). ⇧ for bigger steps, ⌥ for finer.")
+            .help("Drag to change \(name ?? title.lowercased()). ⇧ for bigger steps, ⌥ for finer.")
     }
 }
 
