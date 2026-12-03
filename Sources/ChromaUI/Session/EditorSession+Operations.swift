@@ -152,16 +152,21 @@ public extension EditorSession {
         }
         if let target, document.layer(target) != nil { selectLayer(target) }
         perform(ids.count > 1 ? "Delete Layers" : "Delete Layer") { d in
-            var below: LayerID?
-            if let first = ids.first, let sib = d.siblings(of: first) {
-                below = sib.index > 0 ? sib.layers[sib.index - 1].id : (sib.layers.count > 1 ? sib.layers[1].id : d.parentID(of: first))
-            }
+            let lowest = ids.compactMap { d.indexPath(of: $0) }.min { $0.lexicographicallyPrecedes($1) }
+            let next = lowest.flatMap { d.layer(at: $0)?.id }.flatMap { Self.neighbor(of: $0, in: d, removing: ids) }
             for id in ids { d.removeLayer(id) }
             guard d.activeLayerID == nil else { return }
-            let next = below.flatMap { d.layer($0) != nil ? $0 : nil } ?? d.layers.last?.id
-            d.setActiveLayer(next)
+            d.setActiveLayer(next ?? d.layers.last?.id)
         }
         return true
+    }
+
+    /// The layer to make active once `id` is gone: the one below it, else the one above, else its group.
+    private static func neighbor(of id: LayerID, in document: Document, removing ids: Set<LayerID>) -> LayerID? {
+        guard let sib = document.siblings(of: id) else { return nil }
+        let stays = { (layer: Layer) in !ids.contains(layer.id) }
+        return (sib.layers[..<sib.index].last(where: stays) ?? sib.layers[(sib.index + 1)...].first(where: stays))?.id
+            ?? document.parentID(of: id)
     }
 
     func moveLayer(_ id: LayerID, by delta: Int) {
@@ -390,6 +395,7 @@ public extension EditorSession {
     // MARK: Masks
 
     func addMask(_ id: LayerID, _ kind: MaskInit) {
+        endPendingToolEdits()
         let size = document.size
         let sel = document.selection
         perform("Add Layer Mask") { d in
@@ -463,21 +469,16 @@ public extension EditorSession {
     func mergeVisible() {
         guard allows(.merge) else { return }
         endPendingToolEdits()
+        if let reason = availability.mergeVisible { showMessage(reason); return }
         let ids = Set(document.layers.filter(\.isVisible).map(\.id))
-        if document.exact16BitEditingUnavailableReason != nil, ids.count < 2 {
-            showMessage("Only one layer is visible.")
-            return
-        }
         guard let target = document.layers.first(where: \.isVisible)?.id else { return }
         mergeLayers(ids, into: target, name: "Merge Visible")
     }
 
     func flattenImage() {
-        if let reason = InkOperation.merge.reason(mode: document.colorMode, depth: document.bitDepth) {
-            showMessage(reason)
-            return
-        }
+        guard allows(.merge) else { return }
         endPendingToolEdits()
+        if let reason = availability.flatten { showMessage(reason); return }
         let raster: RasterContent
         if document.exact16BitEditingUnavailableReason != nil {
             do {
@@ -538,6 +539,8 @@ public extension EditorSession {
     func groupLayers(_ ids: Set<LayerID>) {
         endPendingToolEdits()
         if let reason = availability.group(ids) { showMessage(reason); return }
+        // A selected child goes along inside its selected group.
+        let ids = ids.filter { id in !ids.contains { isDescendant(id, of: $0) } }
         guard let anchor = ids.compactMap({ document.indexPath(of: $0) }).max(by: { $0.lexicographicallyPrecedes($1) }),
               let anchorID = document.layer(at: anchor)?.id else { return }
         perform("Group Layers") { d in
@@ -560,10 +563,11 @@ public extension EditorSession {
         if let reason = availability.ungroup(for: id) { showMessage(reason); return }
         guard let g = document.layer(id), let kids = g.children else { return }
         perform("Ungroup Layers") { d in
+            let next = kids.last?.id ?? Self.neighbor(of: id, in: d, removing: [id])
             var anchor = id
             for k in kids { d.insert(k, above: anchor); anchor = k.id }
             d.removeLayer(id)
-            d.setActiveLayer(kids.last?.id)
+            d.setActiveLayer(next)
         }
     }
 

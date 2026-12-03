@@ -100,7 +100,7 @@ public extension EditorSession {
 
         func loadSelection(for id: LayerID?) -> String? {
             guard let layer = layer(id) else { return "Select a layer first." }
-            return SelectionOps.hasCoverage(layer, canvas: doc.size) ? nil : "“\(layer.name)” has no pixels to select."
+            return SelectionOps.hasCoverage(layer, canvas: doc.size) ? nil : "The layer has no pixels to select."
         }
 
         public var mergeDown: String? { mergeDown(for: doc.activeLayerID) }
@@ -109,21 +109,32 @@ public extension EditorSession {
             if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
             guard let id, let sib = doc.siblings(of: id) else { return "Select a layer first." }
             guard sib.index > 0 else { return "There's no layer below to merge into." }
-            guard sib.layers[sib.index - 1].kind == .pixels else { return "The layer below isn't a pixel layer." }
-            return exact16Reason == nil ? nil : EditorSession.exactCompositeReason(in: doc)
+            let below = sib.layers[sib.index - 1]
+            guard below.kind == .pixels else { return "The layer below isn't a pixel layer." }
+            // A hidden layer isn't in the composite, so merging would throw its pixels away.
+            guard doc.isEffectivelyVisible(id), doc.isEffectivelyVisible(below.id) else { return "Show both layers to merge them." }
+            return exactComposite
         }
 
+        private var exactComposite: String? { exact16Reason == nil ? nil : EditorSession.exactCompositeReason(in: doc) }
+
         public var mergeVisible: String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactComposite { return reason }
             var visible = 0
             for l in doc.layers where l.isVisible { visible += 1; if visible > 1 { return nil } }
             return "Only one layer is visible."
         }
 
         public var flatten: String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
-            if doc.layers.count == 1, doc.layers[0].kind == .pixels, doc.layers[0].mask == nil { return "The image is already flat." }
-            return nil
+            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? exactComposite { return reason }
+            return isFlat ? "The image is already flat." : nil
+        }
+
+        /// One Background layer with nothing left to bake. A layer that can move may have transparency, which flattening fills.
+        private var isFlat: Bool {
+            guard doc.layers.count == 1, let l = doc.layers.first else { return false }
+            return l.kind == .pixels && l.locks.contains(.position) && l.isVisible && l.mask == nil && l.style == nil
+                && l.opacity == 1 && l.fillOpacity == 1 && l.blendMode == .normal
         }
 
         public var rasterize: String? { rasterize(for: doc.activeLayerID) }

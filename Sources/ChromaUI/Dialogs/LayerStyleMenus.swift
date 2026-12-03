@@ -69,35 +69,3 @@ struct ActiveLayerStyleClipboardItems: View {
             .disabled(!(facts?.selectionHasStyle ?? false))
     }
 }
-
-/// Copy / Paste / Clear Layer Style for `layer` (the Layers panel's context menus pass the clicked layer
-/// and select it first; the menu bar uses `ActiveLayerStyleClipboardItems`). Reads no document state, so
-/// commits do not invalidate every row's context menu.
-struct LayerStyleClipboardItems: View {
-    let session: EditorSession?
-    let layer: Layer?
-    var selectFirst = true
-
-    var body: some View {
-        let copied = session?.app.copiedLayerStyle != nil
-        let canTake = layer.map { session?.styleProblem($0) == nil } ?? false
-        Button("Copy Layer Style") {
-            guard let s = session, let l = layer else { return }
-            if selectFirst { s.selectLayer(l.id) }
-            s.copyLayerStyle()
-        }
-        .disabled(layer?.style == nil)
-        Button("Paste Layer Style") {
-            guard let s = session, let l = layer else { return }
-            if selectFirst, !s.document.selectedLayerIDs.contains(l.id) { s.selectLayer(l.id) }
-            s.pasteLayerStyle()
-        }
-        .disabled(!copied || !canTake)
-        Button("Clear Layer Style") {
-            guard let s = session, let l = layer else { return }
-            if selectFirst, !s.document.selectedLayerIDs.contains(l.id) { s.selectLayer(l.id) }
-            s.clearLayerStyle()
-        }
-        .disabled(selectFirst ? layer?.style == nil : !(session?.menuFacts.style.selectionHasStyle ?? false))
-    }
-}

@@ -444,7 +444,7 @@ import Testing
         s.setSelection(kept, name: "Select")
         let steps = s.history.entries.count
         for layer in [empty, away, erased] {
-            let reason = "“\(layer.name)” has no pixels to select."
+            let reason = "The layer has no pixels to select."
             try expect("Select Pixels", on: layer.name, in: s, disabled: reason)
             s.statusMessage = nil
             s.selectLayerPixels(layer.id)
@@ -471,7 +471,7 @@ import Testing
                 let s = EditorSession(document: Document(size: Self.size, pixelFormat: format, layers: [layer]), name: "Dot", app: app())
                 let loaded = SelectionOps.fromAlpha(of: try #require(layer.raster), canvas: Self.size)
                 let covered = loaded.mask.data.contains { $0 != 0 }
-                try expect("Select Pixels", on: "Dot", in: s, disabled: covered ? nil : "“Dot” has no pixels to select.")
+                try expect("Select Pixels", on: "Dot", in: s, disabled: covered ? nil : "The layer has no pixels to select.")
                 s.selectLayerPixels(layer.id)
                 #expect(s.document.selection?.mask == (covered ? loaded.mask : nil), "\(format) \(x),\(y) alpha \(alpha)")
                 offered.insert(covered)
@@ -488,7 +488,7 @@ import Testing
             let layer = Layer(name: "Dot", content: .inks(raster))
             let s = try session(ink == .cmyk8 ? .cmyk8 : .cmyk16, [layer])
             let covered = visible && coverage > 0
-            try expect("Select Pixels", on: "Dot", in: s, disabled: covered ? nil : "“Dot” has no pixels to select.")
+            try expect("Select Pixels", on: "Dot", in: s, disabled: covered ? nil : "The layer has no pixels to select.")
             s.selectLayerPixels(layer.id)
             #expect(s.document.selection?.mask[63, 47] == (covered ? coverage : nil))
         }
