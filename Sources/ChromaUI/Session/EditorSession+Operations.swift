@@ -714,23 +714,27 @@ public extension EditorSession {
     /// Layer via Copy (⌘J) / Layer via Cut (⇧⌘J).
     func layerVia(cut: Bool) {
         endPendingToolEdits()
-        guard let src = document.activeLayer, let r = src.raster else { return }
-        if r.surface.format == .rgba16u {
-            layerViaExact16(src, raster: r, cut: cut)
+        guard allows(.clipboard), let source = document.activeLayer, let raster = source.raster else { return }
+        if let reason = Self.exact16CopyReason(document, cut: cut) { showMessage(reason); return }
+        let exact = raster.surface.format == .rgba16u
+        let size = document.size
+        let selection = document.selection
+        guard let selected = PixelOps.copyRaster(raster, canvas: size, selection: selection, format: document.pixelFormat) else {
+            if !exact { duplicateActiveLayer() }
             return
         }
-        guard allows(.clipboard) else { return }
-        guard let (buf, origin) = PixelOps.copy(r, canvas: document.size, selection: document.selection) else {
-            duplicateActiveLayer(); return
-        }
-        let l = Layer.pixels(document.nextLayerName(), buffer: buf, at: origin, format: document.pixelFormat)
-        perform(cut ? "Layer Via Cut" : "Layer Via Copy") { d in
-            if cut, src.kind == .pixels {
-                let size = d.size, sel = d.selection
-                d.updateLayer(src.id) { layer in layer.withPixels { PixelOps.clear(&$0, canvas: size, selection: sel) } }
+        let layer = Layer(name: document.nextLayerName(), content: .pixels(selected))
+        performImmediately(cut ? "Layer Via Cut" : "Layer Via Copy") { d in
+            if cut, source.kind == .pixels {
+                d.updateLayer(source.id) { source in
+                    source.withPixels { raster in
+                        if exact { PixelOps.cutExact16(&raster, selection: selection) }
+                        else { PixelOps.clear(&raster, canvas: size, selection: selection) }
+                    }
+                }
             }
-            d.insert(l, above: src.id)
-            d.setActiveLayer(l.id)
+            d.insert(layer, above: source.id)
+            d.setActiveLayer(layer.id)
         }
     }
 }

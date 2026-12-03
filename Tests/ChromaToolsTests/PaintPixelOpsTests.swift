@@ -38,6 +38,24 @@ import Testing
         #expect(PixelOps.copy(layer, canvas: canvas, selection: empty) == nil)
     }
 
+    @Test func copyWorkingBufferKeepsItsHalfFloatCoverageRule() throws {
+        let canvas = IntSize(width: 12, height: 12)
+        let origin = IntPoint(x: 4, y: 5)
+        let pixel = SIMD4<Float>(1.312547, -0.278432, 0.134579, 0.835412)
+        var raster = RasterContent(format: .rgba32f, at: origin)
+        raster.surface.fill(premultiplied: pixel, in: IntRect(x: 0, y: 0, width: 2, height: 1))
+        var mask = GrayBuffer(size: canvas)
+        mask[4, 5] = 255
+        mask[5, 5] = 111
+
+        let copy = try #require(PixelOps.copy(raster, canvas: canvas, selection: Selection(mask: mask)))
+        let rounded = SIMD4<Float>(SIMD4<Float16>(pixel))
+        let weighted = SIMD4<Float>(SIMD4<Float16>(rounded * (Float(111) / 255)))
+        #expect(copy.origin == origin)
+        #expect(copy.buffer.pixel(0, 0) == rounded)
+        #expect(copy.buffer.pixel(1, 0) == weighted)
+    }
+
     @Test func strokeWidthsInsideCenterOutsideAndAntialiasedCorners() {
         let canvas = IntSize(width: 30, height: 30)
         let selection = Selection(rect: IntRect(x: 8, y: 8, width: 14, height: 14), canvas: canvas)

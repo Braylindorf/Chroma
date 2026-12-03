@@ -62,16 +62,4 @@ extension EditorSession {
             throw IOError.writeFailed("could not place the exact samples on the clipboard")
         }
     }
-
-    func layerViaExact16(_ source: Layer, raster: RasterContent, cut: Bool) {
-        if let reason = Self.exact16CopyReason(document, cut: cut) { showMessage(reason); return }
-        let selection = document.selection
-        guard let copy = PixelOps.copyExact16(raster, selection: selection) else { return }
-        let layer = Layer(name: document.nextLayerName(), content: .pixels(copy.raster))
-        performImmediately(cut ? "Layer Via Cut" : "Layer Via Copy") { doc in
-            if cut { doc.updateLayer(source.id) { $0.withPixels { PixelOps.cutExact16(&$0, selection: selection) } } }
-            doc.insert(layer, above: source.id)
-            doc.setActiveLayer(layer.id)
-        }
-    }
 }

@@ -48,7 +48,71 @@ public enum PixelOps {
         }
     }
 
-    /// Selected pixels as a buffer plus its document origin (Copy / Layer via Copy). nil if empty.
+    /// Copies pixels for a new layer. Exact integer planes keep their storage; other copies use the
+    /// document format. Float32 destinations are built directly from the source tiles.
+    package static func copyRaster(_ source: RasterContent, canvas: IntSize, selection: Selection?,
+                                   format: PixelFormat) -> RasterContent? {
+        switch (source.surface.format, format) {
+        case (.rgba16u, _):
+            guard var copied = copyExact16(source, selection: selection)?.raster else { return nil }
+            if selection != nil { copied.surface.prune() }
+            return copied
+        case (_, .rgba32f):
+            return copyFloat32Raster(source, area: selectionArea(selection, canvas: canvas), mask: selection?.mask)
+        default:
+            guard let (buffer, origin) = copy(source, canvas: canvas, selection: selection) else { return nil }
+            return RasterContent(buffer: buffer, at: origin, format: format)
+        }
+    }
+
+    private static func copyFloat32Raster(_ source: RasterContent, area: IntRect, mask: GrayBuffer?) -> RasterContent? {
+        guard !area.isEmpty else { return nil }
+        var result = RasterContent(format: .rgba32f, at: source.offset)
+        let side = Tile.size
+        let stride = mask?.width ?? 0
+        withOptionalBuffer(mask?.data) { coverage in
+            for (coordinate, stored) in source.surface.tiles {
+                let tileRect = TiledSurface.tileRect(coordinate).offset(by: source.offset)
+                let hit = area.intersection(tileRect)
+                guard !hit.isEmpty, !stored.isFullyTransparent else { continue }
+                let tile = stored.converted(to: .rgba32f)
+                tile.withUnsafeBytes { bytes in
+                    let pixels = bytes.bindMemory(to: SIMD4<Float>.self)
+                    let fullySelected = hit == tileRect && (coverage.isEmpty || (hit.minY..<hit.maxY).allSatisfy { y in
+                        let start = y * stride + hit.x
+                        return coverage[start..<(start + side)].allSatisfy { $0 == 255 }
+                    })
+                    // Whole tiles share storage when there is no color below zero alpha to clear.
+                    if fullySelected && (tile.uniformPixelBits != nil || !pixels.contains(where: { $0.w == 0 && $0 != .zero })) {
+                        result.surface.setTile(tile, at: coordinate)
+                        return
+                    }
+                    _ = result.surface.editTileBytes(at: coordinate) { address in
+                        let output = address.assumingMemoryBound(to: SIMD4<Float>.self)
+                        var hasPixels = false
+                        for y in hit.minY..<hit.maxY {
+                            var index = (y - tileRect.y) * side + hit.x - tileRect.x
+                            var sample = y * stride + hit.x
+                            for _ in 0..<hit.width {
+                                defer { index += 1; sample += 1 }
+                                let weight = coverage.isEmpty ? 255 : coverage[sample]
+                                guard weight != 0 else { continue }
+                                let pixel = pixels[index]
+                                let value = weight == 255 ? pixel : pixel * (Float(weight) / 255)
+                                guard value.w != 0 else { continue }
+                                output[index] = value
+                                hasPixels = true
+                            }
+                        }
+                        return hasPixels
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /// Selected pixels as a working buffer plus its document origin. nil if the copy area is empty.
     public static func copy(_ raster: RasterContent, canvas: IntSize, selection: Selection?) -> (buffer: PixelBuffer, origin: IntPoint)? {
         guard raster.surface.format != .rgba16u else { return nil }
         let bounds = selection.map { $0.bounds ?? .zero } ?? raster.contentBounds() ?? .zero

@@ -26,11 +26,7 @@ extension EditorSession {
         case .layerMask, .newLayerWithMask:
             return a.needsLayer
         case .newLayer:
-            if let reason = a.copy { return reason }
-            if doc.activeLayer?.raster?.surface.format == .rgba16u {
-                return "Use New Layer with Layer Mask for a 16-bit layer."
-            }
-            return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
+            return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? a.copy
         }
     }
 
@@ -75,11 +71,12 @@ extension EditorSession {
             }
         case .newLayer:
             guard let layer = document.activeLayer, let raster = layer.raster else { return }
-            guard let (buffer, origin) = PixelOps.copy(raster, canvas: size, selection: refined) else {
+            guard let selected = PixelOps.copyRaster(raster, canvas: size, selection: refined, format: document.pixelFormat),
+                  !selected.surface.isEmpty else {
                 showMessage("The refined selection holds no pixels of “\(layer.name)”.")
                 return
             }
-            let copy = Layer.pixels(document.nextLayerName(), buffer: buffer, at: origin, format: document.pixelFormat)
+            let copy = Layer(name: document.nextLayerName(), content: .pixels(selected))
             perform(name) { d in
                 d.insert(copy, above: layer.id)
                 d.updateLayer(layer.id) { $0.isVisible = false }
