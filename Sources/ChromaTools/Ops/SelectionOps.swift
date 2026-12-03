@@ -134,9 +134,8 @@ public enum SelectionOps {
                 let halves = raw.bindMemory(to: Float16.self)
                 return contains(at: tileRect, in: visible) { coverageByte(Float(halves[$0 * 4 + 3])) != 0 }
             case .rgba32f:
-                // `fromAlpha` reads these through half floats.
                 let floats = raw.bindMemory(to: Float.self)
-                return contains(at: tileRect, in: visible) { coverageByte(Float(Float16(floats[$0 * 4 + 3]))) != 0 }
+                return contains(at: tileRect, in: visible) { coverageByte(floats[$0 * 4 + 3]) != 0 }
             }
         }
     }
@@ -179,6 +178,11 @@ public enum SelectionOps {
             tile.withUnsafeBytes { raw in
                 let words = raw.bindMemory(to: UInt16.self)
                 writeAlpha(at: tileRect, to: &mask) { coverageByte(words[$0 * 4 + 3]) }
+            }
+        } else if tile.format == .rgba32f {
+            tile.withUnsafeBytes { raw in
+                let floats = raw.bindMemory(to: Float.self)
+                writeAlpha(at: tileRect, to: &mask) { coverageByte(floats[$0 * 4 + 3]) }
             }
         } else {
             tile.pixels.withUnsafeBufferPointer { input in

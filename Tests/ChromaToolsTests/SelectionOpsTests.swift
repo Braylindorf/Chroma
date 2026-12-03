@@ -95,6 +95,17 @@ import Testing
         #expect(SelectionOps.smooth(speck, radius: 1).isEmpty)
     }
 
+    @Test func thirtyTwoBitAlphaLoadsAtFullPrecision() {
+        // Half float rounds 0.49999 up to 0.5, one level higher.
+        var raster = RasterContent(format: .rgba32f)
+        let alpha: [Float] = [0.49999, 0.5, 1, 0]
+        alpha.map { SIMD4<Float>(repeating: $0) }.withUnsafeBufferPointer {
+            raster.writeFloatPixels($0, stride: 4, in: IntRect(x: 0, y: 0, width: 4, height: 1))
+        }
+        let loaded = SelectionOps.fromAlpha(of: raster, canvas: size)
+        #expect((0..<4).map { loaded.mask[$0, 0] } == [127, 128, 255, 0])
+    }
+
     @Test func largeFeatherRetainsCenterAndSoftensEdges() {
         let canvas = IntSize(width: 4000, height: 3000)
         let selection = Selection(rect: IntRect(x: 40, y: 40, width: 3920, height: 2920), canvas: canvas)
