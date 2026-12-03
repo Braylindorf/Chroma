@@ -16,6 +16,12 @@ public enum ArtboardPreset: String, CaseIterable, Sendable {
     case a4 = "A4"
     case custom = "Custom"
 
+    /// The preset with this size, either way up.
+    public init(matching size: IntSize) {
+        let turned = IntSize(width: size.height, height: size.width)
+        self = Self.allCases.first { $0.size == size || $0.size == turned } ?? .custom
+    }
+
     public var size: IntSize? {
         switch self {
         case .iPhone: IntSize(width: 1170, height: 2532)

@@ -403,8 +403,10 @@ change the clip rectangle while keeping the contents in place. Shift constrains 
 moves to one axis. Each gesture commits once on release. Escape, Undo, tool switches and other commands
 discard drags in progress. Boards use the finite document canvas, and position locks prevent moving or resizing.
 
-`EditorSession+Artboards.swift` handles the options bar's presets, dimensions, orientation, add and background
-commands. New content goes inside the active board via `Document.insertNewContent`. Layers can be moved in and
+`EditorSession+Artboards.swift` handles the presets, dimensions, orientation and background that the options bar and
+Properties set, the options bar's add command and the exact position Properties sets. `moveArtboard` uses the tool's own
+`ArtboardTools.translate` and limits (`positions`), so a typed move and a drag to the same place leave the same
+document. A position lock refuses both a move and a new size, and no lock applies to the background. New content goes inside the active board via `Document.insertNewContent`. Layers can be moved in and
 out of a board, and a board stays at the root of the layer tree. The tool and command gates require RGB-backed
 storage. Converting the layer tree to native CMYK requires flattening the boards first.
 

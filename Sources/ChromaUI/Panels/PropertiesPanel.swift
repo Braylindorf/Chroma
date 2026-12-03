@@ -27,7 +27,11 @@ enum PropertiesEditors {
             ShapeProperties(layerID: layer.id, shape: s, lockReason: EditorSession.shapeLockReason(layer))
         case .solidColor(let c):
             SolidColorProperties(layerID: layer.id, color: c)
-        case .pixels, .inks, .group:
+        case .group(let g):
+            if let board = g.artboard {
+                ArtboardProperties(layerID: layer.id, board: board, lockReason: EditorSession.artboardLockReason(layer))
+            }
+        case .pixels, .inks:
             EmptyView()
         }
     }
@@ -263,16 +267,9 @@ private struct ShapeFrameFields: View {
 
     private func field(_ label: String, _ edge: ShapeFrameEdge, name: String, help: String) -> some View {
         let unit = prefs.rulerUnit
-        let value = Binding(get: { shown(edge, of: shape) }, set: { set(edge, to: $0) })
-        let range = range(edge)
-        return HStack(spacing: Theme.space1) {
-            ScrubLabel(title: label, name: name, value: value, range: range, perPoint: inUnit(1, edge), precision: precision,
-                       onCommit: finish)
-                .frame(width: Theme.space3, alignment: .leading)
-            NumericField(value: value, range: range, precision: precision, unit: unit.suffix, step: unit.fieldStep, width: 74,
-                         accessibilityName: "Shape \(name)", onCommit: finish)
-                .help(help)
-        }
+        return FrameField(label: label, name: name, owner: "Shape", help: help,
+                          value: Binding(get: { shown(edge, of: shape) }, set: { set(edge, to: $0) }), range: range(edge),
+                          perPoint: inUnit(1, edge), precision: precision, unit: unit, step: unit.fieldStep, onCommit: finish)
     }
 
     // MARK: Units
@@ -330,6 +327,34 @@ private struct ShapeFrameFields: View {
     private func finish() {
         edit = nil
         onCommit()
+    }
+}
+
+/// One number of a layer's frame: a letter to drag and the field, in the ruler unit.
+struct FrameField: View {
+    var label: String
+    /// What the letter stands for, and what it belongs to.
+    var name: String
+    var owner: String
+    var help: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    /// A pixel, in the unit.
+    var perPoint: Double
+    var precision: Int
+    var unit: LengthUnit
+    var step: Double
+    var snap: ((Double) -> Double)? = nil
+    var onCommit: () -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.space1) {
+            ScrubLabel(title: label, name: name, value: $value, range: range, perPoint: perPoint, precision: precision, onCommit: onCommit)
+                .frame(width: Theme.space3, alignment: .leading)
+            NumericField(value: $value, range: range, precision: precision, unit: unit.suffix, step: step, width: 74,
+                         snap: snap, accessibilityName: "\(owner) \(name)", onCommit: onCommit)
+                .help(help)
+        }
     }
 }
 

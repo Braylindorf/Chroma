@@ -110,6 +110,8 @@ public final class EditorSession: Identifiable, ToolContext {
     var isWindowVisible = false
 
     // MARK: UI requests
+    /// Boards (nil: the next new one) whose size menu was set to Custom. The options bar and Properties both show it.
+    var customSizedArtboards: Set<LayerID?> = []
     private var presentedDialog: DialogRequest?
     @ObservationIgnored private(set) var pickerInk: PaintInk?
     /// A new document's flat background, shown by the canvas until its first frame reaches the screen.

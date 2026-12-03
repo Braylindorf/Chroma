@@ -258,9 +258,18 @@ inches for pixels per inch, centimeters for pixels per centimeter.
 
 ### Artboard controls and labels
 
-`ArtboardControls` uses the options bar's menus and numeric fields for board dimensions. For the fill, it uses a
-square `ColorWell` followed by a White, Black, Transparent or Other menu. Choosing Other opens the well's picker
-(`isPresented`), and a color committed from the well makes the fill a custom color, so the menu reads Other.
+The options bar (`ArtboardControls`) edits the board that is active or holds the active layer. With no such board it
+sets what the next new one will be. Properties (`ArtboardProperties`) shows its Artboard section when the board itself
+is active. What their menus mean and how the background is edited are in `Components/ArtboardChoices.swift`, so the two
+read the same. Choosing Other opens the color well's picker (`isPresented`), and a color committed from the well makes
+the fill a custom color, so the menu reads Other. Custom changes no size. `EditorSession.customSizedArtboards`
+remembers it for both menus.
+
+The section's X, Y, W and H are in the ruler unit and always land on whole pixels (`NumericField.snap` then shows the
+pixel's own number). A number waits for the end of its edit, like the options bar's, and goes to the board it was typed
+for when another layer is selected first. The section reads `PropertiesState.Content.artboard` and
+`layerRows.document`, which change once per finished edit and not during a drag.
+
 The Layers panel uses the Artboard tool icon on board groups. `CanvasOverlayView` draws the visible board
 outlines and names in AppKit for every tool. The Artboard tool adds handles using the same canvas overlay.
 
@@ -481,6 +490,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | --- | --- |
 | `Tests/ChromaIntegrationTests/CommitObservationTests.swift`, `ResponsivenessTests.swift` | A commit or pointer move writing an observable it should leave alone |
 | `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
+| `PropertiesPanelTests.swift`, `ArtboardWorkflowTests.swift` | The Artboard section disagreeing with the options bar, the canvas or undo; a typed move that differs from a drag; a number landing on another board; a locked board moving |
 | `ShapePropertiesTests.swift` | A shape's fields disagreeing with its drawn outline, in every kind, mode and depth; lines turning around; a locked shape moving; a linked mask left behind |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |

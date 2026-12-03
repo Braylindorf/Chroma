@@ -100,15 +100,21 @@ public enum ArtboardTools {
         }
     }
 
-    /// Clamps travel for a board wholly inside the canvas. If a crop leaves a board partly outside,
-    /// movement can bring it back in without pushing any edge further out.
+    /// Where a board's top left corner can go: anywhere that keeps the board inside the canvas. If a crop leaves a
+    /// board partly outside, movement can bring it back in without pushing any edge further out.
+    public static func positions(for rect: IntRect, in canvas: IntRect) -> (x: ClosedRange<Int>, y: ClosedRange<Int>) {
+        (min(rect.x, canvas.minX)...max(rect.x, canvas.maxX - rect.width), min(rect.y, canvas.minY)...max(rect.y, canvas.maxY - rect.height))
+    }
+
+    /// The part of a move that keeps the board at one of its `positions`.
     static func travel(_ delta: IntPoint, for rect: IntRect, in canvas: IntRect) -> IntPoint {
-        IntPoint(x: clamp(delta.x, min(0, canvas.minX - rect.minX), max(0, canvas.maxX - rect.maxX)),
-                 y: clamp(delta.y, min(0, canvas.minY - rect.minY), max(0, canvas.maxY - rect.maxY)))
+        let allowed = positions(for: rect, in: canvas)
+        return IntPoint(x: clamp(delta.x, allowed.x.lowerBound - rect.x, allowed.x.upperBound - rect.x),
+                        y: clamp(delta.y, allowed.y.lowerBound - rect.y, allowed.y.upperBound - rect.y))
     }
 
     /// Moving the board moves its entire local layer stack by changing offsets and editable vector coordinates.
-    static func translate(_ layer: inout Layer, by delta: IntPoint) {
+    package static func translate(_ layer: inout Layer, by delta: IntPoint) {
         guard delta != .zero else { return }
         // A whole-pixel move reuses raster tiles and vector caches at the shifted origin.
         layer.withRaster { $0.offset = $0.offset + delta }

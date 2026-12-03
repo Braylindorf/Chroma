@@ -29,6 +29,22 @@ final class HostedPanel {
         for _ in 0..<50 where elements.isEmpty { settle() }
     }
 
+    /// The popover this panel has open, once there is one. It closes with the panel.
+    func popover() -> HostedPanel? {
+        for _ in 0..<100 where window.childWindows?.isEmpty != false { settle() }
+        guard let child = window.childWindows?.first, let content = child.contentView else { return nil }
+        return HostedPanel(child, content)
+    }
+    private init(_ window: NSWindow, _ content: NSView) {
+        self.window = window
+        host = content
+        for _ in 0..<50 where elements.isEmpty { settle() }
+    }
+    func closePopover() {
+        for child in window.childWindows ?? [] { child.close() }
+        for _ in 0..<5 { settle() }
+    }
+
     /// The test process is never the active app, so its windows never become key on their own.
     private final class FrontWindow: NSWindow {
         override var isKeyWindow: Bool { true }

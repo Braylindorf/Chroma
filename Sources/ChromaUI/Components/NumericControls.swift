@@ -190,6 +190,8 @@ struct NumericField: View {
     /// False waits for Return or for the person to leave the field, where a number passed on the way to another
     /// (10 in 100) would do harm.
     var appliesWhileTyping = true
+    /// What becomes of an entered number, where only some will do (whole pixels, in inches). The field then shows that.
+    var snap: ((Double) -> Double)? = nil
     var accessibilityName: String
     var onCommit: () -> Void = {}
 
@@ -247,15 +249,20 @@ struct NumericField: View {
         guard focused, appliesWhileTyping else { return }
         if let v = NumberText.parse(t), range.contains(v) {
             invalid = false
-            let q = NumberText.quantize(v, precision: precision)
+            let q = entered(v)
             if q != value { value = q }
         }
         // A bad value is reported when the person leaves the field; once shown, it clears as they fix it.
     }
 
+    private func entered(_ v: Double) -> Double {
+        let q = NumberText.quantize(v, precision: precision)
+        return q == value ? q : snap?(q) ?? q
+    }
+
     private func finish() {
         if let v = NumberText.parse(text) {
-            let q = NumberText.quantize(clamp(v, range.lowerBound, range.upperBound), precision: precision)
+            let q = entered(clamp(v, range.lowerBound, range.upperBound))
             if q != value { value = q }
             text = NumberText.format(q, precision: precision)
             invalid = false
@@ -267,7 +274,7 @@ struct NumericField: View {
 
     private func stepBy(_ steps: Double) {
         let base = NumberText.parse(text) ?? value
-        let v = NumberText.quantize(clamp(base + steps * step, range.lowerBound, range.upperBound), precision: precision)
+        let v = entered(clamp(base + steps * step, range.lowerBound, range.upperBound))
         value = v
         text = NumberText.format(v, precision: precision)
         invalid = false
