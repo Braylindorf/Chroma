@@ -459,7 +459,11 @@ import Testing
         #expect(inAdobe.r < 0.9 && inAdobe.g < 0.05) // sRGB red is inside Adobe RGB
         let back = adobe.toSwatch(inAdobe)
         #expect(abs(back.r - 1) < 0.01 && abs(back.g) < 0.01 && abs(back.b) < 0.01)
-        // In an sRGB document and outside RGB the numbers are already sRGB.
+        for mode in [ColorMode.lab, .bitmap, .grayscale] {
+            let projected = InterfaceColors.projected(.adobeRGB, mode)
+            #expect(projected.fromSwatch(red) == inAdobe && projected.toSwatch(inAdobe) == back, "\(mode)")
+        }
+        // In an sRGB document and in CMYK the numbers are already sRGB.
         #expect(InterfaceColors.working(.sRGB).fromSwatch(red) == red)
         #expect(InterfaceColors.sRGB.toSwatch(red) == red)
         // Grayscale previews show the gray the document will get.

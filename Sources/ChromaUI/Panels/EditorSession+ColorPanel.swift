@@ -26,7 +26,7 @@ extension EditorSession {
         if menuFacts.colorMode == .cmyk, activeInkSwatches != nil {
             setInk(separating: recent, target: target)
         } else {
-            setPaintSwatch(.color(layerRows.document.profile.interface.numbered.fromSwatch(recent)), target)
+            setPaintSwatch(.color(layerRows.document.profile.interface.fromSwatch(recent)), target)
         }
     }
 
@@ -70,15 +70,7 @@ extension EditorSession {
             return try? InkPreviewTransforms.for(profile).preview([sample], format: format).first
         case .color(let c):
             guard c.a > 0 else { return nil }
-            return layerRows.document.profile.interface.numbered.toSwatch(document.previewInterfaceColor(c))
+            return layerRows.document.profile.interface.toSwatch(document.previewInterfaceColor(c))
         }
-    }
-}
-
-private extension InterfaceColors {
-    /// Lab, Bitmap and 32-bit Grayscale hold working-profile numbers, which convert to and from sRGB as RGB's do.
-    var numbered: InterfaceColors {
-        if case .projected(let p, _) = self { return .working(p) }
-        return self
     }
 }

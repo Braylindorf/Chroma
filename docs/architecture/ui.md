@@ -37,7 +37,7 @@ Search `extension EditorSession` across the whole module before deciding an oper
 - `ChromaScenes` declares two scenes: the Start window (`Window`, shown when no document is open) and one
   `WindowGroup` window per document, addressed by the session's UUID. Native window tabs work.
 - `AppModel` is the app-wide state: open `sessions`, the `activeSession` menus act on, the active tool, tool
-  options, colors and swatches. The active tool ID is shared. Read options through `EditorSession.options` so
+  options, colors and swatches (`swatches` is the colors of its `SwatchStore`). The active tool ID is shared. Read options through `EditorSession.options` so
   native CMYK gets its session-specific settings.
 - `EditorSession` is one open document and is what views read. It is put in the SwiftUI environment; panels
   take it with `@Environment(EditorSession.self)`.
@@ -184,10 +184,10 @@ square draws no new image; an `isSRGB` document uses SwiftUI's own drawing. When
 profile, previews fall back to the system conversion of its RGB space and the failure is logged once per profile
 (`InterfaceColors.failedProfiles`).
 
-A Swatches panel swatch is an sRGB color: an RGB document converts it into the working profile when used
+A Swatches panel swatch is an sRGB color: RGB, Lab, Bitmap and 32-bit Grayscale documents convert it into the working profile when used
 (relative colorimetric with compensation) and back to sRGB when added (`InterfaceColors.fromSwatch`, `toSwatch`). In
 a native CMYK pixel target, using one separates it into an ink recipe (`EditorSession.setInk(separating:target:)`)
-and adding one stores the recipe's press preview (`Panels/SmallPanels.swift`).
+and adding one stores the recipe's press preview (`AppModel.useSwatch` and `foregroundSwatch`, `Panels/SwatchesPanel.swift`).
 
 The Color panel (`Panels/ColorPanel.swift`) edits the same swatches with the square and hue strip or with a slider
 and number per channel in RGB, HSB, Grayscale, CMYK or Lab. `ColorModelConverter` (`Components/ColorModels.swift`)
@@ -291,6 +291,11 @@ pixels or a layer mask and are refused in native CMYK. Load as Selection, Make W
 commands work in every mode. ⌥-click on Fill, Stroke, Load
 as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`, `DialogRequest.path`).
 
+The Swatches panel (`Panels/SwatchesPanel.swift`) shows the groups of `AppModel.swatchStore`. A new swatch joins the
+last group, and `AppModel.swatches` reads and writes the colors of every group in order. The panel observes only the
+store, so nothing done to a document redraws it. One drop target covers the panel: `SwatchLayout` works out which
+swatches a drag is between, so its sizes must match `SwatchGrid`. The context menu moves a swatch without dragging.
+
 ## Persisted user state
 
 Everything here is app-wide and outlives a document. Keys and stored raw values are permanent: keep reading
@@ -309,6 +314,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
 | Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
 | Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
+| Swatches, their names, groups and open groups | `chroma.swatchPresets.v1`. An entry that can't be read is skipped, and the first save after that adds the original data to `chroma.swatchPresets.v1.unreadable`. Only `AppModel.shared` uses the person's defaults; `AppModel()` keeps its swatches in memory. | `Panels/SwatchStore.swift` |
 | Layer-style defaults | `chroma.layerStyleDefaults` | `Panels/EditorSession+Styles.swift` |
 | Recent documents, Start window layout | `chroma.recentDocuments`, `chroma.start.*` | `App/RecentDocuments.swift`, `StartView.swift` |
 | Projects (Start window) | `Application Support/<bundle id>/Projects.json` | `App/ProjectLibrary.swift` |
@@ -376,6 +382,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
+| `SwatchStoreTests.swift`, `SwatchesPanelTests.swift`, `SwatchDragTests.swift` | Swatches lost between launches or to damaged data; `AppModel.swatches` losing names or groups; the panel's clicks, menus, popover and drops; swatch conversion in each mode |
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |

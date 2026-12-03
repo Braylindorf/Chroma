@@ -11,9 +11,10 @@
 // converted by the canvas's own display stages otherwise. Stored colors keep their numbers when the active
 // document changes; only how they are shown follows the document.
 //
-// A swatch in the shared Swatches library is an sRGB color. Using one in an RGB document converts it into the
-// working profile (relative colorimetric with black point compensation, so in-gamut colors look the same);
-// adding one converts the document color back to sRGB, clipping what sRGB can't hold.
+// A swatch in the shared Swatches library is an sRGB color. Using one in an RGB, Lab, Bitmap or 32-bit
+// Grayscale document converts it into the working profile (relative colorimetric with black point compensation,
+// so in-gamut colors look the same); adding one converts the document color back to sRGB, clipping what sRGB
+// can't hold.
 import ChromaCore
 import os
 import PrismColorApple
@@ -144,16 +145,23 @@ enum InterfaceColors: Hashable {
         }
     }
 
+    /// The profile a swatch converts through when it isn't sRGB: RGB's own, and the working profile whose numbers Lab,
+    /// Bitmap and 32-bit Grayscale hold.
+    private var swatchProfile: WorkingColorProfile? {
+        switch self {
+        case .working(let p), .projected(let p, _): p.digest == WorkingColorProfile.sRGB.digest ? nil : p
+        case .sRGB, .gray, .grayStored: nil
+        }
+    }
+
     /// The control value for a shared swatch (sRGB).
     func fromSwatch(_ srgb: RGBA) -> RGBA {
-        guard case .working(let p) = self, p.digest != WorkingColorProfile.sRGB.digest else { return srgb }
-        return Self.convert(srgb, from: .sRGB, to: p) ?? srgb
+        swatchProfile.flatMap { Self.convert(srgb, from: .sRGB, to: $0) } ?? srgb
     }
 
     /// The shared swatch (sRGB) for a control value.
     func toSwatch(_ color: RGBA) -> RGBA {
-        guard case .working(let p) = self, p.digest != WorkingColorProfile.sRGB.digest else { return color }
-        return Self.convert(color, from: p, to: .sRGB) ?? color
+        swatchProfile.flatMap { Self.convert(color, from: $0, to: .sRGB) } ?? color
     }
 
     private static func convert(_ c: RGBA, from source: WorkingColorProfile, to destination: WorkingColorProfile) -> RGBA? {

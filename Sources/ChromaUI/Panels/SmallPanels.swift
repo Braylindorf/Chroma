@@ -1,4 +1,4 @@
-// History, Adjustments and Swatches panels.
+// History and Adjustments panels.
 import AppKit
 import ChromaCore
 import SwiftUI
@@ -161,81 +161,5 @@ private struct AdjustmentTileStyle: ButtonStyle {
             )
             .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
             .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Swatches
-
-public struct SwatchesPanel: View {
-    @Environment(EditorSession.self) private var session: EditorSession?
-    @Environment(AppModel.self) private var app
-    public init() {}
-    /// Swatches are sRGB colors (see `InterfaceColors`): an RGB document converts one into its working profile,
-    /// Grayscale makes it a gray code when painting, and CMYK separates it into an ink recipe.
-    public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.space2) {
-                SwatchGrid(colors: app.swatches, size: 22, onDelete: { i in app.swatches.remove(at: i) }) { c in
-                    use(c, target: ClickModifiers.option ? .background : .foreground)
-                } trailing: {
-                    Button { app.swatches.append(foregroundSwatch) } label: { Image(systemName: "plus").font(.system(size: 11, weight: .semibold)) }
-                        .buttonStyle(ChromaIconButtonStyle(size: 22))
-                        .help("Add the foreground color as a swatch")
-                        .accessibilityLabel("Add foreground color to swatches")
-                }
-                if app.swatches.isEmpty { EmptyNote(text: "No swatches. Press + to add the foreground color.") }
-            }
-            .padding(Theme.space3)
-        }
-        .background(Theme.surface)
-    }
-
-    private var inkMode: Bool { session?.menuFacts.colorMode == .cmyk && session?.paintTarget == .pixels }
-
-    private func use(_ swatch: RGBA, target: ColorTarget) {
-        if inkMode, let session {
-            session.setInk(separating: swatch, target: target)
-            return
-        }
-        let value = session?.layerRows.document.profile.interface.fromSwatch(swatch) ?? swatch
-        if target == .background { app.backgroundColor = value } else { app.foregroundColor = value }
-    }
-
-    /// The foreground color as an sRGB swatch (an ink recipe's preview in CMYK).
-    private var foregroundSwatch: RGBA {
-        if inkMode, let inks = session?.activeInkSwatches { return inks.foregroundRGB }
-        return session?.layerRows.document.profile.interface.toSwatch(app.foregroundColor) ?? app.foregroundColor
-    }
-}
-
-/// Grid of color swatches. Click sets a color (callers check ⌥); context menu deletes when allowed.
-struct SwatchGrid<Trailing: View>: View {
-    var colors: [RGBA]
-    var size: CGFloat
-    var onDelete: ((Int) -> Void)? = nil
-    var onPick: (RGBA) -> Void
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: Theme.space1)], alignment: .leading, spacing: Theme.space1) {
-            ForEach(Array(colors.enumerated()), id: \.offset) { i, c in
-                Button { onPick(c) } label: {
-                    ColorChip(c, radius: Theme.radiusSmall).frame(width: size - 4, height: size - 4)
-                }
-                .buttonStyle(ChromaIconButtonStyle(size: size))
-                .help("#\(c.hex). Click for foreground, ⌥-click for background.")
-                .accessibilityLabel("Swatch #\(c.hex)")
-                .contextMenu {
-                    if let onDelete { Button("Delete Swatch") { onDelete(i) } }
-                }
-            }
-            trailing
-        }
-    }
-}
-
-extension SwatchGrid where Trailing == EmptyView {
-    init(colors: [RGBA], size: CGFloat, onDelete: ((Int) -> Void)? = nil, onPick: @escaping (RGBA) -> Void) {
-        self.init(colors: colors, size: size, onDelete: onDelete, onPick: onPick) { EmptyView() }
     }
 }

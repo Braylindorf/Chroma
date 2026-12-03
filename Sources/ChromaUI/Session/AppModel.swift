@@ -60,13 +60,21 @@ public struct NewDocumentSpec: Hashable, Sendable {
 @Observable
 @MainActor
 public final class AppModel {
-    public static let shared = AppModel()
+    public static let shared = AppModel(swatchDefaults: .standard)
 
     public private(set) var sessions: [EditorSession] = []
     public var toolOptions = ToolOptions()
     public var foregroundColor = RGBA.black
     public var backgroundColor = RGBA.white
-    public var swatches: [RGBA] = AppModel.defaultSwatches
+    /// The colors in `swatchStore`, in order.
+    public var swatches: [RGBA] {
+        get { swatchStore.colors }
+        set { swatchStore.colors = newValue }
+    }
+    /// The Swatches panel's groups. Only the shared app keeps them in the person's defaults; another `AppModel` keeps
+    /// them in the defaults it is given, or for its own lifetime.
+    @ObservationIgnored private(set) lazy var swatchStore = SwatchStore(defaults: swatchDefaults)
+    @ObservationIgnored private let swatchDefaults: UserDefaults?
     /// The catalog profiles the pickers list, and the Color Settings they remember located files in.
     /// Tests give an app its own library and settings.
     @ObservationIgnored var profileLibrary: ProfileLibrary = .shared
@@ -114,7 +122,9 @@ public final class AppModel {
         return s
     }
 
-    public init() {}
+    public convenience init() { self.init(swatchDefaults: nil) }
+
+    init(swatchDefaults: UserDefaults?) { self.swatchDefaults = swatchDefaults }
 
     public func session(_ id: UUID) -> EditorSession? { sessions.first { $0.id == id } }
 
