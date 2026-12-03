@@ -41,9 +41,7 @@ import Testing
         let session = EditorSession(document: document, name: "Mode Exit", app: AppModel())
         let settings = session.app.colorSettings.conversion
         session.changeMode(to: route.mode, depth: route.depth)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while session.isConvertingMode && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
-        try #require(!session.isConvertingMode)
+        try #require(await eventually { !session.isConvertingMode })
         #expect(session.history.entries.count == 2)
         #expect(session.document.colorMode == route.mode)
         #expect(session.document.bitDepth == route.depth)

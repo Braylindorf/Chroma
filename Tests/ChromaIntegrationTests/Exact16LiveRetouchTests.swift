@@ -67,12 +67,7 @@ import Testing
         let tool = session.activeTool
         tool.mouseDown(event(0), session)
         for i in 1...16 { tool.mouseDragged(event(i), session) }
-        let deadline = ContinuousClock.now + .seconds(90)
-        while session.document.activeLayer?.raster?.surface.storageRevision == before.surface.storageRevision,
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        try #require(session.document.activeLayer?.raster?.surface.storageRevision != before.surface.storageRevision)
+        try #require(await eventually { session.document.activeLayer?.raster?.surface.storageRevision != before.surface.storageRevision })
         for i in 17...visits { tool.mouseDragged(event(i), session) }
         #expect(tool.keyDown(.escape, modifiers: [], session))
         #expect(!tool.hasPendingState)

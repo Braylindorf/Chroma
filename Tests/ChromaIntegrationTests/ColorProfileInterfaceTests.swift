@@ -24,9 +24,7 @@ import Testing
     }
 
     private func finish(_ session: EditorSession) async throws {
-        let end = ContinuousClock.now + .seconds(60)
-        while session.isConvertingMode && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(!session.isConvertingMode)
+        try #require(await eventually { !session.isConvertingMode })
     }
 
     private func document(_ mode: ColorMode, _ depth: BitDepth) throws -> Document {

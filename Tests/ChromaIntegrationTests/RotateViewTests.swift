@@ -178,12 +178,7 @@ import Testing
         try mouse(.leftMouseDown, right, flags: .command)
         try mouse(.leftMouseUp, right, flags: .command)
         try key(49, .keyUp, flags: .command)
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(2)
-        while s.viewport.zoom <= original.zoom && clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(s.viewport.zoom > original.zoom)
+        #expect(await eventually { s.viewport.zoom > original.zoom })
         #expect(s.viewport.rotation == original.rotation)
 
         s.setViewport(original, animated: false)

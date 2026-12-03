@@ -20,9 +20,7 @@ import Testing
     }
 
     private func until(_ condition: () -> Bool) async throws {
-        let clock = ContinuousClock(), end = clock.now + .seconds(12)
-        while !condition() && clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(condition())
+        try #require(await eventually(condition))
     }
 
     @Test func undoSkipsPendingColorSample() async throws {

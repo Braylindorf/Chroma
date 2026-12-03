@@ -28,11 +28,7 @@ import Testing
     /// Pumps until `done` holds or `timeout` passes. The full suite's main-actor sweeps (the tool harnesses run
     /// for over a minute) and other builds can delay frames; the wait ends as soon as `done` holds.
     private func pump(until done: () -> Bool, timeout: Double) async {
-        let end = Date().addingTimeInterval(timeout)
-        while !done(), Date() < end {
-            spin()
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        _ = await eventually(within: timeout, step: spin, done)
     }
 
     @Test func canvasSwitchesBetweenTaggedAndEnginePresentation() throws {

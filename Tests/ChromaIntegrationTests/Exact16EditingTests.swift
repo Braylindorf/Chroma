@@ -92,11 +92,7 @@ import Testing
         let before = try raster(session)
         let e = ToolEvent(location: CGPoint(x: 20.5, y: 20.5))
         session.activeTool.mouseDown(e, session)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while try raster(session).exact16Pixel(at: changed) == baseline, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        try #require(try raster(session).exact16Pixel(at: changed) != baseline)
+        try #require(try await eventually { try raster(session).exact16Pixel(at: changed) != baseline })
         try #require(session.activeTool.hasPendingState)
         session.activeTool.cancelPending(session)
         let after = try raster(session)

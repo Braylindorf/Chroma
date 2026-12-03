@@ -47,11 +47,7 @@ import Testing
         if id == .cloneStamp { setCloneSource(in: s) }
         tool.mouseDown(event(0), s)
         for i in 1...64 { tool.mouseDragged(event(i), s) }
-        let deadline = ContinuousClock.now + .seconds(90)
-        while try raster(s).exact16Pixel(at: probe) == input, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        try #require(try raster(s).exact16Pixel(at: probe) != input)
+        try #require(try await eventually { try raster(s).exact16Pixel(at: probe) != input })
         #expect(tool.keyDown(.escape, modifiers: [], s))
         #expect(try raster(s).exact16Pixel(at: probe) == input)
         let coord = TileCoord(x: 0, y: 0)

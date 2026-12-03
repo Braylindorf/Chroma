@@ -190,7 +190,5 @@ import Testing
 
 
 @MainActor func waitForDocumentConversion(_ session: EditorSession) async throws {
-    let end = ContinuousClock.now + .seconds(180)
-    while session.isConvertingMode && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-    try #require(!session.isConvertingMode)
+    try #require(await eventually { !session.isConvertingMode })
 }

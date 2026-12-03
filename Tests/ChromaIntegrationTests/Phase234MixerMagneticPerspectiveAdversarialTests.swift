@@ -30,11 +30,8 @@ import Testing
         return s
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(90)) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        _ = await eventually(condition)
     }
 
     private func fillLayer(_ s: EditorSession, _ id: LayerID, color: SIMD4<Float>, rect: IntRect? = nil) {
@@ -340,7 +337,7 @@ import Testing
                 return Self.x(of: path, atY: 50) < 41.5
             }
         }
-        await waitUntil(tracesEdge, timeout: .seconds(20))
+        await waitUntil(tracesEdge)
         lasso.mouseDown(ToolEvent(location: CGPoint(x: 46, y: 65)), s)
         lasso.mouseUp(ToolEvent(location: CGPoint(x: 46, y: 65)), s)
         for corner in [CGPoint(x: 10, y: 65), CGPoint(x: 10, y: 10)] {

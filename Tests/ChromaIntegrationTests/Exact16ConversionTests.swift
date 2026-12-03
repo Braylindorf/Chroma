@@ -254,8 +254,6 @@ import Testing
     }
 
     private func settle(_ session: EditorSession) async throws {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while session.isConvertingMode && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
-        try #require(!session.isConvertingMode)
+        try #require(await eventually { !session.isConvertingMode })
     }
 }

@@ -30,9 +30,7 @@ import Synchronization
     }
 
     private func until(_ predicate: () -> Bool) async throws {
-        let clock = ContinuousClock(), deadline = clock.now + .seconds(90)
-        while !predicate(), clock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(predicate())
+        try #require(await eventually(predicate))
     }
 
     private func inks(_ s: EditorSession, _ layer: LayerID) -> [CMYKSample?] {

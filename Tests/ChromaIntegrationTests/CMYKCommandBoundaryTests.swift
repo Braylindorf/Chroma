@@ -28,9 +28,7 @@ import Testing
         s.document.activeLayer?.inkRaster?.sample(at: point)
     }
     private func until(_ condition: () -> Bool) async throws {
-        let clock = ContinuousClock(), end = clock.now + .seconds(8)
-        while !condition() && clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(condition())
+        try #require(await eventually(condition))
     }
     private func setupPick(_ s: EditorSession) throws {
         let layer = try #require(s.document.activeLayerID), ink = picked

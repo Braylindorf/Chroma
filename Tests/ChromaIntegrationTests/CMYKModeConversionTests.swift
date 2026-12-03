@@ -9,9 +9,7 @@ import Testing
 
 @MainActor @Suite(.serialized) struct CMYKModeConversionTests {
     private func finish(_ session: EditorSession) async throws {
-        let clock = ContinuousClock(), end = clock.now + .seconds(30)
-        while session.isConvertingMode && clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(!session.isConvertingMode)
+        try #require(await eventually { !session.isConvertingMode })
     }
 
     @Test(arguments: ColorMode.allCases)

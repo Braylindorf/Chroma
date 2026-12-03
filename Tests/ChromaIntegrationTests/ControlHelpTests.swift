@@ -69,11 +69,7 @@ import Testing
         #expect(editor.sliderValue("Hue") == "32")
         #expect(session.history.entries.count == entries)
 
-        let clock = ContinuousClock()
-        let end = clock.now + .seconds(8)
-        while session.history.entries.count == entries && clock.now < end {
-            try await Task.sleep(for: .milliseconds(25))
-        }
+        _ = await eventually { session.history.entries.count != entries }
         try #require(session.history.entries.count == entries + 1)
         guard case .adjustment(.hueSaturation(let edited)) = session.document.layer(layer.id)?.content else {
             Issue.record("Missing Hue/Saturation layer")

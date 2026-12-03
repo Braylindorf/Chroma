@@ -26,11 +26,7 @@ import Testing
     }
 
     private func pump(until done: () -> Bool, timeout: Double = 5) async {
-        let end = Date().addingTimeInterval(timeout)
-        while !done(), Date() < end {
-            spin()
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        _ = await eventually(within: timeout, step: spin, done)
     }
 
     @MainActor private final class Workspace {

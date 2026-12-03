@@ -43,11 +43,8 @@ import Testing
         }
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(90)) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        _ = await eventually(condition)
     }
 
     // MARK: - Artboard tool, Move-tool moves, commands & export
