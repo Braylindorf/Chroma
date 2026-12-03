@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import simd
 
 enum DabInk: Sendable {
     case paint(SIMD4<Float>)
@@ -11,16 +12,16 @@ enum DabInk: Sendable {
 
     @inline(__always)
     func apply(to original: SIMD4<Float>, at x: Int, _ y: Int, coverage: Float,
-               mode: BlendMode, preserveTransparency: Bool) -> SIMD4<Float> {
+               mode: BlendMode, preserveTransparency: Bool, extended: Bool = false) -> SIMD4<Float> {
         switch self {
         case .erase:
             return original * (1 - coverage)
         case .replace(let replacement):
             return Self.mix(replacement(x, y, original), over: original, coverage: coverage,
-                            preserveTransparency: preserveTransparency)
+                            preserveTransparency: preserveTransparency, extended: extended)
         case .tone(let transfer):
             return Self.mix(transfer(original), over: original, coverage: coverage,
-                            preserveTransparency: preserveTransparency)
+                            preserveTransparency: preserveTransparency, extended: extended)
         case .paint(let color):
             return paintComposite(color, over: original, mode: mode, opacity: coverage,
                                   preserveTransparency: preserveTransparency,
@@ -38,12 +39,25 @@ enum DabInk: Sendable {
         }
     }
 
+    /// Weighted associated color also handles opposite signed samples without overflowing their difference.
+    @inline(__always)
+    static func interpolate(_ original: SIMD4<Float>, _ effect: SIMD4<Float>, weight: Float) -> SIMD4<Float> {
+        if weight == 1 { return effect }
+        if effect == original { return original }
+        return original * (1 - weight) + effect * weight
+    }
+
     @inline(__always)
     static func mix(_ effect: SIMD4<Float>, over original: SIMD4<Float>, coverage: Float,
-                    preserveTransparency: Bool) -> SIMD4<Float> {
-        let result = original + (effect - original) * coverage
+                    preserveTransparency: Bool, extended: Bool = false) -> SIMD4<Float> {
+        let result = extended ? interpolate(original, effect, weight: coverage)
+                              : original + (effect - original) * coverage
         if preserveTransparency {
             guard original.w > 0, result.w > 0 else { return original }
+            if extended {
+                let color = result * (original.w / result.w)
+                return SIMD4(color.x, color.y, color.z, original.w)
+            }
             return result * (original.w / result.w)
         }
         return result
@@ -52,7 +66,7 @@ enum DabInk: Sendable {
 
 enum RetouchInk {
     static func preciseBlurOrSharpen(_ source: PaintImage, composite: Exact16CompositeSamples?, area: IntRect,
-                                     canvas: IntRect, strength: Float, sharpen: Bool) -> DabInk {
+                                     canvas: IntRect, strength: Float, sharpen: Bool, extended: Bool = false) -> DabInk {
         let padded = area.insetBy(dx: -1, dy: -1).intersection(canvas)
         let sample: @Sendable (Int, Int) -> SIMD4<Float>
         if padded.area <= 8 * Tile.size * Tile.size {
@@ -73,8 +87,11 @@ enum RetouchInk {
             let corners = sample(left, above) + sample(right, above) + sample(left, below) + sample(right, below)
             let sides = sample(x, above) + sample(x, below) + sample(left, y) + sample(right, y)
             let low = (corners + sides * 2 + center * 4) / 16
-            return sharpen ? sharpened(center: center, low: low, strength: strength, alpha: original.w)
-                           : original + (low - original) * strength
+            if sharpen {
+                return sharpened(center: center, low: low, strength: strength, alpha: original.w, extended: extended)
+            }
+            return extended ? DabInk.interpolate(original, low, weight: strength)
+                            : original + (low - original) * strength
         }
     }
 
@@ -103,16 +120,24 @@ enum RetouchInk {
 
     @inline(__always)
     private static func sharpened(center: SIMD4<Float>, low: SIMD4<Float>, strength: Float,
-                                  alpha: Float) -> SIMD4<Float> {
+                                  alpha: Float, extended: Bool = false) -> SIMD4<Float> {
         let hi = RGBA(premultiplied: center)
         let lo = RGBA(premultiplied: low)
         let rgb = hi.simd + (hi.simd - lo.simd) * (strength * 2)
+        if extended { return SIMD4(rgb.x * alpha, rgb.y * alpha, rgb.z * alpha, alpha) }
         return RGBA(r: clamp(rgb.x, 0, 1), g: clamp(rgb.y, 0, 1), b: clamp(rgb.z, 0, 1),
                     a: alpha).premultiplied
     }
 
     static func tone(_ id: ToolID, range: ToneRange, exposure: Float, sponge: SpongeMode,
-                     cacheTransfer: Bool) -> DabInk {
+                     cacheTransfer: Bool, extended: Bool = false) -> DabInk {
+        if extended {
+            switch id {
+            case .dodge: return .replace { _, _, pixel in extendedExposure(pixel, range, stops: exposure) }
+            case .burn: return .replace { _, _, pixel in extendedExposure(pixel, range, stops: -exposure) }
+            default: return .replace { _, _, pixel in extendedSponge(pixel, mode: sponge, amount: exposure) }
+            }
+        }
         let transfer: @Sendable (SIMD4<Float>) -> SIMD4<Float> = { original in
             guard original.w > 0 else { return original }
             let color = RGBA(premultiplied: original)
@@ -123,13 +148,7 @@ enum RetouchInk {
                 let adjusted = SIMD3(repeating: luma) + (rgb - SIMD3(repeating: luma)) * scale
                 return normalized(adjusted, alpha: original.w)
             }
-            let influence: Float
-            switch range {
-            case .shadows: influence = (1 - luma) * (1 - luma)
-            case .midtones: influence = 4 * luma * (1 - luma)
-            case .highlights: influence = luma * luma
-            }
-            let amount = exposure * influence
+            let amount = exposure * influence(range, luma: luma)
             // Symmetric exposure curves protect pure black/white and give the
             // selected tonal range the greatest change.
             func channel(_ c: Float) -> Float {
@@ -140,6 +159,42 @@ enum RetouchInk {
                         a: original.w).premultiplied
         }
         return cacheTransfer ? .tone(transfer) : .replace { _, _, original in transfer(original) }
+    }
+
+    private static func influence(_ range: ToneRange, luma: Float) -> Float {
+        switch range {
+        case .shadows: (1 - luma) * (1 - luma)
+        case .midtones: 4 * luma * (1 - luma)
+        case .highlights: luma * luma
+        }
+    }
+
+    /// Dodge adds and Burn removes exposure on signed channels, with tone selection clamped at black and white.
+    private static func extendedExposure(_ pixel: SIMD4<Float>, _ range: ToneRange, stops: Float) -> SIMD4<Float> {
+        guard pixel.w > 0 else { return pixel }
+        let associatedLuma = simd_dot(SIMD3(pixel.x, pixel.y, pixel.z), SIMD3(0.299, 0.587, 0.114))
+        let weight = influence(range, luma: clamp(associatedLuma / pixel.w, 0, 1))
+        let gain = exp2(stops * weight)
+        // A finite input that exceeds the representable Float32 range saturates at its signed endpoint.
+        let limit = Float.greatestFiniteMagnitude
+        return SIMD4(clamp(pixel.x * gain, -limit, limit), clamp(pixel.y * gain, -limit, limit),
+                     clamp(pixel.z * gain, -limit, limit), pixel.w)
+    }
+
+    /// Sponge scales signed chroma about the original luminance across the extended RGB range.
+    private static func extendedSponge(_ pixel: SIMD4<Float>, mode: SpongeMode, amount: Float) -> SIMD4<Float> {
+        guard pixel.w > 0 else { return pixel }
+        let rgb = SIMD3<Double>(Double(pixel.x), Double(pixel.y), Double(pixel.z))
+        let luma = simd_dot(rgb, SIMD3(0.299, 0.587, 0.114))
+        let limit = Double(Float.greatestFiniteMagnitude)
+        let delta = (rgb - luma) * Double(mode == .saturate ? amount : -amount)
+        // Limit the common chroma scale at the representable bounds to keep luminance.
+        var scale = 1.0
+        for channel in 0..<3 {
+            if delta[channel] > 0 { scale = min(scale, (limit - rgb[channel]) / delta[channel]) }
+            if delta[channel] < 0 { scale = min(scale, (-limit - rgb[channel]) / delta[channel]) }
+        }
+        return SIMD4(SIMD3<Float>(rgb + delta * scale), pixel.w)
     }
 
     static func normalized(_ rgb: SIMD3<Float>, alpha: Float) -> SIMD4<Float> {
@@ -187,7 +242,7 @@ struct SmudgeInk: Sendable {
     }
 
     mutating func dab(at center: IntPoint, rect: IntRect, canvas: IntRect,
-                      live: PaintImage) -> DabInk? {
+                      live: PaintImage, extended: Bool = false) -> DabInk? {
         let previous = previousCenter
         let strength = self.strength
         previousCenter = center
@@ -198,6 +253,20 @@ struct SmudgeInk: Sendable {
         let shift = previous - center
         let readRect = rect.offset(by: shift).intersection(canvas)
         guard !readRect.isEmpty else { return nil }
+        if extended, case .raster(let raster) = live {
+            let pickup = ContentAwarePixels(rect: readRect, values: raster.readFloatPixels(in: readRect))
+            let base = preciseMerged?.region(readRect), initial = self.initial
+            return .replace { x, y, original in
+                let u = x + shift.x, v = y + shift.y
+                guard readRect.contains(IntPoint(x: u, y: v)) else { return original }
+                var color = pickup[u, v]
+                if let base {
+                    color = Self.mergedPickup(live: color, initial: initial.pixel(u, v), composite: base[u, v],
+                                              preserveExtendedColor: true)
+                }
+                return DabInk.interpolate(original, color, weight: strength)
+            }
+        }
         let pickup = live.read(readRect)
         let base = merged?.read(readRect)
         let old = base.map { _ in initial.read(readRect) }

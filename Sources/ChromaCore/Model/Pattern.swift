@@ -5,7 +5,7 @@ import simd
 /// A tileable raster pattern used by pattern fills and the Patterns panel.
 ///
 /// Pixels are stored as row-major, top-to-bottom straight-alpha RGBA8 bytes (`width * height * 4`)
-/// with an optional little-endian UInt16 plane for exact paint. The byte plane remains readable
+/// with an optional little-endian UInt16 or associated Float32 plane. The byte plane remains readable
 /// by older preset stores and supplies thumbnails and legacy paint.
 public struct Pattern: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
@@ -16,6 +16,8 @@ public struct Pattern: Identifiable, Codable, Hashable, Sendable {
     public var rgba8: Data
     /// Straight-alpha RGBA16 words in little-endian order, when captured from an exact raster.
     public private(set) var rgba16: Data?
+    /// Associated RGBA Float32 in little-endian order, when captured from a 32-bit RGB document.
+    private var rgba32f: Data?
 
     public var size: IntSize { IntSize(width: width, height: height) }
     public var isEmpty: Bool {
@@ -47,6 +49,13 @@ public struct Pattern: Identifiable, Codable, Hashable, Sendable {
         rgba16 = words.withUnsafeBytes { Data($0) } // Apple silicon stores words little-endian.
     }
 
+
+    package init(name: String, size: IntSize, floatPixels: [SIMD4<Float>]) {
+        self.init(name: name, width: size.width, height: size.height, rgba8: floatPixels.map {
+            PixelConversion.packRGBA8($0)
+        }.withUnsafeBytes { Data($0) })
+        rgba32f = floatPixels.withUnsafeBytes { Data($0) }
+    }
 
     public init(id: UUID = UUID(), name: String, width: Int, height: Int, rgba8: Data) {
         self.id = id
@@ -92,6 +101,14 @@ public struct Pattern: Identifiable, Codable, Hashable, Sendable {
         return data.withUnsafeBytes { raw in
             PixelConversion.unpackRGBA16(raw.loadUnaligned(fromByteOffset: i * 8, as: SIMD4<UInt16>.self))
         }
+    }
+
+    package func floatPremultipliedPixel(atX x: Int, y: Int) -> SIMD4<Float> {
+        guard !isEmpty, let data = rgba32f, data.count % 16 == 0, data.count / 4 == rgba8.count else {
+            return exactPremultipliedPixel(atX: x, y: y)
+        }
+        let i = Self.wrap(y, height) * width + Self.wrap(x, width)
+        return data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 16, as: SIMD4<Float>.self) }
     }
 
     /// Flat row-major premultiplied lookup table (`width * height`) for hot tiling loops.

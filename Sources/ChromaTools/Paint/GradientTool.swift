@@ -93,7 +93,7 @@ final class GradientTool: Tool {
         let doc = ctx.document
         let paint = GradientPaint(ctx.options.paint, foreground: ctx.foregroundColor, background: ctx.backgroundColor,
                                   constrain: doc.constrainInterfaceColor,
-                                  exact: destination.original.usesExact16Storage)
+                                  exact: destination.original.usesExact16Storage, float32: destination.usesFloat32RGB)
         guard paint.opacity > 0 else { return }
         let g = Gesture(destination: destination, origin: event.location, paint: paint, base: layer)
         if ctx.supportsDeferredBrushCommit && (destination.isMask || destination.selectionBounds.area > 4096) {
@@ -267,10 +267,14 @@ struct GradientPaint: Sendable {
     let reverse: Bool
     let dither: Bool
     let lut: [SIMD4<Float>]
-    private let exactStops: [Gradient.Stop]?
+    private let stops: [Gradient.Stop]?
+    private let exact: Bool
+    private let float32: Bool
+
+    var floatStops: [Gradient.Stop]? { float32 ? stops : nil }
 
     init(_ options: PaintOptions, foreground: RGBA, background: RGBA, constrain: (RGBA) -> RGBA = { $0 },
-         exact: Bool = false) {
+         exact: Bool = false, float32: Bool = false) {
         style = options.gradientStyle
         mode = options.gradientBlendMode
         opacity = Float(clamp(options.gradientOpacity, 0, 1))
@@ -284,8 +288,10 @@ struct GradientPaint: Sendable {
         case .custom:
             gradient = options.customGradient.mappingColors(constrain)
         }
-        exactStops = exact ? gradient.stops.sorted { $0.location < $1.location } : nil
-        lut = exact ? [] : gradient.lut(count: 2049).map(\.simd)
+        self.exact = exact
+        self.float32 = float32
+        stops = exact || float32 ? gradient.stops.sorted { $0.location < $1.location } : nil
+        lut = stops == nil ? gradient.lut(count: 2049).map(\.simd) : []
     }
 
     @inline(__always)
@@ -293,8 +299,8 @@ struct GradientPaint: Sendable {
         let raw = clamp(axis.location(x, y), 0, 1)
         let t = reverse ? 1 - raw : raw
         var color: SIMD4<Float>
-        if let exactStops {
-            color = Gradient.color(at: t, sortedStops: exactStops).simd
+        if let stops {
+            color = Gradient.color(at: t, sortedStops: stops).simd
         } else {
             let position = t * Float(lut.count - 1)
             let i = Int(position)
@@ -302,10 +308,10 @@ struct GradientPaint: Sendable {
             if i < lut.count - 1 { color += (lut[i + 1] - color) * (position - Float(i)) }
         }
         if ditherBeforeBlend && dither && raw > 0 && raw < 1 {
-            let noise = (paintNoise(x, y) - 0.5) / (exactStops == nil ? 255 : 65535)
-            color.x = clamp(color.x + noise, 0, 1)
-            color.y = clamp(color.y + noise, 0, 1)
-            color.z = clamp(color.z + noise, 0, 1)
+            let noise = (paintNoise(x, y) - 0.5) / (exact ? 65535 : 255)
+            for channel in 0..<3 where !float32 || (0...1).contains(color[channel]) {
+                color[channel] = clamp(color[channel] + noise, 0, 1)
+            }
         }
         return RGBA(color).premultiplied
     }

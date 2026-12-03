@@ -116,6 +116,32 @@ public enum PatternOps {
         return Pattern(name: name, buffer: copied.buffer)
     }
 
+    /// Captures associated Float32 samples within the selection bounds or visible raster bounds.
+    package static func defineFloat32Pattern(name: String, from raster: RasterContent, canvas: IntRect,
+                                              selection: Selection?) -> Pattern? {
+        let area = (selection.map { $0.bounds ?? .zero } ?? raster.contentBounds() ?? .zero).intersection(canvas)
+        guard !area.isEmpty, raster.surface.format == .rgba32f else { return nil }
+        return captureFloat32(name: name, pixels: raster.readFloatPixels(in: area), in: area, selection: selection)
+    }
+
+    package static func captureFloat32(name: String, pixels: [SIMD4<Float>], in area: IntRect,
+                                       selection: Selection?) -> Pattern? {
+        guard !area.isEmpty, pixels.count == area.area else { return nil }
+        var pixels = pixels
+        if let selection {
+            pixels.withUnsafeMutableBufferPointer { output in
+                for y in area.minY..<area.maxY {
+                    let row = (y - area.y) * area.width - area.x
+                    for x in area.minX..<area.maxX {
+                        output[row + x] *= selection.mask.value(x, y)
+                    }
+                }
+            }
+        }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Pattern(name: name.isEmpty ? "Pattern" : name, size: area.size, floatPixels: pixels)
+    }
+
     /// Captures an exact tile over an explicit rectangle, including any transparent margins.
     package static func captureExact16(name: String, from raster: RasterContent, in area: IntRect,
                                        selection: Selection? = nil) -> Pattern? {

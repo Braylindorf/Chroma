@@ -252,7 +252,8 @@ final class BrushStroke {
                                           strength: strength, sharpen: sharpen)
         case .preciseBlur(let samples, let strength, let sharpen):
             return RetouchInk.preciseBlurOrSharpen(destination.original, composite: samples, area: area,
-                                                 canvas: destination.bounds, strength: strength, sharpen: sharpen)
+                                                 canvas: destination.bounds, strength: strength, sharpen: sharpen,
+                                                 extended: destination.usesFloat32RGB)
         case .preciseClone(let samples, let offset):
             let donor = area.offset(by: offset).intersection(destination.bounds)
             if donor.area <= 8 * Tile.size * Tile.size {
@@ -276,7 +277,8 @@ final class BrushStroke {
                 }
                 return healing.dab(to: destination, tip: tip, area: area, source: read, backdrop: read)
             }
-            return SpotHealing.preciseInk(read, tip: tip, area: area, canvas: destination.bounds)
+            return SpotHealing.preciseInk(read, tip: tip, area: area, canvas: destination.bounds,
+                                          extended: destination.usesFloat32RGB)
         case .heal(let image):
             return SpotHealing.ink(image, tip: tip, area: area, canvas: destination.bounds)
         case .healWithSource(let healing):
@@ -325,7 +327,7 @@ final class BrushStroke {
                     if mixerComposite == nil, let source = mixer.merged { mixerComposite = try source() }
                     let result = try mixer.dab(footprint: tip, center: sample.position.intPoint, canvas: destination.bounds,
                                                live: live(), initial: smudge.initial, composite: mixerComposite,
-                                               shouldContinue: shouldContinue)
+                                               precise: smudge.preciseMerged, shouldContinue: shouldContinue)
                     smudge.mixer = .reservoir(mixer)
                     ink = .smudge(smudge)
                     return result
@@ -335,7 +337,7 @@ final class BrushStroke {
                 }
             }
             let result = smudge.dab(at: sample.position.intPoint, rect: area,
-                                    canvas: destination.bounds, live: live())
+                                    canvas: destination.bounds, live: live(), extended: destination.usesFloat32RGB)
             ink = .smudge(smudge)
             return result
         case .bounded, .deferred, .unavailable:
@@ -659,6 +661,15 @@ private struct DabRasterizer: Sendable {
                     return pixels.write(result, at: i)
                 }
             }
+            if destination.usesFloat32RGB {
+                return forEachCoveredPixel(overlap, in: tileRect, footprint: footprint, cap: cap,
+                                           tile: coverage, variable: hasVariableInk) { x, y, i, amount, fraction, mixed in
+                    let initial = base?.read(i) ?? .zero
+                    let result = floatDabResult(initial, x: x, y: y, coverage: amount,
+                                                fraction: fraction, mixed: mixed, index: i)
+                    return pixels.write(result, at: i)
+                }
+            }
             return forEachCoveredPixel(overlap, in: tileRect, footprint: footprint, cap: cap,
                                             tile: coverage, variable: hasVariableInk) { x, y, i, amount, inkFraction, mixed in
                 let initial = base?.read(i) ?? .zero
@@ -708,6 +719,24 @@ private struct DabRasterizer: Sendable {
                 }
             }
         }
+    }
+
+    @inline(__always)
+    private func floatDabResult(_ original: SIMD4<Float>, x: Int, y: Int, coverage: Float,
+                                fraction: Float, mixed: UnsafeMutableBufferPointer<SIMD4<Float>>,
+                                index: Int) -> SIMD4<Float> {
+        let preserve = destination.preserveTransparency
+        if mixed.isEmpty {
+            return ink.apply(to: original, at: x, y, coverage: coverage, mode: mode,
+                             preserveTransparency: preserve, extended: true)
+        }
+        let effect = ink.apply(to: original, at: x, y, coverage: 1, mode: mode,
+                               preserveTransparency: preserve, extended: true)
+        let next = DabInk.interpolate(mixed[index], effect, weight: fraction)
+        mixed[index] = next
+        var result = DabInk.interpolate(original, next, weight: coverage)
+        if preserve { result.w = original.w }
+        return result
     }
 
     @inline(__always)

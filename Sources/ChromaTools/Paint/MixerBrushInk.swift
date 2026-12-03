@@ -54,10 +54,10 @@ struct MixerBrushInk: Sendable {
 
     mutating func dab(footprint: BrushFootprint, center: IntPoint, canvas: IntRect,
                       live: PaintImage, initial: PaintImage, composite: (any CompositeBandSource)?,
-                      shouldContinue: () -> Bool) throws -> DabInk? {
+                      precise: Exact16CompositeSamples?, shouldContinue: () -> Bool) throws -> DabInk? {
         try dab {
             try Self.sample(footprint, center: center, canvas: canvas, live: live.pixel, initial: initial,
-                            composite: composite, precise: nil, shouldContinue: shouldContinue)
+                            composite: composite, precise: precise, shouldContinue: shouldContinue)
         }
     }
 

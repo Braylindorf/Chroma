@@ -61,8 +61,11 @@ final class GradientMetal {
         let baseBuffer = format == .rgba32f
             ? makeBuffer(raster.readFloatPixels(in: area))
             : makeBuffer(destination.original.read(area).data)
-        guard let base = baseBuffer, let selection = makeBuffer(mask),
-              let table = makeBuffer(paint.lut),
+        let colors = paint.floatStops.map { stops in
+            stops.flatMap { [SIMD4($0.location, $0.midpoint, 0, 0), $0.color.simd] }
+        } ?? paint.lut
+        guard !colors.isEmpty, let base = baseBuffer, let selection = makeBuffer(mask),
+              let table = makeBuffer(colors),
               let output = device.makeBuffer(length: bytes, options: options) else { return nil }
         self.area = area
         self.destination = destination
@@ -93,10 +96,11 @@ final class GradientMetal {
         if destination.preserveTransparency { flags |= 8 }
         if format == .rgba8 { flags |= 16 }
         if format == .rgba32f { flags |= 32 }
+        if paint.floatStops != nil { flags |= 64 }
         var params = Parameters(origin: axis.origin, parallel: axis.parallel,
                                 region: SIMD2(Int32(area.x), Int32(area.y)),
                                 width: UInt32(area.width), height: UInt32(area.height), style: style,
-                                flags: flags, lutCount: UInt32(paint.lut.count), opacity: paint.opacity)
+                                flags: flags, lutCount: UInt32(paint.floatStops?.count ?? paint.lut.count), opacity: paint.opacity)
         encoder.setComputePipelineState(backend.pipeline)
         encoder.setBuffer(basePixels, offset: 0, index: 0)
         encoder.setBuffer(selection, offset: 0, index: 1)
@@ -163,6 +167,21 @@ final class GradientMetal {
         return float((hash ^ (hash >> 16)) & 0x00FFFFFFu) / 16777216.0f;
     }
 
+    // Each stop occupies two vectors: (location, midpoint, 0, 0), then straight RGBA.
+    float4 gradientStops(device const float4 *stops, uint count, float t) {
+        if (count == 0) return float4(0.0f);
+        if (t <= stops[0].x) return stops[1];
+        for (uint i = 2; i < 2 * count; i += 2) {
+            if (t <= stops[i].x) {
+                float u = (t - stops[i - 2].x) / max(stops[i].x - stops[i - 2].x, 1e-6f);
+                float m = clamp(stops[i - 2].y, 0.01f, 0.99f);
+                u = u < m ? 0.5f * u / m : 0.5f + 0.5f * (u - m) / (1.0f - m);
+                return mix(stops[i - 1], stops[i + 1], u);
+            }
+        }
+        return stops[2 * count - 1];
+    }
+
     kernel void paintGradient(device const uchar *base [[buffer(0)]],
                               device const uchar *selection [[buffer(1)]],
                               device const float4 *lut [[buffer(2)]],
@@ -186,13 +205,21 @@ final class GradientMetal {
             case 4: t = abs(u) + abs(v); break;
         }
         t = clamp(t, 0.0f, 1.0f);
-        float f = ((p.flags & 1u) ? 1.0f - t : t) * float(p.lutCount - 1u);
-        uint n = uint(f);
-        float4 color = mix(lut[n], lut[min(n + 1u, p.lutCount - 1u)], f - float(n));
+        float location = (p.flags & 1u) ? 1.0f - t : t;
+        bool exactStops = (p.flags & 64u) != 0;
+        float4 color;
+        if (exactStops) {
+            color = gradientStops(lut, p.lutCount, location);
+        } else {
+            float f = location * float(p.lutCount - 1u);
+            uint n = uint(f);
+            color = mix(lut[n], lut[min(n + 1u, p.lutCount - 1u)], f - float(n));
+        }
         bool byteOutput = (p.flags & 16u) != 0;
         bool dither = (p.flags & 2u) && t > 0 && t < 1;
         if (!byteOutput && dither) {
-            color.rgb = clamp(color.rgb + (gradientNoise(uint2(point)) - 0.5f) / 255.0f, 0.0f, 1.0f);
+            float3 dithered = clamp(color.rgb + (gradientNoise(uint2(point)) - 0.5f) / 255.0f, 0.0f, 1.0f);
+            color.rgb = exactStops ? select(color.rgb, dithered, (color.rgb >= 0.0f) & (color.rgb <= 1.0f)) : dithered;
         }
         bool floatOutput = (p.flags & 32u) != 0;
         float4 dst = floatOutput ? ((device const float4 *)base)[i] : float4(((device const half4 *)base)[i]);

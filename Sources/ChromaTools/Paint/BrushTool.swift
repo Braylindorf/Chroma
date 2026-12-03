@@ -474,6 +474,7 @@ final class BrushTool: Tool {
             let pixel = (destination.exact16Gray?.constrain(color) ?? color).premultiplied
             return destination.isMask ? grayPaint(pixel) : pixel
         }
+        let float32 = destination.usesFloat32RGB
         switch id {
         case .brush, .pencil:
             return .fixed(.paint(pigment(input?.foreground ?? ctx.foregroundColor)))
@@ -496,12 +497,13 @@ final class BrushTool: Tool {
                                       mixer: .reservoir(mixer), preciseMerged: samples)
                 return .bounded(.smudge(smudge))
             }
-            let merged = samplesMerged ? ctx.retouchCompositeSource() : nil
+            let merged = samplesMerged && !float32 ? ctx.retouchCompositeSource() : nil
+            let samples = float32 ? preciseSamples(samplesMerged, for: destination, in: ctx) : nil
             let pickup = mixerLoad.pickup
             let mixer = MixerBrushInk(settings: settings, load: destination.isMask ? grayPaint(load) : load,
                                       pickup: destination.isMask ? grayPaint(pickup) : pickup, loadOnly: loadOnly, merged: merged)
             return .smudge(SmudgeInk(strength: 0, fingerColor: nil, merged: nil, initial: destination.original,
-                                     mixer: .reservoir(mixer)))
+                                     mixer: .reservoir(mixer), preciseMerged: samples))
         case .eraser:
             if destination.isMask || destination.preserveTransparency {
                 return .fixed(.paint(pigment(input?.background ?? ctx.backgroundColor)))
@@ -516,9 +518,10 @@ final class BrushTool: Tool {
             strokeCloneOffset = offset
             let exact = destination.original.usesExact16Storage
             if options.cloneSampleAllLayers && !destination.isMask {
-                if exact {
+                if exact || float32 {
                     let samples = Exact16CompositeSamples(bounds: destination.bounds, sample: ctx.contentAwareCompositeSource())
-                    return .bounded(.preciseClone(samples, offset: offset))
+                    let clone = BrushStroke.Ink.preciseClone(samples, offset: offset)
+                    return exact ? .bounded(clone) : clone
                 }
                 return ink(true) { .fixed(.clone($0, offset, destination.bounds)) }
             }
@@ -528,9 +531,10 @@ final class BrushTool: Tool {
             let clone = BrushStroke.Ink.fixed(.clone(source ?? .empty, offset, destination.bounds))
             return exact ? .bounded(clone) : clone
         case .spotHealing:
-            if destination.original.usesExact16Storage {
+            if destination.original.usesExact16Storage || float32 {
                 let samples = preciseSamples(options.healingSampleAllLayers, for: destination, in: ctx)
-                return .bounded(.preciseHeal(samples, donor: nil, mode: .normal))
+                let healing = BrushStroke.Ink.preciseHeal(samples, donor: nil, mode: .normal)
+                return float32 ? healing : .bounded(healing)
             }
             return ink(options.healingSampleAllLayers) { .heal($0) }
         case .healingBrush:
@@ -544,6 +548,9 @@ final class BrushTool: Tool {
                 let samples = preciseSamples(options.healingBrushSampleAllLayers, for: destination, in: ctx)
                 return .bounded(.preciseHeal(samples, donor: offset, mode: options.healingBrushMode))
             }
+            if float32, let samples = preciseSamples(options.healingBrushSampleAllLayers, for: destination, in: ctx) {
+                return .preciseHeal(samples, donor: offset, mode: options.healingBrushMode)
+            }
             let merged = options.healingBrushSampleAllLayers && !destination.isMask ? ctx.retouchCompositeSource() : nil
             return .healWithSource(HealingBrushInk(donor: offset, mode: options.healingBrushMode, merged: merged))
         case .patternStamp:
@@ -552,6 +559,11 @@ final class BrushTool: Tool {
                 return nil
             }
             let origin: IntPoint = options.patternStampAligned ? .zero : anchor.position.intPoint
+            if float32 {
+                return .fixed(.pattern { x, y in
+                    pattern.floatPremultipliedPixel(atX: x - origin.x, y: y - origin.y)
+                })
+            }
             if destination.original.usesExact16Storage {
                 return .bounded(.fixed(.pattern { x, y in
                     pattern.exactPremultipliedPixel(atX: x - origin.x, y: y - origin.y)
@@ -570,7 +582,7 @@ final class BrushTool: Tool {
             let effect: DabInk = if erase {
                 destination.isMask ? .paint(SIMD4(0, 0, 0, 1)) : .erase
             } else {
-                SampledBrushInk.replacement(foreground, mode: options.colorReplacementMode)
+                SampledBrushInk.replacement(foreground, mode: options.colorReplacementMode, extended: float32)
             }
             let sampled = BrushStroke.Ink.sampled(SampledBrushInk(
                 settings: erase ? options.backgroundEraser : options.colorReplacement,
@@ -588,6 +600,11 @@ final class BrushTool: Tool {
                     return .bounded(.smudge(SmudgeInk(strength: strength, fingerColor: finger, merged: nil,
                                                      initial: destination.original, preciseMerged: samples)))
                 }
+                if float32 {
+                    let samples = preciseSamples(options.retouchSampleAllLayers, for: destination, in: ctx)
+                    return .smudge(SmudgeInk(strength: strength, fingerColor: finger, merged: nil,
+                                            initial: destination.original, preciseMerged: samples))
+                }
                 if options.retouchSampleAllLayers, !destination.isMask {
                     return ink(true) {
                         .smudge(SmudgeInk(strength: strength, fingerColor: finger, merged: $0, initial: destination.original))
@@ -596,9 +613,10 @@ final class BrushTool: Tool {
                 return .smudge(SmudgeInk(strength: strength, fingerColor: finger, merged: nil, initial: destination.original))
             }
             let sharpen = id == .sharpen
-            if destination.original.usesExact16Storage {
+            if destination.original.usesExact16Storage || float32 {
                 let samples = preciseSamples(options.retouchSampleAllLayers, for: destination, in: ctx)
-                return .bounded(.preciseBlur(samples, strength: strength, sharpen: sharpen))
+                let blur = BrushStroke.Ink.preciseBlur(samples, strength: strength, sharpen: sharpen)
+                return float32 ? blur : .bounded(blur)
             }
             return ink(options.retouchSampleAllLayers) { .blur($0, strength: strength, sharpen: sharpen) }
         case .dodge, .burn, .sponge:
@@ -606,7 +624,8 @@ final class BrushTool: Tool {
             guard exposure > 0 else { return nil }
             let exact = destination.original.usesExact16Storage
             let effect = RetouchInk.tone(id, range: options.toneRange, exposure: exposure, sponge: options.spongeMode,
-                                        cacheTransfer: exact && !destination.isMask && id != .sponge)
+                                        cacheTransfer: exact && !destination.isMask && id != .sponge,
+                                        extended: float32)
             return exact ? .bounded(.fixed(effect)) : .fixed(effect)
         default:
             return nil

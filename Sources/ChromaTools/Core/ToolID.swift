@@ -15,7 +15,12 @@ public enum ToolID: String, Codable, Sendable, CaseIterable, Identifiable {
     case eraser, backgroundEraser, magicEraser
     case gradient, paintBucket
     case blur, sharpen, smudge
-    case dodge, burn, sponge
+    /// In Float32 RGB, raises signed exposure with tone-range weights held at the black and white endpoints.
+    case dodge
+    /// In Float32 RGB, lowers signed exposure with tone-range weights held at the black and white endpoints.
+    case burn
+    /// In Float32 RGB, scales chroma about the original luminance, including outside nominal black and white.
+    case sponge
     case pen, freeformPen, curvaturePen, addAnchorPoint, deleteAnchorPoint, convertPoint
     case pathSelection, directSelection
     case text

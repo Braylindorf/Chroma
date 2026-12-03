@@ -102,6 +102,20 @@ public extension EditorSession {
     private func capturePattern(named name: String) -> ChromaCore.Pattern? {
         endPendingToolEdits()
         let d = document
+        if d.colorMode == .rgb, d.pixelFormat == .rgba32f, let layer = d.activeLayer {
+            if let raster = layer.raster {
+                return PatternOps.defineFloat32Pattern(name: name, from: raster, canvas: d.bounds, selection: d.selection)
+            }
+            let area = (d.selection.map { $0.bounds ?? .zero } ?? d.bounds).intersection(d.bounds)
+            do {
+                let sample = try compositor.samplePrecise(d, in: area)
+                return PatternOps.captureFloat32(name: name, pixels: sample.colors, in: sample.region,
+                                                 selection: d.selection)
+            } catch {
+                showMessage(error.localizedDescription)
+                return nil
+            }
+        }
         if let raster = d.activeLayer?.raster {
             return PatternOps.definePattern(name: name, from: raster, canvas: d.size, selection: d.selection)
         }

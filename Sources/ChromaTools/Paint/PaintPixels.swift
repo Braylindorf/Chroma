@@ -12,6 +12,7 @@ struct PaintDestination: Sendable {
     let exact16Gray: GrayWorkingSpace?
     let preserveTransparency: Bool
     let isMask: Bool
+    let usesFloat32RGB: Bool
     let boundMask: UInt64?
     private let selectionRevision: UInt64?
     private let format: PixelFormat
@@ -73,6 +74,8 @@ struct PaintDestination: Sendable {
             return nil
         }
         guard let revision = Revision(layer, isMask: isMask) else { return nil }
+        usesFloat32RGB = !isMask && document.colorMode == .rgb && document.pixelFormat == .rgba32f
+            && layer.raster?.surface.format == .rgba32f
         exact16Gray = !isMask && layer.raster?.surface.format == .rgba16u ? document.colorProfile.graySpace : nil
         initialRevision = revision
         id = layer.id

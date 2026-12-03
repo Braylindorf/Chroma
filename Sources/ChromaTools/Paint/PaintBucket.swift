@@ -23,8 +23,9 @@ final class PaintBucket: Tool {
 
     func mouseDown(_ event: ToolEvent, _ ctx: any ToolContext) {
         commitPending(ctx)
-        let exactDocument = ctx.document.exact16BitEditingUnavailableReason != nil
-        if exactDocument { ctx.finishReleasedPaint() }
+        let floatDocument = ctx.document.colorMode == .rgb && ctx.document.pixelFormat == .rgba32f
+        let exactDocument = !floatDocument && ctx.document.exact16BitEditingUnavailableReason != nil
+        if exactDocument || floatDocument { ctx.finishReleasedPaint() }
         let options = ctx.options.paint
         let opacity = Float(clamp(options.fillOpacity, 0, 1))
         guard opacity > 0, let destination = PaintDestination(ctx, allowsExact16: true),
@@ -41,9 +42,13 @@ final class PaintBucket: Tool {
             ctx.showMessage(ctx.document.exactCompositeReason ?? "Exact 16-bit composite sampling is unavailable.")
             return
         }
-        let source = merged && !exactDocument ? ctx.paintCompositeSource() : nil
+        let preciseComposite = merged && floatDocument ? ctx.contentAwareCompositeSource() : nil
+        let source = merged && !exactDocument && !floatDocument ? ctx.paintCompositeSource() : nil
         let render: @Sendable (IntPoint) -> AreaPaintResult = { seed in
             var layer = base
+            let fill = FloodFill(area: area, selection: destination.selection, seed: seed,
+                                 tolerance: Float(clamp(options.fillTolerance, 0, 255)) / 255)
+            let mask: GrayBuffer
             let image: PaintImage
             if let exactComposite {
                 guard let composite = try? exactComposite(area) else {
@@ -57,9 +62,17 @@ final class PaintBucket: Tool {
             } else {
                 image = destination.original
             }
-            let fill = FloodFill(area: area, selection: destination.selection, seed: seed,
-                                 tolerance: Float(clamp(options.fillTolerance, 0, 255)) / 255)
-            let mask = fill.coverage(from: image, contiguous: options.fillContiguous, antialias: options.fillAntiAlias)
+            if let preciseComposite {
+                guard let pixels = try? preciseComposite(area), pixels.count == area.area else {
+                    return AreaPaintResult(destination: destination, layer: layer, dirty: nil)
+                }
+                mask = fill.floatCoverage(pixels, contiguous: options.fillContiguous, antialias: options.fillAntiAlias)
+            } else if destination.usesFloat32RGB, case .raster(let raster) = image {
+                mask = fill.floatCoverage(raster.readFloatPixels(in: area), contiguous: options.fillContiguous,
+                                          antialias: options.fillAntiAlias)
+            } else {
+                mask = fill.coverage(from: image, contiguous: options.fillContiguous, antialias: options.fillAntiAlias)
+            }
             let damage = mask.nonZeroBounds().flatMap { bounds in
                 destination.render(into: &layer, in: bounds.offset(by: area.origin), mode: options.fillBlendMode,
                                    opacity: opacity) { x, y in
@@ -143,6 +156,17 @@ private struct FloodFill {
                     return Float(max(abs(exact.x), abs(exact.y), abs(exact.z), abs(exact.w))) / (255 * 255)
                 }
                 return difference
+            }
+        }
+    }
+
+    func floatCoverage(_ pixels: [SIMD4<Float>], contiguous: Bool, antialias: Bool) -> GrayBuffer {
+        let start = seed - area.origin
+        let width = area.width
+        let reference = pixels[start.y * width + start.x]
+        return pixels.withUnsafeBufferPointer { pixels in
+            coverage(contiguous: contiguous, antialias: antialias) { x, y in
+                ColorMatch.distance(pixels[y * width + x], reference)
             }
         }
     }

@@ -2,7 +2,7 @@ import ChromaCore
 import ChromaRender
 
 extension EditorSession {
-    public var paintPattern: Pattern? { PatternPresetStore.shared.selectedPattern }
+    public var paintPattern: Pattern? { (app.patternStore ?? .shared).selectedPattern }
 
     public func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource {
         retouchCompositeSource(for: document)

@@ -75,6 +75,7 @@ public final class AppModel {
     /// them in the defaults it is given, or for its own lifetime.
     @ObservationIgnored private(set) lazy var swatchStore = SwatchStore(defaults: swatchDefaults)
     @ObservationIgnored private let swatchDefaults: UserDefaults?
+    @ObservationIgnored var patternStore: PatternPresetStore?
     /// The catalog profiles the pickers list, and the Color Settings they remember located files in.
     /// Tests give an app its own library and settings.
     @ObservationIgnored var profileLibrary: ProfileLibrary = .shared

@@ -15,11 +15,12 @@ enum SpotHealing {
     }
 
     static func preciseInk(_ sample: @escaping @Sendable (Int, Int) -> SIMD4<Float>,
-                           tip: BrushFootprint, area: IntRect, canvas: IntRect) -> DabInk? {
+                           tip: BrushFootprint, area: IntRect, canvas: IntRect, extended: Bool = false) -> DabInk? {
         guard let donor = findDonor(sample, tip: tip, area: area, canvas: canvas) else { return nil }
-        return blend(destination: sample, donor: donor, tip: tip, area: area, canvas: canvas, source: sample) { x, y in
-            sample(clamp(x, canvas.minX, canvas.maxX - 1), clamp(y, canvas.minY, canvas.maxY - 1))
-        }
+        return blend(destination: sample, donor: donor, tip: tip, area: area, canvas: canvas, source: sample,
+                     texture: { x, y in
+                         sample(clamp(x, canvas.minX, canvas.maxX - 1), clamp(y, canvas.minY, canvas.maxY - 1))
+                     }, preserveExtendedColor: extended)
     }
 
     static func correctionStride(_ area: IntRect) -> Int { max(1, (max(area.width, area.height) + 47) / 48) }

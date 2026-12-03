@@ -491,6 +491,22 @@ target. Native CMYK has its own paint dispatch.
 Both eraser variants require unlocked transparency to erase pixels. Bounds, visibility, pixel locks, selections
 and mask revisions use `PaintDestination` for these paint tools.
 
+### 32-bit RGB paint and sampling
+
+Clone Stamp, Blur, Sharpen, Smudge and Healing read associated Float32 from the native raster
+or a bounded, pre-stroke composite tile cache. Smudge snapshots the live donor window before each
+dab. Spot Healing applies its boundary correction to Float32 donor samples, with alpha restricted
+to coverage. Sharpen retains signed straight color, and Color Replacement retains extended RGB in
+its component blend. Dodge and Burn multiply the signed channels by exposure and use tone-range
+weights at black and white for luminance beyond those endpoints. Sponge scales chroma around the
+unchanged luminance.
+
+Define Pattern stores an optional associated Float32 plane alongside the preview bytes. Pattern
+Stamp uses this plane in Float32 RGB. Paint Bucket compares associated Float32 color and alpha
+before filling. Eyedropper averages associated samples before returning a straight Float32 swatch.
+Gradient evaluates Float32 stops directly on CPU and Metal. Selection and mask coverage use their
+native coverage planes.
+
 Free Transform opens one box around the selected layers' content. `TransformLayers` walks selected
 groups in stack order, including nested groups and the children of artboards, and includes each layer
 once. Artboard frames stay in place. Pixel, text and shape content carry their linked masks. Groups,

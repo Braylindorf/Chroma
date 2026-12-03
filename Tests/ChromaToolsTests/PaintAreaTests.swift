@@ -190,6 +190,41 @@ import Testing
         }
     }
 
+    @Test func metalFloatGradientEvaluatesStopsAndKeepsSignedBase() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let before = SIMD4<Float>(4096.25, -1.125, 0.3456789, 0.5)
+        let size = IntSize(width: 512, height: 320)
+        var layer = Layer.pixels("Float gradient", format: .rgba32f)
+        layer.withPixels { $0.surface.fill(premultiplied: before, in: IntRect(size: size)) }
+        layer.locks.insert(.transparency)
+        let ctx = MockToolContext(Document(size: size, pixelFormat: .rgba32f, layers: [layer]))
+        var selected = GrayBuffer(size: size, value: 255)
+        selected[21, 20] = 128
+        ctx.document.selection = Selection(mask: selected)
+        let low: Float = 0.0475, high: Float = 0.0477
+        ctx.options.paint.gradientPreset = .custom
+        ctx.options.paint.customGradient = Gradient(stops: [
+            .init(location: 0, color: .black),
+            .init(location: low, color: .black),
+            .init(location: high, color: .white),
+            .init(location: 1, color: .white),
+        ])
+        ctx.options.paint.gradientDither = false
+        let destination = try #require(PaintDestination(ctx))
+        let paint = GradientPaint(ctx.options.paint, foreground: .black, background: .white, float32: true)
+        let axis = GradientAxis(start: CGPoint(x: 20.5, y: 20.5), end: CGPoint(x: 41.5, y: 20.5), style: .linear)
+        let metal = try #require(GradientMetal(destination: destination, paint: paint))
+        let result = try #require(metal.render(axis, from: layer))
+        let v = (1.0 / 21 - Double(low)) / (Double(high) - Double(low))
+        let k = 128.0 / 255
+        let expected = SIMD4<Double>(before) * (1 - k) + SIMD4(v * k / 2, v * k / 2, v * k / 2, k / 2)
+        let actual = result.image.pixel(21, 20)
+        #expect(abs(actual.x - Float(expected.x)) <= Float(expected.x).ulp)
+        #expect(abs(actual.y - Float(expected.y)) < 0.000025)
+        #expect(abs(actual.z - Float(expected.z)) < 0.000025)
+        #expect(actual.w == before.w)
+    }
+
     @Test func eyedropperAveragesSampleSquareAndTargetsBackground() throws {
         var image = PixelBuffer(width: 5, height: 5, fill: .black)
         image.setPixel(2, 2, RGBA.white.premultiplied)

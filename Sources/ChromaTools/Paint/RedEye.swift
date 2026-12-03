@@ -16,7 +16,7 @@ enum RedEye {
         var candidate: IntPoint?
         var nearest = Int.max
         var strengths = GrayBuffer(size: search.size)
-        var exactWeights = original.usesExact16Storage ? [Float](repeating: 0, count: search.area) : []
+        var exactWeights = original.usesExact16Storage || destination.usesFloat32RGB ? [Float](repeating: 0, count: search.area) : []
         strengths.data.withUnsafeMutableBufferPointer { strengths in
             for y in search.minY..<search.maxY {
                 guard !cancellation.isCancelled else { return }

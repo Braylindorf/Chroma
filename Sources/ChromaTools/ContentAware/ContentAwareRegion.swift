@@ -14,6 +14,10 @@ struct ContentAwarePixels: Sendable {
 
     init(rect: IntRect, image: PaintImage) {
         self.rect = rect
+        if case .raster(let raster) = image, raster.surface.format == .rgba32f {
+            values = raster.readFloatPixels(in: rect)
+            return
+        }
         var values = [SIMD4<Float>](repeating: .zero, count: rect.area)
         values.withUnsafeMutableBufferPointer { output in
             if case .raster(let raster) = image {

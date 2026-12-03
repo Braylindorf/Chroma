@@ -1,4 +1,5 @@
 import ChromaCore
+import simd
 
 /// Match against the pre-stroke color, so later dabs don't sample their own recolor or erasure.
 struct SampledBrushInk: Sendable {
@@ -65,7 +66,7 @@ struct SampledBrushInk: Sendable {
         return BrushFootprint(rect: area, kernel: tip.kernel, mask: weights)
     }
 
-    static func replacement(_ foreground: SIMD4<Float>, mode: BlendMode) -> DabInk {
+    static func replacement(_ foreground: SIMD4<Float>, mode: BlendMode, extended: Bool = false) -> DabInk {
         let blend: BlendMode = switch mode {
         case .hue, .saturation, .color, .luminosity: mode
         default: .color
@@ -73,12 +74,40 @@ struct SampledBrushInk: Sendable {
         return .replace { _, _, original in
             guard original.w > 0 else { return original }
             let target = ColorMatch.straightRGB(original)
-            // BlendMath works in bounded RGB. Preserve the scale of HDR target pixels.
+            if extended && (simd_reduce_min(target) < 0 || simd_reduce_max(target) > 1
+                            || simd_reduce_min(foreground) < 0 || simd_reduce_max(foreground) > 1) {
+                return extendedReplacement(original, foreground, blend)
+            }
+            // Preserve the scale of target pixels on the bounded blend path.
             let scale = max(1, target.x, target.y, target.z)
             let backdrop = SIMD3(target.x, target.y, target.z) / scale
             let pigment = SIMD3(foreground.x, foreground.y, foreground.z)
             let rgb = BlendMath.blendColor(backdrop, pigment, blend) * (scale * original.w)
             return SIMD4(rgb, original.w)
         }
+    }
+
+    private static func extendedReplacement(_ original: SIMD4<Float>, _ foreground: SIMD4<Float>,
+                                            _ mode: BlendMode) -> SIMD4<Float> {
+        let alpha = Double(original.w)
+        let backdrop = SIMD3(Double(original.x), Double(original.y), Double(original.z)) / alpha
+        let pigment = SIMD3(Double(foreground.x), Double(foreground.y), Double(foreground.z))
+        let weights = SIMD3(0.3, 0.59, 0.11)
+        func withChroma(_ rgb: SIMD3<Double>, from source: SIMD3<Double>) -> SIMD3<Double> {
+            let low = simd_reduce_min(rgb)
+            let span = simd_reduce_max(rgb) - low
+            guard span > 0 else { return .zero }
+            return (rgb - low) / span * (simd_reduce_max(source) - simd_reduce_min(source))
+        }
+        let luma = simd_dot(mode == .luminosity ? pigment : backdrop, weights)
+        let color = switch mode {
+        case .hue: withChroma(pigment, from: backdrop)
+        case .saturation: withChroma(backdrop, from: pigment)
+        case .luminosity: backdrop
+        default: pigment
+        }
+        let rgb = (color + luma - simd_dot(color, weights)) * alpha
+        let limit = Double(Float.greatestFiniteMagnitude)
+        return SIMD4(SIMD3<Float>(simd_clamp(rgb, SIMD3(repeating: -limit), SIMD3(repeating: limit))), original.w)
     }
 }
