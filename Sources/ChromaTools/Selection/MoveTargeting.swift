@@ -50,7 +50,7 @@ public enum MoveTargeting {
     /// Depth-first from the top of the stack; on a hit, `path` holds the hit layer and its ancestors, outermost
     /// first. Reads one pixel (and one mask code) per layer whose subtree it enters: a dictionary lookup each.
     private static func hit(in layers: [Layer], at point: IntPoint, path: inout [Layer]) -> Bool {
-        for layer in layers.reversed() where layer.isVisible && layer.opacity > 0 && layer.fillOpacity > 0 {
+        for layer in layers.reversed() where isDrawn(layer) {
             if let mask = layer.mask, mask.isEnabled, mask.code(atDocument: point) == 0 { continue }
             if let board = layer.artboard, !board.rect.contains(point) { continue }
             path.append(layer)
@@ -61,6 +61,12 @@ public enum MoveTargeting {
             path.removeLast()
         }
         return false
+    }
+
+    /// Whether the layer's own settings let the compositor draw it. At Fill 0% only its visible effects are drawn; a
+    /// group's take the shape of its children, so a click on them still picks the child.
+    private static func isDrawn(_ layer: Layer) -> Bool {
+        layer.isVisible && layer.opacity > 0 && (layer.fillOpacity > 0 || layer.style?.hasVisibleEffects == true)
     }
 
     /// Document-space bounds of a layer's visible content: an artboard's rectangle, a fill layer's canvas,

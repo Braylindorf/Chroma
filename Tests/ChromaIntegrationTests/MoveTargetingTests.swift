@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaRender
 import ChromaTools
 @testable import ChromaUI
 import Foundation
@@ -125,6 +126,132 @@ import Testing
         #expect(MoveTargeting.target(in: d.layers, at: Self.lockedPoint, mode: .layer)?.id == ids.locked)
         let empty = try! #require(d.layer(ids.empty))
         #expect(MoveTargeting.contentBounds(of: empty, documentBounds: d.bounds) == nil)
+    }
+
+    // MARK: Fill 0%
+
+    /// A layer's effects at Fill 0%, and whether the compositor still draws them.
+    enum ZeroFillStyle: CaseIterable {
+        case none, empty, visible, effectOff, styleOff
+
+        var isDrawn: Bool { self == .visible }
+
+        /// A green stroke inside the shape, wide enough to cover an 8×8 square.
+        var style: LayerStyle? {
+            if self == .none { return nil }
+            var style = LayerStyle()
+            if self == .empty { return style }
+            var stroke = StrokeEffect()
+            stroke.position = .inside
+            stroke.size = 8
+            stroke.color = RGBA(r: 0, g: 1, b: 0)
+            stroke.isEnabled = self != .effectOff
+            style.stroke = stroke
+            style.isEnabled = self != .styleOff
+            return style
+        }
+    }
+
+    private static func zeroFill(_ layer: Layer, _ style: ZeroFillStyle = .visible) -> Layer {
+        var layer = layer
+        layer.fillOpacity = 0
+        layer.style = style.style
+        return layer
+    }
+
+    /// `layer` over a white Background.
+    private static func document(with layer: Layer) -> Document {
+        var d = Document(size: IntSize(width: 64, height: 64), background: .white)
+        d.layers.append(layer)
+        return d
+    }
+
+    private func pick(_ d: Document, at p: IntPoint = MoveTargetingTests.loosePoint, _ mode: AutoSelectTarget = .layer) -> LayerID? {
+        MoveTargeting.target(in: d.layers, at: p, mode: mode)?.id
+    }
+
+    /// What the compositor draws at the point, compared with the white Background.
+    private func draws(_ d: Document, at p: IntPoint = MoveTargetingTests.loosePoint) -> Bool {
+        Compositor().flatten(d).pixel(p.x, p.y) != SIMD4(1, 1, 1, 1)
+    }
+
+    @Test(arguments: ZeroFillStyle.allCases)
+    func aZeroFillLayerIsPickedWhileItsEffectsAreDrawn(style: ZeroFillStyle) {
+        let board = Layer.artboard("Board", Artboard(rect: IntRect(x: 0, y: 0, width: 8, height: 8),
+                                                     background: .color(RGBA(r: 1, g: 0, b: 0))), children: [])
+        for content in [Self.square("Square", at: IntPoint(x: 2, y: 2)),
+                        Layer(name: "Color", content: .solidColor(RGBA(r: 1, g: 0, b: 0))), board] {
+            let layer = Self.zeroFill(content, style)
+            let d = Self.document(with: layer)
+            // The point is within 8 px of the canvas edge, where a fill layer's inside stroke is.
+            #expect(draws(d) == style.isDrawn, "\(content.name)")
+            for mode in AutoSelectTarget.allCases {
+                #expect(pick(d, mode) == (style.isDrawn ? layer.id : d.layers[0].id), "\(content.name) \(mode)")
+            }
+        }
+    }
+
+    @Test func aZeroFillLayerIsHitOnItsOwnPixelsNotOnItsEffects() {
+        var layer = Self.zeroFill(Self.square("Square", at: IntPoint(x: 2, y: 2)))
+        layer.style?.stroke?.position = .outside
+        let d = Self.document(with: layer)
+        let ring = IntPoint(x: 12, y: 4)
+        #expect(draws(d, at: ring) && pick(d, at: ring) == d.layers[0].id, "the stroke outside the square")
+        #expect(pick(d) == layer.id, "the square the stroke surrounds")
+    }
+
+    @Test func aZeroFillLayersMaskHidesItFromClicksUnlessDisabled() {
+        var layer = Self.zeroFill(Self.square("Square", at: IntPoint(x: 2, y: 2)))
+        layer.mask = LayerMask(size: IntSize(width: 64, height: 64), fill: 0)
+        let hidden = Self.document(with: layer)
+        #expect(!draws(hidden) && pick(hidden) == hidden.layers[0].id)
+        layer.mask?.isEnabled = false
+        let shown = Self.document(with: layer)
+        #expect(draws(shown) && pick(shown) == layer.id)
+    }
+
+    @Test func aZeroFillLayerInAGroupResolvesToTheLayerOrItsGroup() {
+        let child = Self.zeroFill(Self.square("Child", at: IntPoint(x: 2, y: 2)))
+        let inner = Layer.group("Inner", children: [child])
+        let outer = Layer.group("Outer", children: [inner])
+        let d = Self.document(with: outer)
+        #expect(MoveTargeting.target(in: d.layers, at: Self.loosePoint, mode: .layer)
+            == MoveTargeting.Target(id: child.id, ancestors: [outer.id, inner.id]))
+        #expect(MoveTargeting.target(in: d.layers, at: Self.loosePoint, mode: .group)
+            == MoveTargeting.Target(id: outer.id, ancestors: []))
+    }
+
+    /// Fill 0% on a group hides all of its children, their own effects included. The group's effects still draw,
+    /// in the shape its children make together, so a click there picks the child that makes the shape.
+    @Test(arguments: ZeroFillStyle.allCases, [ChromaCore.BlendMode.passThrough, .normal])
+    func aZeroFillGroupIsHitThroughItsChildrenWhileItsEffectsAreDrawn(style: ZeroFillStyle, blend: ChromaCore.BlendMode) {
+        let plain = Self.square("Plain", at: IntPoint(x: 2, y: 2))
+        var styled = plain
+        styled.style = ZeroFillStyle.visible.style
+        for child in [plain, styled] {
+            var group = Self.zeroFill(Layer.group("Group", children: [child]), style)
+            group.blendMode = blend
+            let d = Self.document(with: group)
+            #expect(draws(d) == style.isDrawn)
+            #expect(pick(d, .layer) == (style.isDrawn ? child.id : d.layers[0].id))
+            #expect(pick(d, .group) == (style.isDrawn ? group.id : d.layers[0].id))
+            #expect(pick(d, at: IntPoint(x: 30, y: 30), .group) == d.layers[0].id, "outside the children")
+        }
+        // A child that draws nothing gives the group's effects no shape.
+        let empty = Self.document(with: Self.zeroFill(Layer.group("Group", children: [Self.zeroFill(plain, .none)]), style))
+        #expect(!draws(empty) && pick(empty, .group) == empty.layers[0].id)
+    }
+
+    @Test func aClickSelectsAZeroFillLayerWithAVisibleEffect() {
+        withPreferences {
+            let (s, ids) = makeSession(target: .layer)
+            s.perform("Zero Fill") { $0.updateLayer(ids.loose) { $0 = Self.zeroFill($0) } }
+            click(s, at: Self.loosePoint)
+            #expect(s.document.activeLayerID == ids.loose)
+            s.perform("Hide Effects") { $0.updateLayer(ids.loose) { $0.style?.isEnabled = false } }
+            click(s, at: Self.loosePoint)
+            #expect(s.document.activeLayerID == ids.background)
+        }
     }
 
     @Test func contentBoundsMatchTheSnapBoundsOfEachLayer() throws {
