@@ -21,7 +21,16 @@ public enum PixelOps {
             }
             return
         }
-        modify(&raster, area: area, selection: selection?.mask, skipMissingTiles: preserveTransparency) { x, y, dst, k in
+        fill(&raster, in: area, coverage: selection?.mask, origin: .zero, color: color,
+             opacity: opacity, blendMode: blendMode, preserveTransparency: preserveTransparency)
+    }
+
+    /// Fills a non-exact raster with byte coverage stored relative to `origin`.
+    static func fill(_ raster: inout RasterContent, in area: IntRect, coverage: GrayBuffer?, origin: IntPoint,
+                     color: RGBA, opacity: Float, blendMode: BlendMode, preserveTransparency: Bool) {
+        let src = color.premultiplied
+        modify(&raster, area: area, selection: coverage, selectionOrigin: origin,
+               skipMissingTiles: preserveTransparency) { x, y, dst, k in
             paintComposite(src, over: dst, mode: blendMode, opacity: opacity * k,
                            preserveTransparency: preserveTransparency,
                            noise: blendMode == .dissolve ? paintNoise(x, y) : 0)
@@ -214,7 +223,7 @@ public enum PixelOps {
     }
 
     private static func modify(_ raster: inout RasterContent, area: IntRect, selection: GrayBuffer? = nil,
-                               skipMissingTiles: Bool = false,
+                               selectionOrigin: IntPoint = .zero, skipMissingTiles: Bool = false,
                                _ color: (Int, Int, SIMD4<Float>, Float) -> SIMD4<Float>) {
         guard raster.surface.format != .rgba16u, !area.isEmpty else { return }
         let offset = raster.offset
@@ -228,7 +237,7 @@ public enum PixelOps {
                     var changed = false
                     for y in overlap.minY..<overlap.maxY {
                         var i = (y - tile.y) * Tile.size + overlap.x - tile.x
-                        var s = y * maskStride + overlap.x
+                        var s = (y - selectionOrigin.y) * maskStride + overlap.x - selectionOrigin.x
                         for x in overlap.minX..<overlap.maxX {
                             defer { i += 1; s += 1 }
                             let k = mask.isEmpty ? 1 : Float(mask[s]) / 255

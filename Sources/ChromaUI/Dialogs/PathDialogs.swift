@@ -92,9 +92,15 @@ struct FillPathDialog: View {
     @State private var custom = RGBA(r: 0.5, g: 0.5, b: 0.5)
     @State private var mode: LayerBlendMode = .normal
     @State private var opacity = 100.0
+    @State private var feather = 0.0
+    @State private var antiAlias = true
+    @State private var preserveTransparency = false
 
     var body: some View {
-        let problem = session.pathAvailability.fill
+        let availability = session.pathAvailability
+        let problem = availability.fill
+        let paint = availability.paint
+        let preserveReason = paint.preserveTransparencyUnavailable
         DialogFrame(title: "Fill Path", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 if let problem { InlineError(text: problem) }
@@ -118,6 +124,16 @@ struct FillPathDialog: View {
                     BlendModePicker(mode: $mode)
                 }
                 NumericSliderRow(label: "Opacity", value: $opacity, range: 0...100, unit: "%")
+                LabeledNumberField(label: "Feather radius", value: $feather, range: 0...1000, precision: 1, unit: "px", width: 90)
+                    .help("Soften the fill’s edge by this radius.")
+                Toggle("Anti-aliased", isOn: $antiAlias).toggleStyle(.chroma)
+                    .help("Smooth the fill’s edge across pixels.")
+                Toggle("Preserve transparency", isOn: Binding(
+                    get: { paint.preservesTransparency || (preserveReason == nil && preserveTransparency) },
+                    set: { preserveTransparency = $0 }
+                )).toggleStyle(.chroma)
+                    .help("Keep the layer's existing transparency.")
+                    .disabled(because: preserveReason)
             }
         }
     }
@@ -135,7 +151,11 @@ struct FillPathDialog: View {
         }
         session.endPendingToolEdits()
         if let problem = session.pathAvailability.fill { session.showMessage(problem) }
-        else { session.fillPath(color: session.document.grayCodeFromInterface(color), opacity: opacity / 100, blendMode: mode) }
+        else {
+            session.fillPath(color: session.document.grayCodeFromInterface(color), opacity: opacity / 100, blendMode: mode,
+                             feather: feather, antiAlias: antiAlias,
+                             preserveTransparency: preserveTransparency && session.pathAvailability.paint.preserveTransparencyUnavailable == nil)
+        }
         close()
     }
 }
@@ -146,11 +166,13 @@ struct StrokePathDialog: View {
     @Environment(EditorSession.self) private var session
     @Environment(\.closeDialog) private var close
     @State private var tool: ToolID?
+    @State private var simulatePressure = false
 
     var body: some View {
         let a = session.pathAvailability
         let choice = tool ?? session.pathStrokeTool
         let problem = a.strokeDialog ?? a.stroke(with: choice)
+        let pressureReason = problem ?? PathOps.pressureUnavailableReason(for: choice, options: session.options.paint)
         DialogFrame(title: "Stroke Path", okDisabledReason: problem, width: 320, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 if let problem { InlineError(text: problem) }
@@ -159,15 +181,20 @@ struct StrokePathDialog: View {
                         Text(t.displayName).tag(t)
                     }
                 }
-                Text("Strokes the path with the tool's current brush and options.")
-                    .font(Theme.textLabel).foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                Toggle("Simulate pressure", isOn: Binding(
+                    get: { pressureReason == nil && simulatePressure },
+                    set: { simulatePressure = $0 }
+                )).toggleStyle(.chroma)
+                    .help("Taper the pressure at both ends of an open subpath.")
+                    .disabled(because: pressureReason)
             }
         }
     }
 
     private func ok() {
-        session.strokeActivePath(with: tool ?? session.pathStrokeTool)
+        let choice = tool ?? session.pathStrokeTool
+        let pressure = simulatePressure && PathOps.pressureUnavailableReason(for: choice, options: session.options.paint) == nil
+        session.strokeActivePath(with: choice, simulatePressure: pressure)
         close()
     }
 }

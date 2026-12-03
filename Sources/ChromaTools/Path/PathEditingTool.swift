@@ -430,7 +430,21 @@ final class PathEditingTool: Tool {
             ctx.invalidateOverlay()
             return true
         }
-        guard key == .delete, gesture == nil, var path = trackedPath else { return false }
+        guard gesture == nil, var path = trackedPath else { return false }
+        if let delta = key.nudgeDelta(modifiers: modifiers)?.cgPoint,
+           id == .directSelection || id == .pathSelection {
+            // Path Selection already records all anchors of each selected subpath.
+            guard !selected.isEmpty else { return false }
+            for index in selected { path.subpaths[index.subpath].anchors[index.anchor].translate(by: delta) }
+            guard path != trackedPath else { return true }
+            ctx.document.editPath(path)
+            trackedPath = path
+            hover = nil
+            ctx.commit(id.displayName)
+            ctx.invalidateOverlay()
+            return true
+        }
+        guard key == .delete else { return false }
         if !selectedSubpaths.isEmpty, effectiveID == .pathSelection {
             for s in selectedSubpaths.sorted(by: >) { path.subpaths.remove(at: s) }
         } else if !selected.isEmpty {

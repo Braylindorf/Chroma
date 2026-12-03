@@ -35,80 +35,6 @@ public enum PathOps {
         return VectorPath(name: "Work Path", subpaths: subpaths)
     }
 
-    /// Fills path coverage on the active pixels or mask, clipped by the current pixel selection.
-    @MainActor public static func fill(_ path: VectorPath, in ctx: any ToolContext, color: RGBA, opacity: Double,
-                                      blendMode: BlendMode) {
-        ctx.finishReleasedPaint()
-        if let reason = fillUnavailableReason(in: ctx.document, target: ctx.paintTarget) { ctx.showMessage(reason); return }
-        guard opacity.isFinite, opacity > 0, color.a > 0, let layer = ctx.document.activeLayer else { return }
-        if usesExactPaint(layer, target: ctx.paintTarget) {
-            fillExactPath(path.cgPath, in: ctx, layer: layer, color: color, opacity: Float(min(opacity, 1)), blendMode: blendMode)
-            return
-        }
-        guard var area = selection(from: path, canvas: ctx.document.size, feather: 0,
-                                   antiAlias: true, combining: nil, mode: .replace) else { return }
-        if let base = ctx.document.selection { area.combine(base, mode: .intersect) }
-        guard let dirty = area.bounds else { return }
-        let canvas = ctx.document.size
-        let color = ctx.document.constrainColor(color)
-        let strength = Float(min(opacity, 1))
-        if ctx.paintTarget == .mask, layer.mask != nil {
-            guard let destination = PaintDestination(ctx, selection: area, allowsExact16: true) else { return }
-            let pigment = color.premultiplied
-            var changed: IntRect?
-            ctx.document.updateLayer(layer.id) {
-                changed = destination.render(into: &$0, in: dirty, mode: blendMode, opacity: strength) { _, _ in pigment }
-            }
-            guard let changed else { return }
-            ctx.commit("Fill Path", painting: .color(color))
-            ctx.invalidate(changed)
-            return
-        }
-        let preserveTransparency = layer.locks.contains(.transparency)
-        let originalRevision = layer.raster?.surface.storageRevision
-        ctx.document.updateLayer(layer.id) { layer in
-            layer.withPixels {
-                PixelOps.fill(&$0, canvas: canvas, selection: area, color: color, opacity: strength,
-                              blendMode: blendMode, preserveTransparency: preserveTransparency)
-            }
-        }
-        guard ctx.document.layer(layer.id)?.raster?.surface.storageRevision != originalRevision else { return }
-        ctx.commit("Fill Path", painting: .color(color))
-        ctx.invalidate(dirty)
-    }
-
-    @MainActor private static func fillExactPath(_ path: CGPath, in ctx: any ToolContext, layer: Layer, color: RGBA,
-                                                opacity: Float, blendMode: BlendMode) {
-        guard let destination = PaintDestination(ctx, allowsExact16: true) else { return }
-        let bounds = path.boundingBoxOfPath.insetBy(dx: -1, dy: -1).intersection(destination.selectionBounds.cgRect)
-        guard !bounds.isEmpty, !bounds.isNull else { return }
-        let area = IntRect(enclosing: bounds)
-        let pigment = ctx.document.constrainColor(color).premultiplied
-        var result = layer
-        var dirty: IntRect?
-        for y in stride(from: area.minY, to: area.maxY, by: Tile.size) {
-            for x in stride(from: area.minX, to: area.maxX, by: Tile.size) {
-                let band = IntRect(x: x, y: y, width: min(Tile.size, area.maxX - x), height: min(Tile.size, area.maxY - y))
-                guard let coverage = Exact16VectorRasterizer.drawBand(band, colorSpace: .init(name: CGColorSpace.sRGB)
-                        ?? CGColorSpaceCreateDeviceRGB(), { context in
-                    context.addPath(path)
-                    context.setFillColor(gray: 1, alpha: 1)
-                    context.fillPath(using: .winding)
-                }) else { return }
-                let changed = coverage.withUnsafeBufferPointer { mask in
-                    destination.render(into: &result, in: band, mode: blendMode, opacity: opacity) { px, py in
-                        pigment * mask[(py - y) * band.width + px - x].w
-                    }
-                }
-                dirty = dirty.union(changed)
-            }
-        }
-        guard let dirty else { return }
-        ctx.document.updateLayer(layer.id) { $0 = result }
-        ctx.commit("Fill Path", painting: .color(color))
-        ctx.invalidate(dirty)
-    }
-
     private static func usesExactPaint(_ layer: Layer?, target: PaintTarget) -> Bool {
         if target == .mask, let mask = layer?.mask { return mask.is16Bit }
         return layer?.raster?.surface.format == .rgba16u
@@ -129,9 +55,14 @@ public enum PathOps {
     private static let continuousExactTools: Set<ToolID> = [.brush, .pencil, .eraser]
 
     /// Strokes each subpath with the chosen paint tool and records the result as one edit.
-    @MainActor public static func stroke(_ path: VectorPath, in ctx: any ToolContext, with tool: ToolID) {
+    @MainActor public static func stroke(_ path: VectorPath, in ctx: any ToolContext, with tool: ToolID,
+                                        simulatePressure: Bool = false) {
         ctx.finishReleasedPaint()
         if let reason = strokeUnavailableReason(in: ctx.document, target: ctx.paintTarget, tool: tool) {
+            ctx.showMessage(reason)
+            return
+        }
+        if simulatePressure, let reason = pressureUnavailableReason(for: tool, options: ctx.options.paint) {
             ctx.showMessage(reason)
             return
         }
@@ -139,11 +70,11 @@ public enum PathOps {
         let brush = BrushTool(id: tool)
         let continuous = usesExactPaint(staged.document.activeLayer, target: ctx.paintTarget)
             && continuousExactTools.contains(tool)
-        var endpoint: CGPoint?
-        func startStroke(at point: CGPoint) {
-            if continuous, let endpoint { brush.breakPath(from: endpoint, to: point, staged) }
-            else { brush.mouseDown(ToolEvent(location: point), staged) }
-            endpoint = point
+        var endpoint: ToolEvent?
+        func startStroke(at event: ToolEvent) {
+            if continuous, let endpoint { brush.breakPath(from: endpoint, to: event, staged) }
+            else { brush.mouseDown(event, staged) }
+            endpoint = event
         }
         let diameter: CGFloat
         if case .brush(let size) = brush.cursor(staged) { diameter = size } else { diameter = 5_000 }
@@ -153,37 +84,79 @@ public enum PathOps {
             guard !staged.failed else { return }
             guard let first = subpath.anchors.first else { continue }
             if subpath.segmentCount == 0, area.contains(first.point) {
-                startStroke(at: first.point)
-                if !continuous { brush.mouseUp(ToolEvent(location: first.point), staged) }
+                let event = ToolEvent(location: first.point)
+                startStroke(at: event)
+                if !continuous { brush.mouseUp(event, staged) }
                 continue
             }
-            var last: CGPoint?
-            for i in 0..<subpath.segmentCount {
-                subpath.segment(i).chords(tolerance: 0.2, clippingTo: area) { a, b, _, _ in
-                    guard let (start, end) = clipChord(a, b, to: area) else { return }
-                    if start != last {
-                        if !continuous, let last { brush.mouseUp(ToolEvent(location: last), staged) }
-                        guard !staged.failed else { return }
-                        startStroke(at: start)
+
+            var last: ToolEvent?
+            func paintChord(_ a: CGPoint, _ b: CGPoint, distance: CGFloat = 0, length: CGFloat = 0,
+                            totalLength: CGFloat = 0) {
+                guard let (start, end, lower, upper) = clipChord(a, b, to: area) else { return }
+                func sample(at point: CGPoint, fraction: CGFloat) -> ToolEvent {
+                    guard totalLength > 0 else { return ToolEvent(location: point) }
+                    let t = clamp((distance + length * fraction) / totalLength, 0, 1)
+                    let taper = t == 1 ? 0 : sin(.pi * t)
+                    return ToolEvent(location: point, pressure: Float(taper * taper), isTablet: true)
+                }
+                if start != last?.location {
+                    if !continuous, let last { brush.mouseUp(last, staged) }
+                    guard !staged.failed else { return }
+                    startStroke(at: sample(at: start, fraction: lower))
+                }
+                // Bound dabs per input. Extra pressure samples keep the taper smooth even on one long chord.
+                let delta = end - start
+                let steps = max(1, Int((pathLength(delta) / 64).rounded(.up)),
+                                totalLength > 0 ? Int((128 * (upper - lower) * (length / totalLength)).rounded(.up)) : 1)
+                for step in 1..<steps {
+                    let fraction = CGFloat(step) / CGFloat(steps)
+                    brush.extendPath(to: sample(at: start + delta * fraction,
+                                                fraction: lower + (upper - lower) * fraction), staged)
+                }
+                let event = sample(at: end, fraction: upper)
+                brush.extendPath(to: event, staged)
+                last = event
+                endpoint = event
+            }
+
+            if simulatePressure, !subpath.isClosed {
+                // Measure the full contour before clipping so an off-canvas end cannot restart the taper.
+                var chords: [(a: CGPoint, b: CGPoint, offset: CGFloat, length: CGFloat)] = []
+                var length: CGFloat = 0
+                for i in 0..<subpath.segmentCount {
+                    subpath.segment(i).chords(tolerance: 0.2) { a, b, _, _ in
+                        let step = pathLength(b - a)
+                        guard step.isFinite else { return }
+                        chords.append((a, b, length, step))
+                        length += step
                     }
-                    // Bound the number of dabs emitted by a single input even on long straight segments.
-                    let delta = end - start
-                    let steps = max(1, Int((pathLength(delta) / 64).rounded(.up)))
-                    for step in 1..<steps {
-                        brush.extendPath(to: start + delta * (CGFloat(step) / CGFloat(steps)), staged)
-                    }
-                    brush.extendPath(to: end, staged)
-                    last = end
-                    endpoint = end
+                }
+                for chord in chords {
+                    paintChord(chord.a, chord.b, distance: chord.offset, length: chord.length,
+                               totalLength: length.isFinite ? length : 0)
+                }
+            } else {
+                for i in 0..<subpath.segmentCount {
+                    subpath.segment(i).chords(tolerance: 0.2, clippingTo: area) { a, b, _, _ in paintChord(a, b) }
                 }
             }
-            if let last, !continuous { brush.mouseUp(ToolEvent(location: last), staged) }
+            if let last, !continuous { brush.mouseUp(last, staged) }
         }
-        if continuous, let endpoint { brush.mouseUp(ToolEvent(location: endpoint), staged) }
+        if continuous, let endpoint { brush.mouseUp(endpoint, staged) }
         guard !staged.failed, let dirty = staged.dirty, staged.changed else { return }
         ctx.document = staged.document
         if let paint = staged.paint { ctx.commit("Stroke Path", painting: paint) } else { ctx.commit("Stroke Path") }
         ctx.invalidate(dirty)
+    }
+
+    /// Why this brush tip cannot make use of simulated pressure.
+    public static func pressureUnavailableReason(for tool: ToolID, options: PaintOptions) -> String? {
+        guard strokeTools.contains(tool) else { return "\(tool.displayName) can't stroke a path." }
+        let settings = options.tip(for: tool).settings
+        if settings.pressureControlsOpacity { return nil }
+        guard settings.pressureControlsSize else { return "Turn on pressure controls for the brush." }
+        return settings.diameter > 1 ? nil : "Size pressure has no effect on a 1 px brush."
     }
 
     /// Reason Stroke Path cannot use the requested brush on the current target.
@@ -197,7 +170,8 @@ public enum PathOps {
         private let depth: BitDepth
         private let targetReason: String?
         private let isMask: Bool
-        private let preservesTransparency: Bool
+        /// Whether the active pixel layer locks its transparency.
+        public let preservesTransparency: Bool
         private let exactReason: String?
 
         /// Captures the active paint target and its locks, visibility and document mode.
@@ -212,8 +186,20 @@ public enum PathOps {
                                                               paintBounds: PaintDestination.paintBounds(in: document), allowsExact16: true)
         }
 
+        /// Why the preserve transparency option can't be changed.
+        public var preserveTransparencyUnavailable: String? {
+            if isMask { return "Layer masks have no transparency to preserve." }
+            if preservesTransparency { return "The layer's transparency is locked." }
+            return nil
+        }
+
         /// Why Fill Path is unavailable on the active target.
         public var fill: String? { mode == .cmyk ? "Fill Path is unavailable for native CMYK plates." : targetReason }
+
+        /// Why a Fill Path request with this transparency option cannot run.
+        public func fill(preserveTransparency: Bool) -> String? {
+            fill ?? (preserveTransparency && isMask ? preserveTransparencyUnavailable : nil)
+        }
 
         /// Why Stroke Path is unavailable with this brush on the active target.
         public func stroke(with tool: ToolID) -> String? {
@@ -225,7 +211,7 @@ public enum PathOps {
     }
 
     /// Clips in parameter space before the brush engine builds dabs. Saved paths can extend far off the canvas.
-    private static func clipChord(_ a: CGPoint, _ b: CGPoint, to bounds: CGRect) -> (CGPoint, CGPoint)? {
+    private static func clipChord(_ a: CGPoint, _ b: CGPoint, to bounds: CGRect) -> (CGPoint, CGPoint, CGFloat, CGFloat)? {
         let delta = b - a
         guard delta.x.isFinite, delta.y.isFinite else { return nil }
         var lower: CGFloat = 0, upper: CGFloat = 1
@@ -236,7 +222,7 @@ public enum PathOps {
             else if q < 0 { return nil }
         }
         guard lower <= upper else { return nil }
-        return (lower == 0 ? a : a + delta * lower, upper == 1 ? b : a + delta * upper)
+        return (lower == 0 ? a : a + delta * lower, upper == 1 ? b : a + delta * upper, lower, upper)
     }
 
     // Marching squares supplies unoriented contours. Put covered samples on the same side of every

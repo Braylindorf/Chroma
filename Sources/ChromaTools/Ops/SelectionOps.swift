@@ -28,6 +28,13 @@ public enum SelectionOps {
         let bounds = path.boundingBoxOfPath.intersection(CGRect(origin: .zero, size: canvas.cgSize))
         guard !bounds.isNull, !bounds.isEmpty else { return Selection(size: canvas) }
         let rect = IntRect(enclosing: bounds)
+        let coverage = rasterizeCoverage(path, in: rect, antiAlias: antiAlias, rule: rule)
+        var mask = GrayBuffer(size: canvas)
+        mask.placeCoverage(coverage, at: rect.origin)
+        return feather(Selection(mask: mask, nonZeroWithin: rect), radius: radius)
+    }
+
+    static func rasterizeCoverage(_ path: CGPath, in rect: IntRect, antiAlias: Bool, rule: CGPathFillRule) -> GrayBuffer {
         var coverage = GrayBuffer(size: rect.size)
         coverage.data.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: rect.width, height: rect.height,
@@ -35,15 +42,13 @@ public enum SelectionOps {
                                           space: CGColorSpaceCreateDeviceGray(),
                                           bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
             context.setShouldAntialias(antiAlias)
-            context.translateBy(x: -bounds.integral.minX, y: CGFloat(rect.maxY))
+            context.translateBy(x: -CGFloat(rect.x), y: CGFloat(rect.maxY))
             context.scaleBy(x: 1, y: -1)
             context.setFillColor(gray: 1, alpha: 1)
             context.addPath(path)
             context.fillPath(using: rule)
         }
-        var mask = GrayBuffer(size: canvas)
-        mask.placeCoverage(coverage, at: rect.origin)
-        return feather(Selection(mask: mask, nonZeroWithin: rect), radius: radius)
+        return coverage
     }
 
     /// Flood/global color match on `image` from `seed` (Magic Wand). Tolerance 0…255.
@@ -226,26 +231,30 @@ public enum SelectionOps {
     /// Gaussian feather with sigma equal to half the feather radius. Three sliding box filters
     /// approximate the separable Gaussian in time independent of the kernel radius.
     public static func feather(_ s: Selection, radius: Double) -> Selection {
-        guard let bounds = s.bounds, radius.isFinite, radius > 0 else { return s }
-        let sigma = min(radius, Double(max(s.size.width, s.size.height))) / 2
-        let ideal = (4 * sigma * sigma + 1).squareRoot()
-        let lower = max(1, Int(ideal) - (Int(ideal).isMultiple(of: 2) ? 1 : 0))
-        let upper = lower + 2
-        let passesAtLower = clamp(Int(((12 * sigma * sigma - Double(3 * lower * lower + 12 * lower + 9))
-                                        / Double(-4 * lower - 4)).rounded()), 0, 3)
-        let widths = (0..<3).map { $0 < passesAtLower ? lower : upper }
+        let widths = featherBoxWidths(radius: radius, canvas: s.size)
+        guard let bounds = s.bounds, !widths.isEmpty else { return s }
         let padding = widths.reduce(0) { $0 + $1 / 2 }
-        guard padding > 0 else { return s }
 
         // Keep a halo outside the canvas for intermediate passes. A feather can spread beyond
         // the canvas edge and back in on subsequent passes.
         let halo = min(padding, max(s.size.width, s.size.height))
         let rect = bounds.insetBy(dx: -halo, dy: -halo)
         var blurred = s.mask.coverage(in: rect)
-        for width in widths where width > 1 { blurred = boxFilter(blurred, width: width) }
+        for width in widths { blurred = boxFilter(blurred, width: width) }
         var output = GrayBuffer(size: s.size)
         output.placeCoverage(blurred, at: rect.origin)
         return Selection(mask: output, nonZeroWithin: rect)
+    }
+
+    static func featherBoxWidths(radius: Double, canvas: IntSize) -> [Int] {
+        guard radius.isFinite, radius > 0 else { return [] }
+        let sigma = min(radius, Double(max(canvas.width, canvas.height))) / 2
+        let ideal = (4 * sigma * sigma + 1).squareRoot()
+        let lower = max(1, Int(ideal) - (Int(ideal).isMultiple(of: 2) ? 1 : 0))
+        let upper = lower + 2
+        let passesAtLower = clamp(Int(((12 * sigma * sigma - Double(3 * lower * lower + 12 * lower + 9))
+                                        / Double(-4 * lower - 4)).rounded()), 0, 3)
+        return (0..<3).map { $0 < passesAtLower ? lower : upper }.filter { $0 > 1 }
     }
 
     /// Expand by a Euclidean radius, including around corners.
@@ -340,7 +349,7 @@ public enum SelectionOps {
         return Selection(mask: mask)
     }
 
-    private static func boxFilter(_ input: GrayBuffer, width: Int) -> GrayBuffer {
+    static func boxFilter(_ input: GrayBuffer, width: Int) -> GrayBuffer {
         var output = GrayBuffer(size: input.size)
         let flags = vImage_Flags(kvImageBackgroundColorFill)
         let result = input.data.withUnsafeBytes { src in

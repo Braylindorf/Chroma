@@ -149,13 +149,13 @@ final class BrushTool: Tool {
     }
 
     /// Extends a generated path stroke along an already flattened segment.
-    func extendPath(to point: CGPoint, _ ctx: any ToolContext) {
-        process(.pathLine(BrushSample(ToolEvent(location: point))), ctx)
+    func extendPath(to sample: ToolEvent, _ ctx: any ToolContext) {
+        process(.pathLine(BrushSample(sample)), ctx)
     }
 
     /// Starts a disconnected contour while retaining this stroke's accumulated coverage.
-    func breakPath(from end: CGPoint, to next: CGPoint, _ ctx: any ToolContext) {
-        process(.pathBreak(end: BrushSample(ToolEvent(location: end)), next: BrushSample(ToolEvent(location: next))), ctx)
+    func breakPath(from end: ToolEvent, to next: ToolEvent, _ ctx: any ToolContext) {
+        process(.pathBreak(end: BrushSample(end), next: BrushSample(next)), ctx)
     }
 
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {

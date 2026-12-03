@@ -109,17 +109,28 @@ public extension EditorSession {
     }
 
     /// Fills the active path into the active pixel layer.
-    func fillPath(color: RGBA, opacity: Double = 1, blendMode: BlendMode = .normal) {
+    func fillPath(color: RGBA, opacity: Double = 1, blendMode: BlendMode = .normal,
+                  feather: Double = 0, antiAlias: Bool = true, preserveTransparency: Bool = false) {
         preparePathCommand()
         guard let path = document.activePath, !path.isEmpty else { showMessage("Draw a path first."); return }
-        PathOps.fill(path, in: self, color: color, opacity: opacity, blendMode: blendMode)
+        if let reason = pathAvailability.paint.fill(preserveTransparency: preserveTransparency) {
+            showMessage(reason)
+            return
+        }
+        PathOps.fill(path, in: self, color: color, opacity: opacity, blendMode: blendMode,
+                     feather: feather, antiAlias: antiAlias, preserveTransparency: preserveTransparency)
     }
 
     /// Strokes the active path with the chosen brush and its current settings.
-    func strokePath(with tool: ToolID) {
+    func strokePath(with tool: ToolID, simulatePressure: Bool = false) {
         preparePathCommand()
         guard let path = document.activePath, !path.isEmpty else { showMessage("Draw a path first."); return }
-        PathOps.stroke(path, in: self, with: tool)
+        if let reason = pathAvailability.paint.stroke(with: tool) { showMessage(reason); return }
+        if simulatePressure, let reason = PathOps.pressureUnavailableReason(for: tool, options: options.paint) {
+            showMessage(reason)
+            return
+        }
+        PathOps.stroke(path, in: self, with: tool, simulatePressure: simulatePressure)
     }
 
     private func preparePathCommand() {

@@ -70,9 +70,9 @@ extension EditorSession {
     }
 
     /// Footer: Stroke path with brush.
-    func strokeActivePath(with tool: ToolID? = nil) {
+    func strokeActivePath(with tool: ToolID? = nil, simulatePressure: Bool = false) {
         let tool = tool ?? pathStrokeTool
-        runPathCommand({ $0.stroke(with: tool) }) { strokePath(with: tool) }
+        runPathCommand({ $0.stroke(with: tool) }) { strokePath(with: tool, simulatePressure: simulatePressure) }
     }
 
     /// Footer and ⌘-click on a row: Load path as a selection. Shift adds, Option subtracts, both intersect.

@@ -619,17 +619,24 @@ maps anchors and handles through the same affine geometry changes as guides, pre
 
 `PathEditingTool` keeps provisional geometry in the AppKit overlay during a gesture and writes it on release.
 Commands, tool switches and Undo discard a path drag while the pointer is down. Return or Escape with the
-pointer up ends the open subpath and hides the active path. The path outline remains visible across tool switches.
+pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
+move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
+to the document and each press commits one history step. The path outline remains visible across tool switches.
 Shape mode, vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 `PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's
 50% coverage edge while keeping the opposite winding of holes. Make Work Path replaces the pixel selection
-with the traced path in one step. Fill Path clips to the pixel selection, honors pixel transparency locks and
-uses color luma on a mask. Stroke Path runs the selected brush along straight segments and flattened curves
-using its dab spacing, bypassing pointer smoothing and interpolation. It honors the current pixels or mask
-target and commits once. Geometry and selection conversion work in native CMYK. Fill Path and Stroke Path
-require a non-CMYK document.
+with the traced path in one step. Fill Path offers feathering, antialiasing and an option to preserve pixel
+alpha. It clips the result to the pixel selection, honors transparency locks and uses color luma on a mask.
+Coverage is calculated within path bounds and the feather halo. Feathering on word masks and exact or floating-point
+pixels retains fractional coverage through the blur and the selection intersection.
+
+Stroke Path runs the selected brush along straight segments and flattened curves using its dab spacing, bypassing
+pointer smoothing and interpolation. Simulate pressure follows arc length, tapering both ends of each open
+subpath. Closed and point-only subpaths use full pressure. Stroke Path honors the current pixel or mask target and
+commits once. Geometry and selection conversion work in native CMYK. Fill Path and Stroke Path require a
+non-CMYK document.
 
 ## Crop
 

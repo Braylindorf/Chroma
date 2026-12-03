@@ -76,6 +76,8 @@ final class HostedPanel {
         var help: String
         var isEnabled: Bool
         var frame: NSRect
+        /// A checkbox's or switch's state, which it holds as a number. Nil for anything else.
+        @MainActor var isChecked: Bool? { (HostedPanel.attribute(node, "accessibilityValue") as? NSNumber)?.boolValue }
     }
 
     var elements: [Element] {

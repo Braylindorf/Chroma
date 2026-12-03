@@ -42,6 +42,18 @@ public enum ToolKey: Sendable, Equatable {
     case `return`, escape, delete, tab
     case up, down, left, right
     case character(String)
+
+    /// Arrow nudge in document pixels, independent of the view transform.
+    func nudgeDelta(modifiers: ToolModifiers) -> IntPoint? {
+        let step = modifiers.contains(.shift) ? 10 : 1
+        switch self {
+        case .left: return IntPoint(x: -step, y: 0)
+        case .right: return IntPoint(x: step, y: 0)
+        case .up: return IntPoint(x: 0, y: -step)
+        case .down: return IntPoint(x: 0, y: step)
+        default: return nil
+        }
+    }
 }
 
 public enum ToolCursor: Sendable, Equatable {

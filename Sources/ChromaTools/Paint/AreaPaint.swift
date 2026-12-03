@@ -19,22 +19,23 @@ struct AreaPaintResult: Sendable {
 extension PaintDestination {
     /// Renders from the captured base into a worker-owned copy of the initial layer.
     func render(into layer: inout Layer, in region: IntRect, mode: BlendMode, opacity: Float,
-                dither: ((Int, Int) -> Float)? = nil, color: (Int, Int) -> SIMD4<Float>) -> IntRect? {
+                dither: ((Int, Int) -> Float)? = nil, preservingTransparency: Bool = false,
+                maskCoverage: ((Int, Int) -> Float)? = nil, maskExtent: IntRect? = nil, color: (Int, Int) -> SIMD4<Float>) -> IntRect? {
         let area = region.intersection(selectionBounds)
         guard !area.isEmpty, opacity > 0 else { return nil }
         var changed = false
         let selected = selection
-        let preserve = preserveTransparency
+        let preserve = preserveTransparency || preservingTransparency
         if isMask {
             guard var mask = layer.mask else { return nil }
             layer.mask = nil
-            let unexpanded = mask.containPaintArea(area, canvas: selectionBounds)
+            let unexpanded = mask.containPaintArea(area, canvas: maskExtent ?? selectionBounds)
             let origin = mask.origin, stride = mask.size.width
             func paint<T: Equatable>(_ pixels: UnsafeMutableBufferPointer<T>, quantize: (SIMD4<Float>) -> T) -> Bool {
                 var changed = false
                 for y in area.minY..<area.maxY {
                     for x in area.minX..<area.maxX {
-                        let k = (selected?.value(x, y) ?? 1) * opacity
+                        let k = (maskCoverage?(x, y) ?? selected?.value(x, y) ?? 1) * opacity
                         if k == 0 { continue }
                         let src = grayPaint(color(x, y))
                         if src.w == 0 { continue }

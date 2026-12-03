@@ -185,15 +185,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             return true
         }
         guard !hasPendingState else { return false }
-        let step = modifiers.contains(.shift) ? 10 : 1
-        let delta: IntPoint
-        switch key {
-        case .left: delta = IntPoint(x: -step, y: 0)
-        case .right: delta = IntPoint(x: step, y: 0)
-        case .up: delta = IntPoint(x: 0, y: -step)
-        case .down: delta = IntPoint(x: 0, y: step)
-        default: return false
-        }
+        guard let delta = key.nudgeDelta(modifiers: modifiers) else { return false }
         if var gesture = makeMove(ctx, from: .zero, snapping: false) {
             gesture.delta = gesture.clamped(delta)
             guard gesture.delta != .zero else { return true }
