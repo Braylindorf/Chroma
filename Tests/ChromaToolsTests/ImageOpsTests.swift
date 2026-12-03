@@ -5,6 +5,56 @@ import Metal
 import Testing
 
 @Suite struct ImageOpsTests {
+    @Test func perspectiveCropClipsOffsetMaskEquallyAtBothDepths() throws {
+        let canvas = IntSize(width: 112, height: 104)
+        let output = IntSize(width: 61, height: 52)
+        let corners = [CGPoint(x: 45.2, y: 8.1), CGPoint(x: 53.2, y: 8.1),
+                       CGPoint(x: 90.4, y: 70.3), CGPoint(x: 8.1, y: 70.3)]
+        var mask = LayerMask(size: IntSize(width: 41, height: 88), fill: 103, origin: IntPoint(x: 32, y: -12))
+        for y in 0..<mask.size.height {
+            for x in 0..<mask.size.width { mask.buffer[x, y] = UInt8((x * 5 + y * 3) % 201) }
+        }
+
+        let mapping = try #require(ImageMapping(rectifying: corners, to: IntRect(size: output)))
+        let (u, v, t) = mapping.forward.columns
+        let stored = mask.bounds.offset(by: mask.origin)
+        let weights = stored.cgRect.corners.map { u.z * $0.x + v.z * $0.y + t.z }
+        // The stored rectangle crosses the projective horizon. Its intersection with the crop quad does not.
+        #expect(weights.contains { $0 < 0 })
+        #expect(weights.contains { $0 > 0 })
+
+        func crop(_ depth: BitDepth) throws -> LayerMask {
+            var doc = Document(size: canvas, pixelFormat: depth.pixelFormat, background: nil)
+            doc.bitDepth = depth
+            var layer = Layer.pixels("Masked", format: depth.pixelFormat)
+            layer.mask = mask
+            if depth == .sixteen { layer.mask?.promoteTo16Bit() }
+            doc.insert(layer, above: nil)
+            doc.setActiveLayer(layer.id)
+            let (result, _) = try ImageOps.perspectiveCrop(doc, corners: corners, size: output, resolution: 72,
+                                                           interpolation: .bilinear, shouldContinue: { true })
+            return try #require(result.activeLayer?.mask)
+        }
+
+        let byte = try crop(.eight)
+        let word = try crop(.sixteen)
+        #expect(byte.origin == word.origin)
+        #expect(byte.size == word.size)
+        #expect(byte.defaultValue == 103 && word.defaultValue == 103)
+        #expect(!byte.size.isEmpty)
+        #expect(byte.buffer.data.contains { $0 != 103 })
+        #expect(byte.code(atDocument: IntPoint(x: 0, y: output.height - 1)) == 103 * 257)
+        var maxDifference = 0
+        for y in 0..<output.height {
+            for x in 0..<output.width {
+                let p = IntPoint(x: x, y: y)
+                maxDifference = max(maxDifference, abs(Int(byte.code(atDocument: p)) - Int(word.code(atDocument: p))))
+            }
+        }
+        // Independent rounding to a byte and to a word can differ by half a byte step plus half a word step.
+        #expect(maxDifference <= 129)
+    }
+
     @Test func nearestResizePreservesPremultipliedPixelsAndMovesMasks() throws {
         let halfRed = RGBA(r: 1, g: 0, b: 0, a: 0.5)
         var pixels = PixelBuffer(width: 2, height: 2, fill: halfRed)

@@ -250,26 +250,11 @@ struct ContentAwareEdit: Sendable {
                 }
             }
             image = .raster(raster)
-        case .mask(var target):
-            // Layer masks can be offset. Only the area covered by the stored mask is a paint target.
-            let hit = mask.rect.intersection(target.bounds.offset(by: target.origin))
-            var changed = false
-            for y in hit.minY..<hit.maxY {
-                try cancellation.check()
-                for x in hit.minX..<hit.maxX {
-                    let u = x - target.origin.x, v = y - target.origin.y
-                    let before = grayPixel(target.buffer[u, v])
-                    let after = mix(before, with: pixels[x, y], coverage: mask[x, y], includeClear: includeClear)
-                    guard before != after else { continue }
-                    let value = UInt8((clamp(after.x, 0, 1) * 255).rounded())
-                    if target.buffer[u, v] != value {
-                        target.buffer[u, v] = value
-                        changed = true
-                    }
-                }
+        case .mask(let target):
+            let edited = try writeMask(target, in: mask.rect, cancellation: cancellation) { original, x, y in
+                mix(original, with: pixels[x, y], coverage: mask[x, y], includeClear: includeClear)
             }
-            if changed { target.touch() }
-            image = .mask(target)
+            image = .mask(edited)
         default:
             throw ContentAwareError.unavailable
         }
@@ -323,29 +308,48 @@ struct ContentAwareEdit: Sendable {
                 }
             }
             image = .raster(raster)
-        case .mask(var target):
-            let hit = area.intersection(target.bounds.offset(by: target.origin))
-            let origin = target.origin
-            let width = target.size.width
-            var changed = false
-            try target.wordBuffer?.data.withUnsafeMutableBufferPointer { words in
-                for y in hit.minY..<hit.maxY {
-                    try cancellation.check()
-                    for x in hit.minX..<hit.maxX {
-                        let index = (y - origin.y) * width + x - origin.x
-                        let before = Float(words[index]) / 65535
-                        let candidate = Exact16.quantize(result(SIMD4(before, before, before, 1), x, y).x)
-                        if candidate != words[index] {
-                            words[index] = candidate
-                            changed = true
-                        }
-                    }
-                }
-            }
-            if changed { target.touch() }
-            image = .mask(target)
+        case .mask(let target):
+            image = .mask(try writeMask(target, in: area, cancellation: cancellation, result: result))
         default:
             throw ContentAwareError.unavailable
         }
+    }
+
+    private func writeMask(_ original: LayerMask, in area: IntRect, cancellation: RetouchCancellation,
+                           result: (SIMD4<Float>, Int, Int) -> SIMD4<Float>) throws -> LayerMask {
+        guard !area.isEmpty else { return original }
+        guard original.canContainPaintArea(area) else { throw ContentAwareError.maskExpansionTooLarge }
+        try cancellation.check()
+        var target = original
+        _ = target.containPaintArea(area, canvas: area)
+        let origin = target.origin, width = target.size.width
+
+        func paint<Code: FixedWidthInteger>(_ pixels: UnsafeMutableBufferPointer<Code>,
+                                            quantize: (Float) -> Code) throws -> Bool {
+            var changed = false
+            for y in area.minY..<area.maxY {
+                try cancellation.check()
+                let row = (y - origin.y) * width - origin.x
+                for x in area.minX..<area.maxX {
+                    let index = row + x
+                    let before = Float(pixels[index]) / Float(Code.max)
+                    let candidate = quantize(result(SIMD4(before, before, before, 1), x, y).x)
+                    guard candidate != pixels[index] else { continue }
+                    pixels[index] = candidate
+                    changed = true
+                }
+            }
+            return changed
+        }
+
+        let changed: Bool
+        if target.is16Bit {
+            changed = try target.wordBuffer?.data.withUnsafeMutableBufferPointer { try paint($0, quantize: Exact16.quantize) } ?? false
+        } else {
+            changed = try target.buffer.data.withUnsafeMutableBufferPointer { try paint($0, quantize: coverageByte) }
+        }
+        guard changed else { return original }
+        target.touch()
+        return target
     }
 }

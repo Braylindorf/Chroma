@@ -68,4 +68,69 @@ struct ContentAwareEngineTests {
                                 donorSelection: nil, cancellation: cancellation)
         }
     }
+
+    @MainActor
+    private func maskEdit(depth: BitDepth, outside: UInt8, holeRect: IntRect,
+                          donor: UInt8) throws -> (LayerMask, LayerMask) {
+        let ctx = MockToolContext(Document(size: rect.size, pixelFormat: depth.pixelFormat, background: nil))
+        let origin = IntPoint(x: 34, y: 12)
+        var mask = LayerMask(size: IntSize(width: 30, height: 35), fill: outside, origin: origin)
+        mask.buffer[4, 4] = 200
+        if depth == .sixteen { mask.promoteTo16Bit() }
+        var layer = Layer.pixels("Offset", format: depth.pixelFormat)
+        layer.mask = mask
+        ctx.document.insert(layer, above: nil)
+        ctx.document.setActiveLayer(layer.id)
+        ctx.paintTarget = .mask
+
+        var coverage = GrayBuffer(size: rect.size)
+        var selected = GrayBuffer(size: holeRect.size, value: 255)
+        selected[2, 2] = 0
+        selected[3, 2] = 128
+        coverage.placeCoverage(selected, at: holeRect.origin)
+        let selection = Selection(mask: coverage)
+        ctx.document.selection = selection
+        let destination = try #require(PaintDestination(ctx, allowsExact16: true))
+        let clippedSelection = try ContentAwareMask(selection, canvas: rect)
+        let hole = try #require(clippedSelection)
+        var options = ContentAwareOptions()
+        options.color = 0
+        let sample: ContentAwareSampler = { region in
+            Array(repeating: grayPixel(donor), count: region.area)
+        }
+        let edit = ContentAwareEdit(destination: destination, sample: sample, options: options, mode: .rgb)
+        let result = try edit.apply(.fill(donorSelection: nil), hole: hole, cancellation: RetouchCancellation())
+        guard case .mask(let edited) = result.image else { throw ContentAwareError.unavailable }
+        return (mask, edited)
+    }
+
+    @MainActor @Test(arguments: [BitDepth.eight, .sixteen], [UInt8(0), 255])
+    func fillWritesPastOffsetMaskEdgeAndHonorsSelection(_ depth: BitDepth, _ outside: UInt8) throws {
+        // The first edit crosses the left stored edge. The second never intersects the stored mask.
+        for region in [IntRect(x: 27, y: 23, width: 16, height: 11), IntRect(x: 15, y: 23, width: 12, height: 11)] {
+            let (before, after) = try maskEdit(depth: depth, outside: outside, holeRect: region, donor: 70)
+            #expect(after.identity == before.identity)
+            #expect(after.revision != before.revision)
+            #expect(after.is16Bit == (depth == .sixteen))
+            let outsideCode = UInt16(outside) * 257
+            let blend = Float(outside) + (70 - Float(outside)) * 128 / 255
+            let feathered = depth == .sixteen ? UInt16((blend * 257).rounded()) : UInt16(blend.rounded()) * 257
+            #expect(after.code(atDocument: region.origin) == 70 * 257)
+            #expect(after.code(atDocument: IntPoint(x: region.maxX - 1, y: region.maxY - 1)) == 70 * 257)
+            #expect(after.code(atDocument: region.origin + IntPoint(x: 2, y: 2)) == outsideCode)
+            #expect(after.code(atDocument: region.origin + IntPoint(x: 3, y: 2)) == feathered)
+            #expect(after.code(atDocument: region.origin + IntPoint(x: -1, y: 0)) == outsideCode)
+            #expect(after.code(atDocument: IntPoint(x: 38, y: 16)) == 200 * 257)
+        }
+    }
+
+    @MainActor @Test(arguments: [BitDepth.eight, .sixteen], [UInt8(0), 255])
+    func noopFillPreservesOffsetMaskStorage(_ depth: BitDepth, _ outside: UInt8) throws {
+        let region = IntRect(x: 27, y: 23, width: 16, height: 11)
+        let (before, after) = try maskEdit(depth: depth, outside: outside, holeRect: region, donor: outside)
+        #expect(after.revision == before.revision)
+        #expect(after.origin == before.origin)
+        #expect(after.buffer == before.buffer)
+        #expect(after.wordBuffer == before.wordBuffer)
+    }
 }

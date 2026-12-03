@@ -1,3 +1,4 @@
+import AppKit
 import ChromaCore
 import ChromaTools
 @testable import ChromaUI
@@ -16,6 +17,7 @@ struct ContentAwareWorkflowTests {
 
     private func fixture(mode: ColorMode = .rgb, depth: BitDepth = .eight, selection: Bool = true,
                          transparent: Bool = false, mask: Bool = false) -> EditorSession {
+        _ = NSApplication.shared
         let size = IntSize(width: 80, height: 64)
         var d = Document(size: size, pixelFormat: depth.pixelFormat, background: nil)
         d.colorMode = mode
@@ -28,19 +30,124 @@ struct ContentAwareWorkflowTests {
             $0.surface.fill(premultiplied: defect.premultiplied, in: Self.area)
         }
         if mask {
-            var layerMask = LayerMask(size: size, fill: 70)
+            let origin = IntPoint(x: 5, y: 7)
+            var layerMask = LayerMask(size: size, fill: 70, origin: origin)
             for y in Self.area.minY..<Self.area.maxY {
-                for x in Self.area.minX..<Self.area.maxX { layerMask.buffer[x, y] = 255 }
+                for x in Self.area.minX..<Self.area.maxX { layerMask.buffer[x - origin.x, y - origin.y] = 255 }
             }
+            if depth == .sixteen { layerMask.promoteTo16Bit() }
             layerMask.touch()
             layer.mask = layerMask
         }
         d.insert(layer, above: nil)
         d.setActiveLayer(layer.id)
         if selection { d.selection = Selection(rect: Self.area, canvas: d.size) }
-        let s = EditorSession(document: d, name: "Content-aware", app: AppModel())
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("content-aware")), files: [])
+        let s = EditorSession(document: d, name: "Content-aware", app: app)
         s.options.contentAware.color = 0
         return s
+    }
+
+    @Test(arguments: [BitDepth.eight, .sixteen])
+    func fillOnOffsetMaskIsUndoableAndLeavesRasterUntouched(_ depth: BitDepth) throws {
+        let s = fixture(depth: depth, mask: true)
+        let original = try #require(s.document.activeLayer?.mask)
+        let revision = s.document.activeLayer?.raster?.surface.storageRevision
+        let selected = s.document.selection
+        let p = IntPoint(x: 23, y: 23)
+        #expect(original.code(atDocument: p) == .max)
+        s.paintTarget = .mask
+        s.fillSelectionContentAware()
+        #expect(s.contentAwareProgress == "Content-Aware Fill")
+        s.endPendingToolEdits()
+        let edited = try #require(s.document.activeLayer?.mask)
+        #expect(s.history.entries.map(\.name) == ["Open", "Content-Aware Fill"])
+        #expect(edited.code(atDocument: p) == 70 * 257)
+        #expect(edited.origin == original.origin)
+        #expect(edited.identity == original.identity)
+        #expect(s.document.activeLayer?.raster?.surface.storageRevision == revision)
+        #expect(s.document.selection == selected)
+        s.undo()
+        #expect(s.document.activeLayer?.mask?.revision == original.revision)
+        #expect(s.document.activeLayer?.mask?.code(atDocument: p) == .max)
+        s.redo()
+        #expect(s.document.activeLayer?.mask?.revision == edited.revision)
+    }
+
+    @Test func cancellingMaskFillKeepsTheOriginalMaskAndHistory() throws {
+        let s = fixture(depth: .sixteen, mask: true)
+        let original = try #require(s.document.activeLayer?.mask)
+        s.paintTarget = .mask
+        s.fillSelectionContentAware()
+        #expect(s.contentAwareProgress == "Content-Aware Fill")
+        #expect(ContentAwareTools.cancelFill(in: s))
+        s.endPendingToolEdits()
+        #expect(s.contentAwareProgress == nil)
+        #expect(s.history.entries.count == 1)
+        #expect(s.document.activeLayer?.mask?.revision == original.revision)
+        #expect(s.document.activeLayer?.mask?.wordBuffer == original.wordBuffer)
+    }
+
+    @Test func fillAvailabilityTracksAnAdjustmentMaskWithoutASelection() throws {
+        let s = fixture(selection: false)
+        var adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        adjustment.mask = LayerMask(size: s.document.size, fill: 70)
+        adjustment.mask?.buffer[23, 23] = 255
+        let id = adjustment.id
+        #expect(s.availability.fill == nil)
+        s.perform("Add adjustment") { doc in
+            doc.insert(adjustment, above: doc.activeLayerID)
+            doc.setActiveLayer(id)
+        }
+        let pixelFacts = s.menuFacts
+        #expect(s.availability.fill?.contains("pixel layer") == true)
+        s.paintTarget = .mask
+        #expect(s.menuFacts != pixelFacts)
+        #expect(s.availability.fill == nil)
+        #expect(s.document.selection == nil)
+        s.perform("Hide adjustment") { doc in doc.updateLayer(id) { $0.isVisible = false } }
+        #expect(s.availability.fill?.contains("hidden") == true)
+        s.perform("Lock adjustment") { doc in
+            doc.updateLayer(id) { $0.isVisible = true; $0.locks.insert(.pixels) }
+        }
+        #expect(s.availability.fill?.contains("locked") == true)
+        #expect(s.document.selection == nil)
+
+        s.perform("Unlock adjustment") { doc in doc.updateLayer(id) { $0.locks.remove(.pixels) } }
+        s.setSelection(Selection(rect: Self.area, canvas: s.document.size), name: "Select area")
+        let original = try #require(s.document.activeLayer?.mask)
+        s.fillSelection(with: .black)
+        #expect(s.statusMessage == "Choose Content-Aware to fill a layer mask.")
+        #expect(s.document.activeLayer?.mask?.revision == original.revision)
+        s.fillSelectionContentAware()
+        s.endPendingToolEdits()
+        #expect(s.history.current.name == "Content-Aware Fill")
+        #expect(s.document.activeLayer?.mask?.value(atDocument: IntPoint(x: 23, y: 23)) == 70)
+    }
+
+    @Test(arguments: [false, true])
+    func fillSamplesTheRequestedLayers(_ sampleAllLayers: Bool) {
+        let s = fixture(depth: .thirtyTwo, transparent: true)
+        s.perform("Add backdrop") { doc in
+            var backdrop = Layer.pixels("Backdrop", format: doc.pixelFormat)
+            backdrop.withPixels { $0.surface.fill(premultiplied: SIMD4(0, 1, 0, 1), in: doc.bounds) }
+            doc.layers.insert(backdrop, at: 0)
+        }
+        let before = read(s, 23, 23)
+        let backdropRevision = s.document.layers.first?.raster?.surface.storageRevision
+        if sampleAllLayers { s.fillSelectionContentAware(sampleAllLayers: true) }
+        else { s.fillSelectionContentAware() }
+        s.endPendingToolEdits()
+        if sampleAllLayers {
+            #expect(read(s, 23, 23) == SIMD4(0, 1, 0, 1))
+            #expect(s.history.current.name == "Content-Aware Fill")
+        } else {
+            #expect(read(s, 23, 23) == before)
+            #expect(s.history.current.name == "Add backdrop")
+            #expect(s.statusMessage?.contains("source texture") == true)
+        }
+        #expect(s.document.layers.first?.raster?.surface.storageRevision == backdropRevision)
     }
 
     private func read(_ s: EditorSession, _ x: Int, _ y: Int) -> SIMD4<Float>? {

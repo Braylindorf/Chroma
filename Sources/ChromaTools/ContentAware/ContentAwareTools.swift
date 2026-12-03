@@ -13,13 +13,28 @@ public enum ContentAwareTools {
         }
     }
 
-    /// Applies Edit ▸ Fill ▸ Content-Aware without changing the active tool.
-    public static func fillSelection(in ctx: any ToolContext) {
-        if ctx.document.colorMode == .cmyk {
-            ctx.showMessage(ContentAwareError.unavailable.localizedDescription)
+    /// Explains why the active target cannot take a Content-Aware Fill, independent of whether there is a selection.
+    public static func fillTargetUnavailableReason(in document: Document, target: PaintTarget) -> String? {
+        if document.colorMode == .cmyk { return "Content-Aware Fill requires a non-CMYK document." }
+        let layer = document.activeLayer
+        if target == .mask, layer?.mask == nil { return "Select a layer mask first." }
+        return PaintDestination.unavailableReason(in: document, layer: layer, isMask: target == .mask,
+                                                  paintBounds: PaintDestination.paintBounds(in: document), allowsExact16: true)
+    }
+
+    /// Explains why Content-Aware Fill cannot run for the current selection and paint target.
+    public static func fillUnavailableReason(in document: Document, target: PaintTarget) -> String? {
+        if let reason = fillTargetUnavailableReason(in: document, target: target) { return reason }
+        return document.selection?.isEmpty == false ? nil : "Make a selection to fill."
+    }
+
+    /// Applies Edit ▸ Fill ▸ Content-Aware to the current paint target without changing the active tool.
+    public static func fillSelection(in ctx: any ToolContext, sampleAllLayers: Bool = false) {
+        if let reason = fillUnavailableReason(in: ctx.document, target: ctx.paintTarget) {
+            ctx.showMessage(reason)
             return
         }
-        (ctx.tool(for: .remove) as? RemoveTool)?.fillSelection(ctx)
+        (ctx.tool(for: .remove) as? RemoveTool)?.fillSelection(ctx, sampleAllLayers: sampleAllLayers)
     }
 
     /// Interrupts active synthesis, including Edit ▸ Fill while another tool is selected.

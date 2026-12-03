@@ -92,11 +92,12 @@ struct ContentAwareMask: Sendable {
 }
 
 enum ContentAwareError: LocalizedError, Equatable {
-    case areaTooLarge, noDonor, empty, unavailable, samplingFailed
+    case areaTooLarge, maskExpansionTooLarge, noDonor, empty, unavailable, samplingFailed
 
     var errorDescription: String? {
         switch self {
         case .areaTooLarge: "This area is too large. Work on smaller regions."
+        case .maskExpansionTooLarge: "Move the layer mask closer to the canvas before painting."
         case .noDonor: "There isn't enough opaque source texture near the area."
         case .empty: "Mark an area with pixels to edit."
         case .unavailable: "Content-aware edits require a non-CMYK document."

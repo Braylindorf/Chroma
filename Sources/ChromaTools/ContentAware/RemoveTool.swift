@@ -156,16 +156,8 @@ final class RemoveTool: ContentAwareTool {
         if !queued.isEmpty { startStrokes(queued.removeFirst(), ctx) }
     }
 
-    func fillSelection(_ ctx: any ToolContext) {
-        guard let selection = ctx.document.selection, !selection.isEmpty else {
-            ctx.showMessage("Make a selection to fill.")
-            return
-        }
-        guard ctx.paintTarget == .pixels else {
-            ctx.showMessage("Select the layer's pixel thumbnail to fill.")
-            return
-        }
-        guard let edit = edit(ctx, sampleAllLayers: false) else { return }
+    func fillSelection(_ ctx: any ToolContext, sampleAllLayers: Bool) {
+        guard let selection = ctx.document.selection, let edit = edit(ctx, sampleAllLayers: sampleAllLayers) else { return }
         start(edit, named: "Content-Aware Fill", ctx) { _ in
             guard let area = try ContentAwareMask(selection, canvas: edit.destination.bounds) else {
                 throw ContentAwareError.empty

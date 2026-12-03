@@ -9,20 +9,23 @@ struct FillDialog: View {
     @Environment(EditorSession.self) private var session
     @Environment(AppModel.self) private var app
     @Environment(\.closeDialog) private var close
-    @State private var contents: Contents = .foreground
+    @State private var contents: Contents
     @State private var custom = RGBA(r: 0.5, g: 0.5, b: 0.5)
     @State private var mode: LayerBlendMode = .normal
     @State private var opacity = 100.0
     @State private var preserve = false
+    @State private var sampleAllLayers = false
 
     enum Contents: String, CaseIterable { case foreground, background, color, black, gray, white, contentAware }
 
+    init(contents: Contents = .foreground) {
+        _contents = State(wrappedValue: contents)
+    }
+
     var body: some View {
-        let contentAwareProblem = session.menuFacts.colorMode == .cmyk
-            ? "Content-Aware Fill requires a non-CMYK document."
-            : session.snapshot.selection == nil ? "Make a selection to fill."
-            : session.paintTarget == .mask ? "Select the layer's pixel thumbnail to fill." : nil
-        let problem = session.pixelEditProblem ?? (contents == .contentAware ? contentAwareProblem : nil)
+        let problem = contents == .contentAware
+            ? ContentAwareTools.fillUnavailableReason(in: session.snapshot, target: session.paintTarget)
+            : session.availability.solidFill
         DialogFrame(title: "Fill", okDisabledReason: problem, width: 360, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 if let problem { InlineError(text: problem) }
@@ -44,7 +47,13 @@ struct FillDialog: View {
                             .environment(\.documentColors, session.layerRows.document.profile.interface)
                     }
                 }
-                if contents != .contentAware {
+                if contents == .contentAware {
+                    let samplingProblem = problem ?? (session.paintTarget == .mask ? "Layer masks sample their own coverage." : nil)
+                    Toggle("Sample All Layers", isOn: samplingProblem == nil ? $sampleAllLayers : .constant(false))
+                        .toggleStyle(.chroma)
+                        .disabled(samplingProblem != nil)
+                        .help(samplingProblem ?? "Sample the visible composite and write to the active layer.")
+                } else {
                     if session.menuFacts.colorMode == .cmyk {
                         NumericSliderRow(label: "Opacity", value: $opacity, range: 0...100, unit: "%")
                     } else { BlendingFields(mode: $mode, opacity: $opacity) }
@@ -77,9 +86,10 @@ struct FillDialog: View {
     private func ok() {
         if contents == .contentAware {
             close()
-            session.fillSelectionContentAware()
+            session.fillSelectionContentAware(sampleAllLayers: sampleAllLayers)
             return
         }
+        if let reason = session.availability.solidFill { session.showMessage(reason); return }
         if session.document.inkFormat != nil {
             Self.applyInkFill(contents, to: session, opacity: Float(opacity / 100), preserve: preserve)
             close()

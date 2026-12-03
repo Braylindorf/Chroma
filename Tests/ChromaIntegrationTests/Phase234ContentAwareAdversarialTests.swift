@@ -320,8 +320,9 @@ import Testing
         #expect(cmyk.history.entries.count == hC)
         #expect(cmyk.statusMessage != nil)
 
-        // 2. Remove & Patch work on layer masks; Content-Aware Move & Fill Content-Aware refuse masks!
+        // 2. Fill and Remove repair the mask. Content-Aware Move requires a pixel target.
         let appM = AppModel()
+        appM.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("content-aware-hostile-mask")), files: [])
         let sM = try makeSession(size: IntSize(width: 64, height: 64), app: appM)
         let idM = try #require(sM.document.activeLayerID)
         fillLayer(sM, idM, color: SIMD4(0.2, 0.5, 0.8, 1))
@@ -336,10 +337,13 @@ import Testing
 
         sM.setSelection(Selection(rect: IntRect(x: 28, y: 28, width: 8, height: 8), canvas: sM.document.size), name: "Dot")
         let hFM = sM.history.entries.count
-        sM.statusMessage = nil
         sM.fillSelectionContentAware()
-        #expect(sM.history.entries.count == hFM)
-        #expect(sM.statusMessage != nil)
+        await waitUntil { sM.pendingTool(for: .remove) == nil }
+        #expect(sM.history.entries.count == hFM + 1)
+        #expect(sM.document.layer(idM)?.mask?.value(atDocument: IntPoint(x: 32, y: 32)) == 255)
+        sM.undo()
+        #expect(sM.document.layer(idM)?.mask?.value(atDocument: IntPoint(x: 32, y: 32)) == 0)
+        let indexBeforeMove = sM.history.currentIndex
 
         sM.setActiveTool(.contentAwareMove)
         sM.statusMessage = nil
@@ -347,7 +351,7 @@ import Testing
         sM.activeTool.mouseDragged(ToolEvent(location: CGPoint(x: 48, y: 32)), sM)
         sM.activeTool.mouseUp(ToolEvent(location: CGPoint(x: 48, y: 32)), sM)
         await waitUntil { !sM.activeTool.hasPendingState }
-        #expect(sM.history.entries.count == hFM)
+        #expect(sM.history.currentIndex == indexBeforeMove)
         #expect(sM.statusMessage != nil)
 
         sM.deselect()

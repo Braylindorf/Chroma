@@ -594,6 +594,7 @@ public extension EditorSession {
     }
 
     func fillSelection(with color: RGBA, opacity: Float = 1, blendMode: BlendMode = .normal, preserveTransparency: Bool = false) {
+        if let reason = availability.solidFill { showMessage(reason); return }
         editActivePixels("Fill", allowsExact16: true) { r, d in
             PixelOps.fill(&r, canvas: d.size, selection: d.selection, color: d.constrainColor(color), opacity: opacity,
                           blendMode: blendMode, preserveTransparency: preserveTransparency || (r.surface.format == .rgba16u

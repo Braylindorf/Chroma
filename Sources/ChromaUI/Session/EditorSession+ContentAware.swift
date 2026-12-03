@@ -13,9 +13,9 @@ extension EditorSession {
         }
     }
 
-    func fillSelectionContentAware() {
+    func fillSelectionContentAware(sampleAllLayers: Bool = false) {
         endPreviewIfNeeded()
         endPendingToolEdits()
-        ContentAwareTools.fillSelection(in: self)
+        ContentAwareTools.fillSelection(in: self, sampleAllLayers: sampleAllLayers)
     }
 }

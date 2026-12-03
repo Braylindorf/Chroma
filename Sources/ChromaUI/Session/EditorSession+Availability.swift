@@ -32,6 +32,19 @@ public extension EditorSession {
             return nil
         }
 
+        var fill: String? {
+            if session.paintTarget == .mask {
+                return ContentAwareTools.fillTargetUnavailableReason(in: doc, target: .mask)
+            }
+            if let reason = exactPixelEdit { return reason }
+            if let id = doc.activeLayerID, !doc.isEffectivelyVisible(id) { return "The layer is hidden." }
+            return nil
+        }
+
+        var solidFill: String? {
+            fill ?? (session.paintTarget == .mask ? "Choose Content-Aware to fill a layer mask." : nil)
+        }
+
         var clearPixels: String? { exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) }
 
         public var needsSelection: String? { doc.selection == nil ? "Make a selection first." : nil }
@@ -215,7 +228,7 @@ public struct MenuFacts: Equatable, Sendable {
         clippingMaskReason = a.clippingMask
         reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
-                   a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.copyPixels, a.cutPixels, a.clearPixels]
+                   a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
         maskEnabled = active?.mask?.isEnabled

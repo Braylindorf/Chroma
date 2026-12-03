@@ -192,6 +192,45 @@ import Testing
         #expect(menu.isEnabled == (mode != .bitmap))
     }
 
+    // MARK: Fill
+
+    @Test func solidFillDialogExplainsWhyItCannotFillAMask() async throws {
+        let session = fillSession(maskTarget: true)
+        let host = HostedDialog(FillDialog().environment(session).environment(session.app))
+        defer { host.close() }
+        let ok = try await host.element("OK") { !$0.isEnabled }
+        #expect(!ok.isEnabled)
+        #expect(ok.help == "Choose Content-Aware to fill a layer mask.")
+    }
+
+    @Test(arguments: [false, true])
+    func contentAwareFillDialogStartsWithSamplingOff(_ maskTarget: Bool) async throws {
+        let session = fillSession(maskTarget: maskTarget)
+        let host = HostedDialog(FillDialog(contents: .contentAware).environment(session).environment(session.app))
+        defer { host.close() }
+        let help = maskTarget ? "Layer masks sample their own coverage." : "Sample the visible composite and write to the active layer."
+        let sample = try await host.element("Sample All Layers") { $0.help == help && $0.isEnabled == !maskTarget }
+        #expect(sample.help == help)
+        #expect(sample.isEnabled == !maskTarget)
+        #expect(!sample.isOn)
+        let ok = try await host.element("OK") { $0.isEnabled }
+        #expect(ok.isEnabled)
+    }
+
+    private func fillSession(maskTarget: Bool) -> EditorSession {
+        _ = NSApplication.shared
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("fill-dialog")), files: [])
+        var doc = ChromaCore.Document(size: Self.size, pixelFormat: .rgba8)
+        if let id = doc.activeLayerID {
+            doc.updateLayer(id) { $0.mask = LayerMask(size: Self.size) }
+        }
+        doc.selection = Selection(rect: IntRect(x: 4, y: 4, width: 8, height: 8), canvas: Self.size)
+        let session = EditorSession(document: doc, name: "Fill", app: app)
+        if maskTarget { session.paintTarget = .mask }
+        return session
+    }
+
     // MARK: Fixtures
 
     private static func session(_ mode: ColorMode, _ depth: BitDepth) throws -> EditorSession {
@@ -340,7 +379,8 @@ private func bitsPerSample(_ file: Data) -> Int? {
             let value = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() : nil
             let label = (methods.accessibilityLabel?() ?? nil) ?? ""
             found.append(Element(label: label.isEmpty ? value as? String ?? "" : label, help: (methods.accessibilityHelp?() ?? nil) ?? "",
-                                 isEnabled: methods.isAccessibilityEnabled?() ?? false, isOn: (value as? NSNumber)?.boolValue ?? false))
+                                 isEnabled: methods.isAccessibilityEnabled?() ?? false,
+                                 isOn: (value as? NSNumber)?.boolValue ?? ((value as? String) == "On")))
             for child in (methods.accessibilityChildren?() ?? nil) ?? [] { visit(child, level + 1) }
         }
         visit(host, 0)

@@ -150,6 +150,7 @@ public final class EditorSession: Identifiable, ToolContext {
             endPendingToolEdits()
             selectedPaintTarget = newValue
             layerRows.update(from: document, paintTarget: newValue)
+            refreshMenuFacts()
             refreshPathPaintAvailability()
         }
     }

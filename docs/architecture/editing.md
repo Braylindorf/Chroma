@@ -181,8 +181,9 @@ or target raster’s format.
   references keep unquantized state through every revisit and check the final words within one code.
 - Content-Aware Fill, Remove, Patch and Content-Aware Move sample associated Float32 from
   native tiles and write only the weighted edit. A move keeps the repaired backdrop in Float32
-  through overlap with the drop. Exact clipping uses the word mask’s stored extent and
-  document origin. Writeback retains hidden RGB when coverage rounds to zero and projects
+  through overlap with the drop. Mask writeback expands storage in document coordinates
+  using the outside default and retains the original mask if the encoded values match.
+  Writeback retains hidden RGB when coverage rounds to zero and projects
   edited Gray pixels through the working profile before encoding. The deterministic references
   check word-mask and raster outputs within one UInt16 code.
 - Image Size maps exact raster planes and word masks with the inverse pixel-center mapping in
@@ -479,10 +480,10 @@ must match the live document, active layer, paint target and selection revisions
 | Remove | `RemoveTool` marks a hole with a red brush overlay. Starting with Shift constrains the stroke to a straight line. With Remove After Each Stroke off, Return or Apply fills the marked strokes together. An existing selection restricts both the stroke and its donors. |
 | Patch | `ContentAwareDragTool` drags an existing selection or a provisional lasso. Source fills the selected area from where it is dropped. Destination fills the drop from the source. Normal translates and harmonically blends the donor. Content-Aware searches near the donor with Structure and Color controls. Transparent retains the target beneath transparent donor pixels. |
 | Content-Aware Move | The same drag places selected texture and updates the selection. Move synthesizes the vacated area, while Extend keeps the original. Transform On Drop enables resize handles and applies the drop on Return. |
-| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the active pixel layer, sampling outside the selection. |
+| Edit ▸ Fill ▸ Content-Aware | Fills the current selection on the pixel or mask paint target, sampling outside the selection. For pixel targets, Sample All Layers starts off and can be enabled to use the visible composite. With a mask selected, the Fill dialog's solid-color choices require switching to pixels. |
 
-RGB, Gray, Lab and Bitmap use the regular projection and history path. Native CMYK is gated. Remove and Patch
-can edit standalone layer masks. Move requires position and transparency to be unlocked. Sample All Layers
+RGB, Gray, Lab and Bitmap use the regular projection and history path. Native CMYK is gated. Remove, Patch and
+Fill can edit standalone layer masks. Move requires position and transparency to be unlocked. Sample All Layers
 uses regional Float32 composite readback where the document uses Float32, and writes only to the active layer.
 
 `ContentAwareEdit` limits the edit to a 2.25-megapixel bounding box with a 4096 px longest side, and limits the
