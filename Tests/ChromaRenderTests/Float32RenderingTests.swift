@@ -4,6 +4,35 @@ import Metal
 import Testing
 
 @Suite struct Float32RenderingTests {
+    @Test func softLightCompositesNegativeFloat32Backdrop() throws {
+        let size = IntSize(width: 1, height: 1)
+        let bounds = IntRect(size: size)
+        let backdrop = SIMD4<Float>(-0.25, 0, 1.0 / 1024, 1)
+        let source = SIMD4<Float>(0.375, 0.375, 0.125, 0.5)
+        var backdropRaster = RasterContent(format: .rgba32f)
+        backdropRaster.writeFloatPixels([backdrop], in: bounds, selection: nil)
+        var sourceRaster = RasterContent(format: .rgba32f)
+        sourceRaster.writeFloatPixels([source], in: bounds, selection: nil)
+        let background = Layer(name: "Backdrop", content: .pixels(backdropRaster))
+        var foreground = Layer(name: "Source", content: .pixels(sourceRaster))
+        foreground.blendMode = .softLight
+
+        let compositor = Compositor(context: try MetalContext())
+        var document = Document(size: size, pixelFormat: .rgba32f, layers: [background])
+        let backgroundColors = try compositor.samplePrecise(document, in: bounds).colors
+        try #require(backgroundColors == [backdrop])
+
+        document.layers.append(foreground)
+        let colors = try compositor.samplePrecise(document, in: bounds).colors
+        let actual = try #require(colors.first)
+        let expected = BlendMath.composite(src: source, dst: backdrop, mode: .softLight)
+        let tolerance: Float = 1.0 / 255 + 0.0005
+        for channel in 0..<4 {
+            #expect(actual[channel].isFinite, "Nonfinite GPU channel \(channel): \(actual)")
+            #expect(abs(actual[channel] - expected[channel]) <= tolerance)
+        }
+    }
+
     @Test func compositorAndFilterKeepFloat32Samples() throws {
         let size = IntSize(width: 5, height: 3)
         let bounds = IntRect(size: size)

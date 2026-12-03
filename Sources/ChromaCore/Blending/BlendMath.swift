@@ -70,8 +70,9 @@ public enum BlendMath {
         case .overlay: return hardLight(s, b)
         case .hardLight: return hardLight(b, s)
         case .softLight:
-            // Lightening uses the square-root curve, including deep shadows.
-            return s <= 0.5 ? b - (1 - 2 * s) * b * (1 - b) : b + (2 * s - 1) * (b.squareRoot() - b)
+            // Clamp the square-root input while preserving the signed backdrop.
+            return s <= 0.5 ? b - (1 - 2 * s) * b * (1 - b)
+                            : b + (2 * s - 1) * (max(b, 0).squareRoot() - b)
         case .vividLight: return s <= 0.5 ? burn(b, 2 * s) : dodge(b, 2 * s - 1)
         case .pinLight: return s <= 0.5 ? min(b, 2 * s) : max(b, 2 * s - 1)
         case .hardMix: return b + s >= 1 ? 1 : 0

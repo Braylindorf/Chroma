@@ -37,7 +37,7 @@ extension ShaderSources {
             case 10: return chroma_dodge(b, s);
             case 13: return chroma_hard_light(s, b);
             case 14: return s <= 0.5 ? b - (1.0 - 2.0 * s) * b * (1.0 - b)
-                                    : b + (2.0 * s - 1.0) * (sqrt(b) - b);
+                                    : b + (2.0 * s - 1.0) * (sqrt(max(b, 0.0f)) - b);
             case 15: return chroma_hard_light(b, s);
             case 16: return s <= 0.5 ? chroma_burn(b, 2.0 * s) : chroma_dodge(b, 2.0 * s - 1.0);
             case 18: return s <= 0.5 ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0);

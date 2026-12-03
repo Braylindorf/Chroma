@@ -22,6 +22,15 @@ import Testing
         == SIMD4(0.5, 0.25, 0, 1))
 }
 
+@Test func softLightCurveAroundZero() {
+    let backdrop = SIMD3<Float>(-0.25, 0, 1.0 / 1024)
+    #expect(BlendMath.blendColor(backdrop, SIMD3(repeating: 0.25), .softLight)
+        == SIMD3(-0.09375, 0, 1025.0 / 2_097_152))
+    #expect(BlendMath.blendColor(backdrop, SIMD3(repeating: 0.5), .softLight) == backdrop)
+    #expect(BlendMath.blendColor(backdrop, SIMD3(repeating: 0.75), .softLight)
+        == SIMD3(-0.125, 0, 33.0 / 2048))
+}
+
 @Test(arguments: BlendMode.allCases)
 func blendModeMatchesMetal(_ mode: BlendMode) throws {
     let size = IntSize(width: 43, height: 29)
