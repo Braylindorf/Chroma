@@ -19,6 +19,11 @@ final class WandTool: Tool {
     }
 }
 
+public extension SelectionOptions {
+    /// Quick Selection's brush diameters in document pixels, for the tool, its Size field and the bracket keys.
+    static let quickSelectionDiameters: ClosedRange<Double> = 1...2048
+}
+
 @MainActor
 final class QuickSelectionTool: Tool {
     let id = ToolID.quickSelection
@@ -183,5 +188,8 @@ final class QuickSelectionTool: Tool {
                 (center + CGPoint(x: 0, y: -r)).intPoint, (center + CGPoint(x: 0, y: r)).intPoint]
     }
 
-    private func diameter(_ value: Double) -> Double { value.isFinite ? clamp(value, 1, 2048) : 20 }
+    private func diameter(_ value: Double) -> Double {
+        let range = SelectionOptions.quickSelectionDiameters
+        return value.isFinite ? clamp(value, range.lowerBound, range.upperBound) : 20
+    }
 }

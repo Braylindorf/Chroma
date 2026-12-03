@@ -42,7 +42,8 @@ struct OptionsBar: View {
         case .eraser:
             OptionMenu(label: "Mode", selection: bind(\.paint.eraserMode), options: EraserMode.allCases,
                        title: { $0.rawValue.capitalized }, help: "Erase with a soft brush, a hard pencil or a square block", width: 80)
-            BrushControls(kp: \.paint.eraser, showsBlend: false)
+            BrushControls(kp: \.paint.eraser, showsHardness: EditorSession.hardnessKeyPath(for: tool, options: session.options) != nil,
+                          showsBlend: false)
         case .cloneStamp:
             BrushControls(kp: \.paint.cloneStamp)
             OptionToggle(title: "Aligned", isOn: bind(\.paint.cloneAligned), help: "Keep the source offset between strokes")
@@ -110,7 +111,8 @@ struct OptionsBar: View {
             SelectAndMaskButton()
         case .quickSelection:
             SelectionModeControl()
-            ScrubField(label: "Size", value: bind(\.selection.quickSelectionDiameter), range: 1...5000, unit: "px", help: "Brush diameter ([ and ] change it)")
+            ScrubField(label: "Size", value: bind(\.selection.quickSelectionDiameter), range: SelectionOptions.quickSelectionDiameters,
+                       unit: "px", help: "Brush diameter ([ and ] change it)")
             OptionToggle(title: "Sample All Layers", isOn: bind(\.selection.quickSelectionSampleAllLayers), help: "Find edges in the merged image")
             SelectAndMaskButton()
         case .move:
@@ -181,7 +183,8 @@ struct BrushControls: View {
                              help: "Pen pressure controls opacity")
         }
         if showsFlow {
-            ScrubField(label: "Flow", value: b(\.flow), range: 0.01...1, scale: 100, unit: "%", help: "Paint per dab (⇧ + number keys set it)")
+            ScrubField(label: "Flow", value: b(\.flow), range: 0.01...1, scale: 100, unit: "%",
+                       help: showsOpacity ? "Paint per dab (⇧ + number keys set it)" : "Paint per dab (number keys set it: 1 = 10%, 0 = 100%)")
         }
         if showsAirbrush {
             OptionIconToggle(symbol: "aqi.low", title: "Airbrush", isOn: b(\.airbrush), help: "Keep painting while the pointer rests")
@@ -401,24 +404,30 @@ private struct ShapeControls: View {
         // Paint colors like the foreground: numbers in the working profile (sRGB colors that become gray codes in
         // Grayscale), picked and shown through the document's profile.
         let colors = session.layerRows.document.profile.interface
-        OptionToggle(title: "Fill", isOn: bind(\.vector.fillEnabled), help: "Fill the shape")
-        ColorWell(label: "Fill color", color: Binding(
+        // A line is one stroke: Weight wide, in the stroke color with Stroke on and the fill color with it off.
+        let isLine = tool == .line
+        let strokeOn = session.options.vector.strokeEnabled
+        if !isLine { OptionToggle(title: "Fill", isOn: bind(\.vector.fillEnabled), help: "Fill the shape") }
+        ColorWell(label: isLine ? "Line color" : "Fill color", color: Binding(
             get: { session.options.vector.fillColor ?? app.foregroundColor },
             set: { session.options.vector.fillColor = $0 }), showsAlpha: true)
             .environment(\.documentColors, colors)
-            .disabled(because: session.options.vector.fillEnabled ? nil : "Turn on Fill to choose its color")
+            .disabled(because: isLine ? (strokeOn ? "The line uses the stroke color. Turn off Stroke to use this one." : nil)
+                      : session.options.vector.fillEnabled ? nil : "Turn on Fill to choose its color")
         OptionDivider()
-        OptionToggle(title: "Stroke", isOn: bind(\.vector.strokeEnabled), help: "Outline the shape")
-        let strokeOn = session.options.vector.strokeEnabled
+        OptionToggle(title: "Stroke", isOn: bind(\.vector.strokeEnabled),
+                     help: isLine ? "Draw the line in the stroke color" : "Outline the shape")
         ColorWell(label: "Stroke color", color: bind(\.vector.strokeColor), showsAlpha: true)
             .environment(\.documentColors, colors)
             .disabled(because: strokeOn ? nil : "Turn on Stroke to choose its color")
-        ScrubField(label: "Width", value: bind(\.vector.strokeWidth), range: 0...1000, unit: "px", precision: 1,
-                   help: strokeOn ? "Stroke width" : "Turn on Stroke to set its width")
-            .disabled(!strokeOn)
-        OptionMenu(label: "", selection: bind(\.vector.strokeAlignment), options: StrokeAlignment.allCases,
-                   title: { $0.rawValue.capitalized }, help: strokeOn ? "Where the stroke sits on the outline" : "Turn on Stroke to align it", width: 80)
-            .disabled(!strokeOn)
+        if !isLine {
+            ScrubField(label: "Width", value: bind(\.vector.strokeWidth), range: 0...1000, unit: "px", precision: 1,
+                       help: strokeOn ? "Stroke width" : "Turn on Stroke to set its width")
+                .disabled(!strokeOn)
+            OptionMenu(label: "", selection: bind(\.vector.strokeAlignment), options: StrokeAlignment.allCases,
+                       title: { $0.rawValue.capitalized }, help: strokeOn ? "Where the stroke sits on the outline" : "Turn on Stroke to align it", width: 80)
+                .disabled(!strokeOn)
+        }
         OptionDivider()
         switch tool {
         case .rectangle:

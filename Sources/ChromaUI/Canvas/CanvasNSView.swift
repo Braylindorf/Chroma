@@ -1038,12 +1038,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         } else {
             lastDigit = (digit, time)
         }
-        if flow, let kp = EditorSession.brushKeyPath(for: session.activeToolID) {
-            session.options[keyPath: kp].flow = max(value, 0.01)
-            session.showMessage("Flow \(Int((value * 100).rounded()))%")
-        } else {
-            session.setQuickOpacity(max(value, 0.01))
-        }
+        session.setQuickOpacity(max(value, 0.01), flow: flow)
     }
 
     /// ⌥ with a painting tool samples color (Eyedropper) until released.

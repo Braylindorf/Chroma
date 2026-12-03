@@ -317,6 +317,34 @@ public extension EditorSession {
         }
     }
 
+    /// The hardness the options bar shows for `tool` and Shift-`[` / `]` change, if any. The Pencil and the Eraser's
+    /// Pencil and Block modes always draw a hard edge.
+    static func hardnessKeyPath(for tool: ToolID, options: ToolOptions) -> WritableKeyPath<ToolOptions, Double>? {
+        switch tool {
+        case .selectionBrush: \.selection.selectionBrushHardness
+        case .pencil: nil
+        case .eraser where options.paint.eraserMode != .brush: nil
+        default: brushKeyPath(for: tool)?.appending(path: \.hardness)
+        }
+    }
+
+    /// The strength the digit keys set for `tool`, with the name its options bar gives it. Nil when the bar shows none.
+    private static func strengthControl(for tool: ToolID) -> (name: String, value: WritableKeyPath<ToolOptions, Double>)? {
+        switch tool {
+        case .brush, .pencil, .eraser, .cloneStamp, .healingBrush, .patternStamp:
+            brushKeyPath(for: tool).map { ("Opacity", $0.appending(path: \.opacity)) }
+        case .paintBucket: ("Opacity", \.paint.fillOpacity)
+        case .magicEraser: ("Opacity", \.paint.magicEraserOpacity)
+        case .gradient: ("Opacity", \.paint.gradientOpacity)
+        case .spotHealing: ("Flow", \.paint.healing.flow)
+        case .mixerBrush: ("Flow", \.paint.mixerBrush.brush.flow)
+        case .sponge: ("Flow", \.paint.toningExposure)
+        case .dodge, .burn: ("Exposure", \.paint.toningExposure)
+        case .blur, .sharpen, .smudge: ("Strength", \.paint.retouchStrength)
+        default: nil
+        }
+    }
+
     /// `[` / `]`: the brush size steps.
     func stepBrushSize(up: Bool) {
         func step(_ d: Double) -> Double {
@@ -330,7 +358,8 @@ public extension EditorSession {
         }
         if let key = diameter {
             let d = options[keyPath: key]
-            options[keyPath: key] = clamp(up ? d + step(d) : d - step(max(d - 1, 1)), 1, 5000)
+            let range = key == \.selection.quickSelectionDiameter ? SelectionOptions.quickSelectionDiameters : 1...5000
+            options[keyPath: key] = clamp(up ? d + step(d) : d - step(max(d - 1, 1)), range.lowerBound, range.upperBound)
         } else if let kp = Self.brushKeyPath(for: activeToolID) {
             let d = options[keyPath: kp].diameter
             let next = up ? d + step(d) : d - step(max(d - 1, 1))
@@ -341,33 +370,31 @@ public extension EditorSession {
 
     /// Shift-`[` / `]`: hardness in 25% steps.
     func stepBrushHardness(up: Bool) {
-        func step(_ h: Double) -> Double { clamp(((h * 4).rounded() + (up ? 1 : -1)) / 4, 0, 1) }
-        if activeToolID == .selectionBrush {
-            options.selection.selectionBrushHardness = step(options.selection.selectionBrushHardness)
-        } else if let kp = Self.brushKeyPath(for: activeToolID) {
-            options[keyPath: kp].hardness = step(options[keyPath: kp].hardness)
+        guard let hardness = Self.hardnessKeyPath(for: activeToolID, options: options) else { return }
+        options[keyPath: hardness] = clamp(((options[keyPath: hardness] * 4).rounded() + (up ? 1 : -1)) / 4, 0, 1)
+    }
+
+    /// The brush flow Shift-digits set for `tool`. Nil when the options bar doesn't show it.
+    private static func flowControl(for tool: ToolID) -> (name: String, value: WritableKeyPath<ToolOptions, Double>)? {
+        switch tool {
+        case .colorReplacement, .backgroundEraser, .blur, .sharpen, .smudge, .dodge, .burn, .sponge: nil
+        default: brushKeyPath(for: tool).map { ("Flow", $0.appending(path: \.flow)) }
         }
     }
 
-    /// Digit keys: the active tool's paint strength or the active layer's opacity.
-    func setQuickOpacity(_ value: Double) {
+    /// Digit keys: the strength the active tool's options bar shows. A brush without one ignores them, and other
+    /// tools set the active layer's opacity. With Shift (`flow`) they set a brush's Flow if the bar shows it.
+    func setQuickOpacity(_ value: Double, flow: Bool = false) {
         let v = clamp(value, 0, 1)
-        let label = activeToolID == .mixerBrush ? "Flow" : "Opacity"
-        switch activeToolID {
-        case .mixerBrush: options.paint.mixerBrush.brush.flow = v
-        case .paintBucket: options.paint.fillOpacity = v
-        case .magicEraser: options.paint.magicEraserOpacity = v
-        case .gradient: options.paint.gradientOpacity = v
-        case .dodge, .burn: options.paint.toningExposure = v
-        case .blur, .sharpen, .smudge: options.paint.retouchStrength = v
-        default:
-            if let kp = Self.brushKeyPath(for: activeToolID) {
-                options[keyPath: kp].opacity = v
-            } else if let id = document.activeLayerID {
-                setOpacity(id, Float(v), commit: true)
-            }
+        let strength = (flow ? Self.flowControl(for: activeToolID) : nil) ?? Self.strengthControl(for: activeToolID)
+        if let strength {
+            options[keyPath: strength.value] = v
+        } else if Self.brushKeyPath(for: activeToolID) != nil {
+            return
+        } else if let id = document.activeLayerID {
+            setOpacity(id, Float(v), commit: true)
         }
-        showMessage("\(label) \(Int((v * 100).rounded()))%")
+        showMessage("\(strength?.name ?? "Opacity") \(Int((v * 100).rounded()))%")
     }
 
     // MARK: Saving
