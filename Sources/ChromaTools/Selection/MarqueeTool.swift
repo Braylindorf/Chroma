@@ -15,6 +15,8 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
         var modifiers: ToolModifiers = []
         var snapper: Snapper?
         var feedback: SnapFeedback?
+
+        var hasShape: Bool { dragged || options.marqueeStyle == .fixedSize }
     }
     private var gesture: Gesture?
     var snapFeedback: SnapFeedback? { gesture?.feedback }
@@ -64,6 +66,7 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        // Pointer-down modifiers set the selection mode. Geometry modifiers apply once dragging starts.
         if gesture?.dragged == true, !modifiers.contains(.space) {
             gesture?.modifiers = modifiers
             ctx.invalidateOverlay()
@@ -71,7 +74,7 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        guard let state = gesture, state.dragged || state.options.marqueeStyle == .fixedSize else { return [] }
+        guard let state = gesture, state.hasShape else { return [] }
         let rect = rectangle(state)
         let shape: OverlayItem = id == .ellipticalMarquee
             ? .path(CGPath(ellipseIn: rect, transform: nil), .dashed) : .rect(rect, .dashed)
@@ -88,7 +91,7 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
         guard let state = gesture else { return }
         gesture = nil
         defer { ctx.invalidateOverlay() }
-        guard state.dragged else {
+        guard state.hasShape else {
             if state.mode == .replace { SelectionGesture.finish(nil, in: ctx, name: id.displayName) }
             return
         }

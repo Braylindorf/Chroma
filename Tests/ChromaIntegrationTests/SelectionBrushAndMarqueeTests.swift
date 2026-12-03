@@ -6,6 +6,109 @@ import Testing
 
 @MainActor @Suite(.serialized)
 struct SelectionBrushAndMarqueeTests {
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee], SelectionMode.allCases)
+    func fixedSizeClickCommitsThePreviewInOneStep(_ id: ToolID, _ mode: SelectionMode) {
+        let session = makeSession()
+        let tool = selectFixedSizeMarquee(id, in: session)
+        let size = session.document.size
+        let base = Selection(rect: IntRect(x: 12, y: 12, width: 16, height: 20), canvas: size)
+        session.setSelection(base, name: "Initial Selection")
+        let modifiers: ToolModifiers = switch mode {
+        case .replace: []
+        case .add: [.shift]
+        case .subtract: [.option]
+        case .intersect: [.shift, .option]
+        }
+        let click = event(20, 16, modifiers.union(.control))
+        let rect = CGRect(x: 20, y: 16, width: 16, height: 12)
+        let make = id == .ellipticalMarquee ? SelectionOps.ellipse : SelectionOps.rectangle
+        let shape = make(rect, size, true, 0)
+        var expected = base
+        expected.combine(shape, mode: mode)
+
+        tool.mouseDown(click, session)
+        #expect(previewBounds(tool, in: session) == rect)
+        #expect(session.document.selection?.mask == base.mask)
+        #expect(session.history.entries.count == 2)
+        tool.mouseUp(click, session)
+        #expect(!tool.hasPendingState)
+        #expect(tool.overlay(session).isEmpty)
+        #expect(session.document.selection?.mask == expected.mask)
+        #expect(session.history.current.name == id.displayName)
+        #expect(session.history.entries.count == 3)
+        session.undo()
+        #expect(session.document.selection?.mask == base.mask)
+        session.redo()
+        #expect(session.document.selection?.mask == expected.mask)
+    }
+
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee])
+    func fixedSizeGeometryModifiersApplyOnceDragged(_ id: ToolID) {
+        let session = makeSession()
+        let tool = selectFixedSizeMarquee(id, in: session)
+        let click = event(20, 16, [.control])
+        let anchored = CGRect(x: 20, y: 16, width: 16, height: 12)
+        let centered = CGRect(x: 12, y: 10, width: 16, height: 12)
+        let modifiers: ToolModifiers = [.shift, .option, .control]
+        let make = id == .ellipticalMarquee ? SelectionOps.ellipse : SelectionOps.rectangle
+
+        tool.mouseDown(click, session)
+        tool.modifiersChanged(modifiers, session)
+        #expect(previewBounds(tool, in: session) == anchored)
+        tool.mouseUp(event(20, 16, modifiers), session)
+        #expect(session.document.selection?.mask == make(anchored, session.document.size, true, 0).mask)
+
+        tool.mouseDown(click, session)
+        let drag = event(30, 27, modifiers)
+        tool.mouseDragged(drag, session)
+        #expect(previewBounds(tool, in: session) == centered)
+        tool.mouseUp(drag, session)
+        #expect(session.document.selection?.mask == make(centered, session.document.size, true, 0).mask)
+    }
+
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee], [MarqueeStyle.normal, .fixedRatio])
+    func otherMarqueeClicksOnlyDeselectInNewSelectionMode(_ id: ToolID, _ style: MarqueeStyle) {
+        let session = makeSession()
+        let tool = select(id, in: session)
+        session.options.selection.marqueeStyle = style
+        let base = Selection(rect: IntRect(x: 8, y: 8, width: 12, height: 12), canvas: session.document.size)
+        session.setSelection(base, name: "Initial Selection")
+        let click = event(24, 24)
+        for mode in [SelectionMode.add, .subtract, .intersect, .replace] {
+            session.options.selection.mode = mode
+            tool.mouseDown(click, session)
+            #expect(tool.overlay(session).isEmpty)
+            tool.mouseUp(click, session)
+            #expect(!tool.hasPendingState)
+            #expect(session.document.selection?.mask == (mode == .replace ? nil : base.mask))
+            #expect(session.history.entries.count == (mode == .replace ? 3 : 2))
+        }
+        session.undo()
+        #expect(session.document.selection?.mask == base.mask)
+    }
+
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee])
+    func fixedSizeClicksClipToTheCanvas(_ id: ToolID) throws {
+        let session = makeSession()
+        let tool = selectFixedSizeMarquee(id, in: session)
+        let edge = event(-8, 10, [.control])
+        tool.mouseDown(edge, session)
+        tool.mouseUp(edge, session)
+        let clipped = try #require(session.document.selection)
+        #expect(clipped.bounds == IntRect(x: 0, y: 10, width: 8, height: 12))
+        #expect(clipped.mask[0, 16] == 255 && clipped.mask[8, 16] == 0)
+
+        let outside = event(-20, 10, [.control])
+        tool.mouseDown(outside, session)
+        tool.mouseUp(outside, session)
+        #expect(session.document.selection == nil)
+        #expect(session.history.entries.count == 3)
+        tool.mouseDown(outside, session)
+        tool.mouseUp(outside, session)
+        #expect(session.document.selection == nil)
+        #expect(session.history.entries.count == 3)
+    }
+
     @Test(arguments: [ToolID.singleRowMarquee, .singleColumnMarquee])
     func stripClickDragModifiersFeatherAndUndo(_ id: ToolID) throws {
         let session = makeSession()
@@ -174,6 +277,22 @@ struct SelectionBrushAndMarqueeTests {
         #expect(session.document.selection?.mask[15, 0] == 255)
         #expect(session.document.selection?.mask[155, size.height - 1] == 255)
         #expect(session.document.selection?.mask[70, 10] == 0)
+    }
+
+    private func selectFixedSizeMarquee(_ id: ToolID, in session: EditorSession) -> any Tool {
+        let tool = select(id, in: session)
+        session.options.selection.marqueeStyle = .fixedSize
+        session.options.selection.fixedWidth = 16
+        session.options.selection.fixedHeight = 12
+        return tool
+    }
+
+    private func previewBounds(_ tool: any Tool, in session: EditorSession) -> CGRect? {
+        switch tool.overlay(session).first {
+        case .rect(let rect, _)?: rect
+        case .path(let path, _)?: path.boundingBoxOfPath
+        default: nil
+        }
     }
 
     private func makeSession(mode: ColorMode = .rgb, depth: BitDepth = .eight) -> EditorSession {

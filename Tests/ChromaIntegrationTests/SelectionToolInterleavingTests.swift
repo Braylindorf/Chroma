@@ -190,6 +190,80 @@ import Testing
 
     // MARK: Lasso, marquee, navigation
 
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee])
+    func escapeAndUndoCancelAPendingFixedSizeClick(_ id: ToolID) {
+        let s = makeSession()
+        let marquee = fixedSizeMarquee(id, in: s)
+        let base = Selection(rect: IntRect(x: 100, y: 100, width: 30, height: 40), canvas: s.document.size)
+        s.setSelection(base, name: "Initial Selection")
+        let click = event(10, 10, [.control])
+
+        marquee.mouseDown(click, s)
+        #expect(marquee.keyDown(.escape, modifiers: [], s))
+        marquee.mouseUp(click, s)
+        #expect(s.document.selection?.mask == base.mask)
+        #expect(!marquee.hasPendingState)
+
+        marquee.mouseDown(click, s)
+        s.undo()
+        marquee.mouseUp(click, s)
+        #expect(s.document.selection?.mask == base.mask)
+        #expect(s.history.current.name == "Initial Selection")
+        #expect(s.history.entries.count == 2)
+        #expect(!marquee.hasPendingState)
+    }
+
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee])
+    func fixedSizeClickCommitsBeforeDeselect(_ id: ToolID) {
+        let s = makeSession()
+        let marquee = fixedSizeMarquee(id, in: s)
+        let click = event(10, 10, [.control])
+        marquee.mouseDown(click, s)
+        s.deselect()
+        #expect(s.history.entries.map(\.name) == ["Open", id.displayName, "Deselect"])
+        #expect(!marquee.hasPendingState)
+        marquee.mouseUp(click, s)
+        #expect(s.document.selection == nil)
+        #expect(s.history.current.name == "Deselect")
+        s.undo()
+        #expect(s.document.selection?.bounds == IntRect(x: 10, y: 10, width: 20, height: 16))
+        s.redo()
+        #expect(s.document.selection == nil)
+    }
+
+    @Test(arguments: [ToolID.rectangularMarquee, .ellipticalMarquee])
+    func fixedSizeClickCommitsOnToolAndLayerSwitch(_ id: ToolID) throws {
+        let s = makeSession()
+        let originalLayer = try #require(s.document.activeLayerID)
+        s.newLayer()
+        let marquee = fixedSizeMarquee(id, in: s)
+        let first = event(10, 10, [.control])
+        marquee.mouseDown(first, s)
+        s.selectLayer(originalLayer)
+        #expect(s.document.activeLayerID == originalLayer)
+        #expect(!marquee.hasPendingState)
+        marquee.mouseUp(first, s)
+        #expect(s.document.selection?.bounds == IntRect(x: 10, y: 10, width: 20, height: 16))
+        #expect(s.history.entries.count == 3)
+
+        let second = event(50, 40, [.control])
+        marquee.mouseDown(second, s)
+        s.selectTool(.lasso)
+        #expect(s.activeToolID == .lasso)
+        #expect(!marquee.hasPendingState)
+        marquee.mouseUp(second, s)
+        #expect(s.document.selection?.bounds == IntRect(x: 50, y: 40, width: 20, height: 16))
+        #expect(s.history.entries.map(\.name) == ["Open", "New Layer", id.displayName, id.displayName])
+    }
+
+    private func fixedSizeMarquee(_ id: ToolID, in s: EditorSession) -> any Tool {
+        s.selectTool(id)
+        s.options.selection.marqueeStyle = .fixedSize
+        s.options.selection.fixedWidth = 20
+        s.options.selection.fixedHeight = 16
+        return s.activeTool
+    }
+
     /// The polygonal lasso: Delete removes the last vertex, undo cancels the pending polygon, a double click closes.
     @Test func polygonalLassoPendingStateAndUndo() {
         let s = makeSession()
