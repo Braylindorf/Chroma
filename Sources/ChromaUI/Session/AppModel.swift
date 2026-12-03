@@ -106,7 +106,12 @@ public final class AppModel {
     }
     /// The document in the main window (what menu commands act on); nil when the start window or no
     /// document window is main. Maintained by the shell from window notifications.
-    public internal(set) var activeSession: EditorSession?
+    public internal(set) var activeSession: EditorSession? {
+        didSet {
+            guard let previous = oldValue, previous !== activeSession else { return }
+            previous.pendingTool(for: .rotateView)?.commitPending(previous)
+        }
+    }
     /// Last tool used in each palette group (the slot shows it; the group's shortcut selects it).
     public var lastToolInGroup: [ToolID.Group: ToolID] = [:]
     /// Set by the shell: shows / hides the start window.

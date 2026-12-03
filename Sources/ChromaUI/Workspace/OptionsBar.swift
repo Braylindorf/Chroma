@@ -124,6 +124,10 @@ struct OptionsBar: View {
             TypeControls()
         case .rectangle, .ellipse, .polygon, .line:
             ShapeControls(tool: tool)
+        case .rotateView:
+            RotateViewControls()
+            OptionDivider()
+            ViewButtons()
         case .hand, .zoom:
             ViewButtons()
         // Newer tools keep their controls in one file per family (`OptionsBar+*.swift`).
@@ -449,6 +453,17 @@ private struct ShapeControls: View {
     }
 }
 
+private struct RotateViewControls: View {
+    @Environment(EditorSession.self) private var session
+
+    var body: some View {
+        ScrubField(label: "Angle",
+                   value: Binding(get: { session.viewRotationDegrees }, set: { session.setViewRotation($0) }),
+                   range: -180...180, unit: "°", precision: 1, help: "View angle in degrees. Drag the label to adjust.",
+                   fieldWidth: OptionMetrics.fieldWidth + Theme.space3)
+    }
+}
+
 private struct ViewButtons: View {
     @Environment(EditorSession.self) private var session
     var body: some View {
@@ -456,8 +471,8 @@ private struct ViewButtons: View {
         Button("Fit Screen") { session.fitOnScreen() }.buttonStyle(OptionButtonStyle()).help("Fit the whole image in the window (⌘0)")
         Button("Reset Rotation") { session.resetViewRotation() }
             .buttonStyle(OptionButtonStyle())
-            .disabled(!session.viewLimits.isRotated)
-            .help(!session.viewLimits.isRotated ? "The view isn't rotated" : "Straighten the view (⌥⌘Esc)")
+            .help("Straighten the view (⌥⌘Esc)")
+            .disabled(because: session.resetViewRotationReason)
     }
 }
 

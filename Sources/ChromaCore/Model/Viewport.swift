@@ -8,6 +8,18 @@ public struct Viewport: Sendable, Equatable {
     public var center: CGPoint
     /// Canvas rotation in radians (Rotate View tool).
     public var rotation: Double
+    /// The equivalent rotation within ±π, with full turns treated as level.
+    public var normalizedRotation: Double {
+        let turn = 2 * Double.pi
+        let angle = rotation.truncatingRemainder(dividingBy: turn)
+        if abs(angle) < 1e-12 { return 0 }
+        if angle > .pi { return angle - turn }
+        if angle < -.pi { return angle + turn }
+        return angle
+    }
+    /// Rotation in degrees for view controls and readouts. Positive is clockwise.
+    public var rotationDegrees: Double { normalizedRotation / .pi * 180 }
+
     /// Horizontal stretch per document pixel, applied before rotating the canvas.
     public var pixelAspect: Double = 1
 

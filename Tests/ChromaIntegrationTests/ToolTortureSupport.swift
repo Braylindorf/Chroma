@@ -72,7 +72,7 @@ struct TortureTool: Sendable, Hashable, CustomTestStringConvertible {
         case .remove, .patch, .spotHealing, .healingBrush, .redEye, .cloneStamp, .patternStamp, .brush, .pencil, .mixerBrush, .colorReplacement,
              .eraser, .backgroundEraser, .magicEraser, .paintBucket, .blur, .sharpen, .smudge, .dodge, .burn, .sponge: .paint
         case .text, .rectangle, .ellipse, .polygon, .line, .artboard: .create
-        case .hand, .zoom: .view
+        case .hand, .zoom, .rotateView: .view
         case .colorSampler, .ruler, .slice, .sliceSelect: .annotate
         case .pen, .freeformPen, .curvaturePen, .addAnchorPoint, .deleteAnchorPoint,
              .convertPoint, .pathSelection, .directSelection: .path
@@ -84,7 +84,7 @@ struct TortureTool: Sendable, Hashable, CustomTestStringConvertible {
         switch id {
         // Ruler marks aren't history; Slice Select has no slice to act on in the fixtures. The synchronous
         // harness sends Return to settle after mouse-up, cancelling unfinished Object Selection analysis.
-        case .eyedropper, .hand, .zoom, .ruler, .sliceSelect, .objectSelection: 0
+        case .eyedropper, .hand, .zoom, .rotateView, .ruler, .sliceSelect, .objectSelection: 0
         default: 1
         }
     }
@@ -180,6 +180,7 @@ extension TortureTool {
         case .text: return click(p(20, 60))
         case .rectangle, .ellipse, .polygon, .line: return line(p(14, 20), p(60, 50))
         case .hand: return line(p(60, 40), p(40, 30))
+        case .rotateView: return line(p(96, 48), p(64, 80))
         case .zoom: return click(p(64, 48))
         case .colorSampler: return click(p(20, 20))
         case .ruler: return line(p(14, 20), p(60, 50))

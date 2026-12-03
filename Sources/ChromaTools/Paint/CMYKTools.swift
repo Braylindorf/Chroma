@@ -17,7 +17,7 @@ public extension ToolID {
             case .crop, .perspectiveCrop, .colorSampler, .eyedropper: return nil
             case .artboard, .slice, .sliceSelect: return nil
             case .text, .rectangle, .ellipse, .polygon, .line: return nil
-            case .hand, .zoom, .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
+            case .hand, .zoom, .rotateView, .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
                  .lasso, .polygonalLasso, .ruler, .magicWand, .quickSelection, .selectionBrush, .magneticLasso,
                  .objectSelection, .remove, .patch, .contentAwareMove: return nil
             default: return exact16Reason
@@ -32,7 +32,7 @@ public extension ToolID {
         guard mode == .cmyk else { return nil }
         guard depth == .eight || depth == .sixteen else { return "CMYK requires 8 or 16 bits per channel." }
         switch self {
-        case .brush, .pencil, .eraser, .eyedropper, .paintBucket, .move, .hand, .zoom,
+        case .brush, .pencil, .eraser, .eyedropper, .paintBucket, .move, .hand, .zoom, .rotateView,
              .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
              .lasso, .polygonalLasso, .magneticLasso, .selectionBrush, .objectSelection: return nil
         case .remove, .patch, .contentAwareMove: return "\(displayName) requires a non-CMYK document."
@@ -52,7 +52,7 @@ public extension ToolFactory {
         case .eyedropper: CMYKEyedropper()
         case .paintBucket: CMYKBucket()
         case .move: CMYKMove()
-        case .hand, .zoom, .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
+        case .hand, .zoom, .rotateView, .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
              .lasso, .polygonalLasso, .magneticLasso, .selectionBrush, .objectSelection: make(id)
         case .colorSampler, .ruler, .slice, .sliceSelect: make(id)
         case .remove, .patch, .contentAwareMove: UnavailableInkTool(id)

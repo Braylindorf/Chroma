@@ -547,7 +547,7 @@ struct ViewCommands: Commands {
                 Button("100%") { s?.actualPixels() }.keyboardShortcut("1")
                 Button("Reset View Rotation") { s?.resetViewRotation() }
                     .keyboardShortcut(.escape, modifiers: [.command, .option])
-                    .disabled(s?.viewLimits.isRotated == false)
+                    .disabledMenuItem(because: s?.resetViewRotationReason)
                 Divider()
                 PixelAspectRatioMenu(session: s)
                 Toggle("Pixel Grid", isOn: Binding(get: { s?.showPixelGrid ?? false }, set: { s?.showPixelGrid = $0 }))

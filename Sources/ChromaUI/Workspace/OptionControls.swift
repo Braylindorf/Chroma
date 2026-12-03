@@ -15,6 +15,7 @@ struct ScrubField: View {
     var precision: Int = 0
     var help: String
     var commitsOnDragEnd = false
+    var fieldWidth = OptionMetrics.fieldWidth
 
     @State private var text = ""
     @State private var dragStart: Double?
@@ -43,7 +44,7 @@ struct ScrubField: View {
                 .onKeyPress(.upArrow) { nudge(+1); return .handled }
                 .onKeyPress(.downArrow) { nudge(-1); return .handled }
                 .padding(.horizontal, Theme.space1)
-                .frame(width: OptionMetrics.fieldWidth, height: OptionMetrics.height - 4)
+                .frame(width: fieldWidth, height: OptionMetrics.height - 4)
                 .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage))
                 .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall)
                     .strokeBorder(focused ? Theme.accent : Theme.line, lineWidth: focused ? 2 : 1))

@@ -21,6 +21,7 @@ public enum ToolID: String, Codable, Sendable, CaseIterable, Identifiable {
     case text
     case rectangle, ellipse, polygon, line
     case hand, zoom
+    case rotateView
 
     public var id: String { rawValue }
 
@@ -49,7 +50,7 @@ public enum ToolID: String, Codable, Sendable, CaseIterable, Identifiable {
             case .pathSelection: [.pathSelection, .directSelection]
             case .text: [.text]
             case .shape: [.rectangle, .ellipse, .polygon, .line]
-            case .hand: [.hand]
+            case .hand: [.hand, .rotateView]
             case .zoom: [.zoom]
             }
         }
@@ -156,6 +157,7 @@ public enum ToolID: String, Codable, Sendable, CaseIterable, Identifiable {
         case .pathSelection: "Path Selection"
         case .directSelection: "Direct Selection"
         case .hand: "Hand"
+        case .rotateView: "Rotate View"
         case .zoom: "Zoom"
         }
     }
@@ -223,6 +225,7 @@ public enum ToolID: String, Codable, Sendable, CaseIterable, Identifiable {
         case .pathSelection: "cursorarrow"
         case .directSelection: "cursorarrow.click"
         case .hand: "hand.raised"
+        case .rotateView: "rotate.right"
         case .zoom: "magnifyingglass"
         }
     }

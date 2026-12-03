@@ -27,7 +27,7 @@ import Testing
         [.pathSelection, .directSelection],
         [.text],
         [.rectangle, .ellipse, .polygon, .line],
-        [.hand],
+        [.hand, .rotateView],
         [.zoom],
     ]
 
@@ -47,6 +47,19 @@ import Testing
             for tool in group.tools { #expect(tool.group == group, "\(tool.rawValue)") }
         }
         #expect(Set(Self.shortcuts).count == Self.shortcuts.count, "each slot has its own key")
+    }
+
+    @Test func handShortcutCyclesThroughRotateView() {
+        let (app, session) = Self.session()
+        #expect(session.selectTool(forShortcut: "h", cycle: false))
+        #expect(app.activeToolID == .hand)
+        #expect(session.selectTool(forShortcut: "h", cycle: true))
+        #expect(app.activeToolID.rawValue == "rotateView")
+        #expect(app.activeToolID.displayName == "Rotate View")
+        #expect(session.selectTool(forShortcut: "h", cycle: true))
+        #expect(app.activeToolID == .hand)
+        #expect(session.selectTool(forShortcut: "r", cycle: false))
+        #expect(app.activeToolID.group == .retouch)
     }
 
     /// Raw values are stored in preferences and files: the tools that existed keep their names.

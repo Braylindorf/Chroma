@@ -518,9 +518,10 @@ final class InvariantChecker {
             }
         }
 
-        // 3. When hasPendingState is false, session.document must equal session.committedDocument.
+        // 3. Navigation never changes the document, even while a view gesture is pending.
         let anyPending = active.hasPendingState || (dragTool?.hasPendingState == true)
-        if !anyPending {
+        let navigation = [ToolID.hand, .zoom, .rotateView].contains((dragTool ?? active).id)
+        if !anyPending || navigation {
             if let diff = DocumentComparison.diff(session.document, session.committedDocument) {
                 record("[\(label) @ \(step)] document != committedDocument while hasPendingState == false: \(diff)")
             }

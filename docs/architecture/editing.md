@@ -255,10 +255,10 @@ remain multiples of 1/255.
    effective tool as the drag tool: that tool receives the rest of the gesture even if modifiers change.
    `toolEvent(_:stripOption:)` converts the event to document coordinates with pressure, tilt, modifiers, click count and
    timestamp. Tilt points the way the pen leans on the page, so it turns with the view. For CMYK tools other than
-   Hand and Zoom, the view also captures a `CanvasGestureInput` at pointer-down (layer, paint target, mask
-   identity, options, selection, ink, profile) and attaches it to every event of the gesture, so later samples
+   Hand, Zoom and Rotate View, the view also captures a `CanvasGestureInput` at pointer-down (layer, paint target,
+   mask identity, options, selection, ink, profile) and attaches it to every event of the gesture, so later samples
    act on what the user pointed at even if the document changes underneath.
-2. **Keys.** `CanvasNSView.handleKey` leaves ⌘ and ⌃ combinations to the menus. Space is the temporary Hand.
+2. **Keys.** `CanvasNSView.handleKey` leaves ⌘ and ⌃ combinations to the menus, except ⌘Space, which zooms. Space is the temporary Hand.
    Return, Escape, Delete and the arrows go to the active tool when the canvas has focus. A tool with pending
    state sees character keys before the tool shortcuts do. The canvas is a document window's resting first
    responder (`CanvasKeyFocus`): it takes focus when the window opens and whenever focus falls to the window,

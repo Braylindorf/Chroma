@@ -41,7 +41,7 @@ import Testing
              .crop, .perspectiveCrop, .slice, .sliceSelect, .eyedropper, .colorSampler, .ruler,
              .remove, .patch, .contentAwareMove, .redEye,
              .pen, .freeformPen, .curvaturePen, .addAnchorPoint, .deleteAnchorPoint, .convertPoint,
-             .pathSelection, .directSelection, .text, .rectangle, .ellipse, .polygon, .line, .hand, .zoom: .layerOpacity
+             .pathSelection, .directSelection, .text, .rectangle, .ellipse, .polygon, .line, .hand, .zoom, .rotateView: .layerOpacity
         }
     }
 
@@ -258,6 +258,35 @@ import Testing
         }
     }
 
+    @Test(arguments: [ColorScheme.light, .dark])
+    func rotateViewAngleAndReset(scheme: ColorScheme) throws {
+        let (_, session) = Self.session(try #require(ToolID(rawValue: "rotateView")))
+        session.viewport = Viewport(zoom: 2.5, center: CGPoint(x: 19, y: 12))
+        let initial = session.viewport
+        let bar = Bar(session, scheme: scheme)
+        defer { bar.close() }
+        let history = session.history.entries.count
+        #expect(bar.value("Angle", settlingOn: "0.0°") == "0.0°")
+        #expect(bar.isEnabled("Angle") == true)
+        #expect(bar.isEnabled("Reset Rotation") == false)
+        #expect(bar.help("Reset Rotation") == "The view is already level.")
+
+        try #require(bar.type("-45.5", into: "Angle"))
+        #expect(abs(session.viewport.rotation * 180 / .pi + 45.5) < 1e-9)
+        #expect(bar.value("Angle", settlingOn: "-45.5°") == "-45.5°")
+        #expect(bar.isEnabled("Reset Rotation", settlingOn: true) == true)
+        try #require(bar.type("270", into: "Angle"))
+        #expect(bar.value("Angle", settlingOn: "180.0°") == "180.0°")
+        try #require(bar.type("-270", into: "Angle"))
+        #expect(bar.value("Angle", settlingOn: "-180.0°") == "-180.0°")
+        try #require(bar.press("Reset Rotation"))
+        #expect(session.viewport == initial)
+        #expect(bar.value("Angle", settlingOn: "0.0°") == "0.0°")
+        #expect(bar.isEnabled("Reset Rotation", settlingOn: false) == false)
+        #expect(session.history.entries.count == history)
+        #expect(!session.isDirty)
+    }
+
     // MARK: Support
 
     private static func session(_ tool: ToolID) -> (AppModel, EditorSession) {
@@ -279,7 +308,7 @@ final class Bar {
     let window: NSWindow
     private let host: NSView
 
-    init(_ session: EditorSession) {
+    init(_ session: EditorSession, scheme: ColorScheme? = nil) {
         _ = NSApplication.shared
         let size = CGSize(width: 2400, height: OptionMetrics.barHeight)
         host = NSHostingView(rootView: OptionsBar().environment(session).environment(session.app)
@@ -287,6 +316,7 @@ final class Bar {
         window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled],
                           backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        if let scheme { window.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua) }
         window.contentView = host
         window.orderFrontRegardless()
         assistive(true)

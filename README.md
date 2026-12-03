@@ -62,6 +62,10 @@
     <td>Text and shapes you can keep editing, and a full set of pen and path tools.</td>
   </tr>
   <tr>
+    <td width="25%"><strong>Canvas view</strong></td>
+    <td>Pan, zoom or rotate the view while you work. Press Shift-H with the Hand tool selected to switch to Rotate View.</td>
+  </tr>
+  <tr>
     <td width="25%"><strong>Color</strong></td>
     <td>RGB up to 32 bits per channel, CMYK that paints with the real inks, Lab, Grayscale and Bitmap, all color managed with ICC profiles.</td>
   </tr>

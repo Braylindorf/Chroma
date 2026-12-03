@@ -79,12 +79,16 @@ public final class EditorSession: Identifiable, ToolContext {
     private func updateViewSummary() {
         let summary = ViewSummary(viewport, backingScale: canvasBackingScale)
         if summary != viewSummary { viewSummary = summary }
+        let angle = viewport.rotationDegrees
+        if angle != viewRotationDegrees { viewRotationDegrees = angle }
         let limits = ViewLimits(summary)
         if limits != viewLimits { viewLimits = limits }
     }
     /// What menus, the status bar and the options bar show about the view. Unlike `viewport`, it doesn't
     /// change while panning, so those views don't re-render on every scroll event.
     public private(set) var viewSummary = ViewSummary(Viewport())
+    /// The angle readout for Rotate View. Separate from zoom and menu availability.
+    public private(set) var viewRotationDegrees: Double = 0
     /// What the View menu and the options bar enable: changes only at the zoom limits or when rotation
     /// starts/ends, so zoom animations and pinches (a new `viewSummary.zoom` every frame) don't rebuild the menu bar.
     public private(set) var viewLimits = ViewLimits(ViewSummary(Viewport()))
@@ -750,7 +754,7 @@ public struct ViewSummary: Equatable, Sendable {
 
     public init(_ v: Viewport, backingScale: Double = 1) {
         zoom = v.zoom * backingScale
-        isRotated = v.rotation != 0
+        isRotated = v.normalizedRotation != 0
         canZoomIn = v.zoom < Viewport.maxZoom - 1e-6
         canZoomOut = v.zoom > Viewport.minZoom + 1e-6
     }

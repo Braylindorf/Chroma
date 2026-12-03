@@ -58,11 +58,23 @@ public extension EditorSession {
     }
     /// View ▸ 100% (⌘1).
     func actualPixels() { setDisplayZoom(1) }
-    /// View ▸ Reset View: removes rotation, keeping zoom and center.
-    func resetViewRotation() {
+    /// Sets the clockwise view angle around the view's center, keeping zoom and pan.
+    func setViewRotation(_ degrees: Double, animated: Bool = false) {
+        guard degrees.isFinite else { return }
+        pendingTool(for: .rotateView)?.commitPending(self)
+        let angle = clamp(degrees, -180, 180) / 180 * .pi
+        guard angle != viewport.normalizedRotation else { return }
         var v = viewport
-        v.rotation = 0
-        setViewport(v)
+        v.rotation = angle
+        setViewport(v, animated: animated)
+    }
+
+    var resetViewRotationReason: String? { viewLimits.isRotated ? nil : "The view is already level." }
+
+    /// View ▸ Reset View Rotation, keeping zoom and center.
+    func resetViewRotation() {
+        guard resetViewRotationReason == nil else { return }
+        setViewRotation(0, animated: true)
     }
 
     // MARK: Guides

@@ -54,6 +54,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | A Layers-panel row, or the active layer's summary | `session.layerRows` (`LayerRowsModel`) | One observable `LayerRowModel` per row holding an `Equatable` `LayerRowState`; a commit rewrites only rows that changed. AppKit views take changes from `addListener`. |
 | A Paths-panel row, or what the Paths footer, menu and dialogs enable | `session.pathRows` (`PathRowsModel`) for rows; `session.pathAvailability` for reasons | `pathRows` refreshes with `layerRows` and returns at once when the paths, active path and canvas size are unchanged, so a stroke costs one comparison. SwiftUI reads its `summary`; the AppKit list takes changes from `addListener`. |
 | The zoom percentage | `session.viewSummary.zoom` | `viewport` changes on every pan frame. `ViewSummary` holds zoom, whether the view is rotated, and the zoom limits; it has no view size or angle. |
+| The Rotate View angle | `session.viewRotationDegrees` | Only the Angle field observes the signed angle in degrees. |
 | Whether a View-menu item or zoom button is enabled | `session.viewLimits` | Changes only at the zoom limits or when rotation starts or ends. |
 | Whether a command is available, and why not | `session.availability` | Answers from the live document but observes only `menuFacts`, which is written when an answer changes. The reason string is the disabled control's help tag. |
 | Whether a layer can align or distribute | `session.layerAlignmentReason` | Reads the selected reference and `menuFacts.layerAlignment`, which records content presence and position locks on structural changes. The action measures exact raster bounds. |
@@ -71,7 +72,9 @@ must never read `session.document`. Read the narrowest observable that answers t
 Zoom controls report device pixels per document pixel. `CanvasNSView` updates the session's backing scale
 when the window or display changes, and `ViewSummary` converts the point-space viewport for display. Actual
 Pixels sets the corresponding 1:1 scale. A trackpad rotation within half a degree of level snaps level after
-the gesture settles, around the same document point.
+the gesture settles, around the same document point. Rotate View shares the Hand slot (Shift-H) and pivots
+around the center of the canvas view. Shift snaps to 15°, and Escape restores the starting angle. The Angle field
+accepts −180° through 180° and Reset Rotation returns the view to 0°. View rotation leaves document history untouched.
 
 The Navigator's view rectangle legitimately reads `viewport`, and the Info panel legitimately follows the
 pointer; the rule is to keep event-rate state out of *unrelated* view bodies. For feedback that must track

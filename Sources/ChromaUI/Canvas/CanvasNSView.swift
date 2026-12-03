@@ -43,6 +43,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private var displayLinkRef: CADisplayLink?
     private var animationToken = 0
     private var rotationSettle: DispatchWorkItem?
+    /// Layer-derived marks can be reused while only the viewport changes.
+    private var overlayArtboards: (revision: UInt64, marks: [CanvasOverlayView.ArtboardMark])?
     private(set) var textEditor: InlineTextEditorController?
     /// The inline type editor's layer, if one is open (diagnostics and tests).
     var textEditorLayerID: LayerID? { textEditor?.layerID }
@@ -340,6 +342,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     public func setViewport(_ v: Viewport, animated: Bool) {
+        rotationSettle?.cancel()
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard animated, !reduce, window != nil else { applyViewport(v); return }
         animation = (session.viewport, v, CACurrentMediaTime(), Theme.dur2)
@@ -421,12 +424,17 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         c.guides = session.showGuides ? session.document.guides : []
         c.slices = session.document.slices
         c.samplers = session.document.colorSamplers
-        let canvas = session.document.bounds
-        c.artboards = session.document.layers.compactMap { layer in
-            guard layer.isVisible, let board = layer.artboard else { return nil }
-            let rect = board.rect.intersection(canvas)
-            return rect.isEmpty ? nil : .init(name: layer.name, rect: rect)
+        let revision = session.documentRevision
+        if overlayArtboards?.revision != revision {
+            let canvas = session.document.bounds
+            let marks: [CanvasOverlayView.ArtboardMark] = session.document.layers.compactMap { layer in
+                guard layer.isVisible, let board = layer.artboard else { return nil }
+                let rect = board.rect.intersection(canvas)
+                return rect.isEmpty ? nil : .init(name: layer.name, rect: rect)
+            }
+            overlayArtboards = (revision, marks)
         }
+        c.artboards = overlayArtboards?.marks ?? []
         c.pendingGuide = container?.pendingGuide
         (c.brush, c.pointerCrosshair) = brushOutline()
         c.brushShape = tool.brushOutlineShape(session)
@@ -626,6 +634,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         defer { PerfSignpost.input.endInterval("mouseDown", signpost) }
         window?.makeFirstResponder(self)
         stopAnimation()
+        rotationSettle?.cancel()
         SelectionTools.cancelObjectAnalysis(in: session)
         updateTemporaryTool(e.modifierFlags)
         mouseIsDown = true
@@ -655,7 +664,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         dragTool = tool
         sampledWithTemporaryTool = temporaryTool != nil
         var event = toolEvent(e, stripOption: sampledWithTemporaryTool)
-        if let format = session.document.inkFormat, tool.id != .hand, tool.id != .zoom {
+        if let format = session.document.inkFormat, ![.hand, .zoom, .rotateView].contains(tool.id) {
             gestureInput = CanvasGestureInput(tool: tool.id, format: format, context: session)
         } else { gestureInput = nil }
         event.input = gestureInput
@@ -801,7 +810,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         return session.snappedGuidePosition(o, at: d, modifiers: flags)
     }
 
-    /// Tools may change the viewport (Hand, Zoom) or the selection; keep the view in step.
+    /// Tools may change the viewport or the selection; keep the view in step.
     private func afterToolEvent() {
         if renderer.viewport != session.viewport { viewportChanged() }
     }
@@ -938,10 +947,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         }
         if textInputHasFocus { return false }
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // ⌘ / ⌃ combinations belong to the menus.
-        if flags.contains(.command) || flags.contains(.control) { return false }
-
-        if e.keyCode == KeyCode.space {
+        if e.keyCode == KeyCode.space, !flags.contains(.control) {
             guard canvasHasFocus || pointerIsOverCanvas else { return false }
             if e.type == .keyDown, !spaceHeld, !mouseIsDown {
                 spaceHeld = true
@@ -953,7 +959,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             }
             return true
         }
-        guard e.type == .keyDown else { return false }
+        // Other ⌘ / ⌃ combinations belong to the menus.
+        guard e.type == .keyDown, !flags.contains(.command), !flags.contains(.control) else { return false }
         let mods = Self.modifiers(flags)
         let tool = session.activeTool
 

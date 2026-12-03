@@ -18,6 +18,7 @@ public enum SelectionTools {
         case .crop: CropTool()
         case .perspectiveCrop: PerspectiveCropTool()
         case .hand, .zoom: NavigationTool(id: id)
+        case .rotateView: RotateViewTool()
         default: nil
         }
     }
