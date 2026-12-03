@@ -81,12 +81,15 @@ struct InfoDialogFrame<Content: View>: View {
     }
 }
 
-/// Live preview of a destructive edit on the active pixel layer. Debounces parameter changes,
+/// Live preview of a destructive edit on the active layer or mask. Debounces parameter changes,
 /// re-derives the canvas from the state before the dialog opened, and commits or discards on close.
 @Observable
 @MainActor
 final class LayerPreview {
-    typealias Edit = (inout RasterContent, IntSize, Selection?) throws -> Void
+    struct Edit {
+        var pixels: (inout RasterContent, IntSize, Selection?) throws -> Void
+        var mask: ((inout LayerMask, IntSize, Selection?) throws -> Bool)? = nil
+    }
 
     private(set) var error: String?
     var isEnabled = true
@@ -95,18 +98,23 @@ final class LayerPreview {
     @ObservationIgnored private var version = 0
     @ObservationIgnored private var layerID: LayerID?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var editsMask = false
+    @ObservationIgnored private var maskChanged = false
 
     /// Starts previewing. Returns why the active layer can't be edited, if so.
     func begin(_ session: EditorSession) -> String? {
-        if let problem = session.pixelEditProblem { return problem }
+        editsMask = session.paintTarget == .mask
+        if editsMask { session.endPendingToolEdits() }
+        if let problem = editsMask ? session.maskEditReason() : session.pixelEditProblem { return problem }
         layerID = session.document.activeLayerID
-        session.beginPreview()
+        if editsMask, let id = layerID { session.beginMaskPreview(for: id) }
+        else { session.beginPreview() }
         started = true
         return nil
     }
 
     /// Schedules a preview with new parameters.
-    func update(_ session: EditorSession, delay: Duration = .milliseconds(120), _ edit: @escaping Edit) {
+    func update(_ session: EditorSession, delay: Duration = .milliseconds(120), _ edit: Edit) {
         guard started else { return }
         version += 1
         task?.cancel()
@@ -119,7 +127,7 @@ final class LayerPreview {
         }
     }
 
-    func setEnabled(_ on: Bool, _ session: EditorSession, _ edit: @escaping Edit) {
+    func setEnabled(_ on: Bool, _ session: EditorSession, _ edit: Edit) {
         isEnabled = on
         if on { update(session, delay: .zero, edit) } else { task?.cancel(); clear(session) }
     }
@@ -127,27 +135,40 @@ final class LayerPreview {
     private func clear(_ session: EditorSession) {
         session.updatePreview { _ in }
         appliedVersion = -1
+        maskChanged = false
     }
 
     private func apply(_ session: EditorSession, _ edit: Edit, version v: Int) {
-        guard let id = layerID else { return }
+        guard let id = layerID, session.isPreviewing else { return }
+        maskChanged = false
         do {
             try session.updatePreview { d in
                 let size = d.size, sel = d.selection
-                _ = try d.updateLayer(id) { l in try l.withPixels { try edit(&$0, size, sel) } }
+                _ = try d.updateLayer(id) { layer in
+                    if editsMask {
+                        guard var mask = layer.mask, let editMask = edit.mask else {
+                            throw FilterError.notEditable("Select a layer mask first.")
+                        }
+                        if try editMask(&mask, size, sel) {
+                            layer.mask = mask
+                            maskChanged = true
+                        }
+                    } else {
+                        try layer.withPixels { try edit.pixels(&$0, size, sel) }
+                    }
+                }
             }
             error = nil
             appliedVersion = v
         } catch {
             self.error = "\(error)"
-            session.updatePreview { _ in }
-            appliedVersion = -1
+            clear(session)
         }
     }
 
     /// Applies the final parameters (if the preview is stale) and records one history step.
-    func commit(_ session: EditorSession, name: String, _ edit: @escaping Edit) -> Bool {
-        guard started else { return false }
+    func commit(_ session: EditorSession, name: String, _ edit: Edit) -> Bool {
+        guard started, session.isPreviewing else { return false }
         task?.cancel()
         if appliedVersion != version || !isEnabled {
             isEnabled = true
@@ -155,7 +176,7 @@ final class LayerPreview {
         }
         guard error == nil else { return false }
         started = false
-        session.endPreview(commit: name)
+        session.endPreview(commit: editsMask && !maskChanged ? nil : name)
         return true
     }
 

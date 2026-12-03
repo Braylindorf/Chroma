@@ -33,15 +33,8 @@ extension FilterEngine {
                         guard coverage != 0 else { continue }
                         let i = row + x
                         let words = output[i]
-                        let original = PixelConversion.unpackRGBA16(words)
-                        var filtered = render(&source, p, original)
-                        guard filtered != original else { continue }
-                        if gray, filtered.x != filtered.y || filtered.x != filtered.z {
-                            let luma = filtered.x * 0.299 + filtered.y * 0.587 + filtered.z * 0.114
-                            filtered = SIMD4(luma, luma, luma, filtered.w)
-                        }
-                        let mix = coverage == 255 ? filtered : original + (filtered - original) * (Float(coverage) / 255)
-                        let candidate = Exact16.encodeEdit(mix, over: words)
+                        let candidate = Self.exactTileResult(words, p: p, coverage: coverage, gray: gray,
+                                                             source: &source, render: render)
                         if candidate != words {
                             output[i] = candidate
                             changed = true
@@ -53,5 +46,20 @@ extension FilterEngine {
         }
         try Task.checkCancellation()
         raster = edited
+    }
+
+    @inline(__always)
+    static func exactTileResult(_ words: SIMD4<UInt16>, p: IntPoint, coverage: UInt8, gray: Bool,
+                                source: inout Exact16FilterSource,
+                                render: (inout Exact16FilterSource, IntPoint, SIMD4<Float>) -> SIMD4<Float>) -> SIMD4<UInt16> {
+        let original = PixelConversion.unpackRGBA16(words)
+        var filtered = render(&source, p, original)
+        guard filtered != original else { return words }
+        if gray, filtered.x != filtered.y || filtered.x != filtered.z {
+            let luma = filtered.x * 0.299 + filtered.y * 0.587 + filtered.z * 0.114
+            filtered = SIMD4(luma, luma, luma, filtered.w)
+        }
+        let mix = coverage == 255 ? filtered : original + (filtered - original) * (Float(coverage) / 255)
+        return Exact16.encodeEdit(mix, over: words)
     }
 }

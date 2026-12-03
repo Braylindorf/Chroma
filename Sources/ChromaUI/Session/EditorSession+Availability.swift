@@ -35,6 +35,9 @@ public extension EditorSession {
             return nil
         }
 
+        /// Filters and adjustments edit the active layer's pixels or, on any kind of layer, its selected mask.
+        var filterTarget: String? { session.paintTarget == .mask ? fill : exactPixelEdit }
+
         var fill: String? {
             if session.paintTarget == .mask {
                 return MaskPixelOps.unavailableReason(in: doc, layer: activeLayer, selection: doc.selection)
@@ -318,6 +321,7 @@ public struct MenuFacts: Equatable, Sendable {
     /// Image ▸ Mode.
     public var pixelFormat: PixelFormat = .rgba8
     var activeRasterFormat: PixelFormat?
+    var maskEditReason: String?
     public var colorMode: ColorMode = .rgb
     public var bitDepth: BitDepth = .eight
     public var pixelAspectRatio: PixelAspectRatio = .square
@@ -347,6 +351,7 @@ public struct MenuFacts: Equatable, Sendable {
                    a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
+        if session.paintTarget == .mask { maskEditReason = a.fill }
         maskEnabled = active?.mask?.isEnabled
         isClippingMask = active?.isClippingMask ?? false
         paragraphText = session.convertibleTextLayer?.isParagraph

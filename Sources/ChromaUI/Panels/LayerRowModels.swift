@@ -270,6 +270,16 @@ public final class LayerRowsModel {
 
     func row(_ id: LayerID) -> LayerRowModel? { byID[id] }
 
+    /// Live mask edits refresh the affected thumbnail without rebuilding the row list.
+    func updateMaskThumbnail(in doc: Document, for id: LayerID) {
+        guard let row = byID[id], let layer = doc.layer(id) else { return }
+        var thumbnails = row.thumbnails
+        thumbnails.mask = Self.maskThumbnail(for: layer, canvas: doc.size)
+        guard thumbnails != row.thumbnails else { return }
+        row.apply(row.state, thumbnails: thumbnails, layer: layer, colorSpace: row.colorSpace, colors: row.colors)
+        notify(LayerRowsChange(changed: [id], orderChanged: false, activeChanged: false))
+    }
+
     /// Rebuilds row states from `doc` and writes only what changed. O(layers + tiles of changed layers).
     @discardableResult
     func update(from doc: Document, paintTarget: PaintTarget) -> Set<LayerID> {
@@ -415,6 +425,13 @@ public final class LayerRowsModel {
         return shown
     }
 
+    private static func maskThumbnail(for l: Layer, canvas: IntSize) -> ThumbnailKey? {
+        l.mask.map {
+            ThumbnailKey(layer: l.id, isMask: true, version: $0.revision, tileCount: 0, offset: $0.origin, canvas: canvas,
+                         maxSide: LayerThumbnail.pixelSide)
+        }
+    }
+
     private static func state(_ l: Layer, doc: Document, depth: Int, parent: LayerID?, index: Int, parentVisible: Bool,
                               paintTarget: PaintTarget) -> (LayerRowState, RowThumbnails) {
         let isActive = doc.activeLayerID == l.id
@@ -436,10 +453,7 @@ public final class LayerRowsModel {
                          canvas: canvas, maxSide: LayerThumbnail.pixelSide, inkProfile: doc.cmykProfile)
         }
         let mask = l.mask.map { LayerRowState.MaskState(isEnabled: $0.isEnabled, isLinked: $0.isLinked) }
-        let maskThumb = l.mask.map {
-            ThumbnailKey(layer: l.id, isMask: true, version: $0.revision, tileCount: 0, offset: $0.origin, canvas: canvas,
-                         maxSide: LayerThumbnail.pixelSide)
-        }
+        let maskThumb = maskThumbnail(for: l, canvas: canvas)
         let state = LayerRowState(name: l.name, kind: l.kind, depth: depth, parentID: parent, index: index,
                              isVisible: l.isVisible, isEffectivelyVisible: parentVisible && l.isVisible,
                              isClippingMask: index > 0 && l.isClippingMask, isActive: isActive,

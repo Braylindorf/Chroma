@@ -55,6 +55,41 @@ extension ShaderSources {
         return float4(color.rgb * color.a, color.a);
     }
 
+    kernel void chroma_decode_filter_mask8(texture2d<float, access::write> output [[texture(0)]],
+                                            device const uchar *codes [[buffer(0)]],
+                                            uint2 xy [[thread_position_in_grid]]) {
+        float code = float(codes[xy.y * output.get_width() + xy.x]) / 255.0f;
+        output.write(float4(code, code, code, 1), xy);
+    }
+
+    kernel void chroma_encode_filter_mask8(texture2d<float, access::read> filtered [[texture(0)]],
+                                            device const uchar *baseline [[buffer(0)]],
+                                            device uchar *output [[buffer(1)]],
+                                            device const uchar *selection [[buffer(2)]],
+                                            constant uint4 &layout [[buffer(3)]],
+                                            constant float &outside [[buffer(4)]],
+                                            uint2 xy [[thread_position_in_grid]]) {
+        uint index = xy.y * layout.z + xy.x;
+        uint2 at = xy + layout.xy;
+        uchar code = baseline[at.y * filtered.get_width() + at.x];
+        uint weight = layout.w ? uint(selection[index]) : 255u;
+        if (weight == 0) {
+            output[index] = code;
+            return;
+        }
+        float4 candidate = filtered.read(at);
+        if (weight != 255) {
+            // Match the half-float selection blend used by the byte raster path.
+            float gray = float(half(float(code) / 255.0f));
+            float4 before = float4(gray, gray, gray, 1);
+            candidate = float4(half4(before + (candidate - before) * (float(weight) / 255.0f)));
+        }
+        float gray = candidate.r == candidate.g && candidate.r == candidate.b ? candidate.r : chroma_luma(candidate.rgb);
+        // Unwrapped Offset fills beyond the input. Convert that transparent fraction to the mask default.
+        float value = outside >= 0 ? gray + (1 - candidate.a) * outside : (candidate.a > 0 ? gray / candidate.a : 0);
+        output[index] = uchar(round(saturate(value) * 255.0f));
+    }
+
     kernel void chroma_decode_exact16_filter(texture2d<float, access::write> output [[texture(0)]],
                                               device const ushort4 *words [[buffer(0)]],
                                               uint2 xy [[thread_position_in_grid]]) {

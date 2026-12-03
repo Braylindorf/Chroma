@@ -89,13 +89,13 @@ import Testing
         let baseline = try #require(session.document.activeLayer?.raster?.surface.tiles[coord])
         let engine = FilterEngine()
         func edit(_ adjustment: Adjustment) -> LayerPreview.Edit {
-            { try engine.applyAdjustment(adjustment, to: &$0, canvas: $1, selection: $2) }
+            LayerPreview.Edit(pixels: { try engine.applyAdjustment(adjustment, to: &$0, canvas: $1, selection: $2) })
         }
         // Updating the session through the same preview baseline path lets the test inspect frames synchronously.
         for adjustment in [Adjustment.posterize(levels: 3), .channelMixer(.init())] {
             try session.updatePreview { doc in
                 let selection = doc.selection, canvas = doc.size
-                try doc.updateLayer(layer.id) { l in try l.withPixels { try edit(adjustment)(&$0, canvas, selection) } }
+                try doc.updateLayer(layer.id) { l in try l.withPixels { try edit(adjustment).pixels(&$0, canvas, selection) } }
             }
             let output = try #require(session.document.activeLayer?.raster)
             if adjustment.kind == .posterize {

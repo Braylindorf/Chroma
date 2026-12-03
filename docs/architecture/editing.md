@@ -110,7 +110,8 @@ or target raster’s format.
   in integer code space. Grayscale writes one Rec.601 device code to all color words, matching the
   compositor's neutral output. Alpha and hidden color are conserved. The tests compare each adjustment
   with a Double reference within one UInt16 code. Destructive filter and adjustment availability
-  follows the active raster’s storage.
+  follows the selected target. See [Filters and destructive adjustments](rendering.md#filters-and-destructive-adjustments)
+  for mask staging.
 - Exposure raises encoded values to the profile's `WorkingColorProfile.toneGamma`, applies gain and offset, and
   returns through the gamma correction and that same power. `toneGamma` is one power through the middle of the
   profile's curve: 2.2 for sRGB, Display P3 and Adobe RGB, 1.8 for ProPhoto RGB, 1 for linear spaces, the curve's
@@ -603,6 +604,11 @@ committed document), then `updatePreview { … }` for every slider step, which r
 base rather than from the previous step, then `endPreview(commit:)` with a name or `nil`. Controls report live
 values through their binding and call `onCommit` once per gesture, so a dialog or panel edit is one history
 step.
+
+Filter and Image ▸ Adjustments use the selected layer thumbnail or mask thumbnail as their target.
+Masks accept the grayscale adjustments Brightness/Contrast, Levels, Curves, Exposure, Invert, Posterize
+and Threshold, including in CMYK documents. Color Halftone and the color adjustments require color pixels.
+Last Filter applies the remembered parameters to the target selected when invoked.
 
 ## Adding a tool: checklist
 

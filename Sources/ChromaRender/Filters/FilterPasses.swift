@@ -9,6 +9,8 @@ final class FilterTextures {
     private var exactInput: (any MTLBuffer)?
     private var exactOutput: (any MTLBuffer)?
     private var exactOffset: (any MTLBuffer)?
+    private var maskInput: (any MTLBuffer)?
+    private var maskOutput: (any MTLBuffer)?
 
     func exactWords(for rect: IntRect, context: MetalContext, result: Bool = false) throws -> any MTLBuffer {
         let count = rect.area * MemoryLayout<SIMD4<UInt16>>.stride
@@ -27,6 +29,15 @@ final class FilterTextures {
             throw FilterError.gpu("Couldn’t allocate exact 16-bit Offset samples.")
         }
         exactOffset = buffer
+        return buffer
+    }
+
+    func maskBytes(for rect: IntRect, context: MetalContext, result: Bool = false) throws -> any MTLBuffer {
+        if let buffer = result ? maskOutput : maskInput, buffer.length >= rect.area { return buffer }
+        guard let buffer = context.device.makeBuffer(length: rect.area, options: .storageModeShared) else {
+            throw FilterError.gpu("Couldn’t allocate mask filter samples.")
+        }
+        if result { maskOutput = buffer } else { maskInput = buffer }
         return buffer
     }
 

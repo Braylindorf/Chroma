@@ -107,6 +107,8 @@ public final class EditorSession: Identifiable, ToolContext {
         set {
             if case .filter(let kind) = newValue {
                 if let reason = filterReason(kind) { showMessage(reason); return }
+            } else if case .adjustment(let kind) = newValue, paintTarget == .mask {
+                if let reason = adjustmentReason(kind) { showMessage(reason); return }
             } else if let op = newValue?.inkOperation, !allows(op) { return }
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {
                 pickerInk = paintInk(format: format, background: target == .background)
@@ -214,6 +216,7 @@ public final class EditorSession: Identifiable, ToolContext {
 
     // MARK: Preview (dialogs)
     @ObservationIgnored private var previewBase: Document?
+    @ObservationIgnored private var previewMaskLayer: LayerID?
     public var isPreviewing: Bool { previewBase != nil }
 
     public init(document: Document, name: String, app: AppModel = .shared) {
@@ -646,19 +649,28 @@ public final class EditorSession: Identifiable, ToolContext {
     public func beginPreview() {
         if previewBase == nil { endPendingToolEdits(); previewBase = committedDocument }
     }
+    func beginMaskPreview(for id: LayerID) {
+        beginPreview()
+        previewMaskLayer = id
+    }
+
     /// Replaces the displayed document with `body` applied to the preview base.
     public func updatePreview(_ body: (inout Document) throws -> Void) rethrows {
         guard let base = previewBase else { return }
         var d = base
         try body(&d)
         document = d
+        if let id = previewMaskLayer { layerRows.updateMaskThumbnail(in: document, for: id) }
         invalidate(nil)
     }
     /// Ends the preview, committing under `name` or discarding when nil.
     public func endPreview(commit name: String?) {
         guard previewBase != nil else { return }
         previewBase = nil
+        let maskLayer = previewMaskLayer
+        previewMaskLayer = nil
         if let name { commit(name) } else { revert() }
+        if let id = maskLayer { layerRows.updateMaskThumbnail(in: document, for: id) }
         onInvalidate?(nil)
     }
     func endPreviewIfNeeded() { if previewBase != nil { endPreview(commit: nil) } }

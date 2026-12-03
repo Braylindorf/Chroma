@@ -5,20 +5,43 @@ import simd
 /// A bounded output tile can sample anywhere in the immutable native raster. Only the
 /// four words needed for a bilinear tap are gathered, with no dense source rectangle.
 struct Exact16FilterSource {
-    let raster: RasterContent
+    private let raster: RasterContent?
+    private let maskWords: UnsafeBufferPointer<UInt16>?
+    private let maskBounds: IntRect
+    private let maskOutside: UInt16
     let domain: IntRect
     private var cachedCoord: TileCoord?
     private var cachedStorage: TileStorage?
 
     init(raster: RasterContent, domain: IntRect) {
         self.raster = raster
+        maskWords = nil
+        maskBounds = .zero
+        maskOutside = 0
+        self.domain = domain
+    }
+
+    init(mask: LayerMask, words: UnsafeBufferPointer<UInt16>, domain: IntRect) {
+        self.raster = nil
+        maskWords = words
+        maskBounds = mask.bounds.offset(by: mask.origin)
+        maskOutside = UInt16(mask.defaultValue) * 257
         self.domain = domain
     }
 
     @inline(__always)
     mutating func words(_ x: Int, _ y: Int) -> SIMD4<UInt16> {
-        let u = clamp(x, domain.minX, domain.maxX - 1) - raster.offset.x
-        let v = clamp(y, domain.minY, domain.maxY - 1) - raster.offset.y
+        let x = clamp(x, domain.minX, domain.maxX - 1)
+        let y = clamp(y, domain.minY, domain.maxY - 1)
+        if let maskWords {
+            let u = x - maskBounds.x, v = y - maskBounds.y
+            let code = u >= 0 && v >= 0 && u < maskBounds.width && v < maskBounds.height
+                ? maskWords[v * maskBounds.width + u] : maskOutside
+            return SIMD4(code, code, code, .max)
+        }
+        guard let raster else { return .zero }
+        let u = x - raster.offset.x
+        let v = y - raster.offset.y
         let coord = TileCoord(x: floorDiv(u, Tile.size), y: floorDiv(v, Tile.size))
         if cachedCoord != coord {
             cachedCoord = coord

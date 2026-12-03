@@ -46,7 +46,8 @@ public struct DialogHost: View {
         case .canvasSize: CanvasSizeDialog()
         case .rotateCanvas: RotateCanvasDialog()
         case .filter(let k): FilterDialog(kind: k)
-        case .adjustment(.posterize) where session?.menuFacts.colorMode == .cmyk: InkPosterizeDialog()
+        case .adjustment(.posterize) where session?.menuFacts.colorMode == .cmyk && session?.paintTarget != .mask:
+            InkPosterizeDialog()
         case .adjustment(let k): AdjustmentDialog(kind: k)
         case .fill: FillDialog()
         case .stroke: StrokeDialog()

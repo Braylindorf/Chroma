@@ -51,7 +51,7 @@ import Testing
         // The calls FilterDialog makes on appearing, on each change and for OK.
         let engine = session.filterEngine
         func edit(_ filter: Filter) -> LayerPreview.Edit {
-            { try engine.apply(filter, to: &$0, canvas: $1, selection: $2, mode: mode) }
+            LayerPreview.Edit(pixels: { try engine.apply(filter, to: &$0, canvas: $1, selection: $2, mode: mode) })
         }
         let preview = LayerPreview()
         #expect(preview.begin(session) == nil)

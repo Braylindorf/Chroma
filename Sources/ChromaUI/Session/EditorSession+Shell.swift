@@ -175,7 +175,8 @@ public extension EditorSession {
     }
 
     func filterReason(_ kind: FilterKind?, observed: Bool = false) -> String? {
-        rasterOperationReason(.filter, supportsExact16: kind?.supportsExact16Raster == true, observed: observed)
+        if paintTarget == .mask { return kind?.maskUnavailableReason ?? maskEditReason(observed: observed) }
+        return rasterOperationReason(.filter, supportsExact16: kind?.supportsExact16Raster == true, observed: observed)
     }
 
     /// Filter menu entry: opens the dialog, or applies directly when the filter has no settings.
@@ -195,8 +196,14 @@ public extension EditorSession {
     }
 
     func adjustmentReason(_ kind: AdjustmentKind, observed: Bool = false) -> String? {
+        if paintTarget == .mask { return kind.maskUnavailableReason ?? maskEditReason(observed: observed) }
         let operation = InkOperation.adjustment(kind)
         return rasterOperationReason(operation, supportsExact16: operation.supportsExact16Raster, observed: observed)
+    }
+
+    func maskEditReason(observed: Bool = false) -> String? {
+        if observed { return menuFacts.maskEditReason }
+        return MaskPixelOps.unavailableReason(in: document, layer: document.activeLayer, selection: document.selection)
     }
 
     private func rasterOperationReason(_ operation: InkOperation, supportsExact16: Bool, observed: Bool) -> String? {

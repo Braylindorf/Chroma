@@ -72,11 +72,19 @@ import Testing
                 }
                 s.addAdjustmentLayer(AdjustmentKind.levels.defaultValue, clipToBelow: false)
                 #expect(s.document.activeLayer?.mask != nil)
-                let paints = ["Edit ▸ Fill…", "Edit ▸ Fill with Pattern", "Edit ▸ Stroke…", "Edit ▸ Clear"]
+                s.recordLastFilter(.solarize)
+                let paints = ["Edit ▸ Fill…", "Edit ▸ Fill with Pattern", "Edit ▸ Stroke…", "Edit ▸ Clear",
+                              "Image ▸ Adjustments ▸ Invert", "Filter ▸ Blur ▸ Gaussian Blur…", "Filter ▸ Last Filter (Solarize)"]
                 s.paintTarget = .mask
                 await bar.expect("an adjustment layer's mask takes paint") { paints.allSatisfy(bar.enabled.contains) }
+                #expect(bar.item("Image ▸ Adjustments ▸ Vibrance…")?.isEnabled == false)
+                #expect(bar.item("Image ▸ Adjustments ▸ Vibrance…")?.toolTip == "This command requires color pixels.")
+                let mask = s.document.activeLayer?.mask?.revision
+                bar.choose("Image", "Adjustments", "Invert")
+                #expect(s.document.activeLayer?.mask?.revision != mask && s.history.current.name == "Invert")
                 s.paintTarget = .pixels
                 await bar.expect("its pixels don't") { !paints.contains(where: bar.enabled.contains) }
+                #expect(bar.item("Filter ▸ Blur ▸ Gaussian Blur…")?.toolTip == "“\(s.document.activeLayer?.name ?? "")” isn't a pixel layer. Rasterize it first.")
             }
         }
     }

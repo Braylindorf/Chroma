@@ -37,11 +37,13 @@ import Testing
         }
     }
 
-    private func host(_ session: EditorSession, _ body: (NSWindow) async throws -> Void) async throws {
+    private func host(_ session: EditorSession, appearance: NSAppearance.Name? = nil,
+                      _ body: (NSWindow) async throws -> Void) async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 900, height: 700),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        if let appearance { window.appearance = NSAppearance(named: appearance) }
         window.contentView = NSHostingView(rootView: Host(session: session))
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
@@ -360,6 +362,80 @@ import Testing
             await pump()
         }
         #expect(session.history.entries.map(\.name) == ["Open", "Convert to Profile"])
+    }
+
+    private func waitForMaskPreview(_ session: EditorSession, after revision: UInt64) async throws -> LayerMask {
+        let deadline = ContinuousClock.now + .seconds(30)
+        repeat {
+            if let mask = session.document.activeLayer?.mask, mask.revision != revision { return mask }
+            await pump(0.02)
+        } while ContinuousClock.now < deadline
+        return try #require((session.document.activeLayer?.mask).flatMap { $0.revision != revision ? $0 : nil },
+                            "The mask previews a changed revision.")
+    }
+
+    @Test func filterPreviewChangesTheCanvasAndCancelAndOKFinishOnce() async throws {
+        let session = MaskFilterWorkflowTests().makeSession()
+        let before = try #require(session.document.activeLayer?.mask)
+        let id = try #require(session.document.activeLayerID)
+        let point = before.origin
+        let original = session.compositeImage().pixel(point.x, point.y)
+        session.runFilter(.gaussianBlur)
+        try await host(session, appearance: .aqua) { window in
+            let preview = try await waitForMaskPreview(session, after: before.revision)
+            #expect(session.compositeImage().pixel(point.x, point.y) != original)
+            #expect(session.layerRows.row(id)?.thumbnails.mask?.version == preview.revision)
+            #expect(session.history.entries.count == 1)
+            #expect(await press(.cancel, in: window))
+            #expect(session.document.activeLayer?.mask?.revision == before.revision)
+            #expect(session.compositeImage().pixel(point.x, point.y) == original)
+            #expect(session.layerRows.row(id)?.thumbnails.mask?.version == before.revision)
+            #expect(session.lastFilter == nil)
+
+            session.runFilter(.gaussianBlur)
+            let selected = try await waitForMaskPreview(session, after: before.revision)
+            #expect(await press(.ok, in: window))
+            #expect(session.history.entries.map(\.name) == ["Open", "Gaussian Blur"])
+            #expect(session.document.activeLayer?.mask?.revision == selected.revision)
+            #expect(session.lastFilter?.kind == .gaussianBlur)
+            session.undo()
+            #expect(session.document.activeLayer?.mask?.revision == before.revision)
+            session.redo()
+            #expect(session.document.activeLayer?.mask?.revision == selected.revision)
+        }
+    }
+
+    @Test func nativeInkPosterizeDialogPreviewsTheMask() async throws {
+        let session = try MaskFilterWorkflowTests().inkSession(.cmyk16)
+        let before = try #require(session.document.activeLayer?.mask)
+        let ink = session.document.activeLayer?.inkRaster?.sample(at: before.origin)
+        session.runAdjustment(.posterize)
+        try await host(session, appearance: .darkAqua) { window in
+            _ = try await waitForMaskPreview(session, after: before.revision)
+            #expect(session.document.activeLayer?.inkRaster?.sample(at: before.origin) == ink)
+            #expect(await press(.cancel, in: window))
+            #expect(session.document.activeLayer?.mask?.revision == before.revision)
+
+            session.runAdjustment(.posterize)
+            _ = try await waitForMaskPreview(session, after: before.revision)
+            #expect(await press(.ok, in: window))
+            #expect(session.history.entries.map(\.name) == ["Open", "Posterize"])
+            #expect(session.document.activeLayer?.mask?.revision != before.revision)
+            #expect(session.document.activeLayer?.inkRaster?.sample(at: before.origin) == ink)
+        }
+    }
+
+    @Test func unchangedMaskPreviewAddsNoHistoryStep() async throws {
+        let session = MaskFilterWorkflowTests().makeSession(word: false)
+        let before = try #require(session.document.activeLayer?.mask)
+        session.runAdjustment(.levels)
+        try await host(session) { window in
+            #expect(session.isPreviewing)
+            #expect(await press(.ok, in: window))
+            #expect(session.activeDialog == nil)
+            #expect(session.history.entries.count == 1)
+            #expect(session.document.activeLayer?.mask?.revision == before.revision)
+        }
     }
 
     // MARK: New CMYK documents

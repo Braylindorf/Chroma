@@ -19,6 +19,7 @@ struct MenuState: Equatable {
     var isSaving = false
     var isConverting = false
     var lastFilter: FilterKind?
+    var paintTarget = PaintTarget.pixels
     var hasLastSelection = false
     var canZoomIn = false
     var canZoomOut = false
@@ -58,6 +59,7 @@ struct MenuState: Equatable {
         isSaving = s.isSaving
         isConverting = s.isConvertingMode
         lastFilter = s.lastFilter?.kind
+        paintTarget = s.paintTarget
         hasLastSelection = s.lastSelection != nil
         canZoomIn = s.viewSummary.canZoomIn
         canZoomOut = s.viewSummary.canZoomOut
@@ -313,15 +315,14 @@ struct ImageCommands: Commands {
                             let title = kind.displayName + (kind.isParameterless ? "" : "…")
                             if let (key, mods) = Self.shortcut(kind) {
                                 Button(title) { s?.runAdjustment(kind) }.keyboardShortcut(key, modifiers: mods)
-                                    .disabledMenuItem(because: s?.adjustmentReason(kind, observed: true))
+                                    .disabledMenuItem(because: a?.filterTarget ?? s?.adjustmentReason(kind, observed: true))
                             } else {
                                 Button(title) { s?.runAdjustment(kind) }
-                                    .disabledMenuItem(because: s?.adjustmentReason(kind, observed: true))
+                                    .disabledMenuItem(because: a?.filterTarget ?? s?.adjustmentReason(kind, observed: true))
                             }
                         }
                     }
                 }
-                .disabled(a?.exactPixelEdit != nil)
                 Divider()
                 Button("Image Size…") { s?.activeDialog = .imageSize }
                     .keyboardShortcut("i", modifiers: [.command, .option])
@@ -520,17 +521,15 @@ struct FilterCommands: Commands {
             DocumentItems(session: s) {
                 Button(s?.lastFilter.map { "Last Filter (\($0.kind.displayName))" } ?? "Last Filter") { s?.applyLastFilter() }
                     .keyboardShortcut("f", modifiers: [.command, .control])
-                    .disabled(a?.lastFilter != nil || a?.exactPixelEdit != nil)
-                    .disabledMenuItem(because: s?.filterReason(s?.lastFilter?.kind, observed: true))
+                    .disabledMenuItem(because: a?.lastFilter ?? a?.filterTarget ?? s?.filterReason(s?.lastFilter?.kind, observed: true))
                 Divider()
                 ForEach(FilterCategory.allCases) { category in
                     Menu(category.rawValue) {
                         ForEach(FilterKind.allCases.filter { $0.category == category }) { kind in
                             Button(kind.displayName + (kind.isParameterless ? "" : "…")) { s?.runFilter(kind) }
-                                .disabledMenuItem(because: s?.filterReason(kind, observed: true))
+                                .disabledMenuItem(because: a?.filterTarget ?? s?.filterReason(kind, observed: true))
                         }
                     }
-                    .disabled(a?.exactPixelEdit != nil)
                 }
             }
         }

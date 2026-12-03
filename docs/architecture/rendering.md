@@ -269,9 +269,17 @@ shared buffers and converts to and from Float32 in Metal. Gaussian Blur bounds t
 to tile-row bands with a sampling halo. The encoded output is complete before its native words are
 compared with the destination and published.
 
+[MaskFilter](../../Sources/ChromaRender/Filters/MaskFilter.swift) feeds opaque gray coverage to those same passes.
+Beyond an offset mask’s stored rectangle, the input reads the mask’s outside default. A selection limits
+and blends the output on the canvas. Without a selection, output covers the canvas and the stored rectangle.
+Only changed coverage extends storage, and equal output leaves the
+mask revision and storage intact. Byte masks upload and read back a single coverage plane through the
+half-float raster filter passes. Word masks use the Float32 bands or native sample gathers.
+
 [FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
 [`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the
-preview base and commits the final parameters as one history step. Cancel restores the base. See [Editing](editing.md#dialog-previews).
+preview base and commits the final parameters as one history step. An equal mask result leaves history intact.
+Cancel restores the base and the mask thumbnail. See [Editing](editing.md#dialog-previews).
 
 ## Shaders and backend checks
 

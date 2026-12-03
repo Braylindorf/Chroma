@@ -37,7 +37,7 @@ public struct Histogram: Sendable, Equatable {
 /// Runs filters and destructive adjustments on the GPU.
 public final class FilterEngine: @unchecked Sendable {
     public let context: MetalContext
-    private let adjustments: AdjustmentGPU
+    let adjustments: AdjustmentGPU
     // Synchronous calls share textures. The lock covers upload through readback.
     private let lock = NSLock()
     private let textures = FilterTextures()
@@ -100,16 +100,8 @@ public final class FilterEngine: @unchecked Sendable {
                 break
             }
         }
-        var sourceRect = filter.isCanvasGeometric
-            ? domain : affected.insetBy(dx: -padding, dy: -padding).intersection(domain)
-        // Anchor pyramid samples to the same grid as a whole-layer render.
         let scale = filter.gaussianScale
-        if scale > 1 {
-            let x = domain.x + floorDiv(sourceRect.x - domain.x, scale) * scale
-            let y = domain.y + floorDiv(sourceRect.y - domain.y, scale) * scale
-            sourceRect = IntRect(x: x, y: y, width: sourceRect.maxX - x, height: sourceRect.maxY - y)
-        }
-
+        let sourceRect = filter.sourceRect(affected: affected, domain: domain, padding: padding)
         let local = affected.offsetBy(dx: -sourceRect.x, dy: -sourceRect.y)
         if exact {
             try applyExact16(to: &raster, source: sourceRect, affected: affected, selection: selection,
@@ -311,6 +303,19 @@ public final class FilterEngine: @unchecked Sendable {
 }
 
 extension Filter {
+    func sourceRect(affected: IntRect, domain: IntRect, padding: Int) -> IntRect {
+        var source = isCanvasGeometric
+            ? domain : affected.insetBy(dx: -padding, dy: -padding).intersection(domain)
+        // Anchor pyramid samples to the same grid as a whole-layer render.
+        let scale = gaussianScale
+        if scale > 1 {
+            let x = domain.x + floorDiv(source.x - domain.x, scale) * scale
+            let y = domain.y + floorDiv(source.y - domain.y, scale) * scale
+            source = IntRect(x: x, y: y, width: source.maxX - x, height: source.maxY - y)
+        }
+        return source
+    }
+
     func exactSampleRadius(domain: IntSize) -> Int {
         let reach: Double
         switch self {

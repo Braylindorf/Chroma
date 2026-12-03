@@ -677,8 +677,18 @@ public extension EditorSession {
 
     func applyFilter(_ filter: Filter) {
         if let reason = filterReason(filter.kind) { showMessage(reason); return }
-        recordLastFilter(filter)
         let engine = filterEngine
+        if paintTarget == .mask {
+            var applied = false
+            editActiveMask(filter.kind.displayName) { mask, d in
+                let changed = try engine.apply(filter, to: &mask, canvas: d.size, selection: d.selection)
+                applied = true
+                return changed
+            }
+            if applied { recordLastFilter(filter) }
+            return
+        }
+        recordLastFilter(filter)
         do {
             try editActivePixels(filter.kind.displayName, allowsExact16: true) { r, d in
                 try engine.apply(filter, to: &r, canvas: d.size, selection: d.selection, mode: d.colorMode)
@@ -688,6 +698,14 @@ public extension EditorSession {
     }
 
     func applyAdjustment(_ adjustment: Adjustment) {
+        if paintTarget == .mask {
+            if let reason = adjustmentReason(adjustment.kind) { showMessage(reason); return }
+            let engine = filterEngine
+            editActiveMask(adjustment.kind.displayName) { mask, d in
+                try engine.applyAdjustment(adjustment, to: &mask, canvas: d.size, selection: d.selection)
+            }
+            return
+        }
         if document.colorMode == .cmyk { applyInkAdjustment(adjustment); return }
         if let reason = adjustmentReason(adjustment.kind) { showMessage(reason); return }
         let engine = filterEngine

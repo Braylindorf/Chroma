@@ -30,6 +30,7 @@ struct FilterDialog: View {
                 preview.setEnabled(on, session, edit(current))
             }))
             .toggleStyle(.chroma)
+            .help("Preview on the canvas")
             .disabled(because: problem)
         }
         .onAppear {
@@ -44,7 +45,10 @@ struct FilterDialog: View {
     private func edit(_ f: Filter) -> LayerPreview.Edit {
         let engine = session.filterEngine
         let mode = session.document.colorMode
-        return { r, size, sel in try engine.apply(f, to: &r, canvas: size, selection: sel, mode: mode) }
+        return LayerPreview.Edit(
+            pixels: { try engine.apply(f, to: &$0, canvas: $1, selection: $2, mode: mode) },
+            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) }
+        )
     }
 
     private func ok() {
@@ -175,6 +179,7 @@ struct AdjustmentDialog: View {
         } accessory: {
             Toggle("Preview", isOn: Binding(get: { preview.isEnabled }, set: { on in preview.setEnabled(on, session, edit(current)) }))
                 .toggleStyle(.chroma)
+                .help("Preview on the canvas")
                 .disabled(because: problem)
         }
         .onAppear {
@@ -191,8 +196,11 @@ struct AdjustmentDialog: View {
     private func edit(_ a: Adjustment) -> LayerPreview.Edit {
         let engine = session.filterEngine
         let mode = session.document.colorMode
-        let a = a.resolved(for: session.document.colorProfile)
-        return { r, size, sel in try engine.applyAdjustment(a, to: &r, canvas: size, selection: sel, mode: mode) }
+        let resolved = a.resolved(for: session.document.colorProfile)
+        return LayerPreview.Edit(
+            pixels: { try engine.applyAdjustment(resolved, to: &$0, canvas: $1, selection: $2, mode: mode) },
+            mask: { try engine.applyAdjustment(a, to: &$0, canvas: $1, selection: $2) }
+        )
     }
 
     private func ok() {
