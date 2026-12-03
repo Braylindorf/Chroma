@@ -20,6 +20,17 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         }
     }
     private var currentDocument: Document?
+    private var requestsExtendedRange = false
+    private(set) var exposureGain: Float = 1
+
+    /// Sets an image-only gain in stops for a Float32 canvas.
+    package func setExposure(_ stops: Double) {
+        guard requestsExtendedRange, stops.isFinite else { return }
+        let gain = exp2(Float(clamp(stops, -10, 10)))
+        guard gain != exposureGain else { return }
+        exposureGain = gain
+        requestRedraw()
+    }
     /// Document → view mapping in view points.
     public var viewport = Viewport() {
         didSet {
@@ -171,6 +182,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             $0.active = visible
             $0.generation &+= 1
         }
+        updateExtendedRangeRequest()
         if visible {
             updateTarget(drawableSize: view?.drawableSize)
             requestRedraw()
@@ -194,11 +206,13 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     private func replaceDocument(_ document: Document?) {
         let previous = currentDocument
         currentDocument = document
+        let extended = document?.pixelFormat == .rgba32f && document?.colorMode != .cmyk
+        let rangeChanged = requestsExtendedRange != extended
+        requestsExtendedRange = extended
         needsPreparation = true
         if previous?.bounds != document?.bounds { updateTarget(drawableSize: view?.drawableSize) }
-        if let previous, let document,
-           (previous.colorMode == .cmyk) != (document.colorMode == .cmyk)
-           || previous.colorProfile.digest != document.colorProfile.digest {
+        if rangeChanged || ((previous?.colorMode == .cmyk) != (document?.colorMode == .cmyk))
+            || previous?.colorProfile.digest != document?.colorProfile.digest {
             // A queued frame belongs to the previous display encoding.
             preparationVisible.withLock { $0.generation &+= 1 }
             frame = nil
@@ -206,9 +220,17 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             antsFrame = nil
             liveEdit = nil
         }
-        if let document, previous?.colorProfile.digest != document.colorProfile.digest || previous?.colorMode != document.colorMode {
-            setColorSpace(document.presentationColorSpace)
+        if rangeChanged || previous?.colorProfile.digest != document?.colorProfile.digest || previous?.colorMode != document?.colorMode {
+            let standard = document?.presentationColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+            let extended = document.flatMap(CanvasExtendedProfile.init)
+            (view?.layer as? CAMetalLayer)?.colorspace = extended?.colorSpace ?? standard
+            ants?.setColorSpace(standard)
         }
+        if rangeChanged { updateExtendedRangeRequest() }
+    }
+
+    private func updateExtendedRangeRequest() {
+        (view?.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = visible && requestsExtendedRange
     }
 
     /// Marks a document-space region as changed. Nil requests a complete recomposite.
@@ -446,7 +468,8 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         let ants = prepareAnts(viewSize: viewSize, viewport: viewport)
         let draw = CanvasDraw(surface: CanvasDrawableSurface(layer: layer), frame: frame, viewport: viewport,
                               viewSize: viewSize, drawableSize: size, pasteboard: pasteboardColor.premultiplied,
-                              displaysGrid: showsPixelGrid, ants: ants, transformStyle: transformStyle)
+                              displaysGrid: showsPixelGrid, ants: ants, transformStyle: transformStyle,
+                              exposureGain: exposureGain)
         let lastViewport = presentedViewport
         presenting = true
         presentedViewport = viewport
@@ -598,14 +621,16 @@ private final class CanvasDisplayLinkTarget: NSObject {
 /// The onscreen and benchmark draw use the same shader, uniforms and draw call.
 func encodeCanvasFrame(_ frame: CanvasFrame?, into pass: MTLRenderPassDescriptor, command: FrameCommand,
                        viewport: Viewport, viewSize: CGSize, drawableSize: IntSize, pasteboard: SIMD4<Float>,
-                       displaysGrid: Bool, transformStyle: CanvasTransformStyle? = nil) -> Bool {
+                       displaysGrid: Bool, transformStyle: CanvasTransformStyle? = nil,
+                       exposureGain: Float = 1) -> Bool {
     guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
     defer { encoder.endEncoding() }
     if let frame {
         var uniforms = CanvasUniformsCPU(viewport: viewport, viewSize: viewSize, drawableSize: drawableSize,
             documentSize: frame.documentSize, pasteboard: pasteboard, selectionBounds: .zero,
             displaysGrid: displaysGrid, phase: 0, imageRect: frame.target.samplingRect,
-            overviewRect: frame.overview?.target.samplingRect ?? .zero, linearP3: frame.displaysLinearP3)
+            overviewRect: frame.overview?.target.samplingRect ?? .zero, linearP3: frame.displaysLinearP3,
+            exposureGain: exposureGain, exposureGamma: frame.exposureGamma)
         do {
             try encoder.drawQuad(pipeline: frame.pipeline, uniforms: &uniforms,
                                  texture: frame.image, overview: frame.overview?.texture ?? frame.image, display: frame.displayKernel)
@@ -628,13 +653,18 @@ struct CanvasUniformsCPU {
     var zoom: Float
     var phase: Float
     var showGrid: UInt32
+    var exposureGain: Float
     var imageRect: SIMD4<Float>
     var overviewRect: SIMD4<Float>
     var checker: SIMD2<Float>
+    var exposureGamma: Float
 
     init(viewport: Viewport, viewSize: CGSize, drawableSize: IntSize, documentSize: IntSize,
          pasteboard: SIMD4<Float>, selectionBounds: IntRect, displaysGrid: Bool, phase: Double,
-         imageRect: IntRect? = nil, overviewRect: IntRect = .zero, drawableOrigin: IntPoint = .zero, linearP3: Bool = false) {
+         imageRect: IntRect? = nil, overviewRect: IntRect = .zero, drawableOrigin: IntPoint = .zero,
+         linearP3: Bool = false, exposureGain: Float = 1, exposureGamma: Float = 1) {
+        self.exposureGain = exposureGain
+        self.exposureGamma = exposureGamma
         let x = viewSize.width / CGFloat(max(drawableSize.width, 1))
         let y = viewSize.height / CGFloat(max(drawableSize.height, 1))
         var transform = viewport.transform(viewSize: viewSize)

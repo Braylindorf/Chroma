@@ -83,6 +83,11 @@ the gesture settles, around the same document point. Rotate View shares the Hand
 around the center of the canvas view. Shift snaps to 15°, and Escape restores the starting angle. The Angle field
 accepts −180° through 180° and Reset Rotation returns the view to 0°. View rotation leaves document history untouched.
 
+For a 32-bit document the status bar includes an Exposure field from −10 to +10 stops. View ▸ Reset
+Exposure returns it to zero. Each document window or tab keeps its value while open, including
+across depth changes. The field is hidden at other depths. Exposure is transient view state on
+`EditorSession` and never enters the document or its history.
+
 The Navigator's view rectangle legitimately reads `viewport`, and the Info panel legitimately follows the
 pointer; the rule is to keep event-rate state out of *unrelated* view bodies. For feedback that must track
 every event, use an AppKit view or layer fed outside observation, as the status-bar readout, the canvas

@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaIO
 @testable import ChromaRender
 @testable import ChromaUI
 import Foundation
@@ -9,6 +10,7 @@ import PrismColorCatalog
 import PrismColorCore
 import QuartzCore
 import SwiftUI
+import simd
 import Testing
 
 /// The live canvas keeps presenting through a resize: the renderer acquires drawables from the layer itself, so the
@@ -50,41 +52,247 @@ import Testing
         #expect(layer.colorspace == defaultDocument.colorSpace)
     }
 
+    @Test func extendedRangeFollowsDocumentDepthAndVisibility() throws {
+        _ = NSApplication.shared
+        let view = MTKView()
+        let renderer = CanvasRenderer(view: view)
+        let layer = try #require(view.layer as? CAMetalLayer)
+        let size = IntSize(width: 32, height: 32)
+        let sdr = Document(size: size)
+        let hdr = Document(size: size, pixelFormat: .rgba32f)
+        renderer.setWindowVisible(true)
+        renderer.document = sdr
+        #expect(!layer.wantsExtendedDynamicRangeContent)
+        renderer.document = hdr
+        #expect(layer.wantsExtendedDynamicRangeContent)
+        #expect(layer.colorspace.map(CGColorSpaceUsesExtendedRange) == true)
+        #expect((renderer.antsLayer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent == false)
+        renderer.setWindowVisible(false)
+        #expect(!layer.wantsExtendedDynamicRangeContent)
+        renderer.setWindowVisible(true)
+        #expect(layer.wantsExtendedDynamicRangeContent)
+        renderer.updateDocument(sdr, dirty: nil)
+        #expect(!layer.wantsExtendedDynamicRangeContent)
+        #expect(layer.colorspace == sdr.colorSpace)
+        renderer.document = Document(size: size, pixelFormat: .rgba16u)
+        #expect(!layer.wantsExtendedDynamicRangeContent)
+    }
+
     @Test func float32SRGBDrawablePreservesExtendedColor() throws {
         _ = NSApplication.shared
         let size = IntSize(width: 16, height: 16)
         let color = RGBA(r: 1.5, g: -0.2, b: 0.5)
         let document = Document(size: size, pixelFormat: .rgba32f, background: color)
-        let context = MetalContext.shared
-        let view = MTKView(frame: CGRect(origin: .zero, size: size.cgSize), device: context.device)
+        let view = MTKView(frame: CGRect(origin: .zero, size: size.cgSize), device: MetalContext.shared.device)
         let renderer = CanvasRenderer(view: view)
         renderer.document = document
         let layer = try #require(view.layer as? CAMetalLayer)
+        let viewport = Viewport(zoom: 1, center: CGPoint(x: 8, y: 8))
+        let pixels = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size)
+        let pixel = pixels.pixel(8, 8)
+        #expect(pixel == SIMD4(1.5, Float(Float16(-0.2)), 0.5, 1))
+        let space = try #require(layer.colorspace)
+        #expect(space.name == CGColorSpace.extendedSRGB)
+        let linear = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        func displayLight(_ sample: SIMD4<Float>) throws -> [CGFloat] {
+            let tagged = try #require(CGColor(colorSpace: space,
+                components: [CGFloat(sample.x), CGFloat(sample.y), CGFloat(sample.z), 1]))
+            return try #require(tagged.converted(to: linear, intent: .relativeColorimetric, options: nil)?.components)
+        }
+        let displayed = try displayLight(pixel)
+        for c in 0..<3 {
+            #expect(abs(displayed[c] - TransferFunction.sRGB.decode(Double(pixel[c]))) < 0.003)
+        }
+
+        renderer.setExposure(1)
+        let gained = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size).pixel(8, 8)
+        let gainedLight = try displayLight(gained)
+        for c in 0..<3 { #expect(abs(gainedLight[c] - 2 * displayed[c]) < 0.01) }
+    }
+
+    @Test func legacyManagedProfileKeepsHighlightsBeyondItsCurveDomain() throws {
+        _ = NSApplication.shared
+        let size = IntSize(width: 16, height: 16)
+        let entry = try #require(ProfileCatalog.entry(id: "rgb.prophoto"))
+        guard case .available(let profile, _) = CatalogResolver(files: []).resolve(entry).availability else {
+            throw ColorError("Expected catalog RGB profile")
+        }
+        let working = try WorkingColorProfile(bytes: profile.bytes, origin: .assigned)
+        let document = Document(size: size, workingProfile: working, pixelFormat: .rgba32f, background: RGBA(white: 4))
+        let view = MTKView(frame: CGRect(origin: .zero, size: size.cgSize), device: MetalContext.shared.device)
+        let renderer = CanvasRenderer(view: view)
+        renderer.document = document
+        let layer = try #require(view.layer as? CAMetalLayer)
+        #expect(layer.colorspace?.name == CGColorSpace.extendedLinearDisplayP3)
+        let viewport = Viewport(zoom: 1, center: CGPoint(x: 8, y: 8))
+        let zero = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size).pixel(8, 8)
+        #expect(zero.x > 3.99)
+        renderer.setExposure(1)
+        let gained = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size).pixel(8, 8)
+        #expect(gained == SIMD4(zero.x * 2, zero.y * 2, zero.z * 2, 1))
+    }
+
+    @Test(arguments: [ColorMode.rgb, .grayscale])
+    func float32ViewExposureReachesDrawableButNotFile(mode: ColorMode) async throws {
+        _ = NSApplication.shared
+        let size = IntSize(width: 32, height: 32)
+        let entry = try #require(ProfileCatalog.entry(id: "rgb.srgb.linear"))
+        guard case .available(let profile, _) = CatalogResolver(files: []).resolve(entry).availability else {
+            throw ColorError("Expected linear RGB")
+        }
+        let working = try WorkingColorProfile(bytes: profile.bytes, origin: .assigned)
+        var document = Document(size: size, workingProfile: working, pixelFormat: .rgba32f, background: nil)
+        let active = try #require(document.activeLayerID)
+        let patch = IntRect(x: 4, y: 4, width: 16, height: 16)
+        document.updateLayer(active) { layer in
+            layer.withPixels { $0.surface.fill(premultiplied: SIMD4(4, 4, 4, 1), in: patch) }
+            layer.mask = LayerMask(size: size, fill: 255)
+            layer.locks = [.position, .pixels]
+        }
+        document.layers.append(Layer.pixels("Hidden", format: .rgba32f))
+        document.layers[document.layers.count - 1].isVisible = false
+        document.colorMode = mode
+        let app = exposureApp()
+        let session = EditorSession(document: document, name: "Exposure", app: app)
+        let other = EditorSession(document: document, name: "Other", app: app)
+        let container = CanvasContainerView(session: session)
+        let renderer = try #require(container.canvas.renderer)
+        let drawableSize = IntSize(width: 64, height: 64)
+        let viewport = Viewport(zoom: 1, center: CGPoint(x: 16, y: 16))
+        let history = session.history.current.id
+        let revision = session.documentRevision
+        #expect(session.resetExposureReason != nil)
+        let original = try drawablePixels(document, renderer: renderer, viewport: viewport, size: drawableSize)
+        #expect(original.pixel(26, 26).x == 4)
+
+        session.setViewExposure(1)
+        try #require(await eventually { renderer.exposureGain == 2 })
+        let gained = try drawablePixels(document, renderer: renderer, viewport: viewport, size: drawableSize)
+        #expect(gained.pixel(26, 26).x == 8)
+        #expect(gained.pixel(4, 4) == original.pixel(4, 4)) // pasteboard
+        #expect(gained.pixel(40, 40) == original.pixel(40, 40)) // checkerboard
+        #expect(session.resetExposureReason == nil)
+        session.setViewExposure(1)
+        app.activeSession = session
+        app.activeSession = other
+        #expect(other.viewExposure == 0)
+        app.activeSession = session
+        #expect(session.viewExposure == 1)
+        #expect(session.history.current.id == history)
+        #expect(session.documentRevision == revision)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Exposure-\(UUID()).chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentIO.writeNative(session.document, to: url)
+        let reopened = try DocumentIO.read(from: url)
+        let location = IntPoint(x: 10, y: 10)
+        #expect(reopened.layer(active)?.raster?.pixel(atDocument: location) == SIMD4(4, 4, 4, 1))
+
+        let zoomedOut = Viewport(zoom: 0.25, center: CGPoint(x: 16, y: 16))
+        let small = IntSize(width: 8, height: 8)
+        let coarse = CanvasTarget(rect: document.bounds, grid: DisplayGrid(factor: 4))
+        let reduced = try drawablePixels(document, renderer: renderer, viewport: zoomedOut, size: small, target: coarse)
+        #expect(reduced.pixel(2, 2).x == 8)
+
+        // Seed the shared overview through normal rendering, then sample a pixel outside the viewport texture.
+        try Compositor().renderViewportFrame(document, viewport: viewport, viewSize: drawableSize.cgSize,
+                                             backingScale: 1, dirty: nil)
+        let clipped = CanvasTarget(rect: IntRect(x: 0, y: 0, width: 8, height: 32), grid: .full)
+        let overview = try drawablePixels(document, renderer: renderer, viewport: viewport,
+                                          size: drawableSize, target: clipped)
+        #expect(overview.pixel(26, 26).x == 8)
+
+        let raster = try #require(document.layer(active)?.raster)
+        let source = TransformPreview.Source(layerID: active, raster: raster, bounds: patch, remainder: nil, selection: nil)
+        let bounds = IntRect(x: 8, y: 4, width: 16, height: 16)
+        let quad = [CGPoint(x: 8, y: 4), CGPoint(x: 24, y: 4), CGPoint(x: 24, y: 20), CGPoint(x: 8, y: 20)]
+        var inverse = matrix_identity_double3x3
+        inverse.columns.2.x = -4
+        let preview = TransformPreview(source: source, quad: quad, inverse: inverse, bounds: bounds,
+                                       linkedMaskBounds: nil, nearest: true, isIdentity: false)
+        let transformed = try drawablePixels(document, renderer: renderer, viewport: viewport,
+                                             size: drawableSize, transform: preview)
+        #expect(transformed.pixel(32, 27).x == 8)
+        #expect(transformed.pixel(24, 20) == SIMD4(1, 1, 1, 1)) // handle
+    }
+
+    private func exposureApp() -> AppModel {
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("CanvasExposure")), files: [])
+        return app
+    }
+
+    @Test func exposureFollowsDepthConversionUndoAndRedo() async throws {
+        _ = NSApplication.shared
+        let document = Document(size: IntSize(width: 32, height: 32))
+        let session = EditorSession(document: document, name: "Depth change", app: exposureApp())
+        let container = CanvasContainerView(session: session)
+        let renderer = try #require(container.canvas.renderer)
+        let layer = try #require(container.canvas.layer as? CAMetalLayer)
+        renderer.setWindowVisible(true)
+        #expect(!layer.wantsExtendedDynamicRangeContent)
+        session.setViewExposure(1)
+        #expect(session.statusMessage?.contains("32-bit") == true)
+        #expect(session.viewExposure == 0)
+
+        session.convertMode(to: .rgb, depth: .thirtyTwo)
+        try #require(await eventually { layer.wantsExtendedDynamicRangeContent })
+        session.setViewExposure(30)
+        #expect(session.viewExposure == 10)
+        session.setViewExposure(-30)
+        #expect(session.viewExposure == -10)
+        session.setViewExposure(.infinity)
+        #expect(session.viewExposure == -10)
+        session.setViewExposure(1)
+        try #require(await eventually { renderer.exposureGain == 2 })
+        session.undo()
+        #expect(!layer.wantsExtendedDynamicRangeContent)
+        #expect(session.exposureUnavailableReason != nil)
+        session.redo()
+        #expect(layer.wantsExtendedDynamicRangeContent)
+        #expect(session.viewExposure == 1)
+        session.setViewExposure(0)
+        try #require(await eventually { renderer.exposureGain == 1 })
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    func exposureFieldFollowsStatusBarDepth(colorScheme: ColorScheme) async throws {
+        let session = EditorSession(document: Document(size: IntSize(width: 8, height: 8)),
+                                    name: "Exposure field", app: exposureApp())
+        let panel = HostedPanel(StatusBar().environment(session).environment(\.colorScheme, colorScheme),
+                                size: CGSize(width: 700, height: 32), hasKeyboard: true)
+        defer { panel.close() }
+        #expect(panel.field("Exposure") == nil)
+        session.convertMode(to: .rgb, depth: .thirtyTwo)
+        try #require(await eventually(step: panel.settle) { panel.field("Exposure")?.isEnabled == true })
+        #expect(panel.field("Exposure")?.help.contains("stops") == true)
+        #expect(panel.type("1.5", into: "Exposure"))
+        #expect(session.viewExposure == 1.5)
+        session.undo()
+        #expect(await eventually(step: panel.settle) { panel.field("Exposure") == nil })
+    }
+
+    private func drawablePixels(_ document: ChromaCore.Document, renderer: CanvasRenderer, viewport: Viewport,
+                                size: IntSize, target: CanvasTarget? = nil,
+                                transform: TransformPreview? = nil) throws -> PixelBuffer {
+        let context = renderer.compositor.context
+        let layer = try #require(renderer.view?.layer as? CAMetalLayer)
         layer.drawableSize = size.cgSize
         layer.framebufferOnly = false
         let drawable = try #require(layer.nextDrawable())
-        let frame = try #require(try CanvasPreparation(compositor: Compositor()).prepare(
-            document, dirty: nil, selection: nil, pixelFormat: drawable.texture.pixelFormat))
+        let worker = CanvasPreparation(compositor: Compositor())
+        let frame = try #require(try worker.prepare(document, dirty: nil, selection: nil,
+            pixelFormat: drawable.texture.pixelFormat, target: target, transform: transform))
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         let command = try context.makeFrameCommand(label: "Float32 drawable test")
-        let viewport = Viewport(zoom: 1, center: CGPoint(x: 8, y: 8))
         try #require(encodeCanvasFrame(frame, into: pass, command: command, viewport: viewport, viewSize: size.cgSize,
-                                       drawableSize: size, pasteboard: .zero, displaysGrid: false))
+            drawableSize: size, pasteboard: RGBA(white: 0.16).premultiplied, displaysGrid: false,
+            transformStyle: .benchmark, exposureGain: renderer.exposureGain))
         try command.complete()
-        let pixel = context.readback(drawable.texture).pixel(8, 8)
-        #expect(pixel == SIMD4(1.5, Float(Float16(-0.2)), 0.5, 1))
-        let space = try #require(layer.colorspace)
-        let linear = try #require(CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3))
-        let tagged = try #require(CGColor(colorSpace: space, components: [CGFloat(pixel.x), CGFloat(pixel.y), CGFloat(pixel.z), 1]))
-        let displayed = try #require(tagged.converted(to: linear, intent: .relativeColorimetric, options: nil)?.components)
-        let conversion = try ColorConversion.make(from: document.colorProfile.apple, to: WorkingColorProfile.displayP3.apple,
-                                                  options: .init(blackPoint: .iso18619, policy: .chroma))
-        let expected = try conversion.linearDisplayP3(SIMD4<Double>(color.premultiplied))
-        print("Float32 drawable \(pixel) linear P3 \(displayed) reference \(expected)")
-        for c in 0..<3 { #expect(abs(displayed[c] - expected[c]) < 0.003) }
+        return context.readback(drawable.texture)
     }
 
     @Test func grayscaleCanvasUsesLinearP3AcrossProfileAssignment() throws {

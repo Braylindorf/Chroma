@@ -18,6 +18,7 @@ struct CanvasFrame: @unchecked Sendable {
     var antsPipeline: (any MTLRenderPipelineState)?
     var displayKernel: ProfileDisplayKernel?
     var displaysLinearP3 = false
+    var exposureGamma: Float = 1
     var isFinal = true
     var transform: TransformPreview?
     var transformPipeline: (any MTLRenderPipelineState)?
@@ -48,6 +49,7 @@ final class CanvasPreparation: @unchecked Sendable {
     private var transformEdgeTarget: CanvasTarget?
     private var transformEdges: CanvasEdges?
     private var lastOverview: DisplayPreviewSource?
+    private var extendedProfile: (digest: String, encoding: CanvasExtendedProfile)?
 
     init(compositor: Compositor? = nil) {
         self.compositor = compositor
@@ -133,17 +135,22 @@ final class CanvasPreparation: @unchecked Sendable {
             transformEdgeTarget = nil
         }
         let visibleEdges = transform?.source.selection == nil ? edges : transformEdges
-        let presentation = document.convertsCompositeForDisplay
-            ? try context.profileDisplays.resolve(document.colorProfile, context: context) : nil
-        let managedPipeline = presentation?.canvasPipeline(pixelFormat, context: context)
+        let extended = extendedEncoding(for: document)
+        let converts = extended.map { $0.taggedGamma == nil } ?? document.convertsCompositeForDisplay
+        let presentation = converts ? try context.profileDisplays.resolve(document.colorProfile, context: context) : nil
+        let extendsInput = extended?.extendsProfileInput ?? false
+        let managedPipeline = presentation?.canvasPipeline(pixelFormat, context: context,
+                                                           exposure: extended != nil, extendsInput: extendsInput)
         let fallback = managedPipeline == nil ? presentation : nil
-        let displayed = try fallback?.converted(image, context: context) ?? image
+        let displayed = try fallback?.converted(image, context: context, extendsInput: extendsInput) ?? image
         let displayedOverview = try overview.map { source in
             guard let fallback else { return source }
-            return try DisplayPreviewSource(texture: fallback.converted(source.texture, context: context), target: source.target)
+            return try DisplayPreviewSource(texture: fallback.converted(source.texture, context: context, extendsInput: extendsInput),
+                                            target: source.target)
         }
-        let pipeline = try managedPipeline ?? context.renderPipeline(vertex: "chroma_quad_vertex", fragment: "chroma_canvas_region_fragment",
-                                                  pixelFormat: pixelFormat)
+        let fragment = extended == nil ? "chroma_canvas_region_fragment" : "chroma_canvas_exposure_fragment"
+        let pipeline = try managedPipeline ?? context.renderPipeline(vertex: "chroma_quad_vertex", fragment: fragment,
+                                                                     pixelFormat: pixelFormat)
         let antsPipeline = try visibleEdges.map { _ in
             try context.renderPipeline(vertex: "chroma_quad_vertex", fragment: "chroma_canvas_ants_fragment",
                                        pixelFormat: .bgra8Unorm)
@@ -155,8 +162,18 @@ final class CanvasPreparation: @unchecked Sendable {
         return CanvasFrame(image: displayed, target: target, documentSize: document.size, overview: displayedOverview,
                            edges: visibleEdges, pipeline: pipeline, antsPipeline: antsPipeline,
                            displayKernel: managedPipeline == nil ? nil : presentation?.kernel,
-                           displaysLinearP3: document.colorMode == .cmyk || presentation != nil, isFinal: isFinal,
+                           displaysLinearP3: document.colorMode == .cmyk || presentation != nil,
+                           exposureGamma: extended?.taggedGamma ?? 1, isFinal: isFinal,
                            transform: sample, transformPipeline: transformPipeline)
+    }
+
+    private func extendedEncoding(for document: Document) -> CanvasExtendedProfile? {
+        guard document.pixelFormat == .rgba32f, document.colorMode != .cmyk else { return nil }
+        let digest = document.colorProfile.digest
+        if extendedProfile?.digest == digest { return extendedProfile?.encoding }
+        guard let encoding = CanvasExtendedProfile(document) else { return nil }
+        extendedProfile = (digest, encoding)
+        return encoding
     }
 
     private static func edgeRegion(for selection: Selection, canvas: IntRect, target: CanvasTarget) -> EdgeRegion? {

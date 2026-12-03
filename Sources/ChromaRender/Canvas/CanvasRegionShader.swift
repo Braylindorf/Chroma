@@ -1,8 +1,10 @@
 extension ShaderSources {
     static let canvasRegion = canvasRegion(managed: false)
 
-    static func canvasRegion(managed: Bool) -> String {
-        """
+    static func canvasRegion(managed: Bool, exposure: Bool = false, extendsInput: Bool = false) -> String {
+        let fragments = canvasRegionFragment(managed: managed, exposure: exposure, extendsInput: extendsInput)
+            + (managed ? "" : canvasRegionFragment(managed: false, exposure: true, extendsInput: false))
+        return """
     struct CanvasRegionUniforms {
         float3x3 viewToDoc;
         float2 docSize;
@@ -12,12 +14,32 @@ extension ShaderSources {
         float zoom;
         float phase;
         uint showGrid;
+        float exposureGain;
         float4 imageRect;
         float4 overviewRect;
         float2 checker;
+        float exposureGamma;
     };
 
-    fragment float4 chroma_canvas_region_fragment(QuadVertexOut in [[stage_in]],
+    \(fragments)
+    \(canvasRegionAnts)
+    """
+    }
+
+    private static func canvasRegionFragment(managed: Bool, exposure: Bool, extendsInput: Bool) -> String {
+        let name = exposure ? "chroma_canvas_exposure_fragment" : "chroma_canvas_region_fragment"
+        let conversion = extendsInput ? """
+        if (pixel.a > 0) {
+            const float4 straight = pixel / pixel.a;
+            const float magnitude = max(1.0, max(straight.r, max(straight.g, straight.b)));
+            pixel.rgb = applyStages(float4(straight.rgb / magnitude, 1.0), table, curves).rgb * (pixel.a * magnitude);
+        } else {
+            pixel.rgb = 0;
+        }
+        """ : "pixel.rgb = pixel.a > 0 ? applyStages(pixel / pixel.a, table, curves).rgb * pixel.a : float3(0);"
+        return """
+
+    fragment float4 \(name)(QuadVertexOut in [[stage_in]],
                                                   constant CanvasRegionUniforms &u [[buffer(0)]],
                                                   texture2d<float> image [[texture(0)]],
                                                   texture2d<float> overview [[texture(1)]]
@@ -62,7 +84,8 @@ extension ShaderSources {
         } else if (all(u.overviewRect.zw > 0.0)) {
             pixel = overview.sample(smooth, (dp - u.overviewRect.xy) / u.overviewRect.zw, level(0));
         }
-        \(managed ? "pixel.rgb = pixel.a > 0 ? applyStages(pixel / pixel.a, table, curves).rgb * pixel.a : float3(0);" : "")
+        \(managed ? conversion : "")
+        \(exposure ? canvasExposure : "")
         float3 rgb = pixel.rgb + checker * (1.0 - pixel.a);
 
         if (u.showGrid) {
@@ -75,6 +98,26 @@ extension ShaderSources {
         return float4(rgb, 1.0);
     }
 
+    """
+    }
+
+    private static let canvasExposure = """
+        if (u.exposureGamma == 1.0) {
+            pixel.rgb *= u.exposureGain;
+        } else if (u.exposureGain != 1.0 && pixel.a > 0.0) {
+            if (u.exposureGamma > 0.0) {
+                pixel.rgb *= pow(u.exposureGain, 1.0 / u.exposureGamma);
+            } else {
+                const float3 encoded = abs(pixel.rgb / pixel.a);
+                const float3 light = select(pow((encoded + 0.055) / 1.055, float3(2.4)), encoded / 12.92, encoded <= 0.04045);
+                const float3 gained = light * u.exposureGain;
+                const float3 result = select(1.055 * pow(gained, float3(1.0 / 2.4)) - 0.055, 12.92 * gained, gained <= 0.0031308);
+                pixel.rgb = copysign(result, pixel.rgb) * pixel.a;
+            }
+        }
+    """
+
+    private static let canvasRegionAnts = """
     fragment float4 chroma_canvas_ants_fragment(QuadVertexOut in [[stage_in]],
                                                 constant CanvasRegionUniforms &u [[buffer(0)]],
                                                 texture2d<float> edges [[texture(0)]]) {
@@ -103,5 +146,4 @@ extension ShaderSources {
         return float4(0.0);
     }
     """
-    }
 }

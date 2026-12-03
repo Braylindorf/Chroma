@@ -10,7 +10,7 @@ their buffering behavior are covered in [Files](files.md).
    snapshot and its document-space damage together. `invalidate` unions pending rectangles. A full
    invalidation supersedes smaller hints. `replaceDocument` updates the target when bounds change
    and drops prepared and queued frames when the working ICC digest changes or the document enters
-   or leaves CMYK. The renderer tags the drawable layer with `Document.presentationColorSpace`.
+   or leaves CMYK or Float32 presentation. The renderer configures the drawable's color-space tag.
    See [RGB and Grayscale presentation](#rgb-and-grayscale-presentation).
 2. [`CanvasRenderer.schedulePreparation`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) coalesces setters from the same input event.
    The main actor owns view and layer geometry, visibility, viewport, selection, frame scheduling and
@@ -194,8 +194,8 @@ conversion. See [ProfileDisplayColor.swift](../../Sources/ChromaCore/Foundation/
 and [InterfaceColors.swift](../../Sources/ChromaUI/Components/InterfaceColors.swift).
 
 For profiles that need conversion, `ProfilePresentation.canvasPipeline` builds
-`canvasRegion(managed: true)` and caches success or failure by drawable pixel format. The fragment
-samples the frame or overview, unassociates the color, evaluates the linear Display P3 plan and
+`canvasRegion(managed: true)` and caches success or failure by drawable pixel format and exposure
+variant. The fragment samples the frame or overview, unassociates the color, evaluates the linear Display P3 plan and
 reassociates before drawing the checkerboard. The device caches the last presentation by ICC
 digest. Each managed frame owns its kernel, and Metal 4 submissions retain the coefficient buffer
 and LUT texture through completion. See [ProfilePresentation.swift](../../Sources/ChromaRender/Canvas/ProfilePresentation.swift)
@@ -210,6 +210,25 @@ composite in shared storage and converts CPU rows using the owned scalar referen
 platform conversion. These fallbacks apply on both Metal queue backends.
 See [ProfileDisplayKernel.swift](../../Sources/ChromaRender/Canvas/ProfileDisplayKernel.swift) and
 [CanvasPreparation.swift](../../Sources/ChromaRender/Canvas/CanvasPreparation.swift).
+
+### Float32 canvas exposure
+
+`CanvasRenderer` requests extended dynamic range on its `.rgba16Float` layer while a Float32
+document is visible. Depth changes invalidate queued frames and occlusion suspends the request along
+with drawing. The layer uses the extended equivalent of a direct RGB tag or extended linear Display
+P3 for a managed profile. The system display compositor limits output to the display's headroom.
+
+`CanvasExtendedProfile` keeps tagged encoded samples and selects their transfer for exposure in
+linear light. Managed linear profiles carry their range through the ICC matrix. For legacy managed
+profiles with a bounded input domain, the Float32 canvas converts the color within that domain and
+restores the highlight magnitude in display light. The CPU conversion fallback follows the same
+rule. Panel previews and native ink proofing use their regular profile conversion.
+
+The Float32 fragment applies `exp2(stops)` to image light after sampling the viewport or overview
+and before adding the checkerboard. It leaves coverage, pasteboard and overlay colors alone.
+Selection edges are presented in their own SDR layer. The 8- and 16-bit pipelines use the fragment
+without exposure. File writers and Info readouts take values from the document.
+
 
 ## Native-ink display
 
@@ -380,7 +399,7 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | Test file | What it catches |
 | --- | --- |
 | [ProfilePresentationTests.swift](../../Tests/ChromaRenderTests/ProfilePresentationTests.swift) | Renders the canvas shader offscreen and compares managed output or CoreGraphics-tagged samples to the Double evaluator on ramps and patches, accounting for half-float rounding. Run it on both display backends when changing the plan, alpha binding or profile gate. |
-| [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift) | Checks the layer tag across profile changes, extended sRGB samples in a Metal drawable, and presentation after resize and pan. |
+| [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
 | [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping and masks. |
 | [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |

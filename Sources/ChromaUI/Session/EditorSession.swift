@@ -77,6 +77,28 @@ public final class EditorSession: Identifiable, ToolContext {
     public var snapshot: Document { _ = structureRevision; return document }
 
     // MARK: View
+    static let viewExposureRange = -10.0...10.0
+    /// Display gain in stops for this window or tab.
+    private(set) var viewExposure = 0.0
+
+    var exposureUnavailableReason: String? {
+        menuFacts.pixelFormat == .rgba32f ? nil : "Exposure is available in 32-bit documents."
+    }
+
+    var resetExposureReason: String? {
+        exposureUnavailableReason ?? (viewExposure == 0 ? "Exposure is already at zero." : nil)
+    }
+
+    func setViewExposure(_ stops: Double) {
+        guard document.pixelFormat == .rgba32f else {
+            showMessage("Exposure is available in 32-bit documents.")
+            return
+        }
+        guard stops.isFinite else { return }
+        let value = clamp(stops, Self.viewExposureRange.lowerBound, Self.viewExposureRange.upperBound)
+        if viewExposure != value { viewExposure = value }
+    }
+
     public var viewport = Viewport() {
         didSet { updateViewSummary() }
     }

@@ -14,6 +14,7 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: Theme.space3) {
             ZoomField()
+            CanvasExposureField()
             Divider().frame(height: 12)
             DocumentInfo()
             Divider().frame(height: 12)
@@ -58,6 +59,19 @@ private struct ZoomField: View {
                 text = Self.format(session.viewSummary.zoom)
                 CanvasFocus.restore()
             }
+    }
+}
+
+private struct CanvasExposureField: View {
+    @Environment(EditorSession.self) private var session
+
+    var body: some View {
+        if session.exposureUnavailableReason == nil {
+            NumericField(value: Binding(get: { session.viewExposure }, set: { session.setViewExposure($0) }),
+                         range: EditorSession.viewExposureRange, precision: 1, unit: "EV", step: 0.5, width: 72,
+                         accessibilityName: "Exposure")
+                .help("Canvas exposure in stops, from −10 to +10. Changes the view only.")
+        }
     }
 }
 

@@ -65,6 +65,7 @@ struct CanvasDraw: Sendable {
     let displaysGrid: Bool
     let ants: CanvasAntsDraw?
     var transformStyle: CanvasTransformStyle?
+    var exposureGain: Float = 1
 }
 
 /// Runs on the same serial executor that prepares the sampled textures.
@@ -87,7 +88,7 @@ final class CanvasPresentation: @unchecked Sendable {
         guard size == draw.drawableSize else { return false }
         guard encodeCanvasFrame(draw.frame, into: pass, command: command, viewport: draw.viewport,
                                 viewSize: draw.viewSize, drawableSize: size, pasteboard: pb, displaysGrid: draw.displaysGrid,
-                                transformStyle: draw.transformStyle)
+                                transformStyle: draw.transformStyle, exposureGain: draw.exposureGain)
         else { return false }
         let ants = draw.ants
         var antsEncoded = false

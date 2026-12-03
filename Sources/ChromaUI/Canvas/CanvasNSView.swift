@@ -86,6 +86,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private func attach() {
         session.canvasHost = self
         renderer.document = session.document
+        renderer.setExposure(session.viewExposure)
         syncRendererSelection(session.document)
         renderer.showsPixelGrid = session.showPixelGrid
         session.onInvalidate = { [weak self] rect in self?.documentChanged(rect) }
@@ -109,6 +110,10 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         }
         renderer.onFrameRendered = { MainActor.assumeIsolated { MainThreadMonitor.shared.notePresent() } }
         showOpeningFill()
+        observe { [weak self] in _ = self?.session.viewExposure } changed: { [weak self] in
+            guard let self else { return }
+            renderer.setExposure(session.viewExposure)
+        }
         observe { [weak self] in _ = self?.session.viewport } changed: { [weak self] in self?.viewportChanged() }
         observe { [weak self] in _ = self?.session.textEditingLayerID } changed: { [weak self] in self?.syncTextEditor() }
         observe { [weak self] in _ = self?.session.app.activeToolID } changed: { [weak self] in self?.toolChanged() }
@@ -221,7 +226,9 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     private func documentChanged(_ rect: IntRect?) {
         let doc = session.document
+        let enteringFloat32 = doc.pixelFormat == .rgba32f && renderer.document?.pixelFormat != .rgba32f
         renderer.updateDocument(doc, dirty: rect)
+        if enteringFloat32 { renderer.setExposure(session.viewExposure) }
         syncRendererSelection(doc)
         // Undo or a command may have changed (or removed) the layer being typed into.
         textEditor?.documentDidChange()
