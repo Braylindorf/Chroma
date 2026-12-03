@@ -260,7 +260,11 @@ private final class Hosted {
     }
 
     private func slider(_ label: String) -> NSObject? {
-        accessibilityElements.first { Self.label($0) == label && $0.responds(to: NSSelectorFromString("accessibilityPerformIncrement")) }
+        // The number field beside a slider has the same name.
+        accessibilityElements.first {
+            Self.label($0) == label && Self.text($0, "accessibilityRole") != NSAccessibility.Role.textField.rawValue
+                && $0.responds(to: NSSelectorFromString("accessibilityPerformIncrement"))
+        }
     }
 
     private static func label(_ node: NSObject) -> String {
