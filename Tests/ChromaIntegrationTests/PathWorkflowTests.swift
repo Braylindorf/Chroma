@@ -1,6 +1,7 @@
 import ChromaCore
 import ChromaTools
 import CoreGraphics
+import Foundation
 import Testing
 @testable import ChromaUI
 
@@ -242,6 +243,99 @@ import Testing
         #expect(s.history.currentIndex == 1)
         s.undo()
         #expect(s.document.activeLayer?.raster?.contentBounds() == nil)
+    }
+
+    private var crossingContours: [Subpath] {
+        [Subpath(anchors: [PathAnchor(p(14.5, 29.5)), PathAnchor(p(54.5, 29.5))]),
+         Subpath(anchors: [PathAnchor(p(34.5, 22.5)), PathAnchor(p(34.5, 57.5))])]
+    }
+
+    private func samplingSession(_ contours: [Subpath], depth: BitDepth, sampleAllLayers: Bool = true,
+                                 size: IntSize = Self.size) -> EditorSession {
+        let format = depth.pixelFormat
+        var backdrop = Layer.pixels("Backdrop", format: format)
+        backdrop.withPixels { raster in
+            raster.surface.fill(premultiplied: RGBA(r: 0.19, g: 0.42, b: 0.73).premultiplied, in: IntRect(size: size))
+            raster.surface.fill(premultiplied: RGBA(r: 0.82, g: 0.31, b: 0.12).premultiplied,
+                                in: IntRect(x: 27, y: 0, width: 10, height: size.height))
+        }
+        var foreground = Layer.pixels("Retouch", format: format)
+        foreground.withPixels { raster in
+            raster.surface.fill(premultiplied: RGBA(r: 0.29, g: 0.74, b: 0.37, a: 0.8).premultiplied,
+                                in: IntRect(x: 22, y: 27, width: 27, height: 8))
+            raster.surface.fill(premultiplied: RGBA(r: 0.6, g: 0.35, b: 0.22, a: 0.8).premultiplied,
+                                in: IntRect(x: 31, y: 27, width: 8, height: 8))
+        }
+        var document = Document(size: size, pixelFormat: format, layers: [backdrop, foreground])
+        document.paths = [VectorPath(name: "Combined", subpaths: contours)] + contours.enumerated().map { index, contour in
+            VectorPath(name: "Contour \(index)", subpaths: [contour])
+        }
+        document.activePathID = document.paths.first?.id
+        let app = AppModel()
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("path-sampling")), files: [])
+        let editor = EditorSession(document: document, name: "Path Sampling", app: app)
+        var tip = BrushSettings(diameter: 11, hardness: 0.75)
+        tip.opacity = 0.78
+        tip.spacing = 0.29
+        editor.options.paint.retouch = tip
+        editor.options.paint.retouchStrength = 0.78
+        editor.options.paint.healing = tip
+        editor.options.paint.retouchSampleAllLayers = sampleAllLayers
+        editor.options.paint.healingSampleAllLayers = sampleAllLayers
+        return editor
+    }
+
+    private func pixelBytes(_ session: EditorSession) throws -> [TileCoord: Data] {
+        let raster = try #require(session.document.activeLayer?.raster)
+        return raster.surface.tiles.mapValues { $0.withUnsafeBytes { Data($0) } }
+    }
+
+    @Test(arguments: [ToolID.spotHealing, .blur, .sharpen, .smudge],
+          [BitDepth.eight, .sixteen, .thirtyTwo])
+    func crossingSubpathsSampleEarlierPaint(_ tool: ToolID, _ depth: BitDepth) throws {
+        for sampleAllLayers in [true, false] {
+            let combined = samplingSession(crossingContours, depth: depth, sampleAllLayers: sampleAllLayers)
+            let separate = samplingSession(crossingContours, depth: depth, sampleAllLayers: sampleAllLayers)
+            let before = try pixelBytes(combined)
+
+            combined.strokePath(with: tool)
+            for path in separate.document.paths.dropFirst() {
+                separate.selectPath(path.id)
+                separate.strokePath(with: tool)
+            }
+
+            let after = try pixelBytes(combined)
+            let expected = try pixelBytes(separate)
+            #expect(after != before, "The stroke must actually paint")
+            #expect(after == expected, "\(tool), \(depth), Sample All Layers \(sampleAllLayers)")
+            #expect(combined.history.currentIndex == 1)
+            #expect(combined.history.current.name == "Stroke Path")
+            combined.undo()
+            #expect(try pixelBytes(combined) == before)
+            combined.redo()
+            #expect(try pixelBytes(combined) == after)
+        }
+    }
+
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
+    func oneSubpathSamplesAnUnderlyingLayer(_ depth: BitDepth) throws {
+        let contour = Subpath(anchors: [PathAnchor(p(12.5, 50.5))])
+        let merged = samplingSession([contour], depth: depth)
+        let local = samplingSession([contour], depth: depth, sampleAllLayers: false)
+        let byHand = samplingSession([contour], depth: depth)
+        merged.strokePath(with: .blur)
+        local.strokePath(with: .blur)
+        byHand.setActiveTool(.blur)
+        click(p(12.5, 50.5), in: byHand)
+        byHand.endPendingToolEdits()
+        #expect(try pixelBytes(merged) == pixelBytes(byHand))
+
+        let point = IntPoint(x: 12, y: 50)
+        let painted = try #require(merged.document.activeLayer?.raster).pixel(atDocument: point)
+        let backdrop = try #require(merged.document.layers.first?.raster).pixel(atDocument: point)
+        #expect(painted.w > 0.5)
+        #expect(abs(painted.z / painted.w - backdrop.z) < 0.01)
+        #expect(local.document.activeLayer?.raster?.pixel(atDocument: point) == .zero)
     }
 
     @Test(arguments: ColorMode.allCases.flatMap { mode in mode.supportedDepths.map { (mode, $0) } })

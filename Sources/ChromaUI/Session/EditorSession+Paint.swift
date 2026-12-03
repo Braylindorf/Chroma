@@ -5,7 +5,10 @@ extension EditorSession {
     public var paintPattern: Pattern? { PatternPresetStore.shared.selectedPattern }
 
     public func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource {
-        let snapshot = document
+        retouchCompositeSource(for: document)
+    }
+
+    public func retouchCompositeSource(for snapshot: Document) -> @Sendable () throws -> any CompositeBandSource {
         return { try Compositor.exportSource(for: snapshot) }
     }
 
@@ -17,14 +20,21 @@ extension EditorSession {
             let image = cached.image
             return { image }
         }
-        let snapshot = document
+        return paintCompositeSource(for: document)
+    }
+
+    public func paintCompositeSource(for snapshot: Document) -> @Sendable () -> PixelBuffer {
         return { Compositor().flatten(snapshot) }
     }
 
     public func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? {
         guard document.exact16BitEditingUnavailableReason != nil else { return nil }
         finishReleasedPaint()
-        let snapshot = document
+        return exactCompositeSource(for: document)
+    }
+
+    public func exactCompositeSource(for snapshot: Document) -> (@Sendable (IntRect) throws -> RasterContent)? {
+        guard snapshot.exact16BitEditingUnavailableReason != nil else { return nil }
         return { try Compositor().rasterizingExact16(snapshot, region: $0) }
     }
 }

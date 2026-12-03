@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import Synchronization
 
 /// Conversion and painting commands shared by the Pen options and the Paths panel.
 public enum PathOps {
@@ -149,6 +150,7 @@ public enum PathOps {
         let area = (staged.document.selection?.bounds ?? staged.document.bounds).cgRect
             .insetBy(dx: -diameter, dy: -diameter)
         for subpath in path.subpaths {
+            guard !staged.failed else { return }
             guard let first = subpath.anchors.first else { continue }
             if subpath.segmentCount == 0, area.contains(first.point) {
                 startStroke(at: first.point)
@@ -161,6 +163,7 @@ public enum PathOps {
                     guard let (start, end) = clipChord(a, b, to: area) else { return }
                     if start != last {
                         if !continuous, let last { brush.mouseUp(ToolEvent(location: last), staged) }
+                        guard !staged.failed else { return }
                         startStroke(at: start)
                     }
                     // Bound the number of dabs emitted by a single input even on long straight segments.
@@ -177,7 +180,7 @@ public enum PathOps {
             if let last, !continuous { brush.mouseUp(ToolEvent(location: last), staged) }
         }
         if continuous, let endpoint { brush.mouseUp(ToolEvent(location: endpoint), staged) }
-        guard let dirty = staged.dirty, staged.changed else { return }
+        guard !staged.failed, let dirty = staged.dirty, staged.changed else { return }
         ctx.document = staged.document
         ctx.commit("Stroke Path")
         ctx.invalidate(dirty)
@@ -267,10 +270,19 @@ public enum PathOps {
     var viewport: Viewport
     let viewSize: CGSize
     let paintTarget: PaintTarget
-    let paintPattern: Pattern?
+    var paintPattern: Pattern? { source.paintPattern }
     private(set) var dirty: IntRect?
     private(set) var changed = false
     private let source: any ToolContext
+    private let isMask: Bool
+    private let initialRevision: PaintDestination.Revision?
+    private var cachedPaint: (revision: PaintDestination.Revision?, composite: PathPaintComposite)?
+    private var reportedFailure = false
+    var failed: Bool { reportedFailure || cachedPaint?.composite.failed == true }
+
+    private var paintRevision: PaintDestination.Revision? {
+        PaintDestination.Revision(document.activeLayer, isMask: isMask)
+    }
 
     init(_ source: any ToolContext) {
         self.source = source
@@ -282,20 +294,87 @@ public enum PathOps {
         viewport = source.viewport
         viewSize = source.viewSize
         paintTarget = source.paintTarget
-        paintPattern = source.paintPattern
+        isMask = paintTarget == .mask && document.activeLayer?.mask != nil
+        initialRevision = PaintDestination.Revision(document.activeLayer, isMask: isMask)
     }
 
     func commit(_ actionName: String) { committedDocument = document; changed = true }
     func revert() { document = committedDocument }
     func invalidate(_ documentRect: IntRect?) { dirty = dirty.union(documentRect ?? document.bounds) }
     func invalidateOverlay() {}
-    func compositeImage() -> PixelBuffer { source.compositeImage() }
-    func paintCompositeSource() -> @Sendable () -> PixelBuffer { source.paintCompositeSource() }
-    func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource { source.retouchCompositeSource() }
-    func contentAwareCompositeSource() -> @Sendable (IntRect) throws -> [SIMD4<Float>] {
-        source.contentAwareCompositeSource(for: committedDocument)
+    func compositeImage() -> PixelBuffer { paintCompositeSource()() }
+
+    func paintCompositeSource() -> @Sendable () -> PixelBuffer {
+        // Only the paint target changes during this command. A contour that leaves it
+        // untouched can share the previous worker's flattened image.
+        let revision = paintRevision
+        if let cachedPaint, cachedPaint.revision == revision {
+            return { cachedPaint.composite.image() }
+        }
+        let render = revision == initialRevision ? source.paintCompositeSource() : paintCompositeSource(for: document)
+        let composite = PathPaintComposite(render: render)
+        cachedPaint = (revision, composite)
+        return { composite.image() }
     }
+
+    func paintCompositeSource(for snapshot: Document) -> @Sendable () -> PixelBuffer {
+        source.paintCompositeSource(for: snapshot)
+    }
+
+    func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? {
+        if paintRevision == initialRevision { return source.exactCompositeSource() }
+        return exactCompositeSource(for: document)
+    }
+
+    func exactCompositeSource(for snapshot: Document) -> (@Sendable (IntRect) throws -> RasterContent)? {
+        source.exactCompositeSource(for: snapshot)
+    }
+
+    func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource {
+        if paintRevision == initialRevision { return source.retouchCompositeSource() }
+        return retouchCompositeSource(for: document)
+    }
+
+    func retouchCompositeSource(for snapshot: Document) -> @Sendable () throws -> any CompositeBandSource {
+        source.retouchCompositeSource(for: snapshot)
+    }
+
+    func contentAwareCompositeSource() -> @Sendable (IntRect) throws -> [SIMD4<Float>] {
+        contentAwareCompositeSource(for: document)
+    }
+
+    func contentAwareCompositeSource(for snapshot: Document) -> @Sendable (IntRect) throws -> [SIMD4<Float>] {
+        source.contentAwareCompositeSource(for: snapshot)
+    }
+
+    func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? {
+        try source.sampleCompositeColor(snapshot, in: region)
+    }
+
+    func foregroundAnalysisSource() -> ForegroundAnalysisSource? { source.foregroundAnalysisSource() }
     func beginTextEditing(layerID: LayerID) {}
-    func showMessage(_ text: String) { source.showMessage(text) }
+    func showMessage(_ text: String) {
+        reportedFailure = true
+        source.showMessage(text)
+    }
     func selectTool(_ id: ToolID) {}
+}
+
+/// Lazily renders one immutable paint snapshot on the worker that first needs it.
+private final class PathPaintComposite: Sendable {
+    private let cached = Mutex<PixelBuffer?>(nil)
+    private let render: @Sendable () -> PixelBuffer
+
+    init(render: @escaping @Sendable () -> PixelBuffer) { self.render = render }
+
+    var failed: Bool { cached.withLock { $0?.size.isEmpty == true } }
+
+    func image() -> PixelBuffer {
+        cached.withLock { image in
+            if let image { return image }
+            let result = render()
+            image = result
+            return result
+        }
+    }
 }

@@ -128,14 +128,20 @@ public protocol ToolContext: AnyObject {
     func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA?
     /// Captures a source for paint sampling. The returned work can run on the paint worker.
     func paintCompositeSource() -> @Sendable () -> PixelBuffer
+    /// Captures a paint source for a caller-owned document snapshot.
+    func paintCompositeSource(for snapshot: Document) -> @Sendable () -> PixelBuffer
     /// Captures the exact composite for color matching without a half-float readback.
     func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)?
+    /// Captures exact color matching samples from a caller-owned document snapshot.
+    func exactCompositeSource(for snapshot: Document) -> (@Sendable (IntRect) throws -> RasterContent)?
     /// Supplies a resolution-limited foreground-analysis image and the document rectangle it represents.
     func foregroundAnalysisSource() -> ForegroundAnalysisSource?
     /// Shows or clears foreground-analysis progress, independently of transient status messages.
     func setForegroundAnalysisInProgress(_ inProgress: Bool)
     /// Captures the visible composite for precision-sensitive paint sampling on a worker.
     func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource
+    /// Captures precise retouch bands from a caller-owned document snapshot.
+    func retouchCompositeSource(for snapshot: Document) -> @Sendable () throws -> any CompositeBandSource
     /// Captures precise, premultiplied colors in requested document regions on a worker.
     func contentAwareCompositeSource() -> @Sendable (IntRect) throws -> [SIMD4<Float>]
     /// Captures a caller-owned snapshot, such as the accumulated contours of Stroke Path.
@@ -178,9 +184,27 @@ public extension ToolContext {
         let image = compositeImage()
         return { image }
     }
+    func paintCompositeSource(for snapshot: Document) -> @Sendable () -> PixelBuffer {
+        let composite = CPUComposite(snapshot)
+        let size = snapshot.size
+        return {
+            var image = PixelBuffer(size: size)
+            for y in 0..<size.height {
+                for x in 0..<size.width {
+                    image.setPixel(x, y, composite.pixel(at: IntPoint(x: x, y: y)))
+                }
+            }
+            return image
+        }
+    }
     func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? { nil }
+    func exactCompositeSource(for snapshot: Document) -> (@Sendable (IntRect) throws -> RasterContent)? { nil }
     func retouchCompositeSource() -> @Sendable () throws -> any CompositeBandSource {
         let source = paintCompositeSource()
+        return { PaintBufferBands(source()) }
+    }
+    func retouchCompositeSource(for snapshot: Document) -> @Sendable () throws -> any CompositeBandSource {
+        let source = paintCompositeSource(for: snapshot)
         return { PaintBufferBands(source()) }
     }
     func contentAwareCompositeSource(for snapshot: Document) -> @Sendable (IntRect) throws -> [SIMD4<Float>] {
