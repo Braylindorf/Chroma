@@ -11,6 +11,7 @@ public enum DialogRequest: Identifiable, Hashable, Sendable {
     case imageSize
     case canvasSize
     case rotateCanvas
+    case newGuide
     /// Filter ▸ <kind>… with live preview on the canvas.
     case filter(FilterKind)
     /// Image ▸ Adjustments ▸ <kind>… applied destructively to the active layer, with live preview.

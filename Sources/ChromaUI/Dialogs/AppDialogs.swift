@@ -166,6 +166,7 @@ enum ShortcutCatalog {
         ("Layer", "Merge Visible", "⇧⌘E"),
         ("Select", "All", "⌘A"), ("Select", "Deselect", "⌘D"), ("Select", "Inverse", "⇧⌘I"), ("Select", "Select and Mask…", "⌥⌘R"), ("Select", "Feather", "⇧F6"),
         ("View", "Zoom In", "⌘+"), ("View", "Zoom Out", "⌘−"), ("View", "Fit on Screen", "⌘0"), ("View", "Actual Pixels", "⌘1"),
+        ("View", "Extras", "⌘H"), ("Chroma", "Hide Chroma", "⌃⌘H"),
         ("Colors", "Swap colors", "X"), ("Colors", "Default colors", "D"),
         ("Brush", "Smaller / larger brush", "[ / ]"), ("Brush", "Opacity 10–100%", "1 … 0"),
         ("Layers panel", "Move selection", "↑ / ↓"), ("Layers panel", "Move layer", "⌘↑ / ⌘↓"),

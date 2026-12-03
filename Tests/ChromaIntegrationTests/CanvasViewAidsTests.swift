@@ -105,6 +105,15 @@ import Testing
 
     // MARK: Preferences
 
+    @Test func lockedGuidesRejectAddingAtTheMutation() {
+        let s = EditorSession(document: Document(size: IntSize(width: 8, height: 8)), name: "Guide", app: AppModel())
+        s.guidesLocked = true
+        let history = s.history.currentIndex
+        s.addGuide(.vertical, at: 3.5)
+        #expect(s.document.guides.isEmpty)
+        #expect(s.history.currentIndex == history)
+    }
+
     @Test func preferencesPersist() {
         let d = TestDefaults.make("canvasPrefs")
         let p = CanvasPreferences(defaults: d)

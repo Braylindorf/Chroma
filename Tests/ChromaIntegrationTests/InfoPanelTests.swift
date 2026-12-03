@@ -323,6 +323,7 @@ import Testing
         let sampler = ColorSampler(at: CGPoint(x: 10.5, y: 10.5))
         s.document.colorSamplers = [sampler]
         s.commit("Color Sampler")
+        s.showExtras = false   // The canvas hides the marks. The Info panel still reads the samples.
         s.selectLayer(s.document.layers[0].id)
         let model = ColorSamplerReadings.for(s)
         #expect(s.options.paint.eyedropperSampleAllLayers, "Sample All Layers starts on")

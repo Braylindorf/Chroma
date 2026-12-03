@@ -32,6 +32,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     /// Eyedropper while ⌥ is held with a painting tool.
     private var temporaryTool: ToolID?
     private var guideDrag: (id: UUID, orientation: Guide.Orientation)?
+    private var guideDragSnapper = GuideDragSnapper()
     private var pointer: CGPoint?
     private var canvasCursor: NSCursor?
     private var lastDigit: (value: Int, time: TimeInterval)?
@@ -85,14 +86,13 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private func attach() {
         session.canvasHost = self
         renderer.document = session.document
-        renderer.selection = session.document.selection
+        syncRendererSelection(session.document)
         renderer.showsPixelGrid = session.showPixelGrid
-        lastSelectionRevision = session.document.selection?.revision
         session.onInvalidate = { [weak self] rect in self?.documentChanged(rect) }
         session.onOverlayInvalidate = { [weak self] in self?.refreshOverlay() }
         hoverBounds.onChange = { [weak self] in
             guard let self else { return }
-            overlay.setHoverBounds(hoverBounds.rect)
+            overlay.setHoverBounds(session.showExtras ? hoverBounds.rect : nil)
         }
         renderer.transformPreview = session.transformPreview
         renderer.transformStyle = CanvasStyle.transformStyle
@@ -111,6 +111,18 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         observe { [weak self] in _ = self?.session.viewport } changed: { [weak self] in self?.viewportChanged() }
         observe { [weak self] in _ = self?.session.textEditingLayerID } changed: { [weak self] in self?.syncTextEditor() }
         observe { [weak self] in _ = self?.session.app.activeToolID } changed: { [weak self] in self?.toolChanged() }
+        observe { [weak self] in _ = self?.session.showExtras } changed: { [weak self] in
+            guard let self else { return }
+            syncRendererSelection(session.document)
+            refreshOverlay()
+            updateCursor()
+        }
+        observe { [weak self] in
+            guard let self else { return }
+            let marks = session.canvasMarkPreferences
+            _ = (marks.showsSlices, marks.showsColorSamplers, marks.showsArtboardOutlines)
+            _ = session.snapPreferences.settings.showsSmartGuides
+        } changed: { [weak self] in self?.refreshOverlay() }
         observe { [weak self] in _ = self?.session.showPixelGrid } changed: { [weak self] in
             guard let self else { return }
             renderer.showsPixelGrid = session.showPixelGrid
@@ -215,10 +227,11 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     private func syncRendererSelection(_ doc: Document) {
-        let rev = doc.selection?.revision
+        let selection = session.showExtras ? doc.selection : nil
+        let rev = selection?.revision
         guard rev != lastSelectionRevision else { return }
         lastSelectionRevision = rev
-        renderer.selection = doc.selection
+        renderer.selection = selection
     }
 
     private func observeWindowVisibility(_ w: NSWindow) {
@@ -416,30 +429,42 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         } else {
             c.items = items
         }
-        if !PathTools.contains(tool.id), let path = session.document.activePath, !path.isEmpty {
+        let extras = session.showExtras
+        if extras, !PathTools.contains(tool.id), let path = session.document.activePath, !path.isEmpty {
             c.items.insert(.pathGeometry(path, selected: []), at: 0)
         }
         c.items += textEditor?.overlayItems ?? []
-        c.snap = textEditor?.snapFeedback ?? (effectiveTool as? any SnapFeedbackProviding)?.snapFeedback
-        c.guides = session.showGuides ? session.document.guides : []
-        c.slices = session.document.slices
-        c.samplers = session.document.colorSamplers
-        let revision = session.documentRevision
-        if overlayArtboards?.revision != revision {
-            let canvas = session.document.bounds
-            let marks: [CanvasOverlayView.ArtboardMark] = session.document.layers.compactMap { layer in
-                guard layer.isVisible, let board = layer.artboard else { return nil }
-                let rect = board.rect.intersection(canvas)
-                return rect.isEmpty ? nil : .init(name: layer.name, rect: rect)
-            }
-            overlayArtboards = (revision, marks)
+        if extras, session.snapPreferences.settings.showsSmartGuides {
+            c.snap = textEditor?.snapFeedback ?? (tool as? any SnapFeedbackProviding)?.snapFeedback
         }
-        c.artboards = overlayArtboards?.marks ?? []
+        if session.guidesVisible { c.guides = session.document.guides }
+        let marks = session.canvasMarkPreferences
+        if tool.id == .slice || tool.id == .sliceSelect || (extras && marks.showsSlices) {
+            c.slices = session.document.slices
+        }
+        if tool.id == .colorSampler || (extras && marks.showsColorSamplers) {
+            c.samplers = session.document.colorSamplers
+        }
+        if tool.id == .artboard || (extras && marks.showsArtboardOutlines) {
+            let revision = session.documentRevision
+            if overlayArtboards?.revision != revision {
+                let canvas = session.document.bounds
+                let outlines: [CanvasOverlayView.ArtboardMark] = session.document.layers.compactMap { layer in
+                    guard layer.isVisible, let board = layer.artboard else { return nil }
+                    let rect = board.rect.intersection(canvas)
+                    return rect.isEmpty ? nil : .init(name: layer.name, rect: rect)
+                }
+                overlayArtboards = (revision, outlines)
+            }
+            c.artboards = overlayArtboards?.marks ?? []
+        }
         c.pendingGuide = container?.pendingGuide
         (c.brush, c.pointerCrosshair) = brushOutline()
         c.brushShape = tool.brushOutlineShape(session)
-        hoverBounds.update(session, pointer: hoverPointer, canvasHover: canvasHoverAllowed)
-        c.hoverBounds = hoverBounds.rect
+        if extras {
+            hoverBounds.update(session, pointer: hoverPointer, canvasHover: canvasHoverAllowed)
+            c.hoverBounds = hoverBounds.rect
+        }
         overlay.setContent(c, force: force)
     }
 
@@ -459,7 +484,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     /// Recomputes the hover outline after the pointer or gesture state changed; redraws only when it changed.
     private func updateHoverBounds() {
-        if hoverBounds.update(session, pointer: hoverPointer, canvasHover: canvasHoverAllowed) {
+        if session.showExtras, hoverBounds.update(session, pointer: hoverPointer, canvasHover: canvasHoverAllowed) {
             overlay.setHoverBounds(hoverBounds.rect)
         }
     }
@@ -497,13 +522,13 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     private var canDragGuides: Bool {
-        session.showGuides && !session.guidesLocked
+        session.guidesVisible && !session.guidesLocked
             && (session.activeToolID == .move || NSEvent.modifierFlags.contains(.command))
     }
 
     /// Right-click on a guide (any tool): delete that guide, lock or unlock guides, clear them all.
     override public func menu(for event: NSEvent) -> NSMenu? {
-        guard session.showGuides, !mouseIsDown, guideDrag == nil else { return super.menu(for: event) }
+        guard session.guidesVisible, !mouseIsDown, guideDrag == nil else { return super.menu(for: event) }
         let p = convert(event.locationInWindow, from: nil)
         guard let g = guide(at: p) else { return super.menu(for: event) }
         let session = session
@@ -651,6 +676,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         }
         if canDragGuides, let g = guide(at: p) {
             guideDrag = (g.id, g.orientation)
+            guideDragSnapper = GuideDragSnapper()
             updateCursor()
             return
         }
@@ -687,8 +713,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             return
         }
         if let g = guideDrag {
-            let d = session.viewport.viewToDocument(p, viewSize: bounds.size)
-            session.moveGuide(g.id, to: session.snappedGuidePosition(g.orientation, at: d, modifiers: e.modifierFlags), commit: false)
+            session.moveGuide(g.id, to: guidePosition(g.orientation, p, e.modifierFlags), commit: false)
             refreshOverlay()
             return
         }
@@ -715,6 +740,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         }
         if let g = guideDrag {
             guideDrag = nil
+            defer { guideDragSnapper = GuideDragSnapper() }
             // Dropping a guide back outside the canvas removes it, like dragging it onto a ruler.
             if bounds.contains(p) { session.moveGuide(g.id, to: guidePosition(g.orientation, p, e.modifierFlags), commit: true) }
             else { session.removeGuide(g.id) }
@@ -807,7 +833,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     private func guidePosition(_ o: Guide.Orientation, _ p: CGPoint, _ flags: NSEvent.ModifierFlags) -> Double {
         let d = session.viewport.viewToDocument(p, viewSize: bounds.size)
-        return session.snappedGuidePosition(o, at: d, modifiers: flags)
+        return guideDragSnapper.position(o, at: d, modifiers: flags, in: session)
     }
 
     /// Tools may change the viewport or the selection; keep the view in step.

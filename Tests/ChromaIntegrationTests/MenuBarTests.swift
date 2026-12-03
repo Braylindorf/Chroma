@@ -10,6 +10,37 @@ import Testing
 /// the refresh a shortcut gets. SwiftUI builds command menus only for an app it launched, so each test runs one
 /// in a child process (an exit test) with no Dock icon, no focus and nothing on screen.
 @Suite(.serialized) struct MenuBarTests {
+    @Test func canvasAidCommandsUseTheirOwnShortcutsAndAvailability() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                #expect(bar.item("View", "New Guide…")?.toolTip == "Open a document first.")
+                let s = bar.openDocument()
+                await bar.expect("New Guide is enabled") { bar.isEnabled("View", "New Guide…") }
+                #expect(bar.item("View", "Extras")?.keyEquivalent == "h")
+                #expect(bar.item("View", "Extras")?.keyEquivalentModifierMask == .command)
+                let appMenu = NSApp.mainMenu?.items.first?.submenu
+                #expect(appMenu?.item(withTitle: "Hide Chroma")?.keyEquivalent == "h")
+                #expect(appMenu?.item(withTitle: "Hide Chroma")?.keyEquivalentModifierMask == [.command, .control])
+                #expect(appMenu?.item(withTitle: "Hide Others")?.keyEquivalentModifierMask == [.command, .option])
+                #expect(appMenu?.item(withTitle: "Show All") != nil)
+                bar.choose("View", "Extras")
+                #expect(!s.showExtras)
+                await bar.pass()
+                bar.choose("View", "Extras")
+                #expect(s.showExtras)
+                for title in ["Slices", "Color Samplers", "Artboard Outlines"] {
+                    #expect(bar.isEnabled("View", "Show", title))
+                }
+                #expect(bar.isEnabled("View", "Snap To", "Grid"))
+                s.guidesLocked = true
+                await bar.expect("locked guides prevent creating another") {
+                    bar.item("View", "New Guide…")?.toolTip == "Guides are locked."
+                        && !bar.isEnabled("View", "New Guide…")
+                }
+            }
+        }
+    }
+
     @Test func withoutADocumentOnlyAppWideItemsAreEnabled() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in
@@ -517,7 +548,8 @@ private struct MenuBarApp: App {
     static let appWide: Set<String> = {
         var items: Set = ["File ▸ New…", "File ▸ Open…", "File ▸ Close", "Edit ▸ Color Settings…", "View ▸ Show ▸ Smart Guides",
                           "View ▸ Grid & Guides…", "View ▸ Snap", "View ▸ Snap To ▸ Guides", "View ▸ Snap To ▸ Layers",
-                          "View ▸ Snap To ▸ Document Bounds", "View ▸ Snap To ▸ All", "View ▸ Snap To ▸ None",
+                          "View ▸ Show ▸ Slices", "View ▸ Show ▸ Color Samplers", "View ▸ Show ▸ Artboard Outlines",
+                          "View ▸ Snap To ▸ Document Bounds", "View ▸ Snap To ▸ Grid", "View ▸ Snap To ▸ All", "View ▸ Snap To ▸ None",
                           "View ▸ Show Performance HUD", "Window ▸ Reset Workspace", "Help ▸ Keyboard Shortcuts"]
         items.formUnion(LengthUnit.allCases.map { "View ▸ Ruler Units ▸ \($0.label)" })
         items.formUnion(PanelKind.allCases.map { "Window ▸ \($0.title)" })

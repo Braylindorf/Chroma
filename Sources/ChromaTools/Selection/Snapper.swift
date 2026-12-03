@@ -34,7 +34,8 @@ public protocol SnapFeedbackProviding: AnyObject {
 /// then every drag event is a few comparisons.
 ///
 /// Targets are vertical lines (x values) and horizontal lines (y values): the document's edges and center
-/// lines, visible guides, and the edges and centers of other visible layers' content. A moving rectangle
+/// lines, visible guides, and the edges and centers of other visible layers' content. The visible grid
+/// supplies one arithmetic candidate per feature. A moving rectangle
 /// offers its own edges and center; a dragged handle offers its point. The nearest pair within the
 /// threshold (6 view points, so it feels the same at every zoom) wins on each axis independently.
 public struct Snapper: Sendable {
@@ -55,13 +56,23 @@ public struct Snapper: Sendable {
     public let ys: [Target]
     /// Other layers' content bounds, for distance measurements.
     public let boxes: [CGRect]
+    private let gridSpacing: CGSize
+    private let pixelAspect: CGFloat
 
     /// Alignment closer than this (document px) counts as aligned when drawing smart guides.
     static let alignedTolerance: CGFloat = 0.51
 
     @MainActor
     public init(document: Document, settings: SnapSettings, excluding: Set<LayerID>, guidesVisible: Bool) {
+        self.init(document: document, settings: settings, excluding: excluding, guidesVisible: guidesVisible, gridSpacing: .zero)
+    }
+
+    /// Collects alignment targets and accepts the visible grid intervals from the canvas.
+    @MainActor
+    public init(document: Document, settings: SnapSettings, excluding: Set<LayerID>, guidesVisible: Bool, gridSpacing: CGSize) {
         self.settings = settings
+        self.gridSpacing = settings.toGrid ? gridSpacing : .zero
+        pixelAspect = document.pixelAspectRatio.ratio
         let doc = document.bounds.cgRect
         documentBounds = doc
         var xs: [Target] = [], ys: [Target] = []
@@ -111,26 +122,43 @@ public struct Snapper: Sendable {
     public func offset(for rect: CGRect, zoom: Double) -> CGPoint {
         guard settings.isEnabled else { return .zero }
         let t = Self.threshold(zoom: zoom)
-        return CGPoint(x: Self.best([rect.minX, rect.midX, rect.maxX], xs, t) ?? 0,
-                       y: Self.best([rect.minY, rect.midY, rect.maxY], ys, t) ?? 0)
+        return CGPoint(x: Self.best([rect.minX, rect.midX, rect.maxX], xs, t / pixelAspect,
+                                    gridStep: gridSpacing.width, length: documentBounds.width) ?? 0,
+                       y: Self.best([rect.minY, rect.midY, rect.maxY], ys, t,
+                                    gridStep: gridSpacing.height, length: documentBounds.height) ?? 0)
     }
 
     /// `point` moved onto the nearest target on each axis in `axes`.
     public func snap(_ point: CGPoint, zoom: Double, x snapX: Bool = true, y snapY: Bool = true) -> CGPoint {
-        guard settings.isEnabled else { return point }
-        let t = Self.threshold(zoom: zoom)
-        var p = point
-        if snapX, let dx = Self.best([point.x], xs, t) { p.x += dx }
-        if snapY, let dy = Self.best([point.y], ys, t) { p.y += dy }
-        return p
+        CGPoint(x: snapX ? coordinate(point.x, for: .vertical, zoom: zoom) ?? point.x : point.x,
+                y: snapY ? coordinate(point.y, for: .horizontal, zoom: zoom) ?? point.y : point.y)
     }
 
-    /// Smallest `target − feature` within `threshold`, or nil.
-    static func best(_ features: [CGFloat], _ targets: [Target], _ threshold: CGFloat) -> CGFloat? {
+    /// A snapped guide coordinate, including an exact hit, or nil when no target is within reach.
+    public func coordinate(_ position: CGFloat, for orientation: Guide.Orientation, zoom: Double) -> CGFloat? {
+        guard settings.isEnabled else { return nil }
+        let t = Self.threshold(zoom: zoom)
+        let offset = orientation == .vertical
+            ? Self.best([position], xs, t / pixelAspect, gridStep: gridSpacing.width, length: documentBounds.width)
+            : Self.best([position], ys, t, gridStep: gridSpacing.height, length: documentBounds.height)
+        return offset.map { position + $0 }
+    }
+
+    /// Smallest `target − feature` within `threshold`, or nil. Real targets win ties with gridlines.
+    private static func best(_ features: [CGFloat], _ targets: [Target], _ threshold: CGFloat,
+                             gridStep: CGFloat, length: CGFloat) -> CGFloat? {
         var best: CGFloat?
         for f in features {
             for target in targets {
                 let d = target.value - f
+                if abs(d) <= threshold, abs(d) < abs(best ?? .infinity) { best = d }
+            }
+        }
+        if gridStep.isFinite, gridStep > 0 {
+            let lastLine = (length / gridStep + 1e-9).rounded(.down)
+            for f in features {
+                let index = clamp((f / gridStep).rounded(), 0, lastLine)
+                let d = index * gridStep - f
                 if abs(d) <= threshold, abs(d) < abs(best ?? .infinity) { best = d }
             }
         }

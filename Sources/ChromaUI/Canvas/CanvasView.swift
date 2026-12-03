@@ -27,6 +27,7 @@ public final class CanvasContainerView: NSView {
     private var rulersVisible = false
     /// A guide being dragged out of a ruler (orientation, document position).
     private(set) var pendingGuide: (Guide.Orientation, Double)?
+    private var guideDragSnapper = GuideDragSnapper()
 
     override public var isFlipped: Bool { true }
 
@@ -53,9 +54,9 @@ public final class CanvasContainerView: NSView {
         setRulersVisible(session.showRulers)
         observe { [weak self] in
             guard let self else { return }
-            _ = session.showGrid
-            _ = session.structureRevision
-            let p = CanvasPreferences.shared
+            _ = self.session.gridVisible
+            _ = self.session.structureRevision
+            let p = self.session.canvasPreferences
             _ = (p.grid, p.guides, p.rulerUnit)
         } changed: { [weak self] in self?.viewPreferencesChanged() }
         syncGuideAppearance()
@@ -78,7 +79,7 @@ public final class CanvasContainerView: NSView {
     }
 
     private func syncGuideAppearance() {
-        canvas.overlay.guideAppearance = CanvasPreferences.shared.guides
+        canvas.overlay.guideAppearance = session.canvasPreferences.guides
     }
     required init?(coder: NSCoder) { nil }
 
@@ -116,7 +117,7 @@ public final class CanvasContainerView: NSView {
         syncGrid()
         guard rulersVisible else { return }
         let size = session.document.size
-        let unit = CanvasPreferences.shared.rulerUnit, resolution = session.document.resolution
+        let unit = session.canvasPreferences.rulerUnit, resolution = session.document.resolution
         topRuler.units = .init(unit: unit, resolution: resolution, reference: Double(size.width))
         leftRuler.units = .init(unit: unit, resolution: resolution, reference: Double(size.height))
         for r in [topRuler, leftRuler] {
@@ -126,10 +127,10 @@ public final class CanvasContainerView: NSView {
     }
 
     private func syncGrid() {
-        guard session.showGrid, canvas.bounds.width > 1 else { grid.update(nil); return }
+        guard session.gridVisible, canvas.bounds.width > 1 else { grid.update(nil); return }
         let v = session.viewport, size = canvas.bounds.size
         grid.update(.init(transform: v.transform(viewSize: size), documentSize: session.document.size, viewSize: size,
-                          zoom: v.zoom, resolution: session.document.resolution, settings: CanvasPreferences.shared.grid))
+                          zoom: v.zoom, pixelAspect: v.pixelAspect, resolution: session.document.resolution, settings: session.canvasPreferences.grid))
     }
 
     func updateRulerPointer(_ p: CGPoint?) {
@@ -140,17 +141,26 @@ public final class CanvasContainerView: NSView {
 
     /// phase 0 = began, 1 = moved, 2 = ended.
     private func guideDrag(_ ruler: RulerView, _ e: NSEvent, phase: Int) {
+        if phase == 0 { guideDragSnapper = GuideDragSnapper() }
+        defer { if phase == 2 { guideDragSnapper = GuideDragSnapper() } }
+        if let reason = session.newGuideUnavailableReason {
+            if phase == 0 { session.showMessage(reason) }
+            if pendingGuide != nil {
+                pendingGuide = nil
+                canvas.refreshOverlay()
+            }
+            return
+        }
         let orientation: Guide.Orientation = ruler.axis == .horizontal ? .horizontal : .vertical
         let p = canvas.convert(e.locationInWindow, from: nil)
         let d = session.viewport.viewToDocument(p, viewSize: canvas.bounds.size)
-        let pos = session.snappedGuidePosition(orientation, at: d, modifiers: e.modifierFlags)
+        let pos = guideDragSnapper.position(orientation, at: d, modifiers: e.modifierFlags, in: session)
         switch phase {
         case 0, 1:
             pendingGuide = canvas.bounds.contains(p) ? (orientation, pos) : nil
         default:
             pendingGuide = nil
             if canvas.bounds.contains(p) {
-                session.showGuides = true
                 session.addGuide(orientation, at: pos)
             }
         }

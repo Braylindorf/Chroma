@@ -300,6 +300,16 @@ remain multiples of 1/255.
    `TypeTool.overlay` draws the resizable frame for paragraph text. Point text uses the inline caret and
    selection alone. The inline view includes point-text caret positions beyond the visible glyphs.
 
+## Snapping
+
+`ToolContext.makeSnapper` collects real targets at the start of a gesture. The grid adds one arithmetic
+candidate per moving edge, center, or handle on each axis. Canvas drawing and the session use the same
+grid intervals and subdivision cutoff, with the horizontal interval scaled by the view's pixel aspect
+ratio when measuring screen distance. The closest target within six view points wins on each axis, with
+real targets winning a tie. Gridlines contribute no smart-guide marks. Hidden guides and gridlines are
+excluded, including when Extras is off. View ▸ Snap To ▸ Grid is an app-wide preference and stays available
+while the grid is hidden.
+
 ## Pending state and the command boundary
 
 A tool can hold three kinds of unfinished work:

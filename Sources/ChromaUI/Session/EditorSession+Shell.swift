@@ -79,8 +79,13 @@ public extension EditorSession {
 
     // MARK: Guides
 
+    var newGuideUnavailableReason: String? { guidesLocked ? "Guides are locked." : nil }
+
     func addGuide(_ orientation: Guide.Orientation, at position: Double) {
+        if let reason = newGuideUnavailableReason { showMessage(reason); return }
+        guard position.isFinite else { return }
         perform("New Guide") { d in d.guides.append(Guide(orientation: orientation, position: position)) }
+        showGuides = true
     }
     /// Live guide drag: `commit: false` while dragging, `true` on release.
     func moveGuide(_ id: UUID, to position: Double, commit: Bool) {

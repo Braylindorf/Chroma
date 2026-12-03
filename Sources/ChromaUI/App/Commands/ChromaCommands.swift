@@ -26,6 +26,7 @@ struct MenuState: Equatable {
     var rotated = false
     var rulers = false
     var guides = false
+    var extras = false
     var guidesLocked = false
     var grid = false
     var rulerUnit = LengthUnit.pixels
@@ -35,6 +36,9 @@ struct MenuState: Equatable {
     var recents: [URL] = []
     var sessionCount = 0
     var snap = SnapSettings()
+    var showsSlices = true
+    var showsColorSamplers = true
+    var showsArtboardOutlines = true
     var performanceHUD = false
     /// Type menu: whether the target text layer is paragraph text (nil: no text layer).
     var paragraphText: Bool?
@@ -48,6 +52,10 @@ struct MenuState: Equatable {
         recents = RecentDocuments.shared.urls
         hiddenPanels = WorkspaceLayout.shared.hiddenPanels
         snap = SnapPreferences.shared.settings
+        let marks = CanvasMarkPreferences.shared
+        showsSlices = marks.showsSlices
+        showsColorSamplers = marks.showsColorSamplers
+        showsArtboardOutlines = marks.showsArtboardOutlines
         performanceHUD = PerformanceHUDSettings.shared.isVisible
         rulerUnit = CanvasPreferences.shared.rulerUnit
         isEditingText = MenuWindowState.shared.isEditingText
@@ -70,6 +78,7 @@ struct MenuState: Equatable {
         rotated = s.viewSummary.isRotated
         rulers = s.showRulers
         guides = s.showGuides
+        extras = s.showExtras
         guidesLocked = s.guidesLocked
         grid = s.showGrid
         pixelGrid = s.showPixelGrid
@@ -92,6 +101,13 @@ struct ChromaCommands: Commands {
         ViewCommands()
         WindowCommands(app: app)
         HelpCommands(app: app)
+        CommandGroup(replacing: .appVisibility) {
+            Button("Hide Chroma") { NSApp.hide(nil) }
+                .keyboardShortcut("h", modifiers: [.command, .control])
+            Button("Hide Others") { NSApp.hideOtherApplications(nil) }
+                .keyboardShortcut("h", modifiers: [.command, .option])
+            Button("Show All") { NSApp.unhideAllApplications(nil) }
+        }
     }
 }
 
@@ -561,16 +577,27 @@ struct ViewCommands: Commands {
                 }
             }
             DocumentItems(session: s) {
+                Toggle("Extras", isOn: Binding(get: { s?.showExtras ?? false }, set: { s?.showExtras = $0 }))
+                    .keyboardShortcut("h")
                 Toggle("Grid", isOn: Binding(get: { s?.showGrid ?? false }, set: { s?.showGrid = $0 }))
                     .keyboardShortcut("'")
                 Toggle("Guides", isOn: Binding(get: { s?.showGuides ?? false }, set: { s?.showGuides = $0 }))
                     .keyboardShortcut(";")
                 Toggle("Lock Guides", isOn: Binding(get: { s?.guidesLocked ?? false }, set: { s?.guidesLocked = $0 }))
                     .keyboardShortcut(";", modifiers: [.command, .option])
+                Button("New Guide…") { s?.activeDialog = .newGuide }
+                    .disabledMenuItem(because: s == nil ? "Open a document first." : s?.newGuideUnavailableReason)
                 Button("Clear Guides") { s?.clearGuides() }.disabled(s?.availability.clearGuides != nil)
             }
             Menu("Show") {
-                Toggle("Smart Guides", isOn: snapBinding(\.showsSmartGuides))
+                Toggle("Smart Guides", isOn: Binding(get: { SnapPreferences.shared.settings.showsSmartGuides },
+                                                     set: { on in
+                    SnapPreferences.shared.settings.showsSmartGuides = on
+                    if on { s?.showExtras = true }
+                }))
+                Toggle("Slices", isOn: markBinding(\.showsSlices, session: s))
+                Toggle("Color Samplers", isOn: markBinding(\.showsColorSamplers, session: s))
+                Toggle("Artboard Outlines", isOn: markBinding(\.showsArtboardOutlines, session: s))
             }
             Button("Grid & Guides…") { GridGuidesPreferencesWindow.show() }
             Divider()
@@ -580,6 +607,7 @@ struct ViewCommands: Commands {
                 Toggle("Guides", isOn: snapBinding(\.toGuides))
                 Toggle("Layers", isOn: snapBinding(\.toLayers))
                 Toggle("Document Bounds", isOn: snapBinding(\.toDocumentBounds))
+                Toggle("Grid", isOn: snapBinding(\.toGrid))
                 Divider()
                 Button("All") { setSnapTargets(true) }
                 Button("None") { setSnapTargets(false) }
@@ -604,9 +632,17 @@ extension ViewCommands {
         Binding(get: { SnapPreferences.shared.settings[keyPath: kp] }, set: { SnapPreferences.shared.settings[keyPath: kp] = $0 })
     }
 
+    private func markBinding(_ keyPath: ReferenceWritableKeyPath<CanvasMarkPreferences, Bool>, session: EditorSession?) -> Binding<Bool> {
+        let marks = CanvasMarkPreferences.shared
+        return Binding(get: { marks[keyPath: keyPath] }, set: { on in
+            marks[keyPath: keyPath] = on
+            if on { session?.showExtras = true }
+        })
+    }
+
     private func setSnapTargets(_ on: Bool) {
         var s = SnapPreferences.shared.settings
-        s.toGuides = on; s.toLayers = on; s.toDocumentBounds = on
+        s.toGuides = on; s.toLayers = on; s.toDocumentBounds = on; s.toGrid = on
         SnapPreferences.shared.settings = s
     }
 }

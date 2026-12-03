@@ -219,7 +219,11 @@ final class PropertiesController {
     func setRulerUnit(_ u: LengthUnit) { prefs.rulerUnit = u; refresh(force: false) }
     func setGuides(_ on: Bool) { session.showGuides = on; refresh(force: false) }
     func setGuidesLocked(_ on: Bool) { session.guidesLocked = on; refresh(force: false) }
-    func setSmartGuides(_ on: Bool) { SnapPreferences.shared.settings.showsSmartGuides = on; refresh(force: false) }
+    func setSmartGuides(_ on: Bool) {
+        SnapPreferences.shared.settings.showsSmartGuides = on
+        if on { session.showExtras = true }
+        refresh(force: false)
+    }
     func setGuideStyle(_ s: GuideLineStyle) { prefs.guides.style = s; refresh(force: false) }
     func showGridPreferences() { GridGuidesPreferencesWindow.show(prefs) }
 }

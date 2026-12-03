@@ -81,6 +81,16 @@ pointer; the rule is to keep event-rate state out of *unrelated* view bodies. Fo
 every event, use an AppKit view or layer fed outside observation, as the status-bar readout, the canvas
 overlay (`session.onOverlayInvalidate`) and the grid do.
 
+**Canvas view aids.** View ▸ Extras (⌘H) gates the grid, guides, smart guides, slice and sampler marks,
+artboard outlines, selection edges, passive path geometry, and hovered bounds for one window. The individual
+show settings keep their values. Turning a show setting on also enables Extras in that window. Rulers, the
+Pixel Grid, active tool controls, and the marks needed by the Slice, Slice Select, Color Sampler, and Artboard
+tools stay available. The Info panel reads the document's samplers independently of canvas visibility.
+
+View ▸ New Guide… uses the ruler unit and the canvas size and resolution from `layerRows.document`. It uses
+the same `EditorSession.addGuide` mutation as a ruler drag. A position can lie beyond the document edge,
+and creating a guide reveals guides. Guide locking disables the menu, dialog request, and shared mutation.
+
 **Why some panels are AppKit.** The Layers list (`LayersList.swift`, an `NSTableView` with hand-laid-out cells
 in `LayersListCells.swift`), its header (`LayersHeaderBar.swift`), its context menus (`LayerMenus.swift`) and
 the Properties panel's frame (`PropertiesPanelAppKit.swift`) and the Paths list (`PathsPanelList.swift`,
@@ -327,6 +337,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Color Settings: default profiles (catalog entry or included press IDs), intent, black point compensation, located files (path and bookmark per entry ID) | `chroma.colorSettings.rgbProfile`, `.grayProfile`, `.cmykProfile`, `.intent`, `.blackPointCompensation`, `.locatedProfiles`; frame autosave name `chroma.colorSettingsWindow` | `Session/ColorSettings.swift`, `Dialogs/ColorSettingsWindow.swift` |
 | Color panel mode, recent colors (sRGB, newest first) | `chroma.colorPanel.mode`, `chroma.recentColors.v1` | `Panels/ColorPanelPreferences.swift` |
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
+| Slice marks, Color Sampler marks, and Artboard Outlines | `chroma.showSlices`, `chroma.showColorSamplers`, `chroma.showArtboardOutlines` | `Canvas/CanvasMarkPreferences.swift` |
 | Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
 | Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
 | Swatches, their names, groups and open groups | `chroma.swatchPresets.v1`. An entry that can't be read is skipped, and the first save after that adds the original data to `chroma.swatchPresets.v1.unreadable`. Only `AppModel.shared` uses the person's defaults; `AppModel()` keeps its swatches in memory. | `Panels/SwatchStore.swift` |

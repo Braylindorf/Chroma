@@ -15,6 +15,7 @@ final class GridOverlayView: NSView {
         var documentSize: IntSize
         var viewSize: CGSize
         var zoom: Double
+        var pixelAspect: Double = 1
         var resolution: Double
         var settings: GridSettings
     }
@@ -76,7 +77,7 @@ final class GridOverlayView: NSView {
         let visY = Double(ys.min() ?? 0)...Double(ys.max() ?? 0)
         let w = Double(i.documentSize.width), h = Double(i.documentSize.height)
         let spacing = GridGeometry.spacing(i.settings, resolution: i.resolution, documentSize: i.documentSize)
-        let vx = GridGeometry.lines(length: w, spacing: spacing.x, subdivisions: i.settings.subdivisions, visible: visX, zoom: i.zoom)
+        let vx = GridGeometry.lines(length: w, spacing: spacing.x, subdivisions: i.settings.subdivisions, visible: visX, zoom: i.zoom * i.pixelAspect)
         let vy = GridGeometry.lines(length: h, spacing: spacing.y, subdivisions: i.settings.subdivisions, visible: visY, zoom: i.zoom)
         // Lines span the visible part of the document only.
         let y0 = max(visY.lowerBound, 0), y1 = min(visY.upperBound, h)

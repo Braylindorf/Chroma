@@ -208,23 +208,30 @@ enum GridGeometry {
                 u.toPixels(v, resolution: max(resolution, 1e-6), reference: Double(documentSize.height)))
     }
 
+    /// The interval and subdivision count drawn at this scale, or nil when the lines are too dense.
+    static func lineLayout(spacing: Double, subdivisions: Int, scale: Double, minSpacing: Double = 4)
+        -> (step: Double, subdivisions: Int)? {
+        guard spacing.isFinite, spacing > 0, spacing * scale >= minSpacing else { return nil }
+        let subs = max(subdivisions, 1)
+        let minor = spacing / Double(subs)
+        return minor * scale >= minSpacing ? (minor, subs) : (spacing, 1)
+    }
+
     /// Gridline and subdivision positions on one axis of length `length`, inside `visible` (document pixels).
     /// Level of detail: subdivisions drop out below `minSpacing` view points apart, then the gridlines too.
     static func lines(length: Double, spacing: Double, subdivisions: Int, visible: ClosedRange<Double>, zoom: Double,
                       minSpacing: Double = 4, maxLines: Int = 4000) -> (major: [Double], minor: [Double]) {
-        guard length > 0, spacing > 0, spacing * zoom >= minSpacing else { return ([], []) }
+        guard length > 0, let layout = lineLayout(spacing: spacing, subdivisions: subdivisions, scale: zoom,
+                                                    minSpacing: minSpacing) else { return ([], []) }
         let lo = max(visible.lowerBound, 0), hi = min(visible.upperBound, length)
         guard hi >= lo else { return ([], []) }
-        let subs = max(subdivisions, 1)
-        let minor = spacing / Double(subs)
-        let drawMinor = subs > 1 && minor * zoom >= minSpacing
-        let unit = drawMinor ? minor : spacing
+        let unit = layout.step
         let k0 = Int((lo / unit).rounded(.up)), k1 = Int((hi / unit + 1e-9).rounded(.down))
         guard k1 >= k0, k1 - k0 <= maxLines else { return ([], []) }
         var major: [Double] = [], minorLines: [Double] = []
         for k in k0...k1 {
             let p = Double(k) * unit
-            if !drawMinor || k % subs == 0 { major.append(p) } else { minorLines.append(p) }
+            if k.isMultiple(of: layout.subdivisions) { major.append(p) } else { minorLines.append(p) }
         }
         return (major, minorLines)
     }

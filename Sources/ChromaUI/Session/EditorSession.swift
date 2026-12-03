@@ -109,6 +109,10 @@ public final class EditorSession: Identifiable, ToolContext {
     public var activeDialog: DialogRequest? {
         get { presentedDialog }
         set {
+            if newValue == .newGuide, let reason = newGuideUnavailableReason {
+                showMessage(reason)
+                return
+            }
             if case .filter(let kind) = newValue {
                 if let reason = filterReason(kind) { showMessage(reason); return }
             } else if case .adjustment(let kind) = newValue, paintTarget == .mask {
@@ -168,22 +172,36 @@ public final class EditorSession: Identifiable, ToolContext {
     /// The last filter applied, for Filter ▸ Last Filter (⌃⌘F).
     public internal(set) var lastFilter: Filter?
     /// View ▸ Rulers.
-    public var showRulers = UserDefaults.standard.object(forKey: "chroma.showRulers") as? Bool ?? false {
-        didSet { UserDefaults.standard.set(showRulers, forKey: "chroma.showRulers") }
+    public var showRulers: Bool {
+        didSet { viewDefaults.set(showRulers, forKey: "chroma.showRulers") }
     }
     /// View ▸ Show Guides.
-    public var showGuides = true { didSet { onOverlayInvalidate?() } }
+    public var showGuides = true {
+        didSet {
+            if showGuides, !showExtras { showExtras = true }
+            onOverlayInvalidate?()
+        }
+    }
+    /// View ▸ Extras: a window-local override for the canvas's display aids.
+    public var showExtras = true
     /// View ▸ Lock Guides: guides stay visible and snap, but can't be moved or deleted one by one.
     public var guidesLocked = false
     /// View ▸ Grid (⌘'): the document grid (spacing and look in `CanvasPreferences.grid`). New windows start as the
     /// last one was left, like Rulers.
-    public var showGrid = UserDefaults.standard.object(forKey: "chroma.showGrid") as? Bool ?? false {
-        didSet { if showGrid != oldValue { UserDefaults.standard.set(showGrid, forKey: "chroma.showGrid") } }
+    public var showGrid: Bool {
+        didSet {
+            if showGrid, !showExtras { showExtras = true }
+            if showGrid != oldValue { viewDefaults.set(showGrid, forKey: "chroma.showGrid") }
+        }
     }
     /// View ▸ Pixel Grid (drawn by the renderer at high zoom).
-    public var showPixelGrid = UserDefaults.standard.object(forKey: "chroma.showPixelGrid") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(showPixelGrid, forKey: "chroma.showPixelGrid") }
+    public var showPixelGrid: Bool {
+        didSet { viewDefaults.set(showPixelGrid, forKey: "chroma.showPixelGrid") }
     }
+    @ObservationIgnored private let viewDefaults: UserDefaults
+    @ObservationIgnored let canvasPreferences: CanvasPreferences
+    @ObservationIgnored let snapPreferences: SnapPreferences
+    @ObservationIgnored let canvasMarkPreferences: CanvasMarkPreferences
     /// Tab hides every panel; Shift-Tab hides the right-hand dock only.
     public var panelsHidden = false
     public var dockHidden = false
@@ -223,7 +241,19 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var previewMaskLayer: LayerID?
     public var isPreviewing: Bool { previewBase != nil }
 
-    public init(document: Document, name: String, app: AppModel = .shared) {
+    public convenience init(document: Document, name: String, app: AppModel = .shared) {
+        self.init(document: document, name: name, app: app, viewDefaults: nil)
+    }
+
+    init(document: Document, name: String, app: AppModel, viewDefaults: UserDefaults?) {
+        let defaults = viewDefaults ?? .standard
+        self.viewDefaults = defaults
+        canvasPreferences = viewDefaults.map { CanvasPreferences(defaults: $0) } ?? .shared
+        snapPreferences = viewDefaults.map { SnapPreferences(defaults: $0) } ?? .shared
+        canvasMarkPreferences = viewDefaults.map { CanvasMarkPreferences(defaults: $0) } ?? .shared
+        showRulers = defaults.object(forKey: "chroma.showRulers") as? Bool ?? false
+        showGrid = defaults.object(forKey: "chroma.showGrid") as? Bool ?? false
+        showPixelGrid = defaults.object(forKey: "chroma.showPixelGrid") as? Bool ?? true
         self.document = document
         self.committedDocument = document
         self.pathPaintAvailability = PathOps.PaintAvailability(in: document, target: .pixels)

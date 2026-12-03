@@ -12,13 +12,19 @@ public struct SnapSettings: Codable, Sendable, Equatable {
     public var toLayers = true
     /// View ▸ Snap To ▸ Document Bounds: the canvas edges and center lines.
     public var toDocumentBounds = true
+    /// View ▸ Snap To ▸ Grid. The document grid must be visible.
+    public var toGrid = true
     /// View ▸ Show ▸ Smart Guides: alignment lines and distance labels while dragging.
     public var showsSmartGuides = true
 
     /// Distance in view points within which a feature is pulled onto a target.
     public static let threshold: CGFloat = 6
     /// Everything off (contexts that don't host snapping, e.g. most unit tests).
-    public static let off = SnapSettings(isEnabled: false, toGuides: false, toLayers: false, toDocumentBounds: false, showsSmartGuides: false)
+    public static let off: SnapSettings = {
+        var settings = SnapSettings(isEnabled: false, toGuides: false, toLayers: false, toDocumentBounds: false, showsSmartGuides: false)
+        settings.toGrid = false
+        return settings
+    }()
 
     public init(isEnabled: Bool = true, toGuides: Bool = true, toLayers: Bool = true, toDocumentBounds: Bool = true,
                 showsSmartGuides: Bool = true) {
@@ -34,11 +40,14 @@ public struct SnapSettings: Codable, Sendable, Equatable {
         toGuides = (try? c.decodeIfPresent(Bool.self, forKey: .toGuides)) ?? d.toGuides
         toLayers = (try? c.decodeIfPresent(Bool.self, forKey: .toLayers)) ?? d.toLayers
         toDocumentBounds = (try? c.decodeIfPresent(Bool.self, forKey: .toDocumentBounds)) ?? d.toDocumentBounds
+        toGrid = (try? c.decodeIfPresent(Bool.self, forKey: .toGrid)) ?? d.toGrid
         showsSmartGuides = (try? c.decodeIfPresent(Bool.self, forKey: .showsSmartGuides)) ?? d.showsSmartGuides
     }
 
     /// True when a drag needs targets at all (snapping or smart guides).
-    public var isActive: Bool { (isEnabled || showsSmartGuides) && (toGuides || toLayers || toDocumentBounds) }
+    public var isActive: Bool {
+        ((isEnabled || showsSmartGuides) && (toGuides || toLayers || toDocumentBounds)) || (isEnabled && toGrid)
+    }
 }
 
 /// Implemented by contexts that host snapping (the UI's `EditorSession`). Tools cast their context to it,
@@ -48,6 +57,12 @@ public protocol SnapContext: AnyObject {
     var snapSettings: SnapSettings { get }
     /// View ▸ Guides: hidden guides don't attract.
     var guidesVisible: Bool { get }
+    /// Visible grid interval per axis in document pixels. Zero means no lines on that axis.
+    var snapGridSpacing: CGSize { get }
+}
+
+public extension SnapContext {
+    var snapGridSpacing: CGSize { .zero }
 }
 
 public extension ToolModifiers {
@@ -65,9 +80,13 @@ public extension ToolContext {
     /// A snapper for the current document, ignoring `excluding` layers (the ones being moved).
     /// Returns nil when snapping and smart guides are both off, so tools skip the work entirely.
     func makeSnapper(excluding: Set<LayerID> = []) -> Snapper? {
-        let settings = snapSettings
+        guard let context = self as? any SnapContext else { return nil }
+        var settings = context.snapSettings
+        let spacing = settings.toGrid && settings.isEnabled ? context.snapGridSpacing : .zero
+        if spacing == .zero { settings.toGrid = false }
+        settings.toGuides = settings.toGuides && context.guidesVisible
         guard settings.isActive else { return nil }
-        let guides = (self as? any SnapContext)?.guidesVisible ?? false
-        return Snapper(document: document, settings: settings, excluding: excluding, guidesVisible: guides)
+        return Snapper(document: document, settings: settings, excluding: excluding, guidesVisible: context.guidesVisible,
+                       gridSpacing: spacing)
     }
 }
