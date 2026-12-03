@@ -31,7 +31,7 @@ import Testing
     func dialogExposesEdgeControls(dark: Bool) {
         let (s, _) = session()
         let panel = HostedPanel(SelectAndMaskDialog().environment(s)
-            .environment(\.colorScheme, dark ? .dark : .light), size: CGSize(width: 460, height: 900))
+            .environment(\.colorScheme, dark ? .dark : .light), size: CGSize(width: 1012, height: 780))
         defer { panel.close() }
         for label in ["Radius", "View Opacity"] {
             let element = panel.slider(label)

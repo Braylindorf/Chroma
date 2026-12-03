@@ -79,6 +79,6 @@ import Testing
         s.endPendingToolEdits()
 
         s.setSelection(Selection(rect: IntRect(x: 100, y: 80, width: 300, height: 200), canvas: s.document.size), name: "Marquee")
-        try capture(DialogHost(request: .selectAndMask), s, size: CGSize(width: 440, height: 640), dir: dir, name: "select-and-mask")
+        try capture(DialogHost(request: .selectAndMask), s, size: CGSize(width: 1012, height: 720), dir: dir, name: "select-and-mask")
     }
 }

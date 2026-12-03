@@ -20,50 +20,118 @@ public enum SelectionEdgeError: LocalizedError {
 
 extension SelectionOps {
     /// Refine with a picture guide. The optional band shows exactly the area considered by the solve.
-    public static func refine(_ selection: Selection, _ refinement: SelectionRefinement, guide: SelectionEdgeGuide?,
+    ///
+    /// `strokes` add to the band around the selection edge and take from it, in the mask's pixels. A painted area can
+    /// reach far from the selection, where its colors come from `overview`: a reader that may return a reduced picture
+    /// of the region it is asked for. Without one, `guide` reads the whole canvas.
+    public static func refine(_ selection: Selection, _ refinement: SelectionRefinement,
+                              strokes: SelectionEdgeStrokes = SelectionEdgeStrokes(), guide: SelectionEdgeGuide?,
+                              overview: SelectionEdgeGuide? = nil,
                               showEdge: Bool = false) throws -> (selection: Selection, band: GrayBuffer?) {
-        let radius = refinement.edgeRadius
-        guard radius > 0 else {
+        guard refinement.edgeRadius > 0 || strokes.adds else {
             return (refine(selection, refinement), showEdge ? GrayBuffer(size: selection.size) : nil)
         }
         guard let guide else { throw SelectionEdgeError.missingGuide }
         var mask = selection.mask
         var band = showEdge ? GrayBuffer(size: selection.size) : nil
-        guard let bounds = selection.bounds else { return (selection, band) }
-        let canvas = mask.bounds
-        let update = bounds.insetBy(dx: -radius, dy: -radius).intersection(canvas)
-        try forEachEdgeTile(in: update) { tile in
+        guard let update = edgeUpdate(selection, refinement, strokes) else { return (refine(selection, refinement), band) }
+        try solveEdges(selection, refinement, strokes: strokes, guide: guide, overview: overview ?? guide,
+                       update: update, output: mask.bounds, mask: &mask, band: &band)
+        try Task.checkCancellation()
+        return (refine(Selection(mask: mask, nonZeroWithin: update.union(selection.bounds ?? update)), refinement), band)
+    }
+
+    /// The part of the same result inside `area`, without working out the rest. The returned buffers cover the area.
+    public static func refine(_ selection: Selection, _ refinement: SelectionRefinement, strokes: SelectionEdgeStrokes,
+                              in area: IntRect, guide: SelectionEdgeGuide, overview: SelectionEdgeGuide,
+                              showEdge: Bool = false) throws -> (selection: Selection, band: GrayBuffer?) {
+        let canvas = selection.mask.bounds
+        // Smooth and Feather bring coverage in from outside the area.
+        let margin = refinement.smoothRadius
+            + featherBoxWidths(radius: refinement.feather, canvas: selection.size).reduce(0) { $0 + $1 / 2 }
+        let output = area.insetBy(dx: -margin, dy: -margin).intersection(canvas)
+        var mask = selection.mask.coverage(in: output)
+        var band = showEdge ? GrayBuffer(size: output.size) : nil
+        if refinement.edgeRadius > 0 || strokes.adds, let update = edgeUpdate(selection, refinement, strokes) {
+            try solveEdges(selection, refinement, strokes: strokes, guide: guide, overview: overview,
+                           update: update, output: output, mask: &mask, band: &band)
+        }
+        try Task.checkCancellation()
+        let part = area.offsetBy(dx: -output.x, dy: -output.y)
+        return (Selection(mask: refine(Selection(mask: mask), refinement).mask.coverage(in: part)), band?.coverage(in: part))
+    }
+
+    private static func edgeUpdate(_ selection: Selection, _ refinement: SelectionRefinement,
+                                   _ strokes: SelectionEdgeStrokes) -> IntRect? {
+        guard let bounds = selection.bounds else { return nil }
+        let canvas = selection.mask.bounds, radius = refinement.edgeRadius
+        let edge = bounds.insetBy(dx: -radius, dy: -radius).intersection(canvas)
+        guard !strokes.isEmpty else { return edge }
+        let added = strokes.addedBounds?.intersection(canvas) ?? .zero
+        let reach = radius > 0 ? edge.union(added) : added
+        guard !reach.isEmpty else { return nil }
+        // Tiles stay where they are as strokes are added, so a preview can keep the pictures it read for them.
+        let x = floorDiv(reach.minX, edgeTileSide) * edgeTileSide, y = floorDiv(reach.minY, edgeTileSide) * edgeTileSide
+        return IntRect(x: x, y: y, width: reach.maxX - x, height: reach.maxY - y)
+    }
+
+    /// Solves the band's coverage inside `output`, which `mask` and `band` cover. The tiles belong to `update`, so any
+    /// output gets the same answer for a pixel.
+    private static func solveEdges(_ selection: Selection, _ refinement: SelectionRefinement, strokes: SelectionEdgeStrokes,
+                                   guide: SelectionEdgeGuide, overview: SelectionEdgeGuide, update: IntRect,
+                                   output: IntRect, mask: inout GrayBuffer, band: inout GrayBuffer?) throws {
+        let radius = refinement.edgeRadius
+        let canvas = selection.mask.bounds
+        let painted = !strokes.isEmpty
+        // An anchor on the opposite side of the band can be two radii away. A painted area has no such limit: its
+        // farther anchors come from the whole canvas.
+        let halo = painted ? max(2 * radius + 3, 64) : 2 * radius + 3
+        var distant: DistantAnchors?
+        try forEachEdgeTile(in: update) { whole in
+            let tile = whole.intersection(output)
+            guard !tile.isEmpty else { return }
             try Task.checkCancellation()
-            // An anchor on the opposite side of the band can be two radii away.
-            let halo = 2 * radius + 3
-            let region = tile.insetBy(dx: -halo, dy: -halo).intersection(canvas)
+            let region = whole.insetBy(dx: -halo, dy: -halo).intersection(canvas)
             let labels = EdgeLabels(selection.mask, region: region)
-            guard labels.hasBoundary else { return }
-            let distance = try labels.nearest { labels.isBoundary($0) }
-            guard labels.indices(in: tile).contains(where: { distance.steps(at: $0) <= radius * 3 }) else { return }
+            guard painted || labels.hasBoundary else { return }
+            let paint = painted ? try strokes.paint(in: region) : []
+            // Without a Radius the band is the painted area alone.
+            let hasEdge = radius > 0 && labels.hasBoundary
+            let distance = hasEdge ? try labels.nearest { labels.isBoundary($0) } : EdgeDistances()
+            func isNearEdge(_ i: Int) -> Bool { hasEdge && distance.steps(at: i) <= radius * 3 }
+            func isInBand(_ i: Int) -> Bool {
+                if painted, !paint[i].isDisjoint(with: [.added, .erased]) { return paint[i].contains(.added) }
+                return isNearEdge(i)
+            }
+            // Erasing takes pixels out of the band and changes nothing else, so they don't become anchors.
+            func isAnchor(_ i: Int) -> Bool { !isNearEdge(i) && !(painted && paint[i].contains(.wasAdded)) }
+            guard labels.indices(in: tile).contains(where: isInBand) else { return }
             try autoreleasepool {
                 let sample = try guide(region)
                 let image = try EdgeGuidePixels(sample.image, region: sample.region, target: region)
-                let foreground = try labels.nearest {
-                    labels[$0] == 255 && distance.steps(at: $0) > radius * 3 && image.isVisible($0)
-                }
-                let background = try labels.nearest {
-                    labels[$0] == 0 && distance.steps(at: $0) > radius * 3 && image.isVisible($0)
+                let foreground = try labels.nearest { labels[$0] == 255 && isAnchor($0) && image.isVisible($0) }
+                let background = try labels.nearest { labels[$0] == 0 && isAnchor($0) && image.isVisible($0) }
+                func color(_ anchors: EdgeDistances, _ far: KeyPath<DistantAnchors, EdgeDistances>, at i: Int) throws -> SIMD3<Float>? {
+                    if anchors.steps(at: i) <= halo * 3 { return anchors.seed(at: i).map(image.color) }
+                    if distant == nil {
+                        distant = try DistantAnchors(selection.mask, radius: radius, strokes: strokes, overview: overview)
+                    }
+                    return distant?.color(far, at: labels.point(i))
                 }
                 for y in tile.minY..<tile.maxY {
                     try Task.checkCancellation()
                     for x in tile.minX..<tile.maxX {
                         let index = labels.index(x, y)
-                        let steps = distance.steps(at: index)
-                        guard steps <= radius * 3 else { continue }
-                        let destination = y * canvas.width + x
-                        guard let f = foreground.seed(at: index), let b = background.seed(at: index) else {
+                        guard isInBand(index) else { continue }
+                        let destination = (y - output.y) * output.width + x - output.x
+                        guard let f = try painted ? color(foreground, \.foreground, at: index) : foreground.seed(at: index).map(image.color),
+                              let b = try painted ? color(background, \.background, at: index) : background.seed(at: index).map(image.color) else {
                             band?.data[destination] = 255
                             continue
                         }
-                        let line = ColorLine(foreground: image.color(f), background: image.color(b))
-                        if refinement.smartRadius,
-                           steps > max(1, radius / 4) * 3,
+                        let line = ColorLine(foreground: f, background: b)
+                        if refinement.smartRadius, hasEdge, !painted || !paint[index].contains(.added),
+                           distance.steps(at: index) > max(1, radius / 4) * 3,
                            let edge = distance.seed(at: index),
                            !labels.hasSoftTransition(near: edge, in: image, line: line) {
                             continue
@@ -77,20 +145,18 @@ extension SelectionOps {
                 }
             }
         }
-        try Task.checkCancellation()
-        return (refine(Selection(mask: mask, nonZeroWithin: update), refinement), band)
     }
 
     /// Replaces only the color of partially covered pixels on a raster copy. Color interpolation
     /// occurs in each layer's own codes or float channels, keeping source alpha unmodified.
     public static func decontaminate(_ layer: inout Layer, selection: Selection, refinement: SelectionRefinement,
-                                     amount: Double) throws {
+                                     strokes: SelectionEdgeStrokes = SelectionEdgeStrokes(), amount: Double) throws {
         guard amount.isFinite, amount > 0, let bounds = selection.bounds else { return }
         guard layer.kind == .pixels else { throw SelectionEdgeError.unsupportedColorOutput }
         let strength = Float(min(amount, 1))
         if let source = layer.raster {
             try layer.withPixels { raster in
-                try colorTiles(selection, refinement: refinement, bounds: bounds, offset: raster.offset) { coord, labels, seeds, tile in
+                try colorTiles(selection, reach: colorReach(refinement, strokes), bounds: bounds, offset: raster.offset) { coord, labels, seeds, tile in
                     let visible = raster.surface.tiles[coord] != nil
                     guard visible else { return }
                     let format = source.surface.format
@@ -136,7 +202,7 @@ extension SelectionOps {
             }
         } else if let source = layer.inkRaster {
             try layer.withInks { raster in
-                try colorTiles(selection, refinement: refinement, bounds: bounds, offset: raster.offset) { coord, labels, seeds, tile in
+                try colorTiles(selection, reach: colorReach(refinement, strokes), bounds: bounds, offset: raster.offset) { coord, labels, seeds, tile in
                     guard raster.tiles[coord] != nil else { return }
                     raster.edit(tile) { p, old in
                         let i = labels.index(p.x, p.y)
@@ -155,13 +221,15 @@ extension SelectionOps {
 
     /// Applies the color replacement to the downsampled analysis image for the dialog.
     public static func decontaminatedPreview(_ image: CGImage, region: IntRect, selection: Selection,
-                                             refinement: SelectionRefinement, amount: Double) throws -> CGImage {
+                                             refinement: SelectionRefinement,
+                                             strokes: SelectionEdgeStrokes = SelectionEdgeStrokes(),
+                                             amount: Double) throws -> CGImage {
         let canvas = selection.mask.bounds
         if !(amount > 0), region == canvas, image.width == canvas.width, image.height == canvas.height { return image }
         var pixels = try EdgeGuidePixels(image, region: region, target: canvas)
         guard amount.isFinite, amount > 0, let bounds = selection.bounds else { return try pixels.makeImage() }
         let original = pixels
-        try colorTiles(selection, refinement: refinement, bounds: bounds, offset: .zero) { _, labels, seeds, tile in
+        try colorTiles(selection, reach: colorReach(refinement, strokes), bounds: bounds, offset: .zero) { _, labels, seeds, tile in
             for y in tile.minY..<tile.maxY {
                 for x in tile.minX..<tile.maxX {
                     let i = labels.index(x, y)
@@ -241,8 +309,10 @@ extension SelectionOps {
         UInt16((UInt32(alpha) * UInt32(coverage) + 127) / 255)
     }
 
+    private static let edgeTileSide = 512
+
     private static func forEachEdgeTile(in rect: IntRect, _ body: (IntRect) throws -> Void) rethrows {
-        let side = 512
+        let side = edgeTileSide
         for y in stride(from: rect.minY, to: rect.maxY, by: side) {
             for x in stride(from: rect.minX, to: rect.maxX, by: side) {
                 try body(IntRect(x: x, y: y, width: min(side, rect.maxX - x), height: min(side, rect.maxY - y)))
@@ -250,10 +320,14 @@ extension SelectionOps {
         }
     }
 
-    private static func colorTiles(_ selection: Selection, refinement: SelectionRefinement, bounds: IntRect, offset: IntPoint,
-                                   edit: (TileCoord, EdgeLabels, EdgeDistances, IntRect) -> Void) throws {
+    /// How far Decontaminate Colors looks from a partly covered pixel for a fully selected one.
+    public static func colorReach(_ refinement: SelectionRefinement, _ strokes: SelectionEdgeStrokes) -> Int {
         let feather = refinement.feather.isFinite ? clamp(refinement.feather, 0, 250) : 0
-        let radius = max(4, refinement.edgeRadius * 2, Int(ceil(feather * 3)))
+        return max(4, refinement.edgeRadius * 2, Int(ceil(feather * 3)), strokes.colorReach)
+    }
+
+    private static func colorTiles(_ selection: Selection, reach radius: Int, bounds: IntRect, offset: IntPoint,
+                                   edit: (TileCoord, EdgeLabels, EdgeDistances, IntRect) -> Void) throws {
         for coord in TiledSurface.tileCoords(covering: bounds.offsetBy(dx: -offset.x, dy: -offset.y)) {
             try Task.checkCancellation()
             let tile = TiledSurface.tileRect(coord).offset(by: offset).intersection(bounds)
@@ -368,6 +442,8 @@ private struct EdgeDistances {
     private static let straight = UInt64(3) << 32
     private static let diagonal = UInt64(4) << 32
 
+    init() { values = [] }
+
     init(size: IntSize, isSeed: (Int) -> Bool) throws {
         let width = size.width
         var values = [UInt64](repeating: Self.infinity, count: size.area)
@@ -413,6 +489,65 @@ private struct EdgeDistances {
     }
 }
 
+/// The nearest trusted colors anywhere on the canvas, worked out on a reduced grid: whole cells that are selected or
+/// unselected and were never in the band.
+private struct DistantAnchors {
+    private let cell: Int
+    private let grid: IntRect
+    private let image: EdgeGuidePixels
+    let foreground: EdgeDistances
+    let background: EdgeDistances
+
+    init(_ mask: GrayBuffer, radius: Int, strokes: SelectionEdgeStrokes, overview: SelectionEdgeGuide) throws {
+        let cell = max(1, (max(mask.width, mask.height) + 1023) / 1024)
+        let grid = IntRect(x: 0, y: 0, width: (mask.width + cell - 1) / cell, height: (mask.height + cell - 1) / cell)
+        let reduced = try Self.reduced(mask, cell: cell, size: grid.size)
+        let labels = EdgeLabels(reduced, region: grid)
+        let paint = try strokes.scaled(by: 1 / Double(cell)).paint(in: grid, margin: 0.75)
+        let distance = radius > 0 ? try labels.nearest { labels.isBoundary($0) } : nil
+        let beyond = ((radius + cell - 1) / cell + 1) * 3
+        func isAnchor(_ i: Int) -> Bool {
+            guard !paint[i].contains(.wasAdded) else { return false }
+            guard let distance else { return true }
+            return distance.steps(at: i) > beyond
+        }
+        let sample = try overview(mask.bounds)
+        let scale = 1 / CGFloat(cell)
+        let image = try EdgeGuidePixels(sample.image, region: sample.region.cgRect.applying(CGAffineTransform(scaleX: scale, y: scale)),
+                                        target: grid)
+        foreground = try labels.nearest { labels[$0] == 255 && isAnchor($0) && image.isVisible($0) }
+        background = try labels.nearest { labels[$0] == 0 && isAnchor($0) && image.isVisible($0) }
+        self.cell = cell
+        self.grid = grid
+        self.image = image
+    }
+
+    func color(_ anchors: KeyPath<DistantAnchors, EdgeDistances>, at p: IntPoint) -> SIMD3<Float>? {
+        self[keyPath: anchors].seed(at: p.y / cell * grid.width + p.x / cell).map(image.color)
+    }
+
+    /// 255 and 0 only where the whole cell is; any other cell holds some of the edge.
+    private static func reduced(_ mask: GrayBuffer, cell: Int, size: IntSize) throws -> GrayBuffer {
+        guard cell > 1 else { return mask }
+        var result = GrayBuffer(size: size)
+        try mask.data.withUnsafeBufferPointer { source in
+            for cellY in 0..<size.height {
+                try Task.checkCancellation()
+                for cellX in 0..<size.width {
+                    let columns = cellX * cell..<min(cellX * cell + cell, mask.width)
+                    let first = source[cellY * cell * mask.width + columns.lowerBound]
+                    var isUniform = true
+                    for y in cellY * cell..<min(cellY * cell + cell, mask.height) where isUniform {
+                        for x in columns where source[y * mask.width + x] != first { isUniform = false }
+                    }
+                    result.data[cellY * size.width + cellX] = isUniform ? first : 128
+                }
+            }
+        }
+        return result
+    }
+}
+
 /// The guide in linear light, where covered colors mix in a straight line. Sixteen bits keep the dark end, which
 /// eight linear bits would reduce to a few steps.
 private struct EdgeGuidePixels {
@@ -421,6 +556,11 @@ private struct EdgeGuidePixels {
     private static let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
 
     init(_ image: CGImage, region: IntRect, target: IntRect) throws {
+        try self.init(image, region: region.cgRect, target: target)
+    }
+
+    /// `region` is where the picture goes in the target's coordinates.
+    init(_ image: CGImage, region: CGRect, target: IntRect) throws {
         size = target.size
         let width = target.width, height = target.height
         let space = CGColorSpace(name: CGColorSpace.linearSRGB)!
@@ -430,7 +570,7 @@ private struct EdgeGuidePixels {
                                           bitsPerComponent: 16, bytesPerRow: width * 8, space: space,
                                           bitmapInfo: Self.bitmapInfo) else { return false }
             context.interpolationQuality = .high
-            context.draw(image, in: CGRect(x: region.x - target.x, y: target.maxY - region.maxY,
+            context.draw(image, in: CGRect(x: region.minX - CGFloat(target.x), y: CGFloat(target.maxY) - region.maxY,
                                            width: region.width, height: region.height))
             return true
         }

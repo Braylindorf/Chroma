@@ -56,27 +56,28 @@ extension EditorSession {
 
     /// Prepares the output on a document snapshot; only installation and history run on the main actor.
     @discardableResult
-    func applySelectAndMaskInBackground(_ refinement: SelectionRefinement, output: SelectAndMaskOutput,
-                                        amount: Double = 0) async -> Bool {
-        guard !Task.isCancelled, let work = startSelectAndMask(refinement, output: output, amount: amount) else { return false }
+    func applySelectAndMaskInBackground(_ refinement: SelectionRefinement, strokes: SelectionEdgeStrokes = SelectionEdgeStrokes(),
+                                        output: SelectAndMaskOutput, amount: Double = 0) async -> Bool {
+        guard !Task.isCancelled,
+              let work = startSelectAndMask(refinement, strokes: strokes, output: output, amount: amount) else { return false }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }
 
     /// Captures the document at dispatch so changes made while the task is queued invalidate the result too.
-    func startSelectAndMask(_ refinement: SelectionRefinement, output: SelectAndMaskOutput,
-                            amount: Double = 0) -> Task<Bool, Never>? {
+    func startSelectAndMask(_ refinement: SelectionRefinement, strokes: SelectionEdgeStrokes = SelectionEdgeStrokes(),
+                            output: SelectAndMaskOutput, amount: Double = 0) -> Task<Bool, Never>? {
         endPreviewIfNeeded()
         endPendingToolEdits()
         let original = document
         if let reason = selectAndMaskReason(output, in: original)
-            ?? (refinement.radius > 0 ? SelectAndMaskWork.edgeReason(output, in: original) : nil)
+            ?? (SelectAndMaskWork.detectsEdge(refinement, strokes) ? SelectAndMaskWork.edgeReason(output, in: original) : nil)
             ?? (amount > 0 ? SelectAndMaskWork.colorReason(output, in: original) : nil) {
             showMessage(reason)
             return nil
         }
         let revision = documentRevision
         let work = Task.detached(priority: .userInitiated) {
-            try SelectAndMaskWork.prepare(original, refinement: refinement, output: output, amount: amount)
+            try SelectAndMaskWork.prepare(original, refinement: refinement, strokes: strokes, output: output, amount: amount)
         }
         return Task {
             do {
@@ -107,6 +108,10 @@ nonisolated enum SelectAndMaskWork {
     struct Unavailable: LocalizedError {
         let message: String
         var errorDescription: String? { message }
+    }
+
+    static func detectsEdge(_ refinement: SelectionRefinement, _ strokes: SelectionEdgeStrokes) -> Bool {
+        (refinement.radius.isFinite && refinement.radius > 0) || strokes.adds
     }
 
     static func edgeReason(_ output: SelectAndMaskOutput, in document: Document) -> String? {
@@ -147,11 +152,14 @@ nonisolated enum SelectAndMaskWork {
         return document
     }
 
-    static func prepare(_ document: Document, refinement: SelectionRefinement, output: SelectAndMaskOutput,
-                        amount: Double) throws -> Document {
+    /// The longer side of the picture that gives a painted area its colors when no edge is near.
+    static let distantPictureSide = 1024
+
+    static func prepare(_ document: Document, refinement: SelectionRefinement, strokes: SelectionEdgeStrokes = SelectionEdgeStrokes(),
+                        output: SelectAndMaskOutput, amount: Double) throws -> Document {
         try Task.checkCancellation()
         guard let source = document.selection, !source.isEmpty else { throw Unavailable(message: "Make a selection first.") }
-        let detectsEdge = refinement.radius.isFinite && refinement.radius > 0
+        let detectsEdge = detectsEdge(refinement, strokes)
         let colors = amount.isFinite && amount > 0
         if let reason = (detectsEdge ? edgeReason(output, in: document) : nil)
             ?? (colors ? colorReason(output, in: document) : nil)
@@ -162,9 +170,9 @@ nonisolated enum SelectAndMaskWork {
         if detectsEdge {
             let guide = guideDocument(document, output: output)
             let compositor = Compositor()
-            refined = try SelectionOps.refine(source, refinement, guide: { region in
+            refined = try SelectionOps.refine(source, refinement, strokes: strokes, guide: { region in
                 try compositor.foregroundAnalysisImage(guide, in: region, maxDimension: max(region.width, region.height))
-            }).selection
+            }, overview: { try compositor.foregroundAnalysisImage(guide, in: $0, maxDimension: distantPictureSide) }).selection
         } else {
             refined = SelectionOps.refine(source, refinement)
         }
@@ -181,7 +189,7 @@ nonisolated enum SelectAndMaskWork {
             let next = mask(refined, format: document.pixelFormat, layer: layer)
             edited.updateLayer(layer.id) { $0.mask = next }
         } else {
-            let copy = try copyLayer(layer, in: document, selection: refined, refinement: refinement, output: output,
+            let copy = try copyLayer(layer, in: document, selection: refined, refinement: refinement, strokes: strokes, output: output,
                                      detectsEdge: detectsEdge, colorAmount: colors ? amount : 0)
             edited.insert(copy, above: layer.id)
             edited.updateLayer(layer.id) { $0.isVisible = false }
@@ -194,10 +202,10 @@ nonisolated enum SelectAndMaskWork {
     }
 
     private static func copyLayer(_ layer: Layer, in document: Document, selection: Selection, refinement: SelectionRefinement,
-                                  output: SelectAndMaskOutput, detectsEdge: Bool, colorAmount: Double) throws -> Layer {
+                                  strokes: SelectionEdgeStrokes, output: SelectAndMaskOutput, detectsEdge: Bool, colorAmount: Double) throws -> Layer {
         var copy = layer
         if colorAmount > 0 {
-            try SelectionOps.decontaminate(&copy, selection: selection, refinement: refinement, amount: colorAmount)
+            try SelectionOps.decontaminate(&copy, selection: selection, refinement: refinement, strokes: strokes, amount: colorAmount)
         }
         if output == .newLayer {
             let selected: RasterContent?

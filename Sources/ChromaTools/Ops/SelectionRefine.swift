@@ -108,4 +108,27 @@ extension SelectionOps {
         }
         return result == kvImageNoError ? (output, scale) : (s.mask, 1)
     }
+
+    /// The selection on a grid of `factor` × `factor` blocks that starts at the canvas origin, each holding its average.
+    public static func reduced(_ s: Selection, by factor: Int) -> Selection {
+        guard factor > 1 else { return s }
+        let width = s.size.width, height = s.size.height
+        var output = GrayBuffer(width: (width + factor - 1) / factor, height: (height + factor - 1) / factor)
+        let columns = output.width
+        var sums = [UInt32](repeating: 0, count: columns)
+        s.mask.data.withUnsafeBufferPointer { source in
+            for row in 0..<output.height {
+                for i in sums.indices { sums[i] = 0 }
+                let rows = row * factor..<min(row * factor + factor, height)
+                for y in rows {
+                    for x in 0..<width { sums[x / factor] += UInt32(source[y * width + x]) }
+                }
+                for x in 0..<columns {
+                    let count = UInt32(rows.count * (min(x * factor + factor, width) - x * factor))
+                    output.data[row * columns + x] = UInt8((sums[x] + count / 2) / count)
+                }
+            }
+        }
+        return Selection(mask: output)
+    }
 }

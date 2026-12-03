@@ -413,9 +413,6 @@ public extension EditorSession {
 
     /// `[` / `]`: the brush size steps.
     func stepBrushSize(up: Bool) {
-        func step(_ d: Double) -> Double {
-            switch d { case ..<10: 1; case ..<100: 10; case ..<200: 25; case ..<300: 50; case ..<1000: 100; default: 250 }
-        }
         let diameter: WritableKeyPath<ToolOptions, Double>? = switch activeToolID {
         case .quickSelection: \.selection.quickSelectionDiameter
         case .selectionBrush: \.selection.selectionBrushDiameter
@@ -425,13 +422,20 @@ public extension EditorSession {
         if let key = diameter {
             let d = options[keyPath: key]
             let range = key == \.selection.quickSelectionDiameter ? SelectionOptions.quickSelectionDiameters : 1...5000
-            options[keyPath: key] = clamp(up ? d + step(d) : d - step(max(d - 1, 1)), range.lowerBound, range.upperBound)
+            options[keyPath: key] = clamp(Self.brushDiameter(d, steppedUp: up), range.lowerBound, range.upperBound)
         } else if let kp = Self.brushKeyPath(for: activeToolID) {
             let d = options[keyPath: kp].diameter
-            let next = up ? d + step(d) : d - step(max(d - 1, 1))
-            options[keyPath: kp].diameter = clamp(next.rounded(), 1, 5000)
+            options[keyPath: kp].diameter = clamp(Self.brushDiameter(d, steppedUp: up).rounded(), 1, 5000)
         } else { return }
         invalidateOverlay()
+    }
+
+    /// The next diameter the bracket keys go to: the steps grow with the brush.
+    static func brushDiameter(_ d: Double, steppedUp up: Bool) -> Double {
+        func step(_ d: Double) -> Double {
+            switch d { case ..<10: 1; case ..<100: 10; case ..<200: 25; case ..<300: 50; case ..<1000: 100; default: 250 }
+        }
+        return up ? d + step(d) : d - step(max(d - 1, 1))
     }
 
     /// Shift-`[` / `]`: hardness in 25% steps.

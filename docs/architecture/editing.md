@@ -593,7 +593,33 @@ The worker writes changed tiles in their storage format.
 | Magnetic Lasso | `MagneticLassoTool` traces display-composite edges while the pointer moves. Width sets the search radius, Contrast sets minimum edge strength, and Frequency controls automatic fastening. Click adds a point, Delete removes it, and Option-click or Option-drag switches to straight segments or freehand. Click the starting point, double-click or press Return to close. Escape cancels. The selection uses the chosen mode, feather and anti-alias settings. |
 | Object Selection | `ObjectSelectionTool` finds foreground instances in a rectangle or lasso, on the active layer or in the visible composite when Sample All Layers is enabled. The selection mode combines the result with the original selection. |
 | Select ▸ Subject | `EditorSession.selectSubject` finds foreground instances anywhere in the visible composite and replaces the current selection in one undo step. If analysis finds no foreground within the requested region, both entry points keep the prior selection. |
-| Select ▸ Select and Mask (⌥⌘R) | Also opened from the selection tools' options bars. Radius uses `SelectionEdge` to solve coverage inside a band around the selection, using the composite for Selection and the active layer's image for layer outputs. A local color line between foreground and background samples estimates coverage. Smart Radius narrows the band near hard edges. `SelectionOps.refine` then applies Smooth, Feather, Shift Edge and Contrast. `SelectAndMaskDialog` runs the same refinement on a downsampled mask with scaled radii. Show Edge displays the band, and View Opacity controls the overlay or backdrop. Decontaminate Colors replaces partial-edge color with locally sampled foreground color in the new layer's native storage. New Layer with Layer Mask supports native CMYK color replacement. The plain New Layer output is unavailable in native CMYK. `EditorSession.applySelectAndMaskInBackground` prepares the output on a cancellable worker and installs it in one history step if the document revision still matches. Every output except Selection deselects, and the new-layer outputs hide the source layer. Each mask output installs the refined mask on its target and promotes it to word coverage for exact 16-bit RGB-backed storage. |
+| Select ▸ Select and Mask (⌥⌘R) | Also opened from the selection tools' options bars. Radius uses `SelectionEdge` to solve coverage inside a band around the selection, using the composite for Selection and the active layer's image for layer outputs. A local color line between foreground and background samples estimates coverage. Smart Radius narrows the band near hard edges. `SelectionOps.refine` then applies Smooth, Feather, Shift Edge and Contrast. The Refine Edge brush paints where that band is ([below](#the-refine-edge-brush)). Show Edge displays the band, and View Opacity controls the overlay or backdrop. Decontaminate Colors replaces partial-edge color with locally sampled foreground color in the new layer's native storage. New Layer with Layer Mask supports native CMYK color replacement. The plain New Layer output is unavailable in native CMYK. `EditorSession.applySelectAndMaskInBackground` prepares the output on a cancellable worker and installs it in one history step if the document revision still matches. Every output except Selection deselects, and the new-layer outputs hide the source layer. Each mask output installs the refined mask on its target and promotes it to word coverage for exact 16-bit RGB-backed storage. |
+
+### The Refine Edge brush
+
+`SelectionEdgeStrokes` holds the brush strokes of Select and Mask as geometry: points, diameter and whether the stroke
+erases. `SelectionOps.refine` draws them into each tile at the mask's own scale, so a preview made from
+`strokes.scaled(by:)` and the full-size result share one outline to within a pixel of the coarser one. Later strokes win.
+An added area joins the band at any Radius and ignores Smart Radius. An erased area leaves the band and keeps its
+selection. It adds no new source of foreground or background colors, so erasing changes nothing beside it. Without a
+stroke that adds and without Radius there is no band and the picture isn't read.
+
+A painted area can be far from the selection. Anchors within the tile's halo are exact, and beyond it
+`DistantAnchors` finds them on a canvas grid of at most 1024 cells a side with colors from the `overview` reader, so
+memory per tile doesn't grow with the painted area. Decontaminate Colors widens its search with the widest added stroke.
+
+`SelectAndMaskPreviewModel` keeps the strokes, their own undo and redo, and the brush size while the dialog is open. The
+preview is two pictures, both worked out off the main thread:
+
+- `SelectAndMaskSource.overviewPicture` refines the whole document at no more than `CompositeSampler.previewSide` pixels.
+- `SelectAndMaskDetail` reads the visible area at a power-of-two reduction that suits the zoom, once the view settles,
+  and refines only that with `SelectionOps.refine(_:_:strokes:in:guide:overview:)`. It keeps the pictures it read, so a
+  new stroke or setting repeats only the solve. At full size its mask has the output's own bytes.
+
+`SelectAndMaskCanvas` shows them as layers in document coordinates. During a stroke it only extends a tinted shape layer
+and moves the outline. The refinement starts after pointer-up, and the tint goes when a picture that includes the stroke
+arrives. `handleKey` takes the bracket keys, Space, ⌘Z, ⇧⌘Z and the zoom keys, except while a text field has the
+keyboard.
 
 ### Align and distribute layers
 
@@ -747,6 +773,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
 | `Tests/ChromaIntegrationTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |
+| `Tests/ChromaToolsTests/SelectionEdgeStrokesTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskBrushTests.swift` | Painted and erased parts of the detection band, agreement between scales and between the zoomed preview and the output, every output and mode, the dialog's brush, keys and undo with real events |
 | `Tests/ChromaToolsTests/SelectionRefineTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskWorkflowTests.swift` | Select and Mask's refinement curve and order, each output as one undoable step, and the Free Transform checkbox state |
 | `Tests/ChromaIntegrationTests/MoveTargetingTests.swift` | Layer and Group targets (nested groups, artboards, hidden, locked and empty layers), Expand Layer Group on Click, the hover outline matching the click |
 | `Tests/ChromaIntegrationTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
