@@ -14,9 +14,13 @@ public struct BrushSettings: Codable, Sendable, Equatable {
     public var spacing: Double = 0.15
     /// Stroke smoothing 0…1 (lazy-mouse style).
     public var smoothing: Double = 0.1
-    /// Tip angle (degrees) and roundness (0.01…1).
+    /// Tip angle (degrees, clockwise on the page because y points down) and roundness (0.01…1).
     public var angle: Double = 0
     public var roundness: Double = 1
+    /// The tip's long axis turns to the direction the pen leans in. A mouse and an upright pen use `angle`.
+    public var tiltControlsAngle = false
+    /// The tip gets flatter as the pen leans over. A mouse and an upright pen use `roundness`.
+    public var tiltControlsRoundness = false
     public var pressureControlsSize = true
     public var pressureControlsOpacity = false
     public var blendMode: BlendMode = .normal

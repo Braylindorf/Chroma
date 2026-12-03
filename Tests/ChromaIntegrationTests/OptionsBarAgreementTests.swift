@@ -276,7 +276,7 @@ import Testing
 /// elements only once an assistive app asks for them, which `assistive` stands in for while the bar is open.
 @MainActor
 final class Bar {
-    private let window: NSWindow
+    let window: NSWindow
     private let host: NSView
 
     init(_ session: EditorSession) {
@@ -291,6 +291,24 @@ final class Bar {
         window.orderFrontRegardless()
         assistive(true)
         for _ in 0..<50 where labels.isEmpty { settle() }
+    }
+
+    /// The popover this bar has open. It closes with the bar.
+    private init(popover: NSWindow, content: NSView) {
+        window = popover
+        host = content
+        for _ in 0..<50 where labels.isEmpty { settle() }
+    }
+
+    /// Presses a button that opens a popover.
+    func openPopover(_ label: String) -> Bar? {
+        // The views a popover hangs from join the window with the bar's fields, after its accessibility elements.
+        let fields = elements.compactMap { ($0 as? NSCell)?.controlView }
+        for _ in 0..<50 where fields.contains(where: { $0.window == nil }) { settle() }
+        guard press(label) else { return nil }
+        for _ in 0..<50 where window.childWindows?.isEmpty != false { settle() }
+        guard let panel = window.childWindows?.first, let content = panel.contentView else { return nil }
+        return Bar(popover: panel, content: content)
     }
 
     func close() {
@@ -336,7 +354,12 @@ final class Bar {
 
     var labels: [String] { elements.compactMap(Self.label) }
     var values: [String] { elements.compactMap { Self.attribute($0, "accessibilityValue") as? String } }
-    func value(_ label: String) -> String? { element(label).flatMap { Self.attribute($0, "accessibilityValue") as? String } }
+    /// What a control's value reads as: its text, or the description of its number.
+    func value(_ label: String) -> String? {
+        element(label).flatMap { element in
+            ["accessibilityValue", "accessibilityValueDescription"].lazy.compactMap { Self.attribute(element, $0) as? String }.first
+        }
+    }
     func value(_ label: String, settlingOn expected: String) -> String? {
         for _ in 0..<50 where value(label) != expected { settle() }
         return value(label)

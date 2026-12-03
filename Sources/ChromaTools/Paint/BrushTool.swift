@@ -108,7 +108,7 @@ final class BrushTool: Tool {
         guard let destination = PaintDestination(ctx, input: event.input, allowsExact16: exact16Paint),
               loadOnly || !destination.selectionBounds.isEmpty else { return }
         let options = (event.input?.options ?? ctx.options).paint
-        let (settings, shape) = tipSettings(options)
+        let (settings, shape) = options.tip(for: id)
         let sample = BrushSample(event)
         let anchor = !loadOnly && event.modifiers.contains(.shift) ? endpoint ?? sample : sample
         guard let ink = makeInk(ctx, options: options, destination: destination, anchor: anchor,
@@ -187,13 +187,26 @@ final class BrushTool: Tool {
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
         if (usesSourcePoint || isMixer) && optionHeld { return .crosshair }
-        return .brush(diameter: clamp(tipSettings(ctx.options.paint).0.diameter, 1, 5_000))
+        return .brush(diameter: clamp(ctx.options.paint.tip(for: id).settings.diameter, 1, 5_000))
+    }
+
+    func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape {
+        let (options, shape) = ctx.options.paint.tip(for: id)
+        let settings = stroke?.settings ?? options
+        let diameter = pointer.map { BrushPath.diameter(settings, $0) } ?? settings.diameter
+        switch shape {
+        case .square: return BrushOutlineShape(isSquare: true)
+        case .aliased where diameter <= 1: return .circle
+        case .ellipse, .aliased:
+            let pose = BrushTipPose(settings, tilt: pointer?.tilt ?? .zero)
+            return pose.roundness == 1 ? .circle : BrushOutlineShape(angle: pose.angle, roundness: pose.roundness)
+        }
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
         guard let pointer else { return [] }
         var items: [OverlayItem] = []
-        let settings = stroke?.settings ?? tipSettings(ctx.options.paint).0
+        let settings = stroke?.settings ?? ctx.options.paint.tip(for: id).settings
         if !(usesSourcePoint || isMixer) || !optionHeld {
             items.append(.brushOutline(center: pointer.position, diameter: BrushPath.diameter(settings, pointer)))
         }
@@ -444,37 +457,6 @@ final class BrushTool: Tool {
                 guard let self, let ctx, self.hasPendingState else { return }
                 self.process(.repeatDab, ctx)
             }
-        }
-    }
-
-    private func tipSettings(_ options: PaintOptions) -> (BrushSettings, BrushTipShape) {
-        switch id {
-        case .pencil:
-            var pencil = options.pencil
-            pencil.hardness = 1
-            return (pencil, .aliased)
-        case .eraser:
-            var eraser = options.eraser
-            switch options.eraserMode {
-            case .brush: return (eraser, .ellipse)
-            case .pencil:
-                eraser.hardness = 1
-                return (eraser, .aliased)
-            case .block:
-                eraser.hardness = 1
-                eraser.angle = 0
-                return (eraser, .square)
-            }
-        case .mixerBrush: return (options.mixerBrush.brush, .ellipse)
-        case .cloneStamp: return (options.cloneStamp, .ellipse)
-        case .spotHealing: return (options.healing, .ellipse)
-        case .healingBrush: return (options.healingBrush, .ellipse)
-        case .patternStamp: return (options.patternStamp, .ellipse)
-        case .colorReplacement: return (options.colorReplacement.brush, .ellipse)
-        case .backgroundEraser: return (options.backgroundEraser.brush, .ellipse)
-        case .blur, .sharpen, .smudge: return (options.retouch, .ellipse)
-        case .dodge, .burn, .sponge: return (options.toning, .ellipse)
-        default: return (options.brush, .ellipse)
         }
     }
 

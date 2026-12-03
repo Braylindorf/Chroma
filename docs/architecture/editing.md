@@ -254,10 +254,10 @@ remain multiples of 1/255.
    drags take the event first, then turns off mouse coalescing so every pointer sample arrives, and pins the
    effective tool as the drag tool: that tool receives the rest of the gesture even if modifiers change.
    `toolEvent(_:stripOption:)` converts the event to document coordinates with pressure, tilt, modifiers, click count and
-   timestamp. For CMYK tools other than Hand and Zoom, the view also captures a `CanvasGestureInput` at
-   pointer-down (layer, paint target, mask identity, options, selection, ink, profile) and attaches it to
-   every event of the gesture, so later samples act on what the user pointed at even if the document changes
-   underneath.
+   timestamp. Tilt points the way the pen leans on the page, so it turns with the view. For CMYK tools other than
+   Hand and Zoom, the view also captures a `CanvasGestureInput` at pointer-down (layer, paint target, mask
+   identity, options, selection, ink, profile) and attaches it to every event of the gesture, so later samples
+   act on what the user pointed at even if the document changes underneath.
 2. **Keys.** `CanvasNSView.handleKey` leaves ⌘ and ⌃ combinations to the menus. Space is the temporary Hand.
    Return, Escape, Delete and the arrows go to the active tool when the canvas has focus. A tool with pending
    state sees character keys before the tool shortcuts do. The canvas is a document window's resting first
@@ -442,6 +442,22 @@ dirty regions and publishes the changed tiles with the terminal update. Exact pi
 the resident coverage and pickup windows can finish in parallel across tiles. Spill-backed pickup
 stays serial. `CMYKBrushStroke` can process
 independent tiles within a dab during the drag while preserving sample order.
+
+### Brush tips
+
+`PaintOptions.tip(for:)` gives the settings and shape a tool paints with. `BrushTool` and `CMYKBrush` both read it, so
+a setting a tip can't use is settled in one place, and `tipShapeUnavailableReason(for:)` says why its control is
+disabled. `BrushPath` places the dabs and `BrushTipCache` turns each one into a kernel. Both native storage layouts
+use both, and so does `BrushPreview`, which draws the options bar's pictures.
+
+`BrushTipPose` applies the pen's tilt to a dab. Pen tilt sets angle turns the tip to point where the pen leans. From
+upright to a quarter of full lean it eases there from the set angle, because an upright pen's direction is noise. Pen
+tilt sets roundness takes the set roundness down to a tenth of itself at full lean. Both move in whole degrees and
+percents, so dabs under a steady pen share a kernel within the cache's fixed budget. A mouse, an upright pen and a
+brush with both switches off paint the set tip. `Tool.brushOutlineShape` gives the canvas that same pose for the
+pointer's outline.
+
+Nothing saves `BrushSettings`: tool options start from their defaults in each run.
 
 The Healing Brush, Pattern Stamp, Color Replacement and Background Eraser use the brush worker at any
 diameter. These strokes and the Magic Eraser and Red Eye area tools publish only while the captured document,
@@ -656,5 +672,6 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
 | `Tests/ChromaIntegrationTests/AnnotationToolTests.swift` | Color Sampler, Ruler, Slice and Slice Select steps, commands mid-drag, every mode, geometry carrying samplers and slices, sampler readings, Straighten Layer, Export Slices |
 | `Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift` | Destination ordering across sessions and quit-time review after a save or Undo |
+| `Tests/ChromaToolsTests/BrushTiltTests.swift`, `Tests/ChromaIntegrationTests/BrushTiltWorkflowTests.swift` | Strokes changing with the tilt switches off, the tip a tilt gives in every storage, preview against result, Undo and Redo |
 | `Tests/ChromaToolsTests/BrushWorkerTests.swift`, `PaintInterleavingTests.swift` | Lost or reordered brush samples, worker cancellation |
 | `Tests/ChromaIntegrationTests/ToolTortureTiming.swift` (opt-in) | Main-thread cost per input event for every tool |

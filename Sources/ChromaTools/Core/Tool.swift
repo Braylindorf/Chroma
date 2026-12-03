@@ -22,7 +22,7 @@ public struct ToolEvent: Sendable {
     public var viewLocation: CGPoint
     /// 0…1. Mouse events report 1.
     public var pressure: Float
-    /// Pen tilt (−1…1 each axis), zero for mice.
+    /// The way the pen leans in document space (y down), and how far: 0 upright, 1 the most it reports. Zero for mice.
     public var tilt: CGPoint
     public var modifiers: ToolModifiers
     public var clickCount: Int
@@ -50,6 +50,20 @@ public enum ToolCursor: Sendable, Equatable {
     /// Circle outline of `diameter` document pixels (the canvas scales it by zoom), plus a crosshair when tiny.
     case brush(diameter: Double)
     case none
+}
+
+/// The shape of a brush's outline. Its long side is the diameter that `ToolCursor.brush` and `OverlayItem.brushOutline` give.
+public struct BrushOutlineShape: Sendable, Equatable {
+    /// Degrees from the document's x axis to the long axis, clockwise on the page.
+    public var angle: Double
+    /// The short axis as a fraction of the long one.
+    public var roundness: Double
+    public var isSquare: Bool
+
+    public init(angle: Double = 0, roundness: Double = 1, isSquare: Bool = false) {
+        self.angle = angle; self.roundness = roundness; self.isSquare = isSquare
+    }
+    public static let circle = Self()
 }
 
 public enum OverlayStyle: Sendable, Equatable {
@@ -284,6 +298,8 @@ public protocol Tool: AnyObject {
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext)
     func cursor(_ ctx: any ToolContext) -> ToolCursor
     func overlay(_ ctx: any ToolContext) -> [OverlayItem]
+    /// The shape of the outlines in `cursor` and `overlay`, under the pointer's last sample.
+    func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape
     /// True while the tool holds uncommitted state the UI should not interrupt (transform, crop, polygon lasso).
     var hasPendingState: Bool { get }
     /// Commit pending state (Return / menu "Commit"); default no-op.
@@ -315,6 +331,7 @@ public extension Tool {
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {}
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .arrow }
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] { [] }
+    func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape { .circle }
     var hasPendingState: Bool { false }
     func commitPending(_ ctx: any ToolContext) {}
     func cancelPending(_ ctx: any ToolContext) {}

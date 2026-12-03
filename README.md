@@ -47,7 +47,7 @@
   </tr>
   <tr>
     <td width="25%"><strong>Painting</strong></td>
-    <td>Brushes that respond to pen pressure, a mixer brush, gradients, patterns and erasers.</td>
+    <td>Brushes that respond to pen pressure and tilt, a mixer brush, gradients, patterns and erasers.</td>
   </tr>
   <tr>
     <td width="25%"><strong>Selecting</strong></td>

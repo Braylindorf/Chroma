@@ -407,8 +407,11 @@ import Testing
         NSApp.sendEvent(press(.leftMouseDown, at: center(field), in: ws.window))
         await pump(0.1)
         // An inactive test app's window keeps the press for itself, and the field would wait for a real mouse-up.
-        ws.window.makeFirstResponder(field)
-        await pump(0.1)
+        // On a busy machine the press can land after that and take the keyboard away again.
+        for _ in 0..<20 where field.currentEditor() == nil {
+            ws.window.makeFirstResponder(field)
+            await pump(0.1)
+        }
         let editor = try #require(field.currentEditor() as? NSTextView)
         editor.selectAll(nil)
         for digit in size { editor.insertText(String(digit), replacementRange: NSRange(location: NSNotFound, length: 0)) }

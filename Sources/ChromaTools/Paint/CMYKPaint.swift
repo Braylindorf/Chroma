@@ -57,6 +57,7 @@ final class CMYKBrush: Tool {
     func mouseMoved(_ e: ToolEvent, _ ctx: any ToolContext) { maskBrush.mouseMoved(e, ctx) }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { maskBrush.cursor(ctx) }
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] { maskBrush.overlay(ctx) }
+    func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape { maskBrush.brushOutlineShape(ctx) }
     func deactivate(_ ctx: any ToolContext) {
         commitPending(ctx)
         maskBrush.deactivate(ctx)
@@ -76,7 +77,7 @@ final class CMYKBrush: Tool {
         if maskBrush.hasPendingState { maskBrush.cancelPending(ctx) }
         let doc = event.inputDocument(ctx.document)
         let options = (event.input?.options ?? ctx.options).paint
-        var settings = id == .pencil ? options.pencil : id == .eraser ? options.eraser : options.brush
+        let (settings, shape) = options.tip(for: id)
         guard settings.blendMode == .normal, !settings.airbrush else {
             ctx.showMessage("CMYK painting requires Normal mode with airbrush off.")
             return
@@ -94,10 +95,6 @@ final class CMYKBrush: Tool {
         }
         mouseMoved(event, ctx)
         if id == .eraser, layer.locks.contains(.transparency) { ctx.showMessage("Transparency is locked."); return }
-        let aliased = id == .pencil || id == .eraser && options.eraserMode == .pencil
-        let block = id == .eraser && options.eraserMode == .block
-        if aliased || block { settings.hardness = 1 }
-        if block { settings.angle = 0 }
         let start = BrushSample(event)
         let selection = doc.selection
         let bounds = selection.map { ctx.document.bounds.intersection($0.bounds ?? .zero) } ?? ctx.document.bounds
@@ -110,7 +107,7 @@ final class CMYKBrush: Tool {
         let previous = strokes.last?.worker.layer == layer.id ? strokes.last?.worker : nil
         let worker = CMYKBrushStroke(layer: layer.id, base: base, bounds: bounds, selection: selection,
                                  source: source, locked: layer.locks.contains(.transparency), erase: id == .eraser,
-                                 settings: settings, shape: aliased ? .aliased : block ? .square : .ellipse,
+                                 settings: settings, shape: shape,
                                  start: start, deferred: ctx.supportsDeferredBrushCommit &&
                                      (settings.diameter >= 64 || ctx.document.bounds.area >= 1_000_000),
                                  predecessor: previous, sampledSource: sample)

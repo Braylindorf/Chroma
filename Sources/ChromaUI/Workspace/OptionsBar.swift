@@ -169,6 +169,7 @@ struct BrushControls: View {
     }
 
     var body: some View {
+        BrushTipButton(kp: kp, showsHardness: showsHardness)
         ScrubField(label: "Size", value: b(\.diameter), range: 1...5000, unit: "px", help: "Brush diameter ([ and ] change it)")
         if showsHardness {
             ScrubField(label: "Hardness", value: b(\.hardness), range: 0...1, scale: 100, unit: "%", help: "Edge softness (⇧[ and ⇧] change it)")

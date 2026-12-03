@@ -30,6 +30,8 @@ final class CanvasOverlayView: NSView {
         var pendingGuide: (Guide.Orientation, Double)?
         /// Brush outline at the pointer (view point, diameter in view points).
         var brush: (center: CGPoint, diameter: CGFloat)?
+        /// The shape of `brush` and of the tool's `.brushOutline` items.
+        var brushShape = BrushOutlineShape.circle
         /// Crosshair at the pointer for tiny brushes.
         var pointerCrosshair: CGPoint?
         /// Smart guides from the active tool's drag (document space).
@@ -50,7 +52,7 @@ final class CanvasOverlayView: NSView {
         let redraw = force || !c.drawsSame(as: content)
         let oldContent = content
         content = c
-        setPointerMarks(brush: c.brush, crosshair: c.pointerCrosshair)
+        setPointerMarks(brush: c.brush, shape: c.brushShape, crosshair: c.pointerCrosshair)
         updateItemMarks()
         hoverMark.show(c.hoverBounds, transform: c.transform)
         updateEdge(force: force)
@@ -149,10 +151,13 @@ final class CanvasOverlayView: NSView {
     /// Tools' `.brushOutline` items (the Brush tool reports one at the pointer on every move). Drawn as
     /// shape layers so hovering doesn't repaint the full-window overlay.
     private var itemMarks: [MarkLayer] = []
+    /// The brush outlines on screen around their own centers, the pointer's first (tests and diagnostics).
+    var brushOutlinePaths: [CGPath] { ([pointerMark] + itemMarks).compactMap(\.path) }
 
     /// Shows the brush outline (view point, diameter) or a crosshair at the pointer, or hides both.
-    func setPointerMarks(brush: (center: CGPoint, diameter: CGFloat)?, crosshair: CGPoint?) {
+    func setPointerMarks(brush: (center: CGPoint, diameter: CGFloat)?, shape: BrushOutlineShape, crosshair: CGPoint?) {
         content.brush = brush
+        content.brushShape = shape
         content.pointerCrosshair = crosshair
         if let b = brush { pointerMark.show(brushShape(b.diameter), at: b.center) }
         else if let c = crosshair { pointerMark.show(.crosshair, at: c) }
@@ -174,13 +179,16 @@ final class CanvasOverlayView: NSView {
     }
 
     private func brushShape(_ diameter: CGFloat) -> MarkLayer.Shape {
-        let t = content.transform
+        let t = content.transform, tip = content.brushShape
         let heightScale = hypot(t.c, t.d)
         let widthScale = hypot(t.a, t.b)
-        guard heightScale > 0, abs(widthScale - heightScale) > 1e-6 else { return .circle(diameter) }
+        guard heightScale > 0 else { return .circle(diameter) }
+        if tip == .circle, abs(widthScale - heightScale) <= 1e-6 { return .circle(diameter) }
         let basis = CGAffineTransform(a: t.a / heightScale, b: t.b / heightScale,
                                       c: t.c / heightScale, d: t.d / heightScale, tx: 0, ty: 0)
-        return .ellipse(diameter, basis)
+        if tip.isSquare { return .square(diameter, basis) }
+        return .ellipse(diameter, CGAffineTransform(scaleX: 1, y: tip.roundness)
+            .concatenating(CGAffineTransform(rotationAngle: tip.angle * .pi / 180)).concatenating(basis))
     }
 
     // MARK: Pieces
@@ -579,7 +587,7 @@ extension OverlayItem {
 /// is a layer property change, not a redraw.
 @MainActor
 final class MarkLayer {
-    enum Shape: Equatable { case circle(CGFloat), ellipse(CGFloat, CGAffineTransform), crosshair }
+    enum Shape: Equatable { case circle(CGFloat), ellipse(CGFloat, CGAffineTransform), square(CGFloat, CGAffineTransform), crosshair }
     private let halo = CAShapeLayer(), line = CAShapeLayer()
     private var shape: Shape?
 
@@ -600,6 +608,8 @@ final class MarkLayer {
 
     func setScale(_ s: CGFloat) { halo.contentsScale = s; line.contentsScale = s }
 
+    var path: CGPath? { line.isHidden ? nil : line.path }
+
     func show(_ s: Shape, at center: CGPoint) {
         if s != shape {
             shape = s
@@ -615,6 +625,8 @@ final class MarkLayer {
                 path = CGPath(ellipseIn: CGRect(x: -d / 2, y: -d / 2, width: d, height: d), transform: nil)
             case .ellipse(let d, var basis):
                 path = CGPath(ellipseIn: CGRect(x: -d / 2, y: -d / 2, width: d, height: d), transform: &basis)
+            case .square(let d, var basis):
+                path = CGPath(rect: CGRect(x: -d / 2, y: -d / 2, width: d, height: d), transform: &basis)
             }
             halo.path = path; line.path = path
         }

@@ -59,6 +59,20 @@ import Testing
             app.toolOptions.paint.eraserMode = mode
             try capture(OptionsBar(), s, size: bar, dir: dir, name: "eraser-\(mode.rawValue)")
         }
+        let popover = CGSize(width: 330, height: 300)
+        for (name, tool, mode) in [("brush", ToolID.brush, EraserMode.brush), ("pencil", .pencil, .brush), ("block", .eraser, .block)] {
+            app.activeToolID = tool
+            app.toolOptions.paint.eraserMode = mode
+            app.toolOptions.paint.pencil.diameter = 13
+            let tip = try #require(EditorSession.brushKeyPath(for: tool))
+            s.options[keyPath: tip].angle = -35
+            s.options[keyPath: tip].roundness = 0.45
+            s.options[keyPath: tip].spacing = name == "brush" ? 0.6 : 0.15
+            s.options[keyPath: tip].hardness = 0.5
+            try capture(OptionsBar(), s, size: bar, dir: dir, name: "tip-bar-\(name)")
+            try capture(BrushTipOptions(kp: tip, showsHardness: tool == .brush).background(Theme.surface), s, size: popover, dir: dir,
+                        name: "tip-\(name)")
+        }
         app.activeToolID = .move
         SelectionTools.beginFreeTransform(s)
         try capture(OptionsBar(), s, size: bar, dir: dir, name: "move-transforming")

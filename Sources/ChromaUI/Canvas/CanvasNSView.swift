@@ -429,6 +429,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         }
         c.pendingGuide = container?.pendingGuide
         (c.brush, c.pointerCrosshair) = brushOutline()
+        c.brushShape = tool.brushOutlineShape(session)
         hoverBounds.update(session, pointer: hoverPointer, canvasHover: canvasHoverAllowed)
         c.hoverBounds = hoverBounds.rect
         overlay.setContent(c, force: force)
@@ -476,7 +477,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         pointer = p
         let (b, cross) = brushOutline()
         // The brush outline and crosshair are shape layers: moving them redraws nothing on the CPU.
-        overlay.setPointerMarks(brush: b, crosshair: cross)
+        overlay.setPointerMarks(brush: b, shape: effectiveTool.brushOutlineShape(session), crosshair: cross)
         container?.updateRulerPointer(p)
     }
 
@@ -593,10 +594,20 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if gestureInput?.tool == .rectangularMarquee || gestureInput?.tool == .ellipticalMarquee,
            CGEventSource.keyState(.combinedSessionState, key: 49) { mods.insert(.space) }
         let tablet = e.subtype == .tabletPoint || e.type == .tabletPoint
-        let tilt = tablet ? CGPoint(x: e.tilt.x, y: e.tilt.y) : .zero
+        // AppKit's y is positive when the pen leans away from the person, toward the top of the view.
+        let tilt = tablet ? Self.documentTilt(CGPoint(x: e.tilt.x, y: -e.tilt.y), in: session.viewport) : .zero
         return ToolEvent(location: session.viewport.viewToDocument(p, viewSize: bounds.size), viewLocation: p,
                          pressure: tablet ? e.pressure : 1, tilt: tilt, modifiers: mods, clickCount: e.clickCount,
                          timestamp: e.timestamp, isTablet: tablet)
+    }
+
+    /// A lean in view space (y down) as a lean in document space: the direction that looks the same on a turned or
+    /// stretched canvas, and just as far over.
+    static func documentTilt(_ tilt: CGPoint, in viewport: Viewport) -> CGPoint {
+        guard tilt != .zero else { return .zero }
+        var lean = tilt.applying(CGAffineTransform(rotationAngle: -viewport.rotation))
+        lean.x /= viewport.pixelAspect
+        return lean * (tilt.length / lean.length)
     }
 
     static func modifiers(_ f: NSEvent.ModifierFlags) -> ToolModifiers {

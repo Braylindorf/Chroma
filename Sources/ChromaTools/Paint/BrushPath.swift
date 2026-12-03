@@ -77,7 +77,11 @@ struct BrushPath {
             dabs.append(next)
         case .finish(let end, let usePreviousPressure):
             var sample = end ?? latest
-            if usePreviousPressure { sample.pressure = latest.pressure }
+            if usePreviousPressure {
+                sample.pressure = latest.pressure
+                // Some pens stop reporting tilt along with pressure as they lift.
+                if sample.tilt == .zero { sample.tilt = latest.tilt }
+            }
             appendStationaryPressure(sample, into: &dabs)
             finish(at: sample, into: &dabs)
             if shape == .aliased, lastDab.position.intPoint != sample.position.intPoint,

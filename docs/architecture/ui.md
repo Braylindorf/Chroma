@@ -240,6 +240,18 @@ square `ColorWell` followed by a White, Black, Transparent or Other menu. Choosi
 The Layers panel uses the Artboard tool icon on board groups. `CanvasOverlayView` draws the visible board
 outlines and names in AppKit for every tool. The Artboard tool adds handles using the same canvas overlay.
 
+### Brush tip
+
+`BrushTipButton` (`Workspace/OptionsBar+BrushTip.swift`) is the first of the `BrushControls` every brush tool shares. It
+shows the tip and opens `BrushTipOptions`, which edits the active tool's own `BrushSettings` through the same key path
+as the bar. `BrushPicture` draws the tip and the sample stroke with the brush's own kernels (`BrushPreview`, in
+[Editing](editing.md#brush-tips)) at a fixed size, and redraws them only when they would look different.
+`BrushTipDial` turns the tip by dragging and changes its roundness by the handles on its short side. Angles read
+counterclockwise, like the other angle dials, while the stored angle runs clockwise because the page's y points down.
+
+`CanvasOverlayView` draws the pointer's outline from the tool's diameter and `brushOutlineShape`, turned and stretched
+with the view. Moving the pointer moves that layer and rebuilds its path only when the shape changed.
+
 ### Layer bounds on hover
 
 The Move tool's gear menu (`Workspace/OptionsBar+MoveSettings.swift`) holds three app-wide settings in
@@ -387,6 +399,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
 | `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
+| `BrushTipControlsTests.swift` | The brush button and popover changing another tool's brush, a disabled control that doesn't say why, the pointer's outline |
 | `CMYKCommandAvailabilityTests.swift` | Native CMYK selection controls and Quick Export availability |
 | `InterfaceColorCanvasTests.swift` | A chip, picker square or hue strip showing a document color differently from the canvas, for every catalog working space; sRGB documents not presented as direct sRGB; an engine fallback that is not reported |
 | `ColorPanelTests.swift`, `ColorPanelHostedTests.swift` | Color panel numbers and gradients against the engine in every mode; one slider moving another; inexact inks; conversions compiled during a drag; what joins the recent colors; mode and recents persistence; the smallest dock |
