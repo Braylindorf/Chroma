@@ -15,7 +15,7 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 | `App/Printing/` | File ▸ Print and Page Setup (see [Printing](files.md#printing)) |
 | `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
 | `Session/` | `AppModel`, `EditorSession` and its core extensions, `DialogRequest`, the profile library, gate and Color Settings (see [Color profiles](#color-profiles)) |
-| `Canvas/` | `CanvasNSView` (input and the Metal view), `CanvasPicker`, the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
+| `Canvas/` | `CanvasNSView` (input and the Metal view), `CanvasPicker`, `SelectionPreview`, the path and tool overlays, rulers, grid, the Performance HUD, pointer publishing, view preferences |
 | `Workspace/` | A document window's layout: options bar, tool palette, panel dock, status bar |
 | `Panels/` | Every dock panel, the AppKit Layers list and Properties host, preset stores, and the session extensions panels need |
 | `Settings/` | The Settings window and its General, Performance and Color panes (`SettingsWindow.swift`), and what General edits (`GeneralPreferences.swift`) |
@@ -363,6 +363,27 @@ front document changes, a dialog opens or closes, the canvas leaves its window, 
 that start one call `end()` when they go away. SwiftUI may not call `onDisappear` for the content of a closed sheet, which
 is why the picker watches the dialog itself.
 
+### Color Range
+
+[`ColorRangeDialog`](../../Sources/ChromaUI/Dialogs/ColorRangeDialog.swift) reads the composite once, when it opens or
+the document changes (`EditorSession.colorRangeSource`). Samples, the pictures and OK all use the same codes. The
+matching rule is in [Selection tools](editing.md#selection-tools).
+
+- Three eyedroppers use `CanvasPicker`: one replaces the colors, one adds and one removes. With the first, Shift adds and
+  Option removes. The press decides for its whole drag, and a drag that replaces adds what else it passes over. Adding and
+  removing start from the color in use. The dialog's picture takes the same presses, with or without an eyedropper on.
+- A pick averages the Eyedropper's Sample Size. A press outside the image or on a transparent pixel says so in the status
+  bar and changes nothing.
+- `ColorRangeModel` works out the results off the main actor, one at a time. Each starts from the newest settings, so a
+  slider drag never waits for a value it has left.
+
+[`SelectionPreview`](../../Sources/ChromaUI/Canvas/SelectionPreview.swift) shows a selection that isn't the document's.
+`EditorSession.selectionPreview` hands it to the canvas, which draws its edges in place of the selection's outline, or
+lays an image over the document: red where nothing is selected, or the mask in gray. The image is one layer in
+`CanvasOverlayView` that moves with the view, at most 4096 pixels on its long side. The document, its selection and its
+history don't change. The session drops the preview when its dialog closes or gives way to another, and the canvas when it
+leaves its window. While another document is in front it is hidden.
+
 ## Panels and the dock
 
 `PanelKind` (`Panels/Panels.swift`) is the registry: add a case, a title, an SF Symbol and the view in
@@ -502,6 +523,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasPickerTests.swift`, `TonePointPickerTests.swift` | Canvas clicks with and without a sheet reaching the tool; a picker outliving what it was started for; picked colors off by more than one code in any depth or mode; history steps; Auto, Reset and their disabled reasons |
+| `ColorRangeDialogTests.swift`, `ColorRangePreviewTests.swift` | Color Range's eyedroppers and picture in every mode it allows; messages for clicks with nothing to pick; one history step; the canvas preview out of place, changing the document, or staying after the dialog |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
 | `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, and what doesn't rebuild it |
 | `BrushTipControlsTests.swift` | The brush button and popover changing another tool's brush, a disabled control that doesn't say why, the pointer's outline |

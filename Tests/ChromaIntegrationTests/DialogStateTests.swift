@@ -2,6 +2,7 @@ import AppKit
 import ChromaCore
 import ChromaIO
 import ChromaRender
+import ChromaTools
 @testable import ChromaUI
 import Foundation
 import ImageIO
@@ -148,78 +149,78 @@ import Testing
     private struct Unreadable: Error, CustomStringConvertible { var description: String { "The tile is missing." } }
     private nonisolated static let area = IntRect(size: size)
 
-    private nonisolated static func raster(_ code: UInt16) -> RasterContent {
+    private nonisolated static func image(_ code: UInt16) -> ColorRangeImage {
         var raster = RasterContent(format: .rgba16u)
         raster.editExact16(in: area) { _, _ in SIMD4(code, code, code, .max) }
-        return raster
+        return ColorRangeImage(raster: raster, canvas: size)
     }
 
     @Test func failedCompositeReadSaysWhyAndANewReadClearsIt() async {
-        let read = ExactCompositeRead()
+        let read = ColorRangeRead()
         #expect(read.problem == nil)
-        await read.read(Self.area) { _ in throw Unreadable() }
-        #expect(read.raster == nil)
+        await read.read { throw Unreadable() }
+        #expect(read.image == nil)
         #expect(read.problem == "Couldn’t sample the composite: The tile is missing.")
 
         let (gate, open) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
         let next = Task {
-            await read.read(Self.area) { _ in
+            await read.read {
                 open.finish()
                 release.wait()
-                return Self.raster(40_001)
+                return Self.image(40_001)
             }
         }
         for await _ in gate {}
-        #expect(read.problem == nil && read.raster == nil, "The problem clears when the new read starts")
+        #expect(read.problem == nil && read.image == nil, "The problem clears when the new read starts")
         release.signal()
         await next.value
         #expect(read.problem == nil)
-        #expect(read.raster?.exact16Pixel(at: .zero)?.x == 40_001)
+        #expect(read.image?.color(at: .zero)?.r == Float(40_001) / 65_535)
     }
 
     /// The dialog's task is cancelled when the document changes, and its replacement starts right away. The old
     /// read can finish after the new one, by throwing or with pixels.
     @Test(arguments: [false, true]) func cancelledReadNeverReplacesANewerResult(lateFailure: Bool) async {
-        let read = ExactCompositeRead()
+        let read = ColorRangeRead()
         let (gate, open) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
         let old = Task {
-            await read.read(Self.area) { _ in
+            await read.read {
                 open.finish()
                 release.wait()
                 if lateFailure { throw Unreadable() }
                 try Task.checkCancellation()
-                return Self.raster(1)
+                return Self.image(1)
             }
         }
         for await _ in gate {}
         old.cancel()
-        await read.read(Self.area) { _ in Self.raster(40_001) }
-        #expect(read.raster?.exact16Pixel(at: .zero)?.x == 40_001)
+        await read.read { Self.image(40_001) }
+        #expect(read.image?.color(at: .zero)?.r == Float(40_001) / 65_535)
         release.signal()
         await old.value
         #expect(read.problem == nil)
-        #expect(read.raster?.exact16Pixel(at: .zero)?.x == 40_001)
+        #expect(read.image?.color(at: .zero)?.r == Float(40_001) / 65_535)
     }
 
     @Test func aReadCancelledWithNothingAfterItIsNotAProblem() async {
-        let read = ExactCompositeRead()
+        let read = ColorRangeRead()
         let (gate, open) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
         let only = Task {
-            await read.read(Self.area) { _ in
+            await read.read {
                 open.finish()
                 release.wait()
                 try Task.checkCancellation()
-                return Self.raster(1)
+                return Self.image(1)
             }
         }
         for await _ in gate {}
         only.cancel()
         release.signal()
         await only.value
-        #expect(read.problem == nil && read.raster == nil)
+        #expect(read.problem == nil && read.image == nil)
     }
 
     @Test func aFailedPreviewKeepsItsReasonUntilTheNextRead() async throws {

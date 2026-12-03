@@ -22,6 +22,8 @@ enum CanvasStyle {
     static func selectionBrushTint(subtracting: Bool) -> NSColor {
         NSColor(subtracting ? Theme.danger : Theme.accent).withAlphaComponent(0.32)
     }
+    /// Covers what a selection preview leaves out: the system red at half strength.
+    nonisolated static let unselectedTint = RGBA(r: 1, g: 0.23, b: 0.19, a: 0.5)
     /// Guides: a cyan hue, distinct from the UI accent so it isn't mistaken for selection.
     static let guide = NSColor.systemTeal
     /// Smart guides and their distance labels: magenta, distinct from guides (cyan) and the

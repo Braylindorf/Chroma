@@ -142,20 +142,37 @@ public extension EditorSession {
         setSelection(result, name: similar ? "Similar" : "Grow")
     }
 
+    /// Reads the image Color Range works on, off the main actor.
+    package func colorRangeSource() -> @Sendable () throws -> ColorRangeImage {
+        let canvas = document.size
+        if let source = exactCompositeSource() {
+            let bounds = document.bounds
+            return { ColorRangeImage(raster: try source(bounds), canvas: canvas) }
+        }
+        let source = paintCompositeSource()
+        return {
+            let image = source()
+            guard image.size == canvas else { throw FilterError.gpu("the image couldn’t be drawn") }
+            return ColorRangeImage(image)
+        }
+    }
+
+    /// Select ▸ Color Range with one color of the interface.
     func selectColorRange(_ color: RGBA, fuzziness: Double) -> Bool {
+        selectColorRange(ColorRangeSamples(document.grayCodeFromInterface(color)), fuzziness: fuzziness, inverted: false)
+    }
+
+    /// Select ▸ Color Range. The samples are the document's own codes.
+    package func selectColorRange(_ samples: ColorRangeSamples, fuzziness: Double, inverted: Bool) -> Bool {
         guard allows(.colorSelection) else { return false }
         endPendingToolEdits()
-        let selection: Selection
-        let deviceColor = document.grayCodeFromInterface(color)
-        if let source = exactCompositeSource() {
-            do {
-                let raster = try source(document.bounds)
-                selection = SelectionOps.colorRange(raster: raster, canvas: document.size, color: deviceColor, fuzziness: fuzziness)
-            } catch { showMessage("Couldn’t sample the composite: \(error)"); return false }
-        } else {
-            selection = SelectionOps.colorRange(image: compositeImage(), color: deviceColor, fuzziness: fuzziness)
-        }
-        setSelection(selection, name: "Color Range")
+        let image: ColorRangeImage
+        do {
+            // The source below reads the composite this keeps for the commands that follow.
+            if exactCompositeSource() == nil { _ = compositeImage() }
+            image = try colorRangeSource()()
+        } catch { showMessage("Couldn’t sample the composite: \(error)"); return false }
+        setSelection(image.selection(samples, fuzziness: fuzziness, inverted: inverted), name: "Color Range")
         return true
     }
 

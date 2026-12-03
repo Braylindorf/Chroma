@@ -294,29 +294,9 @@ public enum SelectionOps {
         match(s, image: image, tolerance: tolerance, contiguous: false)
     }
 
-    /// Color Range: selects pixels near `color` with `fuzziness` 0…200.
+    /// Color Range with one color: selects pixels near `color` with `fuzziness` 0…200.
     public static func colorRange(image: PixelBuffer, color: RGBA, fuzziness: Double) -> Selection {
-        colorRange(colors: SelectionColors(image), color: color, fuzziness: fuzziness)
-    }
-
-    package static func colorRange(raster: RasterContent, canvas: IntSize, color: RGBA, fuzziness: Double,
-                                   step: Int = 1) -> Selection {
-        colorRange(colors: SelectionColors(raster: raster, canvas: canvas), color: color, fuzziness: fuzziness, step: step)
-    }
-
-    private static func colorRange(colors: SelectionColors, color: RGBA, fuzziness: Double, step: Int = 1) -> Selection {
-        let limit = colors.tolerance(fuzziness * 255 / 200)
-        let target = colors.target(color)
-        let size = IntSize(width: (colors.size.width + step - 1) / step, height: (colors.size.height + step - 1) / step)
-        var mask = GrayBuffer(size: size)
-        for y in 0..<size.height {
-            for x in 0..<size.width {
-                let distance = SelectionColors.distance(target, colors[step * (y * colors.size.width + x)])
-                let strength = limit == 0 ? (distance == 0 ? 1 : 0) : 1 - Float(distance) / Float(limit + 1)
-                mask[x, y] = coverageByte(strength)
-            }
-        }
-        return Selection(mask: mask)
+        ColorRangeImage(image).selection(ColorRangeSamples(color), fuzziness: fuzziness)
     }
 
     /// Outline of the selection edge at 50% coverage as a document-space path.

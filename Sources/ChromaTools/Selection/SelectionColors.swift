@@ -146,6 +146,67 @@ struct SelectionColors: Sendable {
         return pixels.withUnsafeBytes { SIMD4<UInt16>(clamping: $0.loadUnaligned(fromByteOffset: i * 4, as: SIMD4<UInt8>.self)) }
     }
 
+    /// One byte for each pixel, from its color alone. Runs on every core.
+    func map(_ value: @Sendable (SIMD4<UInt16>) -> UInt8) -> GrayBuffer {
+        if let exactRaster { return Self.map(exactRaster, canvas: size, value) }
+        if let exactFill { return GrayBuffer(size: size, value: value(exactFill)) }
+        var output = GrayBuffer(size: size)
+        let width = size.width
+        output.data.withUnsafeMutableBytes { destination in
+            let out = SendablePointer(destination.baseAddress)
+            pixels.withUnsafeBytes { source in
+                let input = SendablePointer(UnsafeMutableRawPointer(mutating: source.baseAddress))
+                Self.forEachBand(rows: size.height) { rows in
+                    guard let input = input.value, let out = out.value else { return }
+                    var run = SIMD4<UInt8>.zero
+                    var byte = value(.zero)
+                    for i in rows.lowerBound * width..<rows.upperBound * width {
+                        let pixel = input.loadUnaligned(fromByteOffset: i * 4, as: SIMD4<UInt8>.self)
+                        if pixel != run {
+                            run = pixel
+                            byte = value(SIMD4<UInt16>(truncatingIfNeeded: pixel))
+                        }
+                        out.storeBytes(of: byte, toByteOffset: i, as: UInt8.self)
+                    }
+                }
+            }
+        }
+        return output
+    }
+
+    private static func map(_ raster: RasterContent, canvas: IntSize, _ value: @Sendable (SIMD4<UInt16>) -> UInt8) -> GrayBuffer {
+        // Outside its tiles the raster is transparent.
+        let clear = value(.zero)
+        var output = GrayBuffer(size: canvas, value: clear)
+        let canvasRect = IntRect(size: canvas)
+        let tiles = Array(raster.surface.tiles)
+        output.data.withUnsafeMutableBytes { destination in
+            let out = SendablePointer(destination.baseAddress)
+            DispatchQueue.concurrentPerform(iterations: tiles.count) { n in
+                let (coord, tile) = tiles[n]
+                let tileRect = TiledSurface.tileRect(coord).offset(by: raster.offset)
+                let r = tileRect.intersection(canvasRect)
+                guard !r.isEmpty, let out = out.value else { return }
+                tile.withUnsafeBytes { words in
+                    var run = SIMD4<UInt16>.zero
+                    var byte = clear
+                    for y in r.minY..<r.maxY {
+                        let source = (y - tileRect.y) * Tile.size - tileRect.x
+                        for x in r.minX..<r.maxX {
+                            let pixel = words.load(fromByteOffset: (source + x) * 8, as: SIMD4<UInt16>.self)
+                            if pixel != run {
+                                run = pixel
+                                byte = value(pixel)
+                            }
+                            out.storeBytes(of: byte, toByteOffset: y * canvas.width + x, as: UInt8.self)
+                        }
+                    }
+                }
+            }
+        }
+        return output
+    }
+
     static func bytes(_ pixel: SIMD4<Float>) -> SIMD4<UInt8> {
         let inverseAlpha: Float = pixel.w > 0 ? 1 / pixel.w : 0
         return SIMD4(coverageByte(pixel.x * inverseAlpha), coverageByte(pixel.y * inverseAlpha),

@@ -131,6 +131,7 @@ public final class EditorSession: Identifiable, ToolContext {
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {
                 pickerInk = paintInk(format: format, background: target == .background)
             } else { pickerInk = nil }
+            if newValue?.id != presentedDialog?.id { selectionPreview = nil }
             presentedDialog = newValue
         }
     }
@@ -219,6 +220,11 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored public weak var canvasHost: (any CanvasHosting)?
     /// Takes the canvas's clicks while a panel or dialog asks for a point in the image.
     @ObservationIgnored var canvasPicker: CanvasPicker?
+    /// The selection an open dialog offers, for the canvas to show. It goes with the dialog.
+    @ObservationIgnored var selectionPreview: SelectionPreview? {
+        didSet { if selectionPreview !== oldValue { onSelectionPreview?() } }
+    }
+    @ObservationIgnored var onSelectionPreview: (() -> Void)?
     /// Called by `invalidateOverlay()` so the canvas can redraw its overlay without SwiftUI.
     @ObservationIgnored public var onOverlayInvalidate: (() -> Void)?
 

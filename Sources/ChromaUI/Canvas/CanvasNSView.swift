@@ -94,6 +94,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             guard let self else { return }
             overlay.setHoverBounds(session.showExtras ? hoverBounds.rect : nil)
         }
+        session.onSelectionPreview = { [weak self] in self?.syncSelectionPreview() }
         renderer.transformPreview = session.transformPreview
         renderer.transformStyle = CanvasStyle.transformStyle
         session.onTransformPreview = { [weak self] sample in
@@ -111,6 +112,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         observe { [weak self] in _ = self?.session.viewport } changed: { [weak self] in self?.viewportChanged() }
         observe { [weak self] in _ = self?.session.textEditingLayerID } changed: { [weak self] in self?.syncTextEditor() }
         observe { [weak self] in _ = self?.session.app.activeToolID } changed: { [weak self] in self?.toolChanged() }
+        observe { [weak self] in _ = self?.session.app.activeSession } changed: { [weak self] in self?.syncSelectionPreview() }
         observe { [weak self] in _ = self?.session.showExtras } changed: { [weak self] in
             guard let self else { return }
             syncRendererSelection(session.document)
@@ -226,8 +228,18 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if rect == nil { refreshOverlay() }
     }
 
+    /// A dialog's preview shows while its document is the one in front.
+    private var selectionPreview: SelectionPreview? {
+        session.app.activeSession.map { $0 === session } ?? true ? session.selectionPreview : nil
+    }
+
+    private func syncSelectionPreview() {
+        overlay.selectionImage = selectionPreview?.image
+        syncRendererSelection(session.document)
+    }
+
     private func syncRendererSelection(_ doc: Document) {
-        let selection = session.showExtras ? doc.selection : nil
+        let selection = selectionPreview.map(\.edges) ?? (session.showExtras ? doc.selection : nil)
         let rev = selection?.revision
         guard rev != lastSelectionRevision else { return }
         lastSelectionRevision = rev
@@ -315,6 +327,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             removeWindowObservers()
             removeKeyMonitor()
             session.canvasPicker?.end()
+            session.selectionPreview = nil
             if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor) }
             pointerMonitor = nil
             clearCanvasPointer()

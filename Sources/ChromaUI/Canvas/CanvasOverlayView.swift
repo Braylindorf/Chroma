@@ -56,6 +56,7 @@ final class CanvasOverlayView: NSView {
         updateItemMarks()
         hoverMark.show(c.hoverBounds, transform: c.transform)
         updateEdge(force: force)
+        if selectionImage != nil { placeSelectionImage() }
         if redraw {
             needsDisplay = true
         } else if oldContent.transformLabel != c.transformLabel || oldContent.transform != c.transform {
@@ -96,6 +97,39 @@ final class CanvasOverlayView: NSView {
     /// Fills the document's rectangle until the canvas presents its first frame (`EditorSession.openingFill`).
     var openingFill: CGColor? {
         didSet { edgeLayer.fillColor = openingFill }
+    }
+
+    /// A selection preview stretched over the document (`SelectionPreview.image`), or none. The layer moves with the
+    /// view, and nothing is drawn again.
+    var selectionImage: IOSurface? {
+        didSet {
+            guard selectionImage !== oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            selectionLayer.contents = selectionImage
+            selectionLayer.isHidden = selectionImage == nil
+            CATransaction.commit()
+            if selectionImage != nil { placeSelectionImage() }
+        }
+    }
+
+    private(set) lazy var selectionLayer: CALayer = {
+        let l = CALayer()
+        l.anchorPoint = .zero
+        l.zPosition = -2
+        l.minificationFilter = .trilinear
+        layer?.addSublayer(l)
+        return l
+    }()
+
+    private func placeSelectionImage() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        selectionLayer.bounds = CGRect(origin: .zero, size: content.documentSize.cgSize)
+        selectionLayer.setAffineTransform(content.transform)
+        // One mask pixel for each document pixel stays crisp when zoomed in.
+        selectionLayer.magnificationFilter = selectionImage?.width == content.documentSize.width ? .nearest : .linear
+        CATransaction.commit()
     }
 
     private func updateEdge(force: Bool) {
