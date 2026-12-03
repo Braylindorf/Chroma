@@ -1,8 +1,7 @@
 import Accelerate
 import ChromaCore
 
-/// Select and Mask's global refinements. `SelectionOps.refine` applies them in this order: Smooth, Feather,
-/// Shift Edge, Contrast.
+/// Select and Mask's edge detection and global refinements.
 public struct SelectionRefinement: Sendable, Equatable, Hashable {
     /// Smooths a jagged outline: the radius, in document pixels, of the majority filter.
     public var smooth: Double
@@ -13,20 +12,31 @@ public struct SelectionRefinement: Sendable, Equatable, Hashable {
     /// −1…1. Moves soft edges inward (negative) or outward (positive) by remapping coverage.
     public var shiftEdge: Double
 
-    public init(smooth: Double = 0, feather: Double = 0, contrast: Double = 0, shiftEdge: Double = 0) {
+    /// Distance from the selection edge to search for image detail, in document pixels. Zero turns it off.
+    public var radius: Double
+    /// Narrows the detection band locally along hard edges.
+    public var smartRadius: Bool
+
+    public init(smooth: Double = 0, feather: Double = 0, contrast: Double = 0, shiftEdge: Double = 0,
+                radius: Double = 0, smartRadius: Bool = false) {
         self.smooth = smooth
         self.feather = feather
         self.contrast = contrast
         self.shiftEdge = shiftEdge
+        self.radius = radius
+        self.smartRadius = smartRadius
     }
 
-    public var isIdentity: Bool { smoothRadius == 0 && !(feather > 0) && !(contrast > 0) && shiftEdge == 0 }
+    public var isIdentity: Bool { edgeRadius == 0 && globalsAreIdentity }
+    fileprivate var globalsAreIdentity: Bool { smoothRadius == 0 && !(feather > 0) && !(contrast > 0) && shiftEdge == 0 }
+    var edgeRadius: Int { radius.isFinite ? Int(clamp(radius, 0, 250).rounded(.up)) : 0 }
 
     /// The same refinement for a mask scaled by `factor` (a preview of a smaller copy).
     public func scaled(by factor: Double) -> SelectionRefinement {
         var r = self
         r.smooth = smooth * factor
         r.feather = feather * factor
+        r.radius = clamp(radius, 0, 250) * factor
         return r
     }
 
@@ -37,7 +47,7 @@ extension SelectionOps {
     /// Applies Select and Mask's global refinements. Fully unselected pixels stay unselected and fully
     /// selected pixels stay selected unless Smooth or Feather moves the edge over them.
     public static func refine(_ s: Selection, _ r: SelectionRefinement) -> Selection {
-        guard !s.isEmpty, !r.isIdentity else { return s }
+        guard !s.isEmpty, !r.globalsAreIdentity else { return s }
         var out = s
         if r.smoothRadius > 0 { out = smooth(out, radius: r.smoothRadius) }
         if r.feather.isFinite, r.feather > 0 { out = feather(out, radius: r.feather) }

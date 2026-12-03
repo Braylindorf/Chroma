@@ -114,7 +114,7 @@ public extension EditorSession {
     }
 
     /// Fresh ids for a layer subtree (duplicates must not share ids).
-    static func reidentified(_ l: Layer) -> Layer {
+    nonisolated static func reidentified(_ l: Layer) -> Layer {
         var c = l
         c.id = LayerID()
         c.withChildren { kids in kids = kids.map { reidentified($0) } }
