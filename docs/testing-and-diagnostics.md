@@ -90,8 +90,7 @@ reference and checking texture continuity and donor exclusion.
 A case the torture matrix cannot pass yet is listed in `TortureKnownIssues` with its reason and recorded with
 `withKnownIssue`, so the suite stays green. When a fix makes a listed case pass, the suite fails with "known
 issue was not recorded": delete the entry in the same change. Add an entry only for a failure that cannot be
-fixed in the change that finds it. Separately, `ToolTortureTiming` records a drag p95 above 1 ms as an
-intermittent known issue for tools in `TortureKnownIssues.timing` (Free Transform, Gradient and the shape tools).
+fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 budget for every tool.
 
 ## Measuring
 

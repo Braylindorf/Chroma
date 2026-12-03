@@ -17,7 +17,6 @@ enum TortureKnownIssues {
 
     static let paint = ["blur", "brush", "burn", "cloneStamp", "dodge", "eraser", "gradient", "pencil", "sharpen",
                         "smudge", "sponge", "spotHealing"]
-    static let shapes = ["ellipse", "line", "polygon", "rectangle"]
     /// Commands that commit through `EditorSession.perform` (or `commit`) while a gesture's edit is live.
     private static let committing = ["addLayer", "canvasSize", "propertiesCanvas", "deleteOther", "deselect", "hide", "imageCrop", "opacity",
                                      "rotate", "selectAll"]
@@ -29,10 +28,6 @@ enum TortureKnownIssues {
     /// Empty: every case the matrix covers passes. Add an entry (with its reason) only for a newly
     /// found failure that can't be fixed in the same change.
     private static let entries: [Entry] = []
-
-    /// Tools that `ToolTortureTiming` allows over 1 ms per drag event on the timing documents. Remove a
-    /// tool once its drag p95 is under the budget.
-    static let timing = Set(["freeTransform", "gradient"] + shapes)
 
     static func reason(tool: String, scenario: String) -> Reason? {
         for e in entries where e.tools.contains(where: { fnmatch($0, tool, 0) == 0 })

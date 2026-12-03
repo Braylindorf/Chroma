@@ -57,11 +57,7 @@ import Testing
                 }
                 if row.dragP95 > Self.budgetMs {
                     let message = Comment(rawValue: "\(name) \(tool.name): drag p95 \(String(format: "%.2f", row.dragP95)) ms > \(Self.budgetMs) ms per input event")
-                    if TortureKnownIssues.timing.contains(tool.name) {
-                        withKnownIssue("over the per-event budget today", isIntermittent: true) { Issue.record(message) }
-                    } else {
-                        Issue.record(message)
-                    }
+                    Issue.record(message)
                 }
             }
         }
