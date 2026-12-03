@@ -56,17 +56,37 @@ struct SelectionColors: Sendable {
                     guard let base = bytes.baseAddress else { return }
                     let bytesPerPixel = tile.format.bytesPerPixel
                     let rowBytes = Tile.size * bytesPerPixel
-                    for y in r.minY..<r.maxY {
-                        let source = base + (y - tileRect.y) * rowBytes + (r.minX - tileRect.x) * bytesPerPixel
-                        let target = out + (y * canvas.width + r.minX) * 4
-                        if tile.format == .rgba8 {
+                    @inline(__always)
+                    func forEachRow(_ body: (UnsafeRawPointer, UnsafeMutableRawPointer) -> Void) {
+                        for y in r.minY..<r.maxY {
+                            let source = base + (y - tileRect.y) * rowBytes + (r.minX - tileRect.x) * bytesPerPixel
+                            let target = out + (y * canvas.width + r.minX) * 4
+                            body(source, target)
+                        }
+                    }
+                    switch tile.format {
+                    case .rgba8:
+                        forEachRow { source, target in
                             target.copyMemory(from: source, byteCount: r.width * 4)
-                        } else {
+                        }
+                    case .rgba16f:
+                        forEachRow { source, target in
                             for x in 0..<r.width {
                                 let half = source.loadUnaligned(fromByteOffset: x * 8, as: SIMD4<Float16>.self)
                                 Self.store(simd_float(half), into: target + x * 4)
                             }
                         }
+                    case .rgba32f:
+                        forEachRow { source, target in
+                            for x in 0..<r.width {
+                                let rgba = source.loadUnaligned(fromByteOffset: x * 16, as: SIMD4<Float>.self)
+                                // Direct division also works when a tiny positive alpha has no finite reciprocal.
+                                let alpha = rgba.w > 0 ? rgba.w : 1
+                                Self.storeStraight(rgba / SIMD4(alpha, alpha, alpha, 1), into: target + x * 4)
+                            }
+                        }
+                    case .rgba16u:
+                        preconditionFailure("Exact 16-bit rasters are sampled through the raster snapshot.")
                     }
                 }
             }
@@ -99,8 +119,14 @@ struct SelectionColors: Sendable {
             let inv = 1 / rgba.w
             rgba *= SIMD4(inv, inv, inv, 1)
         }
-        rgba = simd_clamp(rgba, .zero, SIMD4(repeating: 1))
-        out.storeBytes(of: simd_uchar(rgba * 255 + 0.5), as: SIMD4<UInt8>.self)
+        storeStraight(rgba, into: out)
+    }
+
+    @inline(__always)
+    private static func storeStraight(_ rgba: SIMD4<Float>, into out: UnsafeMutableRawPointer) {
+        // SIMD min and max keep NaN and infinity out of the integer conversion.
+        let bounded = simd_clamp(rgba, .zero, SIMD4(repeating: 1))
+        out.storeBytes(of: simd_uchar(bounded * 255 + 0.5), as: SIMD4<UInt8>.self)
     }
 
     private static func forEachBand(rows: Int, _ body: @Sendable (Range<Int>) -> Void) {
