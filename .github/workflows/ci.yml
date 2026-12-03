@@ -16,7 +16,7 @@ concurrency:
 jobs:
   test:
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Show versions

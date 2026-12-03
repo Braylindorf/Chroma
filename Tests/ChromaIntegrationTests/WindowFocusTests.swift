@@ -40,6 +40,12 @@ import Testing
         }
     }
 
+    /// Keeps its size on any screen. AppKit shrinks a titled window to fit a small one, which moves the panels, and a
+    /// press meant for a layer row can then open a menu that waits forever to be closed.
+    private final class FixedSizeWindow: NSWindow {
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    }
+
     private static func find<T: NSView>(_ type: T.Type, in v: NSView) -> [T] {
         (v as? T).map { [$0] } ?? v.subviews.flatMap { find(type, in: $0) }
     }
@@ -62,8 +68,8 @@ import Testing
         d.layers.append(Layer.pixels("Paint"))
         d.setActiveLayer(d.layers[1].id)
         let session = EditorSession(document: d, name: "Focus", app: app)
-        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 1440, height: 900),
-                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let window = FixedSizeWindow(contentRect: NSRect(x: -6000, y: 0, width: 1440, height: 900),
+                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: WorkspaceView().environment(session).environment(app))
         window.makeKeyAndOrderFront(nil)
@@ -74,6 +80,7 @@ import Testing
             return canvas != nil && Self.find(LayersTableView.self, in: window.contentView!).first?.numberOfRows ?? 0 > 0
         })
         await pump(0.2)
+        try #require(window.contentLayoutRect.height == 900, "the window was resized")
         try await body(Workspace(app: app, session: session, window: window, canvas: try #require(canvas)))
     }
 
