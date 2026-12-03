@@ -391,12 +391,7 @@ struct NewDocumentDialog: View {
                 .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible)
                 .frame(width: Self.controlWidth - Self.sideMenuWidth - Theme.space1)
                 .help("Color mode: \(colorMode.displayName)")
-                Picker("Bit depth", selection: $bitDepth) {
-                    ForEach(colorMode.supportedDepths) { Text($0.shortName).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible).frame(width: Self.sideMenuWidth)
-                .disabled(because: colorMode.supportedDepths.count == 1 ? "\(colorMode.displayName) is always \(bitDepth.displayName.lowercased())." : nil)
-                .help(colorMode.supportedDepths.count == 1 ? "" : "Bits per channel. \(colorMode.displayName) offers \(colorMode.supportedDepths.map(\.shortName).joined(separator: ", ")).")
+                BitDepthMenu(mode: colorMode, depth: $bitDepth).frame(width: Self.sideMenuWidth)
             }
         }
     }
@@ -623,6 +618,24 @@ struct NewDocumentSummary {
 }
 
 // MARK: - Pieces
+
+/// The channel depths a color mode offers. Its tooltip lists them, or says why there is nothing to choose.
+struct BitDepthMenu: View {
+    let mode: ColorMode
+    @Binding var depth: BitDepth
+
+    var body: some View {
+        let depths = mode.supportedDepths
+        let reason = depths.count == 1 ? "\(mode.displayName) is always \(depth.displayName.lowercased())." : nil
+        Picker("Bit depth", selection: $depth) {
+            ForEach(depths) { Text($0.shortName).tag($0) }
+        }
+        .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible)
+        // One help tag: an outer one replaces any inside it, even when it is empty.
+        .disabled(reason != nil)
+        .help(reason ?? "Bits per channel. \(mode.displayName) offers \(depths.map(\.shortName).joined(separator: ", ")).")
+    }
+}
 
 private struct CategoryRow: View {
     let category: TemplateCategory

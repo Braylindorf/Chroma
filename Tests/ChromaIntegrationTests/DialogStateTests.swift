@@ -1,0 +1,358 @@
+import AppKit
+import ChromaCore
+import ChromaIO
+import ChromaRender
+@testable import ChromaUI
+import Foundation
+import ImageIO
+import Observation
+import SwiftUI
+import Testing
+
+/// What the Export, Color Range and New Document dialogs tell the person: switches, reasons, problems and tooltips.
+@MainActor @Suite(.serialized) struct DialogStateTests {
+    nonisolated static let documents: [(ColorMode, BitDepth)] = ColorMode.allCases.flatMap { mode in
+        mode.supportedDepths.map { (mode, $0) }
+    }
+    nonisolated static let size = IntSize(width: 24, height: 16)
+
+    // MARK: Export
+
+    /// Exports every format from every kind of document with the switch off and on, and reads the depth back from
+    /// the file. The switch shows what the file holds, and is disabled exactly when it can't change that.
+    @Test(arguments: documents) func sixteenBitSwitchMatchesTheExportedFile(mode: ColorMode, depth: BitDepth) throws {
+        let document = try Self.document(mode, depth)
+        let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
+        for format in ExportFormat.allCases where format.unavailableReason(in: mode) == nil {
+            if format == .webp, !encoders.contains("org.webmproject.webp") { continue }
+            var written: [Int] = []
+            for requested in [false, true] {
+                let choice = ExportDepth(format, depth: depth, requested: requested)
+                let bits = try Self.exportedBits(document, format, sixteenBit: choice.isSixteenBit)
+                #expect(choice.isSixteenBit == (bits == 16),
+                        "\(format) from \(mode) \(depth), switch \(requested): shows \(choice.isSixteenBit), file holds \(bits) bits")
+                written.append(bits)
+            }
+            let choice = ExportDepth(format, depth: depth, requested: true)
+            #expect((choice.fixedReason != nil) == (written[0] == written[1]),
+                    "\(format) from \(mode) \(depth) writes \(written) bits, reason \(choice.fixedReason ?? "nil")")
+            if let reason = choice.fixedReason {
+                #expect(reason.hasSuffix(" \(written[0]) bit\(written[0] == 1 ? "" : "s") per channel."), "\(format) from \(mode) \(depth)")
+                // These can hold more than the document does, so the reason is the document, not the format.
+                if format.isLayered || format == .tiff { #expect(reason.hasPrefix("\(format.displayName) keeps this document's ")) }
+            }
+        }
+    }
+
+    @Test(arguments: documents, [false, true])
+    func chromaExportKeepsTheDocumentsDepthAndPixels(choice: (ColorMode, BitDepth), requested: Bool) throws {
+        let (mode, depth) = choice
+        let document = try Self.document(mode, depth)
+        let state = ExportDepth(.chroma, depth: depth, requested: requested)
+        #expect(state.isSixteenBit == (depth == .sixteen))
+        let copy = try Self.exported(document, .chroma, sixteenBit: state.isSixteenBit) { try DocumentIO.read(from: $0) }
+        #expect(copy.colorMode == mode && copy.bitDepth == depth && copy.pixelFormat == document.pixelFormat)
+        let before = try Self.tileBytes(document), after = try Self.tileBytes(copy)
+        #expect(!before.isEmpty && before == after)
+    }
+
+    /// The switch in the dialog itself, for the format each document opens with.
+    @Test(arguments: documents) func exportDialogShowsTheSwitchState(mode: ColorMode, depth: BitDepth) async throws {
+        let session = try Self.session(mode, depth)
+        let format: ExportFormat = mode == .cmyk ? .tiff : .png
+        let expected = ExportDepth(format, depth: depth, requested: depth == .sixteen)
+        let host = HostedDialog(ExportDialog().environment(session).environment(session.app))
+        defer { host.close() }
+        let toggle = try await host.element("16 bits per channel") { $0.help == expected.fixedReason ?? "" && $0.isOn == expected.isSixteenBit }
+        #expect(toggle.isOn == (depth == .sixteen))
+        #expect(toggle.isEnabled == (expected.fixedReason == nil))
+        #expect(toggle.help == expected.fixedReason ?? "")
+    }
+
+    // MARK: Color Range
+
+    private struct Unreadable: Error, CustomStringConvertible { var description: String { "The tile is missing." } }
+    private nonisolated static let area = IntRect(size: size)
+
+    private nonisolated static func raster(_ code: UInt16) -> RasterContent {
+        var raster = RasterContent(format: .rgba16u)
+        raster.editExact16(in: area) { _, _ in SIMD4(code, code, code, .max) }
+        return raster
+    }
+
+    @Test func failedCompositeReadSaysWhyAndANewReadClearsIt() async {
+        let read = ExactCompositeRead()
+        #expect(read.problem == nil)
+        await read.read(Self.area) { _ in throw Unreadable() }
+        #expect(read.raster == nil)
+        #expect(read.problem == "Couldn’t sample the composite: The tile is missing.")
+
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let next = Task {
+            await read.read(Self.area) { _ in
+                open.finish()
+                release.wait()
+                return Self.raster(40_001)
+            }
+        }
+        for await _ in gate {}
+        #expect(read.problem == nil && read.raster == nil, "The problem clears when the new read starts")
+        release.signal()
+        await next.value
+        #expect(read.problem == nil)
+        #expect(read.raster?.exact16Pixel(at: .zero)?.x == 40_001)
+    }
+
+    /// The dialog's task is cancelled when the document changes, and its replacement starts right away. The old
+    /// read can finish after the new one, by throwing or with pixels.
+    @Test(arguments: [false, true]) func cancelledReadNeverReplacesANewerResult(lateFailure: Bool) async {
+        let read = ExactCompositeRead()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let old = Task {
+            await read.read(Self.area) { _ in
+                open.finish()
+                release.wait()
+                if lateFailure { throw Unreadable() }
+                try Task.checkCancellation()
+                return Self.raster(1)
+            }
+        }
+        for await _ in gate {}
+        old.cancel()
+        await read.read(Self.area) { _ in Self.raster(40_001) }
+        #expect(read.raster?.exact16Pixel(at: .zero)?.x == 40_001)
+        release.signal()
+        await old.value
+        #expect(read.problem == nil)
+        #expect(read.raster?.exact16Pixel(at: .zero)?.x == 40_001)
+    }
+
+    @Test func aReadCancelledWithNothingAfterItIsNotAProblem() async {
+        let read = ExactCompositeRead()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let only = Task {
+            await read.read(Self.area) { _ in
+                open.finish()
+                release.wait()
+                try Task.checkCancellation()
+                return Self.raster(1)
+            }
+        }
+        for await _ in gate {}
+        only.cancel()
+        release.signal()
+        await only.value
+        #expect(read.problem == nil && read.raster == nil)
+    }
+
+    /// The exact compositor refuses Lab, so a 16-bit Lab document is one whose composite can't be read.
+    @Test func colorRangeDialogShowsTheProblemAndDisablesOK() async throws {
+        let session = try Self.session(.lab, .sixteen)
+        let source = try #require(session.exactCompositeSource())
+        let failure = #expect(throws: RenderError.self) { try source(session.document.bounds) }
+        let problem = "Couldn’t sample the composite: \(try #require(failure))"
+        let host = HostedDialog(ColorRangeDialog().environment(session).environment(session.app))
+        defer { host.close() }
+        let ok = try await host.element("OK") { !$0.isEnabled }
+        #expect(!ok.isEnabled)
+        #expect(ok.help == problem)
+        let shown = host.elements.map(\.label)
+        #expect(shown.contains("Problem: \(problem)"), "\(shown)")
+        #expect(!shown.contains("Selection preview: white is selected"))
+    }
+
+    @Test(arguments: [BitDepth.eight, .sixteen])
+    func colorRangeDialogEnablesOKWhenTheCompositeReads(depth: BitDepth) async throws {
+        let session = try Self.session(.rgb, depth)
+        let host = HostedDialog(ColorRangeDialog().environment(session).environment(session.app))
+        defer { host.close() }
+        let ok = try await host.element("OK") { $0.isEnabled }
+        #expect(ok.isEnabled && ok.help == "")
+        #expect(host.elements.contains { $0.label == "Selection preview: white is selected" })
+        #expect(!host.elements.contains { $0.label.hasPrefix("Problem:") })
+    }
+
+    // MARK: New Document
+
+    @Test(arguments: ColorMode.allCases) func bitDepthTooltipSaysWhatTheModeOffersOrWhyItIsFixed(mode: ColorMode) async throws {
+        let expected = switch mode {
+        case .bitmap: "Bitmap is always 1 bit."
+        case .grayscale: "Bits per channel. Grayscale offers 8-bit, 16-bit, 32-bit."
+        case .rgb: "Bits per channel. RGB Color offers 8-bit, 16-bit, 32-bit."
+        case .cmyk: "Bits per channel. CMYK Color offers 8-bit, 16-bit."
+        case .lab: "Bits per channel. Lab Color offers 8-bit, 16-bit."
+        }
+        let host = HostedDialog(BitDepthMenu(mode: mode, depth: .constant(mode.defaultDepth)))
+        defer { host.close() }
+        let menu = try await host.element("Bit depth") { $0.help == expected }
+        #expect(menu.help == expected)
+        #expect(menu.isEnabled == (mode != .bitmap))
+    }
+
+    // MARK: Fixtures
+
+    private static func session(_ mode: ColorMode, _ depth: BitDepth) throws -> EditorSession {
+        EditorSession(document: try document(mode, depth), name: "Dialog state", app: AppModel())
+    }
+
+    /// One layer of native samples that fewer bits per channel can't hold.
+    private static func document(_ mode: ColorMode, _ depth: BitDepth) throws -> ChromaCore.Document {
+        let app = AppModel()
+        let spec = NewDocumentSpec(size: size, colorMode: mode, bitDepth: depth)
+        let session = mode == .cmyk ? try app.createInkDocument(spec, profile: .generic()) : app.createDocument(spec)
+        var document = session.document
+        try #require(document.colorMode == mode && document.bitDepth == depth)
+        let id = try #require(document.layers.first?.id)
+        if let format = document.inkFormat {
+            document.updateLayer(id) { layer in
+                _ = layer.withInks { raster in
+                    raster.edit(area) { p, _ in
+                        let code = UInt16((p.x * 2741 + p.y * 977) % Int(format.maximum))
+                        return CMYKSample(ink: SIMD4(code, format.maximum - code, code / 2, code / 3), alpha: format.maximum)
+                    }
+                }
+            }
+            return document
+        }
+        document.updateLayer(id) { layer in
+            _ = layer.withPixels { raster in
+                let format = raster.surface.format
+                _ = raster.surface.editTileBytes(at: TileCoord(x: 0, y: 0)) { bytes in
+                    for y in 0..<size.height {
+                        for x in 0..<size.width {
+                            let t = Float((x * 7127 + y * 3191) % 65_521) / 65_521
+                            let color: SIMD4<Float> = switch mode {
+                            case .bitmap: t < 0.5 ? SIMD4(0, 0, 0, 1) : SIMD4(1, 1, 1, 1)
+                            case .grayscale: SIMD4(t, t, t, 1)
+                            default: SIMD4(t, 1 - t, t / 2, 1)
+                            }
+                            PixelConversion.write(color, to: bytes, at: y * Tile.size + x, format: format)
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+        return document
+    }
+
+    private static func tileBytes(_ document: ChromaCore.Document) throws -> [TileCoord: [UInt8]] {
+        let layer = try #require(document.layers.first)
+        if let inks = layer.inkRaster {
+            let samples = (0..<size.height).flatMap { y in (0..<size.width).map { inks.sample(at: IntPoint(x: $0, y: y)) } }
+            return [TileCoord(x: 0, y: 0): samples.flatMap { s in
+                [s.ink.x, s.ink.y, s.ink.z, s.ink.w, s.alpha].flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] }
+            }]
+        }
+        return try #require(layer.raster).surface.tiles.mapValues { $0.withUnsafeBytes { Array($0) } }
+    }
+
+    private static func exported<T>(_ document: ChromaCore.Document, _ format: ExportFormat, sixteenBit: Bool,
+                                    _ read: (URL) throws -> T) throws -> T {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format.fileExtension)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = ExportOptions()
+        options.sixteenBit = sixteenBit
+        try DocumentActions.exportDocument(document, format: format, options: options, to: url)
+        return try read(url)
+    }
+
+    /// Bits per channel in the file, read from the file rather than through Chroma's own importers where it can be.
+    private static func exportedBits(_ document: ChromaCore.Document, _ format: ExportFormat, sixteenBit: Bool) throws -> Int {
+        try exported(document, format, sixteenBit: sixteenBit) { url in
+            switch format {
+            case .chroma: return try DocumentIO.read(from: url).bitDepth.rawValue
+            case .psd:
+                let header = try Data(contentsOf: url).prefix(26)
+                return Int(header[22]) << 8 | Int(header[23])
+            case .tiff: return try #require(bitsPerSample(Data(contentsOf: url)))
+            default:
+                let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+                let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+                return try #require(properties[kCGImagePropertyDepth] as? Int)
+            }
+        }
+    }
+}
+
+/// The first value of a TIFF's BitsPerSample field. ImageIO reports an unpacked depth for bilevel files.
+private func bitsPerSample(_ file: Data) -> Int? {
+    let bytes = [UInt8](file), little = bytes.first == UInt8(ascii: "I")
+    func number(_ offset: Int, _ count: Int) -> Int? {
+        guard offset >= 0, offset + count <= bytes.count else { return nil }
+        let field = bytes[offset..<offset + count]
+        return (little ? Array(field.reversed()) : Array(field)).reduce(0) { $0 << 8 | Int($1) }
+    }
+    guard let directory = number(4, 4), let entries = number(directory, 2) else { return nil }
+    for entry in (0..<entries).map({ directory + 2 + $0 * 12 }) where number(entry, 2) == 258 {
+        guard let count = number(entry + 4, 4) else { return nil }
+        return count <= 2 ? number(entry + 8, 2) : number(entry + 8, 4).flatMap { number($0, 2) }
+    }
+    return nil
+}
+
+/// A view in an off-screen window, read through the accessibility tree: the labels, values, enabled states and help
+/// tags the person gets. SwiftUI builds that tree only once an assistive client asks for it.
+@MainActor private final class HostedDialog {
+    struct Element {
+        /// Its label, or the text a plain text element reads out as its value.
+        var label: String
+        var help: String
+        var isEnabled: Bool
+        var isOn: Bool
+    }
+
+    private let window: NSWindow
+    private let host: NSView
+
+    init(_ view: some View) {
+        Self.setClient(true)
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -6000, y: 0), size: host.frame.size), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        self.host = host
+    }
+
+    func close() {
+        window.close()
+        Self.setClient(false)
+    }
+
+    private static func setClient(_ on: Bool) {
+        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on),
+                                         with: "AXEnhancedUserInterface")
+    }
+
+    var elements: [Element] {
+        var found: [Element] = []
+        // SwiftUI's nodes answer the accessibility methods without declaring the protocol.
+        func visit(_ item: Any, _ level: Int) {
+            guard level < 40, let node = item as? NSObject else { return }
+            let methods = node as AnyObject
+            let read = NSSelectorFromString("accessibilityValue")
+            let value = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() : nil
+            let label = (methods.accessibilityLabel?() ?? nil) ?? ""
+            found.append(Element(label: label.isEmpty ? value as? String ?? "" : label, help: (methods.accessibilityHelp?() ?? nil) ?? "",
+                                 isEnabled: methods.isAccessibilityEnabled?() ?? false, isOn: (value as? NSNumber)?.boolValue ?? false))
+            for child in (methods.accessibilityChildren?() ?? nil) ?? [] { visit(child, level + 1) }
+        }
+        visit(host, 0)
+        return found
+    }
+
+    /// The element with `label`, once `settled` holds for it or after 5 seconds as it is, so a failure shows its state.
+    func element(_ label: String, settled: (Element) -> Bool) async throws -> Element {
+        for _ in 0..<250 {
+            if let match = elements.first(where: { $0.label == label }), settled(match) { return match }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try #require(elements.first { $0.label == label }, "\(elements)")
+    }
+}

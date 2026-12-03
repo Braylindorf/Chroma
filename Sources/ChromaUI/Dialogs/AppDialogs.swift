@@ -8,6 +8,31 @@ import UniformTypeIdentifiers
 
 // MARK: - Export
 
+/// The "16 bits per channel" switch for a format and document: what the exported file holds, and why the switch
+/// is disabled when the format or the document decides that.
+struct ExportDepth: Equatable {
+    /// Whether the file holds 16 bits per channel.
+    var isSixteenBit: Bool
+    /// Why the switch can't change the file. Nil when it can.
+    var fixedReason: String?
+
+    /// `depth` is the document's, and `requested` is what the person last chose for a format that offers the choice.
+    init(_ format: ExportFormat, depth: BitDepth, requested: Bool) {
+        // TIFF and PSD widen 8 bits on request and otherwise keep the document's depth.
+        let keepsDepth = format == .chroma || (depth != .eight && (format == .tiff || format == .psd))
+        if keepsDepth {
+            isSixteenBit = depth == .sixteen
+            fixedReason = "\(format.displayName) keeps this document's \(depth.rawValue) bit\(depth == .one ? "" : "s") per channel."
+        } else if format == .png || format == .tiff || format == .psd {
+            isSixteenBit = requested
+            fixedReason = nil
+        } else {
+            isSixteenBit = false
+            fixedReason = "\(format.displayName) exports at 8 bits per channel."
+        }
+    }
+}
+
 struct ExportDialog: View {
     @Environment(EditorSession.self) private var session
     @Environment(\.closeDialog) private var close
@@ -19,11 +44,10 @@ struct ExportDialog: View {
     @State private var error: String?
     @State private var isExporting = false
 
-    private var supports16: Bool { format == .png || format == .tiff || format == .psd }
-
     var body: some View {
         let doc = session.snapshot
         let exact = session.menuFacts.exact16Reason != nil
+        let depth = ExportDepth(format, depth: doc.bitDepth, requested: sixteenBit)
         let w = max(1, Int((Double(doc.size.width) * scale / 100).rounded()))
         let h = max(1, Int((Double(doc.size.height) * scale / 100).rounded()))
         DialogFrame(title: "Export", okTitle: "Export…", okDisabledReason: format.unavailableReason(in: doc.colorMode), width: 400, onOK: export, onCancel: { close() }) {
@@ -35,8 +59,8 @@ struct ExportDialog: View {
                     .disabled(because: format.supportsQuality ? nil : "\(format.displayName) is lossless; quality doesn't apply.")
                 NumericSliderRow(label: "Scale", value: $scale, range: 1...400, unit: "%", scale: .power(1.5))
                     .disabled(because: doc.colorMode == .cmyk || format.isLayered ? "This format saves at full size." : nil)
-                Toggle("16 bits per channel", isOn: $sixteenBit).toggleStyle(.chroma)
-                    .disabled(because: doc.inkFormat == .cmyk16 ? "This document preserves its 16-bit process plates." : supports16 ? nil : "\(format.displayName) only stores 8 bits per channel.")
+                Toggle("16 bits per channel", isOn: Binding(get: { depth.isSixteenBit }, set: { sixteenBit = $0 })).toggleStyle(.chroma)
+                    .disabled(because: depth.fixedReason)
                 Toggle("Embed color profile", isOn: $embedProfile).toggleStyle(.chroma)
                     .disabled(because: doc.colorMode == .cmyk ? "CMYK files embed the working profile." : nil)
                 FactRow(label: "Output", value: format.isLayered ? "\(doc.size.width) × \(doc.size.height) px, with layers"
@@ -73,7 +97,7 @@ struct ExportDialog: View {
         var opts = ExportOptions()
         opts.quality = quality / 100
         opts.scale = format.isLayered ? 1 : scale / 100
-        opts.sixteenBit = sixteenBit && supports16
+        opts.sixteenBit = ExportDepth(format, depth: session.document.bitDepth, requested: sixteenBit).isSixteenBit
         opts.embedColorProfile = embedProfile
         opts.labConversion = session.app.colorSettings.conversion
         let format = self.format

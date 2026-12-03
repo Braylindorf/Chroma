@@ -194,6 +194,26 @@ struct ModifySelectionDialog: View {
 
 // MARK: - Color Range
 
+/// The exact composite Color Range previews from: being read, read, or why it couldn't be.
+@Observable
+final class ExactCompositeRead {
+    private(set) var raster: RasterContent?
+    private(set) var problem: String?
+
+    /// Reads `area` off the main actor. A cancelled read leaves the state to the read that replaced it.
+    func read(_ area: IntRect, from source: @escaping @Sendable (IntRect) throws -> RasterContent) async {
+        raster = nil
+        problem = nil
+        let work = Task.detached { try source(area) }
+        let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .success(let composite): raster = composite
+        case .failure(let error): problem = "Couldn’t sample the composite: \(error)"
+        }
+    }
+}
+
 struct ColorRangeDialog: View {
     @Environment(EditorSession.self) private var session
     @Environment(AppModel.self) private var app
@@ -202,7 +222,7 @@ struct ColorRangeDialog: View {
     @State private var custom = RGBA(r: 1, g: 0, b: 0)
     @State private var fuzziness = 40.0
     @State private var previewImage: CGImage?
-    @State private var exactRaster: RasterContent?
+    @State private var exactRead = ExactCompositeRead()
 
     var body: some View {
         let sampler = CompositeSampler.for(session)
@@ -210,7 +230,8 @@ struct ColorRangeDialog: View {
         let exact = session.menuFacts.exact16Reason != nil
         let revision = CompositeRevision(session)
         let colors = session.layerRows.document.profile.interface
-        DialogFrame(title: "Color Range", width: 380, onOK: ok, onCancel: { close() }) {
+        let problem = exact ? exactRead.problem : nil
+        DialogFrame(title: "Color Range", okDisabledReason: problem, width: 380, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 HStack {
                     ChromaSegmented("Color", selection: $useForeground, options: [(true, "Foreground"), (false, "Custom")])
@@ -221,40 +242,43 @@ struct ColorRangeDialog: View {
                     }
                 }
                 NumericSliderRow(label: "Fuzziness", value: $fuzziness, range: 0...200)
-                ZStack {
-                    Rectangle().fill(Theme.stage)
-                    if let previewImage {
-                        Image(decorative: previewImage, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                Group {
+                    if let problem {
+                        InlineError(text: problem).padding(Theme.space3)
                     } else {
-                        ProgressView().controlSize(.small)
+                        ZStack {
+                            if let previewImage {
+                                Image(decorative: previewImage, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Selection preview: white is selected")
                     }
                 }
                 .frame(height: 180)
+                .background(Theme.stage)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
-                .accessibilityLabel("Selection preview: white is selected")
             }
         }
         .task(id: revision) {
             if exact, let source = session.exactCompositeSource() {
-                exactRaster = nil
-                let bounds = session.document.bounds
-                let work = Task.detached { try source(bounds) }
-                let raster = try? await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
-                if !Task.isCancelled { exactRaster = raster }
+                await exactRead.read(session.document.bounds, from: source)
             } else {
                 sampler.refresh(session, debounce: .zero)
             }
         }
-        .task(id: PreviewKey(color: color, fuzz: fuzziness, ready: exact ? exactRaster != nil : sampler.preview != nil, revision: revision)) {
+        .task(id: PreviewKey(color: color, fuzz: fuzziness, ready: exact ? exactRead.raster != nil : sampler.preview != nil, revision: revision)) {
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
             let sel: Selection
             let deviceColor = session.document.grayCodeFromInterface(color)
             if exact {
-                guard let exactRaster else { return }
+                guard let raster = exactRead.raster else { return }
                 let size = session.snapshot.size
                 let step = max(1, (max(size.width, size.height) + 511) / 512)
-                sel = SelectionOps.colorRange(raster: exactRaster, canvas: size, color: deviceColor, fuzziness: fuzziness, step: step)
+                sel = SelectionOps.colorRange(raster: raster, canvas: size, color: deviceColor, fuzziness: fuzziness, step: step)
             } else {
                 guard let img = sampler.preview else { return }
                 sel = SelectionOps.colorRange(image: img, color: deviceColor, fuzziness: fuzziness)
