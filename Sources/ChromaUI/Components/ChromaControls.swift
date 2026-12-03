@@ -75,7 +75,17 @@ struct FactRow: View, Equatable {
             Text(value).font(Theme.textData).foregroundStyle(Theme.fg).monospacedDigit()
                 .textSelection(.enabled)
         }
-        .accessibilityElement(children: .combine)
+        .factElement(label, value: value)
+    }
+}
+
+extension View {
+    /// One readable element for a row. Combining its children would leave out selectable text.
+    func factElement(_ label: String, value: String) -> some View {
+        accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityLabel(label)
+            .accessibilityValue(value)
     }
 }
 

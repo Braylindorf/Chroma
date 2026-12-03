@@ -12,7 +12,7 @@ struct AnnotationFamilyControls: View {
         switch tool {
         case .colorSampler:
             SampleSizeMenu()
-            if session.menuFacts.exact16Reason != nil { SampleAllLayersToggle() }
+            SampleAllLayersToggle()
             OptionDivider()
             Button("Clear All") { session.clearColorSamplers() }
                 .buttonStyle(OptionButtonStyle())

@@ -105,8 +105,6 @@ final class CompositeSampler {
     private(set) var image: CGImage?
     private(set) var preview: PixelBuffer?
     private(set) var histogram: Histogram?
-    /// Size of the document the preview was made from.
-    private(set) var documentSize: IntSize = .zero
     /// Why the last read failed. Cleared when the next one starts.
     private(set) var problem: String?
     @ObservationIgnored private var revision: CompositeRevision?
@@ -131,7 +129,6 @@ final class CompositeSampler {
             if self?.image != nil { try? await Task.sleep(for: debounce) }
             guard !Task.isCancelled, let self, let session else { return }
             let document = session.document
-            let size = document.size
             let compositor = session.compositor
             let previewTask = Task.detached(priority: .utility) { () throws -> Reading in
                 if let read { return try read(document) }
@@ -151,7 +148,6 @@ final class CompositeSampler {
                 self.preview = reading.preview
                 self.histogram = reading.histogram
                 self.image = reading.image
-                self.documentSize = size
                 self.revision = rev
             case .failure(let error):
                 self.problem = "Couldn’t sample the composite: \(error)"
@@ -159,11 +155,6 @@ final class CompositeSampler {
         }
         task = work
         return work
-    }
-
-    func color(at point: IntPoint, revision: CompositeRevision) -> RGBA? {
-        guard let preview, self.revision == revision, IntRect(size: documentSize).contains(point) else { return nil }
-        return preview.color(point.x * preview.width / documentSize.width, point.y * preview.height / documentSize.height)
     }
 }
 

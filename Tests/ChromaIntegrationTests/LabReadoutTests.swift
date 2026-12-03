@@ -74,10 +74,11 @@ import Testing
                     return (rounded == 0 ? 0 : rounded).formatted(.number.precision(.fractionLength(0)))
                 })
             }
-            check(SamplerReading.pointerLab(document, at: .zero, fallback: nil))
             let sampler = ColorSampler(at: .zero)
-            let reading = try #require(SamplerReading.read(document, samplers: [sampler], size: 1)[sampler.id])
-            check(document.colorMode == .lab ? reading.channels : reading.lab)
+            for merged in [true, false] {
+                let reading = try #require(SamplerReading.read(document, samplers: [sampler], size: 1, sampleAllLayers: merged)[sampler.id])
+                check(document.colorMode == .lab ? reading.channels : reading.lab)
+            }
         }
     }
 
@@ -87,12 +88,13 @@ import Testing
             let count = 3000
             var elapsed: [Double] = []
             elapsed.reserveCapacity(count)
-            _ = SamplerReading.pointerLab(document, at: .zero, fallback: nil)
+            let reader = SampleReader(), pixel = IntRect(x: 0, y: 0, width: 1, height: 1)
+            _ = reader.read(document, in: pixel, sampleAllLayers: false)
             for _ in 0..<count {
                 let start = ProcessInfo.processInfo.systemUptime
-                let values = SamplerReading.pointerLab(document, at: .zero, fallback: nil)
+                let reading = reader.read(document, in: pixel, sampleAllLayers: false)
                 elapsed.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                try #require(values.count == 3)
+                try #require(reading.map { document.colorMode == .lab ? $0.channels : $0.lab }?.count == 3)
             }
             elapsed.sort()
             print("Lab pointer \(document.colorMode) \(document.bitDepth): median \(elapsed[count / 2]) ms, p95 \(elapsed[count * 95 / 100]) ms")

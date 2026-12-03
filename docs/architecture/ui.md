@@ -191,20 +191,26 @@ profiles](pixels-and-color.md#native-inks-and-icc-profiles).
 
 ### Sampler and Info readouts
 
-Color Samplers and the Info panel's pointer read different sources.
+The Info panel (`InfoPanel` in `Panels/ViewPanels.swift`) shows one `SamplerReading` at the pointer and one beside each
+Color Sampler (`Panels/ColorSamplerReadings.swift`). Channels, hex, Lab, opacity and swatch all come from the same
+full-resolution sample.
 
-- `ColorSamplerReadings` (`Panels/ColorSamplerReadings.swift`) refreshes off the main thread when the composite
-  revision, the sampler positions, Sample Size or Sample All Layers change; a newer request discards an older
-  result. `SamplerReading.read` averages the square around each sampler: merged native inks as C M Y K percentages
-  in CMYK; straight UInt16 codes and alpha from an exact 16-bit active raster, or from the full-resolution
-  composite (`Compositor.meanCompositeColor`) when an exact 16-bit document samples all layers; otherwise a
-  full-resolution regional composite (`samplePrecise`) as R G B (0–255, four decimals at 32 bits) or K % for
-  Grayscale and Bitmap.
-- `InfoPanel` (`Panels/ViewPanels.swift`) reads the live pointer: exact codes from the active layer when it has
-  them, else RGB bytes and hex from `CompositeSampler`'s encoded preview.
-- Both add a PrismColor Lab readout (`SamplerReading.labTransform`, `pointerLab`), except in Bitmap; in a
-  Lab document Lab is a sampler's primary channels. [Pixels and color](pixels-and-color.md) owns the Lab readout
-  policy.
+- `SampleReader.read` averages an area of the merged image when Sample All Layers is on (the default), and otherwise
+  of the active layer's own pixels, without its opacity, mask and effects. A layer without pixels gives no reading and
+  the panel says so.
+- CMYK reads inks as C M Y K percentages, with a swatch previewed through the document's press profile. Exact 16-bit
+  documents show straight UInt16 codes and alpha (`Compositor.meanCompositeColor` for the merged image). Others show R G B
+  (0–255, four decimals at 32 bits), or K % in Grayscale and Bitmap. Only RGB documents show hex.
+- `PointerReading` reads the single pixel under the pointer while the panel is on screen. It runs one read at a time off
+  the main actor, keeps only the newest position waiting behind it and drops a result that position has replaced. The
+  coordinates and the color are published together.
+- `ColorSamplerReadings` refreshes off the main thread when the composite revision, the sampler positions, Sample Size
+  or Sample All Layers change; a newer request discards an older result.
+- Except in Bitmap, a reading has a PrismColor Lab readout (`SamplerReading.labTransform`); in a Lab document Lab is its
+  channels. [Pixels and color](pixels-and-color.md) owns the Lab readout policy.
+
+Print size follows the ruler unit. Pixels and percent have no printed length, so there it follows the resolution unit:
+inches for pixels per inch, centimeters for pixels per centimeter.
 
 ### Artboard controls and labels
 

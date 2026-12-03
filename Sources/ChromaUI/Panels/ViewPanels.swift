@@ -150,67 +150,125 @@ public struct HistogramPanel: View {
 // MARK: - Info
 
 public struct InfoPanel: View {
-    @Environment(EditorSession.self) private var session
     public init() {}
 
     public var body: some View {
-        let doc = session.snapshot
-        let p = session.pointerLocation
-        let sampler = CompositeSampler.for(session)
-        let revision = CompositeRevision(session)
-        VStack(alignment: .leading, spacing: Theme.space3) {
-            PanelSection(title: "Pointer") {
-                if let p {
-                    FactRow(label: "X", value: "\(Int(p.x.rounded(.down))) px")
-                    FactRow(label: "Y", value: "\(Int(p.y.rounded(.down))) px")
-                    if doc.bounds.contains(p.intPoint), let native = doc.activeLayer?.raster?.exact16Pixel(at: p.intPoint) {
-                        let reading = SamplerReading.exact16(SIMD4<Double>(native), mode: doc.colorMode,
-                                                              lab: SamplerReading.labTransform(doc))
-                        ForEach(reading.channels + reading.lab, id: \.label) { FactRow(label: $0.label, value: $0.value) }
-                    } else if let c = sampler.color(at: p.intPoint, revision: revision) {
-                        HStack(spacing: Theme.space2) {
-                            ColorChip(c, colors: session.layerRows.document.profile.interface.stored).frame(width: 16, height: 16)
-                            let b = c.bytes
-                            Text("R \(b.r)  G \(b.g)  B \(b.b)").font(Theme.textData).foregroundStyle(Theme.fg)
-                            Spacer()
-                            Text("#\(c.hex)").font(Theme.textData).foregroundStyle(Theme.muted).textSelection(.enabled)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .help("Color from the display preview")
-                        if c.a < 1 { FactRow(label: "Opacity", value: "\(Int((c.a * 100).rounded()))%") }
-                    }
-                    if doc.activeLayer?.raster?.surface.format != .rgba16u {
-                        ForEach(SamplerReading.pointerLab(doc, at: p.intPoint,
-                                                         fallback: sampler.color(at: p.intPoint, revision: revision)), id: \.label) {
-                            FactRow(label: $0.label, value: $0.value)
-                        }
-                    }
-                } else {
-                    EmptyNote(text: "Move the pointer over the image.")
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                InfoPointerSection()
+                ColorSamplerSection()
+                InfoSelectionSection()
+                InfoDocumentSection()
             }
-            ColorSamplerSection()
-            PanelSection(title: "Selection") {
-                if let b = doc.selection?.bounds {
-                    FactRow(label: "Size", value: "\(b.width) × \(b.height) px")
-                    FactRow(label: "Origin", value: "\(b.x), \(b.y)")
-                } else {
-                    EmptyNote(text: "No selection")
+            .padding(Theme.space3)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(Theme.surface)
+    }
+}
+
+private struct InfoPointerSection: View {
+    @Environment(EditorSession.self) private var session
+    @State private var readout = PointerReading()
+
+    var body: some View {
+        PanelSection(title: "Pointer") {
+            if let sample = readout.shown {
+                FactRow(label: "X", value: "\(sample.pixel.x) px")
+                FactRow(label: "Y", value: "\(sample.pixel.y) px")
+                if let reading = sample.reading {
+                    color(reading, help: sample.sampleAllLayers ? "Color of the merged image" : "Color of the active layer")
+                } else if !sample.hasSource {
+                    EmptyNote(text: SamplerReading.noPixels)
                 }
+            } else {
+                EmptyNote(text: "Move the pointer over the image.")
             }
-            PanelSection(title: "Document") {
-                FactRow(label: "Size", value: "\(doc.size.width) × \(doc.size.height) px")
-                FactRow(label: "Print size", value: String(format: "%.2f × %.2f in", Double(doc.size.width) / doc.resolution, Double(doc.size.height) / doc.resolution))
-                FactRow(label: "Resolution", value: "\(NumberText.format(doc.resolution, precision: 2)) ppi")
-                FactRow(label: "Profile", value: doc.colorProfile.displayName)
+        }
+        .background { PointerFollower(readout: readout) }
+    }
+
+    /// Channels short enough for one line sit beside the chip. Longer ones (16-bit codes, 32-bit decimals) and Lab get
+    /// a row each.
+    @ViewBuilder private func color(_ reading: SamplerReading, help: String) -> some View {
+        let inline = reading.channels.first?.label != "L" && reading.channels.reduce(0) { $0 + $1.width } <= 16
+        HStack(spacing: Theme.space2) {
+            if let swatch = reading.swatch {
+                ColorChip(swatch, colors: session.layerRows.document.profile.interface.stored).frame(width: 16, height: 16)
+            }
+            if inline {
+                Text(SamplerReading.padded(reading.channels)).font(Theme.textData).foregroundStyle(Theme.fg)
+            } else {
+                Text("Color").font(Theme.textLabel).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 0)
+            if let hex = reading.hex {
+                Text(hex).font(Theme.textData).foregroundStyle(Theme.muted).textSelection(.enabled)
+            }
         }
-        .padding(Theme.space3)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.surface)
-        .task(id: revision) {
-            if doc.activeLayer?.raster?.surface.format != .rgba16u { sampler.refresh(session) }
+        .factElement(inline ? SamplerReading.describe(reading.channels) : "Color", value: reading.hex ?? "")
+        .help(help)
+        if let opacity = reading.opacityText { FactRow(label: "Opacity", value: opacity) }
+        ForEach((inline ? [] : reading.channels) + reading.lab, id: \.label) { FactRow(label: $0.label, value: $0.value) }
+    }
+}
+
+/// Follows the pointer without drawing, so a move redraws the rows only when their reading changes.
+private struct PointerFollower: View {
+    var readout: PointerReading
+    @Environment(EditorSession.self) private var session
+
+    var body: some View {
+        Color.clear
+            .onChange(of: PointerReading.Key(session), initial: true) { _, key in readout.follow(key, in: session) }
+            .onDisappear { readout.stop() }
+            .accessibilityHidden(true)
+    }
+}
+
+private struct InfoSelectionSection: View {
+    @Environment(EditorSession.self) private var session
+
+    var body: some View {
+        PanelSection(title: "Selection") {
+            if let b = session.snapshot.selection?.bounds {
+                FactRow(label: "Size", value: "\(b.width) × \(b.height) px")
+                FactRow(label: "Origin", value: "\(b.x), \(b.y)")
+            } else {
+                EmptyNote(text: "No selection")
+            }
         }
+    }
+}
+
+private struct InfoDocumentSection: View {
+    @Environment(EditorSession.self) private var session
+    @Environment(CanvasPreferences.self) private var preferences: CanvasPreferences?
+
+    var body: some View {
+        let doc = session.layerRows.document
+        PanelSection(title: "Document") {
+            FactRow(label: "Size", value: "\(doc.size.width) × \(doc.size.height) px")
+            FactRow(label: "Print size", value: printSize(doc))
+            FactRow(label: "Resolution", value: resolution(doc))
+            if !doc.profile.label.isEmpty { FactRow(label: "Profile", value: doc.profile.label) }
+        }
+    }
+
+    private func resolution(_ doc: DocumentSummary) -> String {
+        let unit = (preferences ?? .shared).resolutionUnit
+        return "\(NumberText.format(unit.fromPPI(doc.resolution), precision: 2)) \(unit.suffix)"
+    }
+
+    /// In the ruler unit. Pixels and percent say nothing about print, so there the size uses the length in the
+    /// resolution unit, which is how the person already measures print: inches, or centimeters.
+    private func printSize(_ doc: DocumentSummary) -> String {
+        let preferences = preferences ?? .shared
+        let unit = preferences.rulerUnit.isPhysical ? preferences.rulerUnit
+            : preferences.resolutionUnit == .pixelsPerCentimeter ? .centimeters : .inches
+        func length(_ pixels: Int) -> String {
+            NumberText.format(unit.fromPixels(Double(pixels), resolution: doc.resolution, reference: 0), precision: unit.precision)
+        }
+        return "\(length(doc.size.width)) × \(length(doc.size.height)) \(unit.suffix)"
     }
 }
