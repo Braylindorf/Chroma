@@ -2,8 +2,8 @@
 //
 // Click selects a path (the canvas shows it), a click on empty space deselects, ⌘-click on a thumbnail loads
 // the path as a selection (⇧ adds, ⌥ subtracts, ⇧⌥ intersects). Double-click renames inline; on the Work Path
-// it saves it under the typed name (Save Path). Saved paths drag to reorder (the Work Path stays
-// last). Keys when the list has focus: ↑/↓ select, Return renames, Delete removes, Escape deselects.
+// it saves it under the typed name (Save Path). Saved paths drag to reorder (the Work Path and the active layer's vector
+// mask stay after them, and the mask keeps its layer's name). Keys when the list has focus: ↑/↓ select, Return renames, Delete removes, Escape deselects.
 import AppKit
 import ChromaCore
 import SwiftUI
@@ -170,7 +170,7 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
     private var table: PathsTableView? { view?.table }
     private var listener: Int?
 
-    /// Row ids in display order (saved paths, then the Work Path).
+    /// Row ids in display order (saved paths, the Work Path, the active layer's vector mask).
     private(set) var items: [UUID] = []
     private(set) var renaming: UUID?
     private var responderBeforeRename: NSResponder?
@@ -330,7 +330,8 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
                 return true
             }
         }
-        return [action("Select") { $0.select(id) }, action("Rename") { $0.beginRename(id) }]
+        let select = action("Select") { $0.select(id) }
+        return model.renameReason(id) == nil ? [select, action("Rename") { $0.beginRename(id) }] : [select]
     }
 
     // MARK: Selection
@@ -345,6 +346,7 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
     func beginRename(_ id: UUID?) {
         guard let id, renaming == nil, let row = items.firstIndex(of: id) else { return }
         if model.activeID != id { session.selectPath(id) }
+        if let reason = model.renameReason(id) { session.showMessage(reason); return }
         table?.scrollRowToVisible(row)
         responderBeforeRename = view?.window?.firstResponder
         renaming = id
@@ -418,7 +420,7 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
     func mouseDragged(_ e: NSEvent) {
         guard let table, var pr = press, !pr.dragStarted, let id = pr.id else { return }
         let p = table.convert(e.locationInWindow, from: nil)
-        guard hypot(p.x - pr.point.x, p.y - pr.point.y) > 3, renaming == nil, model.row(id)?.isWorkPath == false else { return }
+        guard hypot(p.x - pr.point.x, p.y - pr.point.y) > 3, renaming == nil, model.row(id)?.isSaved == true else { return }
         pr.dragStarted = true
         press = pr
         if let item = prepareDrag(id) { table.beginDraggingSession(with: [item], event: pr.event, source: self) }
@@ -453,7 +455,7 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
 
     /// Sets the drag state for saved path `id` and returns its dragging item (id plus a snapshot of the row).
     func prepareDrag(_ id: UUID) -> NSDraggingItem? {
-        guard let table, let row = items.firstIndex(of: id), model.row(id)?.isWorkPath == false else { return nil }
+        guard let table, let row = items.firstIndex(of: id), model.row(id)?.isSaved == true else { return nil }
         dragging = id
         let pb = NSPasteboardItem()
         pb.setString(id.uuidString, forType: .chromaPath)
@@ -485,14 +487,14 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     /// Where a drop at `point` (table coordinates) would land: above or below a saved path. Rows past the saved
-    /// paths (the Work Path, empty space) mean "after the last saved path".
+    /// paths (the Work Path, the vector mask, empty space) mean "after the last saved path".
     func dropTarget(at point: NSPoint) -> PathDropTarget? {
         guard let table, let d = dragging else { return nil }
-        let saved = model.rows.filter { !$0.isWorkPath }
+        let saved = model.rows.filter(\.isSaved)
         guard let last = saved.last else { return nil }
         let row = table.row(at: point)
         let target: PathDropTarget
-        if row >= 0, row < items.count, let r = model.row(items[row]), !r.isWorkPath {
+        if row >= 0, row < items.count, let r = model.row(items[row]), r.isSaved {
             let rect = table.rect(ofRow: row)
             target = PathDropTarget(row: r.id, zone: point.y < rect.midY ? .above : .below)
         } else {
@@ -505,7 +507,7 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
 
     /// The saved-path index a drop on `target` moves the dragged path to.
     func destination(for target: PathDropTarget) -> Int? {
-        let saved = model.rows.filter { !$0.isWorkPath }
+        let saved = model.rows.filter(\.isSaved)
         guard let d = dragging, let from = saved.firstIndex(where: { $0.id == d }),
               let at = saved.firstIndex(where: { $0.id == target.row }) else { return nil }
         var index = target.zone == .below ? at + 1 : at
@@ -602,7 +604,7 @@ enum PathsMenu {
         if s.activeIsWorkPath {
             out.append(Item(title: "Save Path…", reason: nil) { rename(session.pathRows.summary.activeID) })
         } else {
-            out.append(Item(title: "Rename Path…", reason: s.activeID == nil ? "Select a path to rename." : nil) {
+            out.append(Item(title: "Rename Path…", reason: a.rename) {
                 rename(session.pathRows.summary.activeID)
             })
             out.append(Item(title: "Duplicate Path", reason: a.duplicate) { session.duplicateActivePath() })

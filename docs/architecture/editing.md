@@ -488,6 +488,7 @@ one worker's rules onto another kind of work.
 | Brush rasterization | `Paint/BrushRasterWorker.swift`, `BrushWorker.swift`, `CMYKBrushStroke.swift` | One serial `.userInteractive` queue. **Every input sample is processed, in order.** Only finished display updates are merged before the main actor applies them. Published tiles are copy-on-write snapshots. `drain()` waits for work submitted by that worker. |
 | Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
 | Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. A finished result shows even when a newer request has overtaken it, so the pixels follow a pointer that never rests. |
+| Vector mask preview | `Path/VectorMaskOutline.swift` | The same queue (`PreviewWorker`), building the dragged mask. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
@@ -748,9 +749,11 @@ for whole boards. The pixel selection stays in place. The command records one hi
 
 ## Paths
 
-`VectorPath.swift` stores cubic subpaths in document coordinates. An anchor's incoming and outgoing handles
-are absolute points. `Document.activePathID` picks the visible Work Path or saved path. `Document.mapAnnotations`
-maps anchors and handles through the same affine geometry changes as guides, preserving off-canvas points.
+`VectorPath.swift` stores cubic subpaths in document coordinates. An anchor's incoming and outgoing handles are
+absolute points. `Document.activePathID` picks the visible Work Path or saved path. `Document.activePath` is that
+path or, when its row in Paths is chosen, the active layer's [vector mask](#vector-masks-and-the-path-tools).
+`Document.mapAnnotations` maps anchors and handles through the same affine geometry changes as guides, preserving
+off-canvas points.
 
 | Tool | Path edit |
 | --- | --- |
@@ -849,7 +852,7 @@ other output end the contour and keep the layer. One anchor draws nothing, so wh
 or export sees that layer, and the canvas does before it sends a press to another tool. `ToolContext.takeBackStep(adding:)` undoes the step when it is the current one, which leaves
 it in Redo; otherwise a step deletes the layer. Undo and Redo between anchors go on drawing from the contour they show.
 
-With no document path selected, the path tools edit the outline of the active curved shape layer, whichever of Path
+With no path or vector mask selected, the path tools edit the outline of the active curved shape layer, whichever of Path
 and Shape is chosen. `ShapeOutline` maps the outline through `ShapeContent.transform` to document pixels and back, and
 points an edit leaves alone keep their stored coordinates. A pixel or position lock and a hidden layer or group refuse.
 Deleting the last segment deletes the layer. A linked mask stays where it is.
@@ -858,6 +861,26 @@ During a drag, pointer events only submit the outline to `ShapePreviewRenderer`,
 finished result into the live document, so the pixels follow a pointer that outruns the renderer. Release renders the
 shape unless the preview already has it, and moving the whole outline by whole pixels moves the drawn pixels.
 Cancelling puts the original pixels back.
+
+### Vector masks and the path tools
+
+`Document.showPath` chooses a document path or, by its layer's ID, the active layer's vector mask. The choice
+belongs to the active layer: another layer, a new mask or a document path ends it, and choosing a layer never makes
+it. Undo and Redo keep it (`EditorSession.keepingSessionChoices`), because the recorded states can hold another
+choice. Files don't store it.
+
+While it lasts, the path tools, the contour operations and every command that reads `Document.activePath` use
+`Document.vectorMaskPath`: the mask's outline in document pixels (`VectorMask.outline`), under the layer's ID and
+name. Perspective is fitted with cubics to within 0.02 pixels, as for a shape. The outline is worked out once for
+all copies of a mask, so reading it for every pointer event is cheap. The pens add their contours to the mask in
+Path mode, and in Shape mode they make a layer.
+
+`VectorMaskOutlineEditor` writes the edits. The edited mask stores its outline in document pixels without a
+placement, and keeps its ID, name, link and enabled state. A drag submits each outline to a `PreviewWorker`, which
+builds the mask (combining contours can take longer than a pointer event) and puts it in the live document. Release
+writes one history step and cancelling puts the original mask back. Pixel and transparency locks refuse, as for
+every vector mask command. Hidden layers and masks that are off can be edited. Merge bounds a mask that starts
+filled by the canvas. A mask with no contour left reveals everything.
 
 ## Crop
 

@@ -16,7 +16,7 @@ public extension PathOperation {
     }
 }
 
-/// The contours Path Selection edits: the selected path's, or the active curved shape layer's as they are stored.
+/// The contours Path Selection edits: the selected path's or vector mask's, or the active curved shape layer's as they are stored.
 struct PathContours: Equatable {
     let subpaths: [Subpath]
     /// Whether the area starts filled. Nil when that follows from the first contour: it does when that one subtracts.
@@ -31,7 +31,7 @@ struct PathContours: Equatable {
             subpaths = path.subpaths
             initialFill = path.initialFill
             canvas = document.bounds.cgRect
-        } else if document.activePathID == nil, let shape = document.activeLayer?.shapeContent, case .cubicPath(let outline) = shape.kind {
+        } else if document.shownPathID == nil, let shape = document.activeLayer?.shapeContent, case .cubicPath(let outline) = shape.kind {
             subpaths = outline.subpaths
             initialFill = shape.initialPathFillBounds != nil
             canvas = shape.initialPathFillBounds ?? .zero
@@ -74,7 +74,8 @@ public extension PathTools {
         guard let contours = PathContours(in: document), contours.subpaths.contains(where: { !$0.anchors.isEmpty }) else {
             return "Draw or select a path first."
         }
-        guard document.activePathID == nil, let layer = document.activeLayerID else { return nil }
+        if document.isVectorMaskActive { return VectorMaskOutlineEditor.reason(document) }
+        guard document.shownPathID == nil, let layer = document.activeLayerID else { return nil }
         return ShapeOutlineEditor.reason(editing: layer, in: document)
     }
 

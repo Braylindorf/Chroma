@@ -451,7 +451,9 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             c.items = items
         }
         let extras = session.showExtras
-        if extras, !PathTools.contains(tool.id), let path = session.document.activePath, !path.isEmpty {
+        // A vector mask being moved with its layer would show its outline where the drag began.
+        let movesMask = session.document.isVectorMaskActive && tool.hasPendingState && (tool.id == .move || tool.id == .artboard)
+        if extras, !PathTools.contains(tool.id), !movesMask, let path = session.document.activePath, !path.isEmpty {
             c.items.insert(.pathGeometry(path, selected: []), at: 0)
         }
         c.items += textEditor?.overlayItems ?? []

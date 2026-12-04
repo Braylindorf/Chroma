@@ -1,5 +1,5 @@
 // Paths list rows in AppKit: a thumbnail of the path over the canvas's aspect, then the name (italic for the
-// Work Path) or the inline rename field. Same row height, padding and fills as the
+// Work Path and the vector mask) or the inline rename field. Same row height, padding and fills as the
 // Layers list, laid out by hand.
 import AppKit
 import ChromaCore
@@ -47,10 +47,11 @@ final class PathRowCell: LayerListRowBase, NSTextFieldDelegate {
         id = row.id
         self.row = row
         thumb.show(row.path, canvas: canvas)
-        if old?.name != row.name || old?.isWorkPath != row.isWorkPath {
+        if old?.name != row.name || old?.isSaved != row.isSaved {
             nameLabel.stringValue = row.name
-            nameLabel.font = row.isWorkPath ? Self.italicFont : Theme.NS.textBody
-            nameLabel.toolTip = row.isWorkPath ? "Double-click to save the Work Path" : "Double-click to rename"
+            nameLabel.font = row.isSaved ? Theme.NS.textBody : Self.italicFont
+            nameLabel.toolTip = row.isVectorMask ? "Select to edit the vector mask with the path tools"
+                : row.isWorkPath ? "Double-click to save the Work Path" : "Double-click to rename"
             nameSize = nameLabel.singleLineSize
             needsLayout = true
         }

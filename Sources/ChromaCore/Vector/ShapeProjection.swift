@@ -17,11 +17,7 @@ package enum ShapeProjection {
             source = CubicOutline.contours(of: ShapeRenderer.geometry(of: shape))
         }
 
-        var remaining = CubicOutline.elementLimit
-        var side: FloatingPointSign?
-        let contours = try source.map { contour throws(Failure) in
-            try project(contour, transform: shape.transform, matrix: matrix, side: &side, remaining: &remaining)
-        }
+        let contours = try project(source, transform: shape.transform, through: matrix)
         guard let outline = CubicOutline(subpaths: contours) else { throw .outlineLimit }
         var result = shape
         result.kind = .cubicPath(outline)
@@ -33,6 +29,16 @@ package enum ShapeProjection {
             result.stroke = nil
         }
         return result
+    }
+
+    /// Contours that follow the mapped ones within `tolerance`.
+    static func project(_ contours: [Subpath], transform: CGAffineTransform = .identity,
+                        through matrix: simd_double3x3) throws(Failure) -> [Subpath] {
+        var remaining = CubicOutline.elementLimit
+        var side: FloatingPointSign?
+        return try contours.map { contour throws(Failure) in
+            try project(contour, transform: transform, matrix: matrix, side: &side, remaining: &remaining)
+        }
     }
 
     private struct Control {

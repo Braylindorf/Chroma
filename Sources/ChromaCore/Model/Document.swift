@@ -29,7 +29,9 @@ public struct Document: Sendable {
     public var layers: [Layer]
     public var selection: Selection?
     /// The layer tools act on.
-    public var activeLayerID: LayerID?
+    public var activeLayerID: LayerID? {
+        didSet { if activeLayerID != oldValue { choosesVectorMask = false } }
+    }
     /// Multi-selection in the Layers panel (always contains `activeLayerID` when set).
     public var selectedLayerIDs: Set<LayerID>
     public var guides: [Guide]
@@ -42,7 +44,15 @@ public struct Document: Sendable {
     /// Saved paths in Paths panel order.
     public var paths: [VectorPath] = []
     /// The path shown on the canvas and targeted by the path tools: `workPath`'s or a saved path's ID, or nil.
-    public var activePathID: UUID?
+    /// `isVectorMaskActive` is the other choice.
+    public var activePathID: UUID? {
+        didSet { if activePathID != nil { choosesVectorMask = false } }
+    }
+    /// Whether the active layer's vector mask was chosen in place of a document path. It outlives the mask, so that
+    /// bringing the mask back by Undo shows it again, and ends with a new mask, another layer or a document path.
+    var choosesVectorMask = false {
+        didSet { if choosesVectorMask { activePathID = nil } }
+    }
     /// Light direction shared by effects with `useGlobalLight` (Layer ▸ Layer Style ▸ Global Light).
     public var globalLight: GlobalLight
     /// Image ▸ Mode bit depth. New pixel rasters in this document should use it (`makeRaster`,

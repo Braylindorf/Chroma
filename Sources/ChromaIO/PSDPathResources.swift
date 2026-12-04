@@ -241,7 +241,7 @@ enum PSDPathResources {
     }
 
     static func writeSelection(_ document: Document) -> Data? {
-        guard let path = document.activePath else { return nil }
+        guard let path = document.activePathID.flatMap(document.path) else { return nil }
         let reference: PSDDescriptor.Reference
         if path.id == document.workPath?.id {
             reference = .property(type: "Path", key: "WrPt")

@@ -130,7 +130,7 @@ package struct LayerCoverage: Sendable {
 }
 
 public enum VectorMaskError: LocalizedError {
-    case unavailableLayer, lockedPixels, rasterTooLarge, rasterizationFailed
+    case unavailableLayer, lockedPixels, rasterTooLarge, rasterizationFailed, outlineTooComplex
 
     public var errorDescription: String? {
         switch self {
@@ -138,6 +138,7 @@ public enum VectorMaskError: LocalizedError {
         case .lockedPixels: "Unlock pixels and transparency to edit its vector mask."
         case .rasterTooLarge: "The vector mask is too large to rasterize."
         case .rasterizationFailed: "Couldn’t draw the vector mask."
+        case .outlineTooComplex: "The path is too complex or contains coordinates outside the supported range."
         }
     }
 }
@@ -239,10 +240,18 @@ public extension Document {
         locks.contains(.pixels) || locks.contains(.transparency) ? VectorMaskError.lockedPixels.errorDescription : nil
     }
 
+    /// Why the path tools can't change a layer's vector mask (nil: they can).
+    package func vectorMaskOutlineReason(_ id: LayerID) -> String? {
+        guard let layer = layer(id), let mask = layer.vectorMask else { return VectorMaskError.unavailableLayer.errorDescription }
+        return Self.vectorMaskLockReason(layer.locks)
+            ?? (mask.outline == nil ? VectorMaskError.outlineTooComplex.errorDescription : nil)
+    }
+
     /// Install bounded geometry on the specified layer, retaining any pixel mask.
     mutating func setVectorMask(_ mask: VectorMask?, for id: LayerID) throws {
         let layer = try vectorMaskEditLayer(id)
         guard layer.vectorMask != mask else { return }
+        if layer.vectorMask == nil, id == activeLayerID { choosesVectorMask = false }
         updateLayer(id) { $0.vectorMask = mask }
     }
 

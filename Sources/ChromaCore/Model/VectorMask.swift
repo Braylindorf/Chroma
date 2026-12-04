@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import simd
+import Synchronization
 
 /// A path-area clip, filled with implicit closure of open contours. A path with
 /// no anchors reveals everything. A nonempty path with no area reveals nothing.
@@ -20,6 +21,7 @@ public struct VectorMask: Codable, Sendable, Equatable {
     nonisolated(unsafe) package let drawing: CGPath
     package let bounds: IntRect
     private let drawingBounds: CGRect
+    private var placed = PlacedOutline()
 
     public init?(path: VectorPath, isEnabled: Bool = true, isLinked: Bool = true) {
         self.init(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: nil, transform: .identity)
@@ -70,7 +72,29 @@ public struct VectorMask: Codable, Sendable, Equatable {
     package var affectsCoverage: Bool { isEnabled && !path.isEmpty }
 
     /// The editable path in document coordinates when its placement is affine.
-    package var affinePath: VectorPath? { projection == nil ? path.applying(transform) : nil }
+    package var affinePath: VectorPath? { projection == nil ? outline : nil }
+
+    /// The editable path in document coordinates. Under perspective its curves are fitted as closely as a shape's, and
+    /// it is nil when they need more anchors than a path can hold. Worked out once for all copies of the mask.
+    package var outline: VectorPath? {
+        if projection == nil, transform.isIdentity { return path }
+        return placed.value {
+            guard let projection else { return path.applying(transform) }
+            var result = path
+            let matrix = VectorMaskProjection(transform).matrix * projection.matrix
+            guard let contours = try? ShapeProjection.project(path.subpaths, through: matrix) else { return nil }
+            result.subpaths = contours
+            return result
+        }
+    }
+
+    /// This mask with another outline, given in document coordinates. Nil when a mask can't hold it.
+    package func replacingOutline(with outline: VectorPath) -> Self? {
+        var path = outline
+        path.id = self.path.id
+        path.name = self.path.name
+        return Self(path: path, isEnabled: isEnabled, isLinked: isLinked)
+    }
 
     package func applying(_ affine: CGAffineTransform) -> Self? {
         if affine.isIdentity { return self }
@@ -128,5 +152,19 @@ public struct VectorMask: Codable, Sendable, Equatable {
         try fields.encode(isLinked, forKey: .isLinked)
         try fields.encodeIfPresent(projection, forKey: .projection)
         if !transform.isIdentity { try fields.encode(transform, forKey: .transform) }
+    }
+}
+
+/// `VectorMask.outline` once something has asked for it.
+private final class PlacedOutline: Sendable {
+    private let stored = Mutex<VectorPath??>(nil)
+
+    func value(_ place: () -> VectorPath?) -> VectorPath? {
+        stored.withLock { stored in
+            if let stored { return stored }
+            let path = place()
+            stored = .some(path)
+            return path
+        }
     }
 }

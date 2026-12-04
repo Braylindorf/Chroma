@@ -91,10 +91,9 @@ final class ShapeOutlineEditor {
     private var edit: Edit?
     private weak var context: (any ToolContext)?
 
-    /// The outline the path tools edit: the active layer's, when it is curved and visible and no document path is
-    /// selected.
+    /// The outline the path tools edit: the active layer's, when it is curved and visible and no path is selected.
     func outline(in document: Document) -> ShapeOutline? {
-        guard document.activePathID == nil, let layer = document.activeLayer, let shape = layer.shapeContent,
+        guard document.shownPathID == nil, let layer = document.activeLayer, let shape = layer.shapeContent,
               shape.kind.isCubicPath, document.isEffectivelyVisible(layer.id) else { return nil }
         if let cached, cached.layer == layer.id, cached.shape == shape { return cached }
         cached = ShapeOutline(layer)

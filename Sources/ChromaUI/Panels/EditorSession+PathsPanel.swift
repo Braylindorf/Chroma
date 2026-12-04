@@ -17,6 +17,8 @@ struct PathAvailability {
     let selectionReason: String?
     /// Why the active layer can't take the path as its vector mask.
     let vectorMask: String?
+    /// Why the active layer's vector mask can't be deleted.
+    let vectorMaskEdit: String?
 
     /// Tools Stroke Path offers, in menu order: those the engine can stroke with (`PathOps.strokeTools`).
     static let strokeTools: [ToolID] = [.pencil, .brush, .eraser, .backgroundEraser, .cloneStamp, .patternStamp, .smudge,
@@ -39,7 +41,14 @@ struct PathAvailability {
 
     var makeSelection: String? { needsPath }
     var makeWorkPath: String? { selectionReason.map { _ in "Make a selection to turn into a work path." } }
-    var delete: String? { summary.activeID == nil ? "Select a path to delete." : nil }
+    var delete: String? {
+        if summary.activeIsVectorMask { return vectorMaskEdit }
+        return summary.activeID == nil ? "Select a path to delete." : nil
+    }
+    var rename: String? {
+        if summary.activeIsVectorMask { return PathRow.vectorMaskNameReason }
+        return summary.activeID == nil ? "Select a path to rename." : nil
+    }
 
     var duplicate: String? {
         guard summary.activeID != nil else { return "Select a path to duplicate." }
@@ -51,7 +60,7 @@ extension EditorSession {
     /// Reads the observed path summary, paint target facts and selection availability.
     var pathAvailability: PathAvailability {
         PathAvailability(summary: pathRows.summary, paint: pathPaintAvailability, selectionReason: availability.needsSelection,
-                         vectorMask: menuFacts.vectorMask.addFromPathReason)
+                         vectorMask: menuFacts.vectorMask.addFromPathReason, vectorMaskEdit: menuFacts.vectorMask.editReason)
     }
 
     /// The tool the footer's Stroke button uses: the active tool when Stroke Path offers it, else the Brush.
@@ -169,7 +178,7 @@ extension EditorSession {
         activeDialog = .path(kind)
     }
 
-    /// Moves saved path `id` to `index` in the panel's order (drag to reorder). The Work Path stays last.
+    /// Moves saved path `id` to `index` in the panel's order (drag to reorder). The Work Path and the vector mask stay after them.
     func movePath(_ id: UUID, to index: Int) {
         endPendingToolEdits()
         guard let from = document.paths.firstIndex(where: { $0.id == id }) else { return }

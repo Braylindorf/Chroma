@@ -128,8 +128,8 @@ public extension Document {
         return paths.first { $0.id == id }
     }
 
-    /// The path currently shown on the canvas.
-    var activePath: VectorPath? { activePathID.flatMap(path) }
+    /// The path currently shown on the canvas: the Work Path, a saved path or the active layer's vector mask.
+    var activePath: VectorPath? { isVectorMaskActive ? vectorMaskPath : activePathID.flatMap(path) }
 
     /// Replaces the matching path, or installs a new Work Path, and makes it active.
     mutating func editPath(_ path: VectorPath) {
@@ -139,5 +139,42 @@ public extension Document {
             workPath = path
         }
         activePathID = path.id
+    }
+}
+
+// MARK: The active layer's vector mask among the paths
+
+public extension Document {
+    /// Whether the path shown on the canvas is the active layer's vector mask.
+    var isVectorMaskActive: Bool { choosesVectorMask && activeLayer?.vectorMask != nil }
+
+    /// The outline of the active layer's vector mask as a path, whether it is the one shown or not. Its ID is the
+    /// layer's, because copies of a layer share the stored path's. Empty when `VectorMask.outline` is nil.
+    var vectorMaskPath: VectorPath? {
+        guard let layer = activeLayer, let mask = layer.vectorMask else { return nil }
+        var path = mask.outline ?? VectorPath(name: "")
+        path.id = layer.id.raw
+        path.name = "\(layer.name) vector mask"
+        return path
+    }
+
+    /// The ID of the path shown on the canvas, or the active layer's for its vector mask.
+    var shownPathID: UUID? { isVectorMaskActive ? activeLayerID?.raw : activePathID }
+
+    /// The Work Path, a saved path or the active layer's vector mask.
+    func listedPath(_ id: UUID) -> VectorPath? {
+        path(id) ?? (id == activeLayerID?.raw ? vectorMaskPath : nil)
+    }
+
+    /// Shows a document path, the active layer's vector mask, or nothing.
+    mutating func showPath(_ id: UUID?) {
+        activePathID = id.flatMap(path)?.id
+        choosesVectorMask = id != nil && id == activeLayerID?.raw && activeLayer?.vectorMask != nil
+    }
+
+    /// Keeps `previous`'s vector mask shown in a state recorded with something else shown.
+    package mutating func keepVectorMaskShown(from previous: Document) {
+        guard previous.choosesVectorMask, previous.activeLayerID == activeLayerID, activeLayer?.vectorMask != nil else { return }
+        choosesVectorMask = true
     }
 }

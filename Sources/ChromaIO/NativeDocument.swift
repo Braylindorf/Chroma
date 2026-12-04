@@ -270,7 +270,7 @@ private struct Manifest: Codable {
         slices = document.slices.isEmpty ? nil : document.slices
         workPath = document.workPath
         paths = document.paths.isEmpty ? nil : document.paths
-        activePathID = document.activePath?.id
+        activePathID = document.activePathID.flatMap(document.path)?.id
     }
 
     private var storedFormat: PixelFormat { pixelFormat ?? .rgba16f }

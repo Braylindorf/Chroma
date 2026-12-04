@@ -15,27 +15,29 @@ public extension EditorSession {
         }
     }
 
-    /// Shows a Work Path or saved path, or hides the path overlay when passed nil. This isn't a
-    /// history step.
+    /// Shows a Work Path, a saved path or the active layer's vector mask (by the layer's ID), or hides the path overlay
+    /// when passed nil. This isn't a history step.
     func selectPath(_ id: UUID?) {
-        guard id != document.activePathID, id.map({ document.path($0) != nil }) ?? true else { return }
+        guard id != document.shownPathID, id.map({ document.listedPath($0) != nil }) ?? true else { return }
         endPreviewIfNeeded()
-        modifyWithoutHistory { $0.activePathID = id }
+        modifyWithoutHistory { $0.showPath(id) }
         invalidateOverlay()
     }
 
     /// Renames a saved path.
     func renamePath(_ id: UUID, to name: String) {
         preparePathCommand()
+        if let reason = pathRows.renameReason(id) { showMessage(reason); return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let index = document.paths.firstIndex(where: { $0.id == id }),
               document.paths[index].name != trimmed else { return }
         perform("Rename Path") { $0.paths[index].name = trimmed }
     }
 
-    /// Deletes a saved path or the Work Path.
+    /// Deletes a saved path, the Work Path or the active layer's vector mask.
     func deletePath(_ id: UUID) {
         preparePathCommand()
+        if let layer = document.activeLayerID, id == document.vectorMaskPath?.id { deleteVectorMask(layer); return }
         guard document.path(id) != nil else { return }
         perform("Delete Path") { doc in
             doc.paths.removeAll { $0.id == id }
@@ -47,7 +49,7 @@ public extension EditorSession {
     /// Makes an independent saved copy and selects it.
     func duplicatePath(_ id: UUID) {
         preparePathCommand()
-        guard var copy = document.path(id) else { return }
+        guard var copy = document.listedPath(id) else { return }
         copy.id = UUID()
         let root = copy.name + " copy"
         var name = root
@@ -75,7 +77,7 @@ public extension EditorSession {
     func makeSelection(fromPath id: UUID? = nil, feather: Double = 0, antiAlias: Bool = true,
                        mode: SelectionMode = .replace) {
         preparePathCommand()
-        guard let path = id.map({ document.path($0) }) ?? document.activePath else {
+        guard let path = id.map({ document.listedPath($0) }) ?? document.activePath else {
             showMessage("Select a path first.")
             return
         }

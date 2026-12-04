@@ -5,7 +5,7 @@ import Foundation
 import SwiftUI
 import Testing
 
-/// The Paths panel (saved paths, the italic Work Path, an active row, the empty state), the dock with its tab
+/// The Paths panel (saved paths, the italic Work Path and vector mask, an active row, the empty state), the dock with its tab
 /// beside Layers, and the four path dialogs, in light and dark. Opt-in:
 /// `CHROMA_PANEL_SNAPSHOTS=<dir> swift test --filter PathsPanelSnapshots`.
 @MainActor
@@ -31,6 +31,7 @@ import Testing
             d.paths = [logo, blob]
             d.workPath = work
             d.activePathID = blob.id
+            if let layer = d.activeLayerID { d.updateLayer(layer) { $0.vectorMask = VectorMask(path: logo) } }
         }
         return s
     }
@@ -61,6 +62,9 @@ import Testing
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let s = session(withPaths: true)
         try capture(PathsPanel(), s, size: CGSize(width: 322, height: 260), dir: dir, name: "panel")
+        let masked = session(withPaths: true)
+        masked.selectPath(masked.pathRows.rows.last?.id)
+        try capture(PathsPanel(), masked, size: CGSize(width: 322, height: 260), dir: dir, name: "vector-mask")
         try capture(PathsPanel(), session(withPaths: false), size: CGSize(width: 322, height: 160), dir: dir, name: "empty")
 
         let layout = WorkspaceLayout.shared

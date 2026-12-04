@@ -114,8 +114,9 @@ The manifest stores selection coverage, active and selected layer IDs, guides an
 `ColorSampler.limit` and clips slices to the canvas (`Document.validateAnnotations`).
 `Manifest` also stores the Work Path (`workPath`), saved paths (`paths`) and the active path's UUID
 (`activePathID`) as optional fields in each existing container version. A missing field means no Work Path,
-no saved paths or no active path respectively. A UUID without a matching path is cleared. The reader
-rejects duplicate path IDs and nonfinite coordinates. Finite coordinates outside the canvas are retained.
+no saved paths or no active path respectively. A vector mask chosen in Paths is not stored as the active path.
+A UUID without a matching path is cleared. The reader rejects duplicate path IDs and nonfinite coordinates.
+Finite coordinates outside the canvas are retained.
 
 Version 1.9 declares a `features` list and a `baseVersion` for the existing storage layout (2–8).
 The reader rejects unknown feature names before decoding layer content and applies the base version's

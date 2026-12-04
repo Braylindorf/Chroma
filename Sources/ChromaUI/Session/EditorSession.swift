@@ -791,10 +791,12 @@ public final class EditorSession: Identifiable, ToolContext {
         onInvalidate?(nil)
         invalidateOverlay()
     }
-    /// A recorded state as this window shows it: the pixel aspect ratio and paint inks are the current ones.
+    /// A recorded state as this window shows it: the pixel aspect ratio, the paint inks and the selected vector mask are
+    /// the current ones.
     func keepingSessionChoices(in d: Document) -> Document {
         var restored = d
         restored.pixelAspectRatio = document.pixelAspectRatio
+        restored.keepVectorMaskShown(from: document)
         if restored.colorMode == .cmyk, document.colorMode == .cmyk, restored.inkFormat == document.inkFormat,
            restored.cmykProfile?.digest == document.cmykProfile?.digest {
             restored.foregroundInk = document.foregroundInk

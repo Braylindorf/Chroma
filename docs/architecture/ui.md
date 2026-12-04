@@ -325,7 +325,8 @@ path, delete, enable, link, rasterize, and load the shape as a selection. Layer 
 thumbnail, the Vector Mask section of Properties, Make ▸ Mask and the Paths footer all run them.
 `Availability` (`addVectorMask`, `addVectorMaskFromPath`, `editVectorMask`, `rasterizeVectorMask`) supplies every reason,
 and `MenuFacts.vectorMask` publishes the answers for the active layer. Pixel or transparency locks refuse every change.
-A mask made from a path holds its own copy, so editing the path later leaves the mask alone. Rasterize
+A mask made from a path holds its own copy, so editing the path later leaves the mask alone. Its row in the Paths
+panel gives its outline to the path tools ([Editing](editing.md#vector-masks-and-the-path-tools)). Rasterize
 replaces both masks with one layer mask, so it is refused while either is off: what that one holds would be lost.
 
 A row shows the layer mask's thumbnail, then the vector mask's: white inside the outline, gray outside. ⌘-click loads the
@@ -451,15 +452,20 @@ redraws during one. `DockDropLayout` finds where a drop lands, so its sizes must
 `DragGesture` because `onDrag` lifts a tab after one point of movement, which loses the click of an unsteady hand.
 Window ▸ Reset Workspace restores the default arrangement.
 
-The Paths panel (`Panels/PathsPanel*.swift`) lists saved paths, then the Work Path in italics; the selected row is
-`Document.activePathID`. Click selects, a click on empty space deselects, ⌘-click on a thumbnail loads the path
-as a selection (⇧ adds, ⌥ subtracts, ⇧⌥ intersects), double-click renames (on the Work Path it saves it, as
-Save Path does), and saved paths drag to reorder. The footer and the panel menu run the commands in
-`Panels/EditorSession+PathsPanel.swift`; `PathAvailability` uses the engine's observed
-`PathOps.PaintAvailability` for Fill Path and Stroke Path. These commands need visible, unlocked layer
-pixels or a layer mask and are refused in native CMYK. Load as Selection, Make Work Path and the list
-commands work in every mode. ⌥-click on Fill, Stroke, Load
-as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`, `DialogRequest.path`).
+The Paths panel (`Panels/PathsPanel*.swift`) lists saved paths, then the Work Path and the active layer's vector
+mask in italics; the selected row is `Document.shownPathID`. Click selects, a click on empty space deselects,
+⌘-click on a thumbnail loads the path as a selection (⇧ adds, ⌥ subtracts, ⇧⌥ intersects), double-click renames (on
+the Work Path it saves it, as Save Path does), and saved paths drag to reorder. The footer and the panel menu run
+the commands in `Panels/EditorSession+PathsPanel.swift`; `PathAvailability` uses the engine's observed
+`PathOps.PaintAvailability` for Fill Path and Stroke Path. These commands need visible, unlocked layer pixels or a
+layer mask and are refused in native CMYK. Load as Selection, Make Work Path and the list commands work in every
+mode. ⌥-click on Fill, Stroke, Load as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`,
+`DialogRequest.path`).
+
+The vector mask's row is named after its layer, follows the active layer and is never selected by itself. It can't
+be renamed or reordered. Delete Path runs Delete Vector Mask, with its rules and its history step. Duplicate Path
+saves a copy of the outline as a path.
+
 The path tools' options bars offer Make ▸ Mask, which masks the active layer as the footer's Add a vector mask does, and
 Make ▸ Shape. The three pens begin with Path | Shape, and Shape replaces Make with
 the Fill, Stroke, Width and alignment controls the shape tools use (`ShapePaintControls`). `PathsSummary` keeps the
@@ -576,6 +582,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `GradientFillLayerTests.swift`, `GradientFillDispatchTests.swift`, `GradientFillRowTests.swift` | Gradient Fill layers from the footer and Properties in every mode: pixels, one step per drag, undo, typed numbers, presets, stop colors, locks, refusals; the row's picture and when it is drawn again; the Layer Style dialog's Gradient Overlay |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
+| `VectorMaskPathEditingTests.swift` | Each path tool and contour operation on a vector mask against an outline drawn from scratch, through transforms, in every mode and kind of layer; interrupted drags, undo, locks, files; its row, names and buttons as VoiceOver reads them |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
 | `SwatchStoreTests.swift`, `SwatchesPanelTests.swift`, `SwatchDragTests.swift` | Swatches lost between launches or to damaged data; `AppModel.swatches` losing names or groups; the panel's clicks, menus, popover and drops; swatch conversion in each mode |
 | `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys; a click in it keeping the keyboard from the canvas |
