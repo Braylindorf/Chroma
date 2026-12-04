@@ -79,4 +79,26 @@ import Testing
             #expect(exportedMask.value(atDocument: .zero) == 0)
         }
     }
+    @Test func exact16ExportWritesTheMaskedComposite() throws {
+        try withIOTestDirectory { directory in
+            let size = IntSize(width: 8, height: 8)
+            let raw = PixelBuffer(width: 8, height: 8, fill: .white)
+            var visible = PixelBuffer(width: 8, height: 8)
+            for y in 0..<8 { for x in 2..<6 { visible.setPixel(x, y, SIMD4<Float>(repeating: 1)) } }
+            var layer = Layer.pixels("Ink", buffer: raw, format: .rgba16u)
+            let points = [CGPoint(x: 2, y: 0), CGPoint(x: 6, y: 0), CGPoint(x: 6, y: 8), CGPoint(x: 2, y: 8)]
+            let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)])
+            layer.vectorMask = try #require(VectorMask(path: path))
+            let doc = Document(size: size, pixelFormat: .rgba16u, layers: [layer])
+            var options = ExportOptions()
+            options.sixteenBit = true
+            let url = directory.appendingPathComponent("masked.png")
+            try DocumentIO.export(document: doc, flattened: visible, format: .png, options: options, to: url)
+            let decoded = try DocumentIO.read(from: url)
+            let raster = try #require(decoded.activeLayer?.raster)
+            #expect(decoded.bitDepth == .sixteen)
+            #expect(raster.pixel(atDocument: .zero).w == 0)
+            #expect(raster.pixel(atDocument: IntPoint(x: 3, y: 4)).w == 1)
+        }
+    }
 }

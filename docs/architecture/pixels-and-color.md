@@ -283,5 +283,6 @@ A layer can carry a pixel mask and a separate editable vector mask. The vector m
 fills its contours using nonzero winding. Open contours close for filling, a path with
 no anchors reveals everything, and a nonempty path with no filled area reveals nothing.
 `LayerCoverage` multiplies the two enabled masks. Raster crops use byte coverage at 8-bit
-depth and word coverage at 16 and 32 bits. Native CMYK composites apply that coverage
-to alpha while preserving the original plate samples.
+depth and word coverage at 16 and 32 bits. At reduced zoom, a sample where both masks
+vary averages their combined document-pixel coverage. Native CMYK composites apply that
+coverage to alpha while preserving the original plate samples.

@@ -518,6 +518,124 @@ import Testing
         #expect(editor.document.layer(first.id)?.vectorMask == moved)
     }
 
+    @Test(arguments: [true, false])
+    func shapePropertiesCarryOnlyLinkedVectorMasks(linked: Bool) throws {
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 0),
+                                 rect: CGRect(x: 10, y: 12, width: 20, height: 24), fill: .black)
+        let rendered = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace)
+        var layer = Layer(name: "Rectangle", content: .shape(shape, rendered: rendered))
+        layer.vectorMask = try vectorClip(x: 14, y: 18, width: 6, height: 8, linked: linked)
+        let editor = session(Document(size: size, layers: [layer]))
+        var changed = shape
+        for (edge, value) in [(ShapeFrameEdge.x, 20.0), (.y, 18.0), (.width, 40.0), (.height, 48.0)] {
+            changed = changed.settingFrame(edge, to: value)
+        }
+        editor.updateShape(layer.id, changed, commit: "Edit Shape")
+        let expected = linked ? IntRect(x: 28, y: 30, width: 12, height: 16) : IntRect(x: 14, y: 18, width: 6, height: 8)
+        #expect(editor.document.layer(layer.id)?.vectorMask?.bounds == expected)
+        editor.undo()
+        #expect(editor.document.layer(layer.id)?.vectorMask == layer.vectorMask)
+    }
+
+    @Test(arguments: [true, false])
+    func nativeCMYKMoveCarriesOnlyLinkedVectorMasks(linked: Bool) throws {
+        let format = CMYKFormat.cmyk8
+        var doc = Document(size: size, inkFormat: format, profile: try .generic(), background: .black(format))
+        let id = try #require(doc.activeLayerID)
+        let mask = try vectorClip(x: 10, y: 12, width: 6, height: 8, linked: linked)
+        doc.updateLayer(id) { $0.locks = []; $0.vectorMask = mask }
+        let editor = session(doc)
+        editor.selectTool(.move)
+        drag(editor, from: CGPoint(x: 12, y: 13), to: CGPoint(x: 19, y: 17))
+        #expect(editor.document.layer(id)?.inkRaster?.offset == IntPoint(x: 7, y: 4))
+        let expected = IntRect(x: linked ? 17 : 10, y: linked ? 16 : 12, width: 6, height: 8)
+        #expect(editor.document.layer(id)?.vectorMask?.bounds == expected)
+        editor.undo()
+        #expect(editor.document.layer(id)?.vectorMask == mask)
+    }
+
+    @Test func ungroupPreservesTheMaskOrRefusesTheOperation() throws {
+        let child = Layer(name: "Child", content: .solidColor(.white))
+        var group = Layer.group("Group", children: [child])
+        let mask = try vectorClip(x: 0, y: 0, width: 4, height: 4)
+        group.vectorMask = mask
+        let editor = session(Document(size: size, layers: [group]))
+        editor.ungroup(group.id)
+        #expect(editor.document.layers.map(\.id) == [child.id])
+        #expect(editor.document.layer(child.id)?.vectorMask == mask)
+        editor.undo()
+        #expect(editor.document.layer(group.id)?.vectorMask == mask)
+
+        let other = Layer(name: "Other", content: .solidColor(.white))
+        for children in [[child, other], [maskedChild(child, mask: mask)]] {
+            let grouped = Layer(id: group.id, name: "Group", content: .group(GroupContent(children: children)))
+            var clipped = grouped
+            clipped.vectorMask = mask
+            let refused = session(Document(size: size, layers: [clipped]))
+            refused.ungroup(group.id)
+            #expect(refused.document.layers.map(\.id) == [group.id])
+            #expect(refused.document.layer(group.id)?.children?.map(\.id) == children.map(\.id))
+        }
+    }
+
+    enum VectorMaskBake: CaseIterable { case mergeDown, mergeVisible, flatten, rasterizeStyle }
+
+    @Test(arguments: VectorMaskBake.allCases)
+    func destructiveCommandsBakeVectorCoverageOnce(_ command: VectorMaskBake) throws {
+        let size = IntSize(width: 12, height: 8)
+        var paint = Layer.pixels("Background", buffer: PixelBuffer(width: 12, height: 8, fill: .black), format: .rgba16u)
+        paint.vectorMask = try vectorClip(x: 2.5, y: 0, width: 7.5, height: 8)
+        if command == .flatten { paint.locks = [.position] }
+        if command == .rasterizeStyle {
+            var stroke = StrokeEffect()
+            stroke.color = .black
+            stroke.position = .inside
+            stroke.size = 1
+            paint.style = LayerStyle()
+            paint.style?.stroke = stroke
+        }
+        var doc = Document(size: size, pixelFormat: .rgba16u, layers: [paint])
+        if command == .mergeDown || command == .mergeVisible {
+            let empty = Layer.pixels("Upper", format: .rgba16u)
+            doc.layers.append(empty)
+            doc.setActiveLayer(empty.id)
+        }
+        let editor = session(doc)
+        switch command {
+        case .mergeDown: editor.mergeDown()
+        case .mergeVisible: editor.mergeVisible()
+        case .flatten: editor.flattenImage()
+        case .rasterizeStyle: editor.rasterizeLayer(paint.id)
+        }
+        #expect(editor.document.layers.count == 1)
+        let baked = try #require(editor.document.activeLayer)
+        #expect(baked.vectorMask == nil)
+        let visible = editor.compositor.flatten(editor.document)
+        #expect(visible.pixel(4, 4) == RGBA.black.premultiplied)
+        let edge = visible.pixel(2, 4)
+        if command == .flatten {
+            #expect(visible.pixel(0, 4) == RGBA.white.premultiplied)
+            #expect(edge.w == 1 && abs(edge.x - 0.5) < 0.08)
+        } else {
+            #expect(visible.pixel(0, 4) == .zero)
+            #expect(abs(edge.w - 0.5) < 0.08)
+        }
+    }
+
+    private func maskedChild(_ child: Layer, mask: VectorMask) -> Layer {
+        var result = child
+        result.vectorMask = mask
+        return result
+    }
+
+    private func vectorClip(x: Double, y: Double, width: Double, height: Double, linked: Bool = true) throws -> VectorMask {
+        let points = [CGPoint(x: x, y: y), CGPoint(x: x + width, y: y),
+                      CGPoint(x: x + width, y: y + height), CGPoint(x: x, y: y + height)]
+        return try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [
+            Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)
+        ]), isLinked: linked))
+    }
+
     private func session(_ document: ChromaCore.Document) -> EditorSession {
         let app = AppModel()
         app.openWindow = nil

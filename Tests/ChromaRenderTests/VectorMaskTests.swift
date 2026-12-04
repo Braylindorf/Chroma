@@ -135,6 +135,106 @@ import Testing
         #expect(result.pixel(4, 4).w == 0)
     }
 
+    @Test func movingVectorMaskInvalidatesTheLiveDisplay() throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        let live = Compositor(context: context)
+        let size = IntSize(width: Tile.size * 3, height: 24)
+        var base = Layer(name: "Ink", content: .solidColor(.white))
+        base.vectorMask = try mask(in: CGRect(x: 4, y: 3, width: 14, height: 10))
+        var top = Layer(name: "Top", content: .solidColor(.clear))
+        var document = Document(size: size, layers: [base, top])
+        let before = try display(document, compositor: live)
+        #expect(before.pixel(6, 5).w == 1)
+        let next = try mask(in: CGRect(x: Tile.size + 4, y: 3, width: 14, height: 10))
+        try document.setVectorMask(next, for: base.id)
+        let after = try display(document, compositor: live)
+        let fresh = try display(document, compositor: Compositor(context: context))
+        #expect(after.pixel(6, 5).w == 0)
+        #expect(after.pixel(Tile.size + 6, 5).w == 1)
+        #expect(after.data == fresh.data)
+        // Move the split above the edited mask again so the old lower checkpoint is considered.
+        top.opacity = 0.5
+        document.updateLayer(top.id) { $0.opacity = top.opacity }
+        let revisited = try display(document, compositor: live)
+        #expect(revisited.data == fresh.data)
+    }
+
+    @Test func styledGroupRebuildsItsChildVectorCoverage() throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        let live = Compositor(context: context)
+        let size = IntSize(width: 80, height: 32)
+        var child = Layer.pixels("Child", buffer: PixelBuffer(width: 80, height: 32, fill: .white))
+        child.vectorMask = try mask(in: CGRect(x: 8, y: 4, width: 12, height: 16))
+        var group = Layer.group("Group", children: [child])
+        group.blendMode = .normal
+        var stroke = StrokeEffect()
+        stroke.size = 2
+        stroke.position = .inside
+        group.style = LayerStyle()
+        group.style?.stroke = stroke
+        var document = Document(size: size, layers: [group])
+        #expect(try display(document, compositor: live).pixel(10, 8).w == 1)
+        try document.setVectorMask(try mask(in: CGRect(x: 35, y: 4, width: 12, height: 16)), for: child.id)
+        let after = try display(document, compositor: live)
+        #expect(after.pixel(10, 8).w == 0)
+        #expect(after.pixel(40, 8).w == 1)
+        #expect(after.data == (try display(document, compositor: Compositor(context: context))).data)
+    }
+
+    @Test func nativeInkVectorMaskSeparatesSharedTilesAndInvalidatesEdits() throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        let live = Compositor(context: context)
+        let side = Tile.size
+        let format = CMYKFormat.cmyk8
+        let size = IntSize(width: side * 2, height: side)
+        var document = Document(size: size, inkFormat: format, profile: try .generic(), background: .black(format))
+        let id = try #require(document.activeLayerID)
+        let first = try #require(document.activeLayer?.inkRaster?.tiles[TileCoord(x: 0, y: 0)])
+        document.updateLayer(id) { $0.withInks { $0.setTile(first, at: TileCoord(x: 1, y: 0)) } }
+        try document.setVectorMask(try mask(in: CGRect(x: 4, y: 4, width: 10, height: 10)), for: id)
+        let initial = context.readback(try live.render(document))
+        #expect(initial.pixel(6, 6).w == 1)
+        #expect(initial.pixel(side + 6, 6).w == 0)
+        try document.setVectorMask(try mask(in: CGRect(x: side + 4, y: 4, width: 10, height: 10)), for: id)
+        let updated = context.readback(try live.render(document))
+        #expect(updated.pixel(6, 6).w == 0)
+        #expect(updated.pixel(side + 6, 6).w == 1)
+        #expect(updated.data == context.readback(try Compositor(context: context).render(document)).data)
+    }
+
+    @Test(arguments: [false, true])
+    func reducedVectorCoverageMatchesTheFullResolutionBox(withPixelMask: Bool) throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        let compositor = Compositor(context: context)
+        let size = IntSize(width: 24, height: 12)
+        var layer = Layer(name: "Fill", content: .solidColor(.white))
+        layer.vectorMask = try mask(in: CGRect(x: 2, y: 0, width: 12, height: 12))
+        if withPixelMask {
+            layer.mask = LayerMask(size: size)
+            for y in 0..<size.height { layer.mask?.buffer[0, y] = 0; layer.mask?.buffer[1, y] = 0 }
+        }
+        let document = Document(size: size, layers: [layer])
+        let full = try display(document, compositor: compositor)
+        let reduced = try display(document, compositor: compositor, grid: .init(factor: 4))
+        for x in 0..<reduced.width {
+            let exact = (0..<4).reduce(Float.zero) { $0 + full.pixel(x * 4 + $1, 5).w } / 4
+            #expect(abs(reduced.pixel(x, 1).w - exact) < 0.006, "box at x=\(x)")
+        }
+    }
+
+    @Test func clippedAdjustmentInputUsesTheUnmaskedBase() throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        var base = Layer(name: "Base", content: .solidColor(.white))
+        base.vectorMask = try mask(in: CGRect(x: 2, y: 2, width: 3, height: 3))
+        var adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        adjustment.isClippingMask = true
+        let document = Document(size: IntSize(width: 8, height: 8), layers: [base, adjustment])
+        let input = try #require(document.inputOfAdjustment(adjustment.id))
+        let pixels = try display(input, compositor: Compositor(context: context))
+        #expect(pixels.pixel(0, 0) == SIMD4<Float>(repeating: 1))
+        #expect(pixels.pixel(3, 3) == SIMD4<Float>(repeating: 1))
+    }
+
     private func mask(in rect: CGRect) throws -> VectorMask {
         let points = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
                       CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
@@ -143,13 +243,13 @@ import Testing
         ])))
     }
 
-    private func display(_ document: Document, compositor: Compositor, transform: TransformPreview? = nil) throws -> PixelBuffer {
+    private func display(_ document: Document, compositor: Compositor, transform: TransformPreview? = nil, grid: DisplayGrid = .full) throws -> PixelBuffer {
         let context = compositor.context
-        let target = CanvasTarget(rect: document.bounds, grid: .full)
+        let target = CanvasTarget(rect: document.bounds, grid: grid)
         let texture = try compositor.renderForDisplay(document, dirty: .zero, target: target, transform: transform)
         let destination = try context.makeTexture(width: texture.width, height: texture.height, format: texture.pixelFormat)
         let command = try context.makeFrameCommand(label: "Vector mask display readback")
-        try ViewportComposite.copy(document.bounds, from: CompositePlane(texture: texture, origin: .zero),
+        try ViewportComposite.copy(IntRect(x: 0, y: 0, width: texture.width, height: texture.height), from: CompositePlane(texture: texture, origin: .zero),
                                    to: CompositePlane(texture: destination, origin: .zero), command: command)
         try command.complete()
         return context.readback(destination)

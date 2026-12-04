@@ -56,7 +56,11 @@ package struct LayerCoverage: Sendable {
             let stored = pixel.bounds.offset(by: pixel.origin)
             let maximum = word ? UInt32(UInt16.max) : UInt32(UInt8.max)
             let outside = UInt32(pixel.defaultValue) * 257
+            // Document-resolution outline coverage, drawn once per block for the cells along an edge that share it.
+            let side = max(1, 256 / factor) * factor
+            var blocks: [IntPoint: [UInt16]] = [:]
             for y in rect.minY..<rect.maxY {
+                if floorDiv(y * factor, side) != floorDiv((y - 1) * factor, side) { blocks.removeAll(keepingCapacity: true) }
                 for x in rect.minX..<rect.maxX {
                     let index = (y - rect.y) * rect.width + x - rect.x
                     guard codes[index] != 0 else { continue }
@@ -69,10 +73,33 @@ package struct LayerCoverage: Sendable {
                         let hit = footprint.intersection(stored)
                         let count = UInt64(footprint.area)
                         var sum = (count - UInt64(hit.area)) * UInt64(outside)
+                        var low = hit.area == footprint.area ? UInt16.max : UInt16(outside)
+                        var high = hit.area == footprint.area ? 0 : UInt16(outside)
                         for row in hit.minY..<hit.maxY {
                             for column in hit.minX..<hit.maxX {
-                                sum += UInt64(pixel.code(atDocument: IntPoint(x: column, y: row)))
+                                let code = pixel.code(atDocument: IntPoint(x: column, y: row))
+                                sum += UInt64(code)
+                                low = min(low, code)
+                                high = max(high, code)
                             }
+                        }
+                        if UInt32(codes[index]) < maximum, low != high {
+                            // Where both masks vary, average the product at document resolution.
+                            // Multiplying their averages gives coverage to disjoint areas.
+                            let block = IntRect(x: floorDiv(p.x, side) * side, y: floorDiv(p.y, side) * side, width: side, height: side)
+                            let full = try blocks[block.origin] ?? vector.codes(in: block, factor: 1, word: word)
+                            blocks[block.origin] = full
+                            var combined: UInt64 = 0
+                            for row in footprint.minY..<footprint.maxY {
+                                for column in footprint.minX..<footprint.maxX {
+                                    let code = full[(row - block.y) * side + column - block.x]
+                                    guard code != 0 else { continue }
+                                    let product = UInt32(code) * UInt32(pixel.code(atDocument: IntPoint(x: column, y: row)))
+                                    combined += UInt64((product + 32767) / 65535)
+                                }
+                            }
+                            codes[index] = UInt16((combined + count / 2) / count)
+                            continue
                         }
                         weight = UInt32((sum + count / 2) / count)
                     }
