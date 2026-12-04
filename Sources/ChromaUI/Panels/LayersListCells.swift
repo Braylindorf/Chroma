@@ -699,7 +699,6 @@ final class LayerListRowView: NSTableRowView {
 
     override func accessibilityLabel() -> String? { item.flatMap { list?.accessibilityLabel(for: $0) } }
     override func accessibilityValue() -> Any? { item.flatMap { list?.accessibilityValue(for: $0) } }
-    override func isAccessibilitySelected() -> Bool { item.map { list?.accessibilitySelected($0) ?? false } ?? false }
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { item.flatMap { list?.accessibilityActions(for: $0) } }
 }
 

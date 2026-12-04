@@ -162,7 +162,6 @@ final class LayersTableView: NSTableView {
         controller?.setDrop(nil)
     }
 
-    // The list has no row selection of its own (rows draw the document's selection).
     override func drawGrid(inClipRect clipRect: NSRect) {}
 }
 
@@ -182,6 +181,8 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
     private(set) var items: [LayerListItem] = []
     /// Layers whose effect rows are folded away (rows show by default).
     private(set) var collapsedEffects: Set<LayerID> = []
+    /// The layers whose rows the table has as selected.
+    private var shownSelection: Set<LayerID> = []
     private(set) var renaming: LayerID?
     private var responderBeforeRename: NSResponder?
     private(set) var drop: LayerDropTarget?
@@ -220,7 +221,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         t.style = .plain
         t.selectionHighlightStyle = .none
         t.allowsEmptySelection = true
-        t.allowsMultipleSelection = false
+        t.allowsMultipleSelection = true
         t.intercellSpacing = .zero
         t.backgroundColor = .clear
         t.usesAutomaticRowHeights = false
@@ -237,6 +238,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         activeID = model.active?.id
         items = makeItems()
         t.reloadData()
+        selectRows()
         v.showsEmptyNote = items.isEmpty
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                                                object: v.scroll.contentView)
@@ -283,12 +285,25 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         if structural { applyItems(animated: false) }
         refresh(change.changed)
+        if structural || selectedIDs != shownSelection { selectRows() }
         if let renaming, model.row(renaming) == nil { self.renaming = nil }
         let active = model.active?.id
         if active != activeID {
             activeID = active
             if let active { scrollToVisible(active) }
         }
+    }
+
+    private var selectedIDs: Set<LayerID> {
+        let doc = session.document
+        return doc.activeLayerID.map { doc.selectedLayerIDs.union([$0]) } ?? doc.selectedLayerIDs
+    }
+
+    /// Gives the table the document's selection, for assistive apps. The rows draw it themselves.
+    private func selectRows() {
+        shownSelection = selectedIDs
+        let rows = items.indices.filter { items[$0].isLayer && shownSelection.contains(items[$0].layerID) }
+        table?.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
     }
 
     private func effectItemCount(for row: LayerRowModel) -> Int {
@@ -413,7 +428,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         return rv
     }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+    func selectionShouldChange(in tableView: NSTableView) -> Bool { false }
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { false }
 
     // MARK: Accessibility
@@ -444,10 +459,6 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         let states = [s.isActive && s.kind == .pixels && !s.paintsMask ? "painting here" : nil,
                      s.mask?.isEnabled == false ? "layer mask off" : nil, s.vectorMask?.isEnabled == false ? "vector mask off" : nil]
         return states.compactMap { $0 }
-    }
-
-    func accessibilitySelected(_ item: LayerListItem) -> Bool {
-        item.isLayer && model.row(item.layerID)?.state.isSelected == true
     }
 
     func accessibilityActions(for item: LayerListItem) -> [NSAccessibilityCustomAction]? {

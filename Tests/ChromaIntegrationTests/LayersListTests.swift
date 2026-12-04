@@ -232,13 +232,41 @@ import Testing
         let (list, _, ids, w) = makeList()
         defer { w.close() }
         #expect(list.accessibilityLabel(for: .layer(ids[0])) == "Paint 0, pixel layer")
-        #expect(list.accessibilitySelected(.layer(ids[0])))
         let names = try #require(list.accessibilityActions(for: .layer(ids[3]))).map(\.name)
         #expect(names == ["Select", "Rename", "Blending Options", "Move up", "Move down", "Hide", "Collapse"])
         #expect(list.accessibilityLabel(for: .effect(ids[1], .dropShadow)) == "Drop Shadow")
         #expect(effectCell(list, .effect(ids[1], .dropShadow))?.accessibilityLabel() == "Drop Shadow", "the table reads its cells")
         #expect(cell(list, ids[3])?.accessibilityCustomActions()?.map(\.name) == names)
         #expect(list.accessibilityActions(for: .effects(ids[1]))?.map(\.name) == ["Edit", "Hide"])
+    }
+
+    /// The rows draw their own selection, and the table has to know it for assistive apps.
+    @Test func theTableSaysWhichLayersAreSelected() throws {
+        let (list, s, ids, w) = makeList()
+        defer { w.close() }
+        let table = try #require(list.view?.table)
+        func expect(_ names: [String], _ comment: Comment) {
+            let read = TableAccessibility(table)
+            #expect(read.selected == names && read.selectedCount == names.count, comment)
+        }
+        expect(["Paint 0, pixel layer, painting here"], "as the list opens")
+        s.selectLayer(ids[1], extend: true)
+        s.selectLayer(ids[2], extend: true)
+        expect(["Paint 2, pixel layer, painting here", "Paint 1, pixel layer", "Paint 0, pixel layer"], "three layers")
+        list.toggleEffects(ids[1])
+        expect(["Paint 2, pixel layer, painting here", "Paint 1, pixel layer", "Paint 0, pixel layer"], "the rows below moved up")
+        s.selectLayer(ids[0])
+        for step in [1, 1, -1, -1] {
+            s.moveLayer(ids[0], by: step)
+            expect(["Paint 0, pixel layer, painting here"], "a moved layer")
+        }
+        s.newLayer()
+        expect(["\(s.document.activeLayer?.name ?? ""), pixel layer, painting here"], "a new layer")
+        s.undo()
+        expect(["Paint 0, pixel layer, painting here"], "after Undo")
+        table.selectAll(nil)
+        table.deselectAll(nil)
+        expect(["Paint 0, pixel layer, painting here"], "only the document changes it")
     }
 
     // MARK: Events through the real table (hit-testing the row parts)

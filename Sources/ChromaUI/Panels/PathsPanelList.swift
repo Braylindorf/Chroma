@@ -153,14 +153,11 @@ final class PathsTableView: NSTableView {
     override func drawGrid(inClipRect clipRect: NSRect) {}
 }
 
-/// Row view that carries the row's accessibility (name, Work Path, selected).
+/// The table's row view: no system selection drawing (rows draw their own tint).
 final class PathListRowView: NSTableRowView {
-    weak var list: PathsListController?
-    var pathID: UUID?
     override func drawSelection(in dirtyRect: NSRect) {}
     override func drawBackground(in dirtyRect: NSRect) {}
-    override func accessibilityLabel() -> String? { pathID.flatMap { list?.accessibilityLabel(for: $0) } }
-    override func isAccessibilitySelected() -> Bool { pathID != nil && list?.session.pathRows.activeID == pathID }
+    override var isEmphasized: Bool { get { false } set {} }
 }
 
 // MARK: - Controller
@@ -223,6 +220,7 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
         listener = model.addListener { [weak self] change in self?.modelChanged(change) }
         items = model.rows.map(\.id)
         t.reloadData()
+        selectRow()
         v.showsEmptyNote = items.isEmpty
         return v
     }
@@ -239,10 +237,17 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
         defer { PerfSignpost.panels.endInterval("pathsList", signpost) }
         if let renaming, model.row(renaming) == nil { self.renaming = nil }
         if change.orderChanged { applyItems() }
+        if change.activeChanged || change.orderChanged { selectRow() }
         if change.activeChanged || change.canvasChanged { refresh(nil) } else { refresh(change.changed) }
         if change.activeChanged, let id = model.activeID, let row = items.firstIndex(of: id) {
             table?.scrollRowToVisible(row)
         }
+    }
+
+    /// Gives the table the active path, for assistive apps. The rows draw it themselves.
+    private func selectRow() {
+        let row = model.activeID.flatMap { items.firstIndex(of: $0) }
+        table?.selectRowIndexes(row.map { [$0] } ?? [], byExtendingSelection: false)
     }
 
     private func applyItems() {
@@ -284,7 +289,6 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
         guard let table, row < items.count, let r = model.row(items[row]) else { return }
         (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? PathRowCell)?
             .configure(r, canvas: model.canvas, decoration(for: r.id), renameText: renameText(r))
-        if let rv = table.rowView(atRow: row, makeIfNecessary: false) as? PathListRowView { rv.pathID = r.id; rv.list = self }
     }
 
     private func decoration(for id: UUID) -> PathRowDecoration {
@@ -308,17 +312,25 @@ final class PathsListController: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let rv = PathListRowView()
-        rv.list = self
-        rv.pathID = row < items.count ? items[row] : nil
-        return rv
+        PathListRowView()
     }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+    func selectionShouldChange(in tableView: NSTableView) -> Bool { false }
 
     func accessibilityLabel(for id: UUID) -> String? {
         guard let r = model.row(id) else { return nil }
         return r.isWorkPath ? "\(r.name), unsaved" : r.name
+    }
+
+    func accessibilityActions(for id: UUID) -> [NSAccessibilityCustomAction] {
+        func action(_ name: String, _ body: @escaping @MainActor (PathsListController) -> Void) -> NSAccessibilityCustomAction {
+            NSAccessibilityCustomAction(name: name) { [weak self] in
+                guard let self else { return false }
+                MainActor.assumeIsolated { body(self) }
+                return true
+            }
+        }
+        return [action("Select") { $0.select(id) }, action("Rename") { $0.beginRename(id) }]
     }
 
     // MARK: Selection

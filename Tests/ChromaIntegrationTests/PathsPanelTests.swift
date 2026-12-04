@@ -38,6 +38,34 @@ import Testing
         return saved.map(\.id) + (work.map { [$0.id] } ?? [])
     }
 
+    /// The rows draw their own selection, and the table has to know it for assistive apps.
+    @Test func assistiveAppsHearThePathsAndTheActiveOne() throws {
+        let s = makeSession()
+        let ids = addPaths(s, saved: [square("Left", 1, 1, 9, 9), square("Right", 20, 1, 29, 9)], work: square("Work Path", 2, 2, 8, 8))
+        s.selectPath(ids[1])
+        let (list, w) = hostList(s)
+        defer { w.close() }
+        let table = try #require(list.view?.table)
+        #expect(TableAccessibility(table).rows.map(\.name) == ["Left", "Right", "Work Path, unsaved"])
+        #expect(TableAccessibility(table).selected == ["Right"] && TableAccessibility(table).selectedCount == 1)
+        for index in [0, 2] {
+            s.movePath(ids[1], to: index)
+            #expect(TableAccessibility(table).selected == ["Right"], "moved to \(index)")
+        }
+        s.deletePath(ids[0])
+        #expect(TableAccessibility(table).selected == [s.document.activePath?.name].compactMap(\.self), "the rows moved up")
+        let actions = try #require(cell(list, ids[2])?.accessibilityCustomActions())
+        #expect(actions.map(\.name) == ["Select", "Rename"])
+        #expect(actions[0].handler?() == true && s.document.activePathID == ids[2])
+        #expect(TableAccessibility(table).selected == ["Work Path, unsaved"])
+        table.deselectAll(nil)
+        #expect(TableAccessibility(table).selected == ["Work Path, unsaved"], "only the document changes it")
+        s.selectPath(nil)
+        #expect(TableAccessibility(table).selectedCount == 0)
+        s.selectPath(ids[1])
+        #expect(actions[1].handler?() == true && list.renaming == ids[2])
+    }
+
     private func pixel(_ s: EditorSession, _ x: Int, _ y: Int) throws -> SIMD4<Float> {
         let raster = try #require(s.document.activeLayer?.raster)
         return raster.pixel(atDocument: IntPoint(x: x, y: y))

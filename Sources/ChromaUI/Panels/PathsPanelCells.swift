@@ -25,6 +25,9 @@ final class PathRowCell: LayerListRowBase, NSTextFieldDelegate {
     private var renameBox: RenameFieldBox?
     private var nameSize: NSSize = .zero
 
+    override func accessibilityLabel() -> String? { id.flatMap { list?.accessibilityLabel(for: $0) } }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { id.flatMap { list?.accessibilityActions(for: $0) } }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = Self.identifier
