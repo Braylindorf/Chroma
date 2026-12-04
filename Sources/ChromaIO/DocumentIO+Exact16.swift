@@ -78,7 +78,7 @@ extension DocumentIO {
     package static func encodeExact16Clipboard(_ raster: RasterContent, size: IntSize,
                                                 mode: ColorMode, profile: WorkingColorProfile) throws -> Data {
         guard raster.surface.format == .rgba16u, !size.isEmpty, size.width <= 100_000, size.height <= 100_000,
-              mode == .rgb || mode == .grayscale,
+              mode == .rgb || mode == .grayscale || mode == .lab,
               (profile.graySpace != nil) == (mode == .grayscale) else {
             throw IOError.unsupportedFormat("this exact 16-bit clipboard layout")
         }

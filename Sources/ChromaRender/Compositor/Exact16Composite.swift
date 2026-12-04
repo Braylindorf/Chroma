@@ -9,10 +9,10 @@ extension Compositor {
                                     whiteMatte: Bool = false, retaining baseline: RasterContent? = nil,
                                     selection: Selection? = nil, region: IntRect? = nil,
                                     canvas: IntRect? = nil, effectDomain: IntRect? = nil) throws -> RasterContent {
-        guard document.bitDepth == .sixteen, document.colorMode == .rgb || document.colorMode == .grayscale,
-              !document.bounds.isEmpty else {
-            throw RenderError.commandFailure("The exact composite requires a 16-bit RGB or Grayscale document.")
+        if let reason = Document.exactCompositeReason(mode: document.colorMode, depth: document.bitDepth) {
+            throw RenderError.commandFailure(reason)
         }
+        guard !document.bounds.isEmpty else { throw RenderError.commandFailure("The canvas is empty.") }
         // Effects and fills measure themselves against the canvas, so a partial region keeps the document's.
         let canvas = canvas ?? document.bounds
         let region = region?.intersection(effectDomain ?? canvas) ?? document.bounds

@@ -35,7 +35,7 @@ final class MagneticTraceGesture {
         let snapshot = ctx.document
         if let exact = ctx.exactCompositeSource() {
             source = { .exact(try exact($0), $0, maxDimension: $1) }
-        // Tracing doesn't need exact samples, so 16-bit Lab, which has no exact composite, uses this image too.
+        // Edge tracing can use the analysis image when an exact source is unnecessary or unavailable.
         } else if ctx.document.exact16BitEditingUnavailableReason == nil || ctx.document.exactCompositeReason != nil,
                   let analysis = ctx.foregroundAnalysisSource() {
             source = {

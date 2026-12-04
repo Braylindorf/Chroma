@@ -161,13 +161,21 @@ public struct TextLayout {
     /// The font for a PostScript name, falling back to the system font when it isn't installed.
     public static func font(named name: String, size: Double) -> CTFont {
         let s = CGFloat(max(size, 0.5))
-        let f = CTFontCreateWithName(name as CFString, s, nil)
-        let ps = CTFontCopyPostScriptName(f) as String
-        if ps.caseInsensitiveCompare(name) == .orderedSame { return f }
+        let font = CTFontCreateWithName(name as CFString, s, nil)
+        if matches(font, named: name) { return font }
+        return CTFontCreateUIFontForLanguage(.system, s, nil) ?? font
+    }
+
+    package static func isFontInstalled(_ name: String) -> Bool {
+        matches(CTFontCreateWithName(name as CFString, 12, nil), named: name)
+    }
+
+    private static func matches(_ font: CTFont, named name: String) -> Bool {
+        let postScript = CTFontCopyPostScriptName(font) as String
+        if postScript.caseInsensitiveCompare(name) == .orderedSame { return true }
         // Accept a family name too ("Helvetica Neue").
-        let family = CTFontCopyFamilyName(f) as String
-        if family.caseInsensitiveCompare(name) == .orderedSame { return f }
-        return CTFontCreateUIFontForLanguage(.system, s, nil) ?? f
+        let family = CTFontCopyFamilyName(font) as String
+        return family.caseInsensitiveCompare(name) == .orderedSame
     }
 
     /// Distance from the frame top to the first baseline (the Type tool clicks on a baseline).

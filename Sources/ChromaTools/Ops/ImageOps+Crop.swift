@@ -91,8 +91,8 @@ extension ImageOps {
                 board.rect = IntRect(enclosing: shifted.applying(scaled))
                 layer.artboard = board
             }
-            // Vector geometry remains editable. Exact rendered caches are resampled from
-            // their original plane, and other caches are rendered at their final geometry.
+            // Update the vector before rendering. An authoritative cache uses the combined mapping
+            // so it is sampled only once.
             let originalMask = layer.mask
             let originalVectorMask = layer.vectorMask
             layer.mask = nil

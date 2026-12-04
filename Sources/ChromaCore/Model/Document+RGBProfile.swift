@@ -76,15 +76,8 @@ private struct WorkingProfileEdit {
             shape.fill = try shape.fill.map(color)
             shape.stroke = try shape.stroke.map(color)
             layer.content = .shape(shape, rendered: rendered)
-        case .adjustment(.blackAndWhite(var value)):
-            value.tint = try value.tint.map(color)
-            layer.content = .adjustment(.blackAndWhite(value))
-        case .adjustment(.photoFilter(var value)):
-            value.color = try color(value.color)
-            layer.content = .adjustment(.photoFilter(value))
-        case .adjustment(.gradientMap(var value)):
-            value.gradient = try value.gradient.mappingColors(color)
-            layer.content = .adjustment(.gradientMap(value))
+        case .adjustment(let value):
+            layer.content = .adjustment(try value.mappingColors(color))
         default: break
         }
         if var board = layer.artboard, board.background != .transparent {

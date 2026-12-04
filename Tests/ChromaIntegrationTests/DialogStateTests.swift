@@ -293,10 +293,9 @@ import Testing
         #expect(new != nil && sampler.problem == nil && sampler.preview != nil)
     }
 
-    /// The exact composite refuses Lab, and any other preview can fail to read.
-    @Test(arguments: [false, true]) func colorRangeDialogShowsTheProblemAndDisablesOK(lab: Bool) async throws {
-        let session = try Self.session(lab ? .lab : .rgb, lab ? .sixteen : .eight)
-        let problem = lab ? "This needs a 16-bit RGB or Grayscale document." : "Couldn’t sample the composite: The tile is missing."
+    @Test(arguments: [ColorMode.rgb, .lab]) func colorRangeDialogShowsTheProblemAndDisablesOK(mode: ColorMode) async throws {
+        let session = try Self.session(mode, .sixteen)
+        let problem = "Couldn’t sample the composite: The tile is missing."
         let host = HostedDialog(ColorRangeDialog(read: { _ in throw Unreadable() }).environment(session).environment(session.app))
         defer { host.close() }
         let ok = try await host.element("OK") { !$0.isEnabled }
@@ -307,9 +306,9 @@ import Testing
         #expect(!shown.contains("Selection preview: white is selected"))
     }
 
-    @Test(arguments: [BitDepth.eight, .sixteen])
-    func colorRangeDialogEnablesOKWhenTheCompositeReads(depth: BitDepth) async throws {
-        let session = try Self.session(.rgb, depth)
+    @Test(arguments: [ColorMode.rgb, .lab], [BitDepth.eight, .sixteen])
+    func colorRangeDialogEnablesOKWhenTheCompositeReads(mode: ColorMode, depth: BitDepth) async throws {
+        let session = try Self.session(mode, depth)
         let host = HostedDialog(ColorRangeDialog().environment(session).environment(session.app))
         defer { host.close() }
         let ok = try await host.element("OK") { $0.isEnabled }

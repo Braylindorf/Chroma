@@ -195,8 +195,8 @@ or target raster’s format.
   Masks filter coverage directly as words and mix in their outside default at the edges. The
   Double reference checks RGB, alpha and mask words within one code. Unchanged dimensions retain
   the original tiles and mask revision.
-- Arbitrary canvas rotation and Straighten Layer use the same sampler for raster planes, cached
-  vector rasters and word masks. Quarter turns with integer grid alignment permute words. The
+- Arbitrary canvas rotation and Straighten Layer use the same sampler for raster planes and word
+  masks. Quarter turns with integer grid alignment permute words. The
   arbitrary rotation test checks bilinear color, alpha and mask results within one UInt16 code.
   A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Byte and word
   mask maps share a 67,108,864-sample limit. A geometry edit requiring a larger word mask stops
@@ -219,7 +219,10 @@ or target raster’s format.
   selection scaling within one UInt16 code of a bilinear Double reference.
 - Core Text and shape tools draw exact vector caches into bounded associated Float32 bands.
   `Exact16VectorRasterizer` encodes directly into destination tiles and compares candidates
-  against the committed raster.
+  against the committed raster. Affine transforms and Image Size redraw editable geometry in
+  native storage. Whole-pixel moves, flips and quarter turns move the cached words directly.
+  Transforms resample an imported or destructively cropped plane, or text whose font is unavailable,
+  from its cache to preserve the appearance. Perspective Free Transform requires pixel layers.
   Rasterizing a type or shape layer retains its native cache. Tests check authored color and
   coverage within one UInt16 code and verify that returning a live edit to its baseline reuses
   the original tiles.

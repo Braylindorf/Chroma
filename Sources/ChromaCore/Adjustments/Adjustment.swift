@@ -265,6 +265,23 @@ public enum AdjustmentKind: String, Codable, Sendable, CaseIterable, Identifiabl
 }
 
 extension Adjustment {
+    /// Converts authored paint carried by an adjustment.
+    package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> Adjustment {
+        switch self {
+        case .blackAndWhite(var value):
+            value.tint = try value.tint.map(color)
+            return .blackAndWhite(value)
+        case .photoFilter(var value):
+            value.color = try color(value.color)
+            return .photoFilter(value)
+        case .gradientMap(var value):
+            value.gradient = try value.gradient.mappingColors(color)
+            return .gradientMap(value)
+        default:
+            return self
+        }
+    }
+
     /// The adjustment as it acts on pixels encoded in `profile`. Exposure multiplies light, so it needs the
     /// profile's tone response; every other adjustment works on the encoded values alone.
     public func resolved(for profile: WorkingColorProfile) -> Adjustment {

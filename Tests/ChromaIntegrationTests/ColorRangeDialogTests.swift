@@ -11,7 +11,7 @@ import Testing
 /// its own.
 @Suite(.serialized) struct ColorRangeDialogTests {
     static let modes: [(PickedDepth, ColorMode)] = [(.eight, .rgb), (.sixteen, .rgb), (.thirtyTwo, .rgb),
-                                                    (.eight, .grayscale), (.sixteen, .grayscale), (.eight, .lab)]
+                                                    (.eight, .grayscale), (.sixteen, .grayscale), (.eight, .lab), (.sixteen, .lab)]
 
     /// Click, plus, minus, Shift, Option and Invert, each one step that undoes and redoes.
     @Test(arguments: modes) func sampledColorsMakeTheSelection(_ depth: PickedDepth, _ mode: ColorMode) async {

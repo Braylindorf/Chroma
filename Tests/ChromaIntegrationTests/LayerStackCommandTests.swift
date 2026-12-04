@@ -78,19 +78,6 @@ import Testing
         #expect(s.document.layer(lower.id)?.raster?.pixel(atDocument: IntPoint(x: 4, y: 4)).z == 1)
     }
 
-    @Test func mergingAndFlattening16BitLabSayWhyTheyCannot() {
-        let s = session([layer("A", format: .rgba16u), layer("B", format: .rgba16u)], active: LayerID(), format: .rgba16u, mode: .lab)
-        let reason = "This needs a 16-bit RGB or Grayscale document."
-        #expect(s.availability.mergeVisible == reason)
-        #expect(s.availability.flatten == reason)
-        for command in [s.mergeVisible, s.flattenImage] {
-            s.showMessage("")
-            command()
-            #expect(s.statusMessage == reason)
-        }
-        #expect(s.document.layers.count == 2)
-    }
-
     /// Flattening one layer still bakes its opacity, its effects and the white behind it.
     @Test func flattenIsRefusedOnlyWhenNothingIsLeftToFlatten() {
         var faded = layer("Faded", .black)

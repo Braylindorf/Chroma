@@ -4,10 +4,9 @@ import ChromaTools
 @testable import ChromaUI
 import Testing
 
-/// Commands that read the exact 16-bit composite say why they can't in a 16-bit Lab document, and work everywhere else.
+/// Composite commands use the document’s working samples in each additive mode.
 @MainActor
 @Suite(.serialized) struct ExactCompositeAvailabilityTests {
-    private static let reason = "This needs a 16-bit RGB or Grayscale document."
     nonisolated static let documents: [(ColorMode, PixelFormat)] = [
         (.rgb, .rgba8), (.rgb, .rgba16u), (.rgb, .rgba32f), (.grayscale, .rgba8), (.grayscale, .rgba16u), (.lab, .rgba8), (.lab, .rgba16u),
     ]
@@ -20,7 +19,8 @@ import Testing
         doc.colorMode = mode
         if mode == .grayscale { doc.colorProfile = .genericGray() }
         doc.setActiveLayer(doc.layers[0].id)
-        return EditorSession(document: doc, name: "Halves", app: AppModel())
+        let defaults = TestDefaults.make(#function)
+        return EditorSession(document: doc, name: "Halves", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
     }
 
     private func selectPatch(_ s: EditorSession) {
@@ -30,51 +30,59 @@ import Testing
         s.statusMessage = nil
     }
 
-    @Test(arguments: documents) func colorSelectionsWorkOrSayWhy(_ mode: ColorMode, _ format: PixelFormat) {
-        let refuses = mode == .lab && format == .rgba16u
+    @Test(arguments: documents) func colorSelectionsWork(_ mode: ColorMode, _ format: PixelFormat) {
         let s = session(mode, format)
         selectPatch(s)
-        #expect(s.inkReason(.colorSelection) == (refuses ? Self.reason : nil))
+        #expect(s.inkReason(.colorSelection) == nil)
         s.activeDialog = .colorRange
-        #expect((s.activeDialog == nil) == refuses && s.statusMessage == (refuses ? Self.reason : nil))
+        #expect(s.activeDialog != nil && s.statusMessage == nil)
         s.activeDialog = nil
         for command in [{ s.growSelection(similar: false) }, { s.growSelection(similar: true) },
                         { _ = s.selectColorRange(.black, fuzziness: 10) }] {
             selectPatch(s)
             let before = s.document.selection
             command()
-            #expect((s.document.selection == before) == refuses, "\(mode) \(format)")
-            #expect(s.statusMessage == (refuses ? Self.reason : nil), "\(mode) \(format)")
+            #expect(s.document.selection != before, "\(mode) \(format)")
+            #expect(s.statusMessage == nil, "\(mode) \(format)")
         }
     }
 
-    @Test(arguments: documents) func copyMergedAndPatternsWorkOrSayWhy(_ mode: ColorMode, _ format: PixelFormat) {
-        let refuses = mode == .lab && format == .rgba16u
+    @Test(arguments: documents) func copyMergedAndPatternsWork(_ mode: ColorMode, _ format: PixelFormat) {
         let s = session(mode, format)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        #expect(s.inkReason(.copyMerged) == (refuses ? Self.reason : nil))
+        #expect(s.inkReason(.copyMerged) == nil)
         s.copy(merged: true, to: pasteboard)
-        #expect((pasteboard.types ?? []).isEmpty == refuses, "\(mode) \(format)")
-        if refuses { #expect(s.statusMessage == Self.reason) }
+        #expect(pasteboard.data(forType: .png) != nil, "\(mode) \(format)")
         // A layer with pixels defines a pattern from them. Any other layer uses the composite.
         #expect(s.availability.definePattern == nil)
         s.addAdjustmentLayer(.invert, clipToBelow: false)
-        #expect(s.availability.definePattern == (refuses ? Self.reason : nil))
+        #expect(s.availability.definePattern == nil)
     }
 
     @Test(arguments: [ToolID.magicWand, .paintBucket, .magicEraser])
-    func toolsThatSampleAllLayersSayWhy(_ id: ToolID) {
+    func toolsSampleAllLayersInExactLab(_ id: ToolID) {
         let s = session(.lab, .rgba16u)
         s.app.toolOptions.selection.wandSampleAllLayers = true
         s.app.toolOptions.paint.fillSampleAllLayers = true
         s.app.toolOptions.paint.magicEraserSampleAllLayers = true
+        s.foregroundColor = .white
+        #expect(s.observedToolUnavailableReason(id) == nil)
         s.selectTool(id)
         let steps = s.history.entries.count
         let event = ToolEvent(location: CGPoint(x: 5.5, y: 5.5), clickCount: 1)
         s.activeTool.mouseDown(event, s)
         s.activeTool.mouseUp(event, s)
-        #expect(s.statusMessage == Self.reason, "\(id)")
-        #expect(s.history.entries.count == steps && s.document.selection == nil)
+        s.endPendingToolEdits()
+        #expect(s.statusMessage == nil, "\(id)")
+        #expect(s.history.entries.count == steps + 1)
+        if id == .magicWand {
+            #expect(s.document.selection?.mask[5, 5] == 255)
+            #expect(s.document.selection?.mask[24, 5] == 0)
+        } else if id == .paintBucket {
+            #expect(s.document.activeLayer?.raster?.exact16Pixel(at: .init(x: 5, y: 5)) == SIMD4(repeating: .max))
+        } else {
+            #expect(s.document.activeLayer?.raster?.exact16Pixel(at: .init(x: 5, y: 5))?.w == 0)
+        }
     }
 }

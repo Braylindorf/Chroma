@@ -43,7 +43,11 @@ caches into the requested representation and widens layer masks for UInt16 stora
 
 [`ColorMode.constrained`](../../Sources/ChromaCore/Model/ModeColor.swift) preserves coverage, uses the legacy luma for 32-bit Grayscale,
 thresholds Bitmap at 0.5 and clamps authored Lab colors to 0…1 in the RGB carrier.
-[`Document.constrainEdits`](../../Sources/ChromaCore/Model/ModeColor.swift) revisits changed Grayscale and Bitmap tiles after edits.
+[`Document.constrainEdits`](../../Sources/ChromaCore/Model/ModeColor.swift) revisits changed Grayscale and Bitmap tiles after edits,
+including exact UInt16 tiles and their straight color under zero alpha. Neutral Gray codes and
+untouched tiles retain their storage and versions. The same projection applies to authored paint in
+fills, text, shapes, artboard backgrounds, layer effects, Black & White tints, Photo Filter colors and
+Gradient Map stops.
 [`Document.convertingLabMode`](../../Sources/ChromaCore/Model/LabProjection.swift) validates the RGB carrier with
 `.openPreserving` and skips the Lab round trip when returning to RGB with the same carrier ICC.
 `LabProjection` passes straight colors through PrismColor D50 Lab using Color Settings intent and black point compensation.

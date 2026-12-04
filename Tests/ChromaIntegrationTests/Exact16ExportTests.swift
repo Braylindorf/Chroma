@@ -40,9 +40,10 @@ import zlib
         }
     }
 
-    @MainActor @Test(arguments: [false, true])
-    func sliceAndArtboardPNGsUseTheScopedFloat32Composite(artboard: Bool) throws {
+    @MainActor @Test(arguments: [ColorMode.rgb, .lab], [false, true])
+    func sliceAndArtboardPNGsUseTheScopedFloat32Composite(mode: ColorMode, artboard: Bool) throws {
         var document = Self.fixture()
+        document.colorMode = mode
         let inputs = document.layers
         let area = IntRect(x: 4, y: 2, width: 10, height: 61)
         if artboard {

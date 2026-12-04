@@ -5,7 +5,8 @@ import ChromaIO
 import Testing
 
 @MainActor @Suite struct Exact16CopyMergedTests {
-    @Test func copyMergedWeightsFinalCoverageBeforeEncoding() throws {
+    @Test(arguments: [ColorMode.rgb, .lab])
+    func copyMergedWeightsFinalCoverageBeforeEncoding(mode: ColorMode) throws {
         let size = IntSize(width: 520, height: 7)
         let point = IntPoint(x: 10, y: 2)
         let clear = IntPoint(x: 12, y: 2)
@@ -22,11 +23,13 @@ import Testing
         var top = Layer(name: "Above", content: .pixels(upper))
         top.opacity = 0.69327
         var document = Document(size: size, pixelFormat: .rgba16f, layers: [base, top])
+        document.colorMode = mode
         var mask = GrayBuffer(size: size)
         mask[point.x, point.y] = 143
         mask[clear.x, clear.y] = 255
         document.selection = Selection(mask: mask)
-        let session = EditorSession(document: document, name: "Copy Merged", app: AppModel())
+        let defaults = TestDefaults.make(#function)
+        let session = EditorSession(document: document, name: "Copy Merged", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
         let entry = session.history.current.id
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

@@ -3,8 +3,8 @@ import ChromaCore
 import Testing
 
 @MainActor @Suite struct Exact16FlattenTests {
-    @Test(arguments: [PixelFormat.rgba16u, .rgba16f])
-    func flattenKeepsFloat32ThroughGroupClippingMaskAdjustmentAndShadow(format: PixelFormat) throws {
+    @Test(arguments: [ColorMode.rgb, .lab], [PixelFormat.rgba16u, .rgba16f])
+    func flattenKeepsFloat32ThroughGroupClippingMaskAdjustmentAndShadow(mode: ColorMode, format: PixelFormat) throws {
         let size = IntSize(width: 14, height: 9)
         let point = IntPoint(x: 7, y: 4)
         let rect = IntRect(origin: point, size: IntSize(width: 1, height: 1))
@@ -41,8 +41,10 @@ import Testing
         group.mask = mask
         var invert = Layer(name: "Invert", content: .adjustment(.invert))
         invert.opacity = 0.62381
-        let document = Document(size: size, pixelFormat: format, layers: [bottom, group, invert])
-        let session = EditorSession(document: document, name: "Flatten", app: AppModel())
+        var document = Document(size: size, pixelFormat: format, layers: [bottom, group, invert])
+        document.colorMode = mode
+        let defaults = TestDefaults.make(#function)
+        let session = EditorSession(document: document, name: "Flatten", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
 
         func straight(_ words: SIMD4<UInt16>) -> SIMD4<Double> {
             SIMD4<Double>(words) / 65535

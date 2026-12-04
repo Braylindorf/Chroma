@@ -1,6 +1,7 @@
 import ChromaCore
 import ChromaTools
 import CoreGraphics
+import Foundation
 @testable import ChromaUI
 import Testing
 
@@ -97,6 +98,146 @@ import Testing
         #expect(session.document.activeLayer?.kind == .shape)
     }
 
+    @Test(arguments: [false, true], [(false, PixelFormat.rgba16u), (true, PixelFormat.rgba16u),
+                                     (false, PixelFormat.rgba16f), (true, PixelFormat.rgba16f)])
+    func geometryMatchesFreshVectorRender(isText: Bool, route: (imageSize: Bool, documentFormat: PixelFormat)) throws {
+        let session = makeSession(format: route.documentFormat)
+        let space = session.document.colorSpace
+        let style = TextRunStyle(fontName: "HelveticaNeue-Bold", fontSize: 23, color: second, isUnderlined: true)
+        let text = TextContent(string: "Type", fontSize: 19, color: color, origin: CGPoint(x: 24, y: 25))
+            .applyingCharacterStyle(style, to: NSRange(location: 1, length: 2))
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 4.25),
+                                 rect: CGRect(x: 25, y: 25, width: 40, height: 30),
+                                 fill: color, stroke: second, strokeWidth: 2.25)
+        var layer = isText
+            ? Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: space, format: .rgba16u)))
+            : Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space, format: .rgba16u)))
+        var mask = LayerMask(size: .init(width: 38, height: 27), fill: 143, origin: .init(x: 24, y: 24))
+        mask.promoteTo16Bit()
+        layer.mask = mask
+        let original = layer
+        session.perform("Add vector") { $0.layers = [original]; $0.setActiveLayer(original.id) }
+        if route.imageSize {
+            session.resizeImage(to: .init(width: 237, height: 156), interpolation: .bilinear, resolution: 72)
+        } else {
+            SelectionTools.beginFreeTransform(session)
+            let box = try #require(SelectionTools.transformReadout(session)?.box)
+            SelectionTools.enterTransformNumber(134.5, for: .width, box: box, in: session)
+            SelectionTools.enterTransformNumber(11.25, for: .angle, box: box, in: session)
+            session.activeTool.commitPending(session)
+        }
+        let output = try #require(session.document.layer(layer.id))
+        let actual = try #require(output.raster)
+        #expect(actual.surface.format == .rgba16u)
+        let fresh: RasterContent
+        switch output.content {
+        case .text(let edited, _): fresh = TextRenderer.render(edited, colorSpace: space, format: .rgba16u)
+        case .shape(let edited, _): fresh = ShapeRenderer.render(edited, colorSpace: space, format: .rgba16u)
+        default: Issue.record("The layer lost its editable content."); return
+        }
+        let bounds = try #require(fresh.planeBounds()).union(try #require(actual.planeBounds()))
+        let differs = (bounds.minY..<bounds.maxY).contains { y in
+            (bounds.minX..<bounds.maxX).contains { x in
+                let p = IntPoint(x: x, y: y)
+                return fresh.exact16Pixel(at: p) != actual.exact16Pixel(at: p)
+            }
+        }
+        #expect(!differs)
+        #expect(output.mask?.revision != mask.revision && output.mask?.wordBuffer != nil)
+        session.undo()
+        #expect(session.document.layer(layer.id)?.raster?.surface.storageRevision == original.raster?.surface.storageRevision)
+        #expect(session.document.layer(layer.id)?.mask?.wordBuffer == mask.wordBuffer)
+        session.redo()
+        #expect(session.document.layer(layer.id)?.raster?.surface.storageRevision == actual.surface.storageRevision)
+        #expect(session.document.layer(layer.id)?.mask?.wordBuffer == output.mask?.wordBuffer)
+    }
+
+    @Test(arguments: [false, true])
+    func imageSizeKeepsADeclaredPlaneOrMissingFontCache(missingFont: Bool) throws {
+        let session = makeSession()
+        let bounds = IntRect(x: 24, y: 24, width: 8, height: 8)
+        let words = SIMD4<UInt16>(43149, 39523, 57931, 62017)
+        var cache = RasterContent(format: .rgba16u)
+        cache.editExact16(in: bounds) { _, _ in words }
+        if !missingFont { cache.declaredExtent = bounds }
+        let text = TextContent(string: "T", fontSize: 19, origin: bounds.origin.cgPoint)
+            .applyingCharacterStyle(.init(fontName: "Chroma Test Missing Typeface"), to: NSRange(location: 0, length: 1))
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 25, y: 25, width: 30, height: 20))
+        let layer = missingFont
+            ? Layer(name: "Type", content: .text(text, rendered: cache))
+            : Layer(name: "Shape", content: .shape(shape, rendered: cache))
+        session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
+        session.resizeImage(to: .init(width: 320, height: 220), interpolation: .nearestNeighbor, resolution: 72)
+        let raster = try #require(session.document.activeLayer?.raster)
+        #expect(raster.exact16Pixel(at: .init(x: 52, y: 52)) == words)
+        #expect(raster.contentBounds() == IntRect(x: 48, y: 48, width: 16, height: 16))
+    }
+
+    @Test func imageSizeDoesNotBringBackTheCutSideOfAShape() throws {
+        let session = makeSession()
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 0),
+                                 rect: CGRect(x: 16, y: 24, width: 32, height: 16))
+        let raster = ShapeRenderer.render(shape, colorSpace: session.document.colorSpace, format: .rgba16u)
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: raster))
+        session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
+        session.transformDocument("Crop") {
+            ImageOps.crop($0, to: IntRect(x: 32, y: 0, width: 80, height: 55))
+        }
+        session.resizeImage(to: .init(width: 160, height: 110), interpolation: .nearestNeighbor, resolution: 72)
+        let output = try #require(session.document.activeLayer?.raster)
+        #expect(output.contentBounds() == IntRect(x: 0, y: 48, width: 32, height: 32))
+        #expect(output.exact16Pixel(at: .init(x: -1, y: 50)) == .zero)
+    }
+
+    /// Editing a cropped shape draws it again, so a later resize has no reason to keep the old samples.
+    @Test func anEditedShapeIsDrawnAgainByALaterImageSize() throws {
+        let session = makeSession()
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 16, y: 12, width: 33, height: 21), fill: color)
+        let space = session.document.colorSpace
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space, format: .rgba16u)))
+        session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
+        session.transformDocument("Crop") { ImageOps.crop($0, to: IntRect(x: 32, y: 0, width: 80, height: 55)) }
+        guard case .shape(var edited, let cut)? = session.document.activeLayer?.content else {
+            Issue.record("The layer lost its editable content.")
+            return
+        }
+        #expect(cut.declaredExtent != nil)
+        edited.fill = second
+        session.updateShape(layer.id, edited, commit: "Fill")
+        session.resizeImage(to: .init(width: 160, height: 110), interpolation: .nearestNeighbor, resolution: 72)
+        guard case .shape(let resized, let actual)? = session.document.activeLayer?.content else {
+            Issue.record("The layer lost its editable content.")
+            return
+        }
+        let fresh = ShapeRenderer.render(resized, colorSpace: space, format: .rgba16u)
+        let bounds = try #require(fresh.planeBounds()).union(try #require(actual.planeBounds()))
+        let differs = (bounds.minY..<bounds.maxY).contains { y in
+            (bounds.minX..<bounds.maxX).contains { x in
+                fresh.exact16Pixel(at: IntPoint(x: x, y: y)) != actual.exact16Pixel(at: IntPoint(x: x, y: y))
+            }
+        }
+        #expect(!differs)
+    }
+
+    @Test func exactVectorPermutationsKeepCacheWordsAndPerspectiveRemainsUnavailable() throws {
+        let session = makeSession()
+        let p = IntPoint(x: 24, y: 29)
+        let words = SIMD4<UInt16>(43149, 39523, 57931, 62017)
+        var cache = RasterContent(format: .rgba16u)
+        cache.editExact16(in: IntRect(origin: p, size: .init(width: 1, height: 1))) { _, _ in words }
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 24, y: 29, width: 2, height: 2))
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: cache))
+        session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
+        #expect(SelectionTools.layerTransformReason(in: session.document, mode: .perspective) != nil)
+        for turn: TransformRepeat in [.turn(.clockwise90), .flip(horizontal: true)] {
+            SelectionTools.applyLayerTransform(turn, named: "Permute shape", in: session)
+            let raster = try #require(session.document.activeLayer?.raster)
+            let point = try #require(raster.contentBounds()?.origin)
+            #expect(raster.exact16Pixel(at: point) == words)
+            #expect(session.document.activeLayer?.kind == .shape)
+        }
+    }
+
     private func verify(_ raster: RasterContent, at point: IntPoint, color: RGBA) throws {
         #expect(raster.surface.format == .rgba16u)
         let actual = try #require(raster.exact16Pixel(at: point))
@@ -106,8 +247,9 @@ import Testing
         }
     }
 
-    private func makeSession() -> EditorSession {
-        let document = Document(size: .init(width: 160, height: 110), pixelFormat: .rgba16u)
-        return EditorSession(document: document, name: "Exact Vector", app: AppModel())
+    private func makeSession(format: PixelFormat = .rgba16u) -> EditorSession {
+        let document = Document(size: .init(width: 160, height: 110), pixelFormat: format)
+        let defaults = TestDefaults.make(#function)
+        return EditorSession(document: document, name: "Exact Vector", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
     }
 }

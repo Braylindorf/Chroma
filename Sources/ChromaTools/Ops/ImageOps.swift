@@ -138,9 +138,18 @@ public enum ImageOps {
     }
 
     static func clipRaster(_ layer: inout Layer, to bounds: IntRect, format: PixelFormat) {
+        let vector = layer.kind == .text || layer.kind == .shape
         layer.withRaster { raster in
             if raster.surface.format == .rgba16u {
-                raster = raster.clippingExact16(to: bounds)
+                if vector, let source = raster.planeBounds(), !bounds.contains(source) {
+                    let kept = source.intersection(bounds)
+                    // Preserve the cut even when every sample lies outside the crop.
+                    let extent = kept.isEmpty ? IntRect(origin: bounds.origin, size: .init(width: 1, height: 1)) : kept
+                    raster = raster.clippingExact16(to: bounds)
+                    raster.declaredExtent = extent.offset(by: .zero - raster.offset)
+                } else {
+                    raster = raster.clippingExact16(to: bounds)
+                }
             } else {
                 let format = format == .rgba16u ? raster.surface.format : format
                 if let clipped = ImageResampler.raster(raster, source: bounds, mapping: ImageMapping(.identity),

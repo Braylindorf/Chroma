@@ -449,9 +449,13 @@ public struct TiledSurface: Sendable {
         }
     }
 
-    /// Read-modify-write of a rectangle. Use for brush dabs, filters, fills.
+    /// Read-modify-write through a half-float working buffer. Use native word edits for exact UInt16 tiles.
     public mutating func modify(_ rect: IntRect, _ body: (inout PixelBuffer) throws -> Void) rethrows {
-        guard format != .rgba16u, !rect.isEmpty else { return }
+        guard format != .rgba16u else {
+            assertionFailure("TiledSurface.modify cannot edit exact UInt16 tiles.")
+            return
+        }
+        guard !rect.isEmpty else { return }
         var buf = read(rect)
         try body(&buf)
         precondition(buf.width == rect.width && buf.height == rect.height, "modify() must not resize the buffer")

@@ -175,6 +175,15 @@ private struct ModeProjection: @unchecked Sendable {
     }
 
     func skips(_ tile: Tile) -> Bool {
+        if tile.format == .rgba16u {
+            if let bits = tile.uniformPixelBits { return keepsExactWord(bits) }
+            return tile.withUnsafeBytes { bytes in
+                // Check eight packed pixels at a time. Only the two color comparisons matter.
+                bytes.bindMemory(to: SIMD8<UInt64>.self).allSatisfy { words in
+                    ((words ^ (words &>> 16)) & 0xffff_ffff) == .zero
+                }
+            }
+        }
         guard gray != nil, let bits = tile.uniformPixelBits else { return false }
         switch tile.format {
         case .rgba8: return (bits ^ (bits >> 8)) & 0xffff == 0
@@ -183,15 +192,19 @@ private struct ModeProjection: @unchecked Sendable {
         }
     }
 
+    private func keepsExactWord(_ word: UInt64) -> Bool {
+        (word ^ (word >> 16)) & 0xffff_ffff == 0
+    }
+
     func tile(_ bytes: UnsafeMutableRawPointer, format: PixelFormat) -> Bool {
-        if format == .rgba16u, let gray {
+        if format == .rgba16u {
             let words = bytes.assumingMemoryBound(to: SIMD4<UInt16>.self)
             var modified = false
             for i in 0..<(Tile.size * Tile.size) {
                 let pixel = words[i]
                 if pixel.x == pixel.y, pixel.y == pixel.z { continue }
                 let color = RGBA(r: Float(pixel.x) / 65535, g: Float(pixel.y) / 65535, b: Float(pixel.z) / 65535)
-                let code = Exact16.quantize(gray.constrain(color).r)
+                let code = Exact16.quantize(self.color(color).r)
                 words[i] = SIMD4(code, code, code, pixel.w)
                 modified = true
             }
@@ -234,40 +247,46 @@ private struct ModeProjection: @unchecked Sendable {
 
 private extension Layer {
     @discardableResult
-    mutating func constrain(_ projection: ModeProjection, format: PixelFormat, previous: [LayerID: Layer]?,
+    mutating func constrain(_ projection: ModeProjection, format destination: PixelFormat, previous: [LayerID: Layer]?,
                             projectsExactSource: Bool = false) -> Bool {
-        if var children {
-            var changed = false
-            if previous == nil, var board = artboard, case .color(let color) = board.background {
-                board.background = .color(projection.color(color))
+        let baseline = previous?[id]
+        var changed = false
+        if let style, style != baseline?.style {
+            let projected = style.mappingColors(projection.color)
+            if projected != style {
+                self.style = projected
+                changed = true
+            }
+        }
+        if var board = artboard, case .color(let color) = board.background,
+           board.background != baseline?.artboard?.background {
+            let projected = projection.color(color)
+            if projected != color {
+                board.background = .color(projected)
                 artboard = board
                 changed = true
             }
+        }
+        if var children {
             for i in children.indices {
-                if children[i].constrain(projection, format: format, previous: previous,
+                if children[i].constrain(projection, format: destination, previous: previous,
                                          projectsExactSource: projectsExactSource) { changed = true }
             }
             if changed || previous == nil { withChildren { $0 = children } }
             return changed
         }
 
-        var changed = false
-        let oldRaster = previous?[id]?.raster
-        // Mixed text can contain intrinsic color glyphs even when its authored paint is neutral.
-        let mixedText: Bool = if case .text(let text, _) = content { !text.runs.isEmpty } else { false }
+        let old = baseline?.raster?.surface
         withRaster { raster in
-            let projectsTextCache = mixedText && projection.gray != nil
-                && format == .rgba16u && raster.surface.format == .rgba16u
-            // Native exact imports already carry validated neutral codes.
-            guard projectsTextCache || ((projectsExactSource || raster.surface.format != .rgba16u) && format != .rgba16u)
-            else { return }
-            if previous == nil, projection.gray == nil {
+            let source = raster.surface.format
+            let format = destination == .rgba16u || (source == .rgba16u && !projectsExactSource && projection.mode == .grayscale)
+                ? source : destination
+            if previous == nil, projection.gray == nil, format != .rgba16u {
                 raster.surface = raster.surface.mapPixels(to: format, projection.pixel)
                 if projectsExactSource { raster.declaredExtent = nil }
                 changed = true
                 return
             }
-            let old = oldRaster?.surface
             if raster.surface.format == format, raster.surface.storageRevision == old?.storageRevision { return }
             if raster.surface.format != format {
                 raster.surface = raster.surface.converted(to: format)
@@ -286,6 +305,10 @@ private extension Layer {
         case .solidColor(let color):
             let value = projection.color(color)
             if value != color { content = .solidColor(value); changed = true }
+        case .adjustment(let adjustment):
+            if case .adjustment(let old)? = baseline?.content, old == adjustment { break }
+            let value = adjustment.mappingColors(projection.color)
+            if value != adjustment { content = .adjustment(value); changed = true }
         case .text(let text, let raster):
             let value = text.mappingColors(projection.color)
             if value != text {

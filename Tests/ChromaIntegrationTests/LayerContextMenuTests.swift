@@ -198,25 +198,29 @@ import Testing
         }
     }
 
-    /// Lab keeps exact 16-bit storage, but the exact composite that merges and bakes styles is RGB and Grayscale only.
-    @Test func labSixteenBitItemsActOrSayWhy() throws {
+    @Test func labSixteenBitMenusMergeAndBakeStyles() throws {
         let lower = pixels("Lower", .rgb16)
-        var upper = pixels("Upper", .rgb16)
-        for style in [false, true] {
-            if style {
+        for styled in [false, true] {
+            var upper = pixels("Upper", .rgb16)
+            if styled {
                 upper.style = LayerStyle()
                 upper.style?.dropShadow = DropShadowEffect()
             }
-            let s = try session(.rgb16, [lower, upper])
-            s.document.colorMode = .lab
-            s.commit("Lab")
-            try #require(s.document.pixelFormat == .rgba16u)
-            for title in ["Merge Down"] + (style ? ["Rasterize Layer"] : []) {
-                let (_, found) = try item(title, upper.id, s)
-                let before = contents(s.document)
-                run(found)
-                #expect(found.isEnabled == (contents(s.document) != before), "\(title): \(s.statusMessage ?? "")")
-                #expect(found.isEnabled == (found.toolTip == nil), "\(title)")
+            for title in ["Merge Down"] + (styled ? ["Rasterize Layer"] : []) {
+                let s = try session(.rgb16, [lower, upper])
+                s.document.colorMode = .lab
+                s.commit("Lab")
+                let (menu, found) = try item(title, upper.id, s)
+                #expect(found.isEnabled && found.toolTip == nil, "\(title)")
+                withExtendedLifetime(menu) { run(found) }
+                #expect(s.statusMessage == nil)
+                if title == "Merge Down" {
+                    #expect(s.document.layers.map(\.id) == [lower.id])
+                } else {
+                    let baked = try #require(s.document.layer(upper.id))
+                    #expect(baked.kind == .pixels && baked.style == nil)
+                }
+                #expect(s.document.activeLayer?.raster?.surface.format == .rgba16u)
             }
         }
     }

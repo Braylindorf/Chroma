@@ -181,8 +181,9 @@ coverage. The final transform samples the original CPU mask.
 32-bit Grayscale use an RGB working profile. For managed Grayscale (`Document.usesGrayProfile`),
 the presentation transform uses the gray ICC and reads the neutral device code from red.
 Lab blends its RGB carrier and follows that profile's presentation decision in
-`Document.convertsCompositeForDisplay`. Mode conversion, readouts and file interchange evaluate
-Lab separately. See [CompositePass.swift](../../Sources/ChromaRender/Compositor/CompositePass.swift),
+`Document.convertsCompositeForDisplay`. In 16-bit Lab, composite sampling, Merge, Flatten and
+actual-size scoped export can read the carrier through Float32. Copy Merged publishes an RGB PNG
+with the carrier profile. Mode conversion, readouts and Lab file interchange evaluate Lab separately. See [CompositePass.swift](../../Sources/ChromaRender/Compositor/CompositePass.swift),
 [Document+GrayProfile.swift](../../Sources/ChromaCore/Model/Document+GrayProfile.swift),
 [Document.swift](../../Sources/ChromaCore/Model/Document.swift) and [Lab interchange](files.md#lab-interchange).
 

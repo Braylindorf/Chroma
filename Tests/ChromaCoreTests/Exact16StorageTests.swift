@@ -33,6 +33,24 @@ import Testing
         #expect(surface.contentBounds() == IntRect(origin: TiledSurface.tileRect(coord).origin, size: IntSize(width: 1, height: 1)))
     }
 
+    #if DEBUG
+    @Test func legacyModifyDiagnosesAnExactSurface() async {
+        await #expect(processExitsWith: .failure) {
+            var surface = TiledSurface(format: .rgba16u)
+            surface.modify(IntRect(x: 0, y: 0, width: 1, height: 1)) { _ in }
+        }
+    }
+    #else
+    @Test func legacyModifyLeavesAnExactSurfaceIntact() {
+        var surface = TiledSurface(format: .rgba16u)
+        let rect = IntRect(x: 0, y: 0, width: 1, height: 1)
+        surface.fill(premultiplied: SIMD4(0.8, 0.4, 0.5, 1), in: rect)
+        let revision = surface.storageRevision
+        surface.modify(rect) { _ in Issue.record("The legacy closure ran for an exact surface.") }
+        #expect(surface.storageRevision == revision)
+    }
+    #endif
+
     @Test func explicitFormatConversionExpandsAllStraightWords() throws {
         let bytes = Array(repeating: SIMD4<UInt8>(17, 123, 254, 0), count: Tile.size * Tile.size)
         let tile = bytes.withUnsafeBytes { Tile(format: .rgba8, bytes: $0) }

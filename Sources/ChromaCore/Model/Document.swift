@@ -149,7 +149,10 @@ public struct Document: Sendable {
     }
 
     package static func exactCompositeReason(mode: ColorMode, depth: BitDepth) -> String? {
-        depth == .sixteen && (mode == .rgb || mode == .grayscale) ? nil : "This needs a 16-bit RGB or Grayscale document."
+        guard depth == .sixteen, mode == .rgb || mode == .grayscale || mode == .lab else {
+            return "This needs a 16-bit RGB, Grayscale or Lab document."
+        }
+        return nil
     }
 
     /// Parent group id, or nil for top-level layers.

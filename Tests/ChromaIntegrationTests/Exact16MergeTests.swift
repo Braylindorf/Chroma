@@ -3,8 +3,8 @@ import ChromaCore
 import Testing
 
 @MainActor @Suite struct Exact16MergeTests {
-    @Test(arguments: [false, true])
-    func mergeCompositesOnlyTheChangedCoverageAndRetainsTheDestination(visible: Bool) throws {
+    @Test(arguments: [ColorMode.rgb, .lab], [false, true])
+    func mergeCompositesOnlyTheChangedCoverageAndRetainsTheDestination(mode: ColorMode, visible: Bool) throws {
         let size = IntSize(width: 540, height: 7)
         let edit = IntPoint(x: 11, y: 2)
         let neighbor = IntPoint(x: 12, y: 2)
@@ -25,8 +25,10 @@ import Testing
         var top = Layer(name: "Top", content: .pixels(upper))
         top.opacity = 0.69327
         var document = Document(size: size, pixelFormat: .rgba16f, layers: [base, top])
+        document.colorMode = mode
         document.setActiveLayer(top.id)
-        let session = EditorSession(document: document, name: "Merge", app: AppModel())
+        let defaults = TestDefaults.make(#function)
+        let session = EditorSession(document: document, name: "Merge", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
         if visible {
             #expect(session.availability.mergeVisible == nil)
             session.mergeVisible()

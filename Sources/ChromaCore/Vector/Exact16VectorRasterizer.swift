@@ -6,6 +6,7 @@ package enum Exact16VectorRasterizer {
                        _ draw: (CGContext) -> Void) -> RasterContent? {
         guard !rect.isEmpty else { return RasterContent(format: .rgba16u) }
         var raster = baseline?.clippingExact16(to: rect) ?? RasterContent(format: .rgba16u, at: rect.origin)
+        raster.declaredExtent = nil
         let width = rect.width
         let rowsPerBand = max(1, (16 << 20) / (width * Tile.size * 16)) * Tile.size
         // Small layers fit in one draw after eliminating the intermediate word buffer.

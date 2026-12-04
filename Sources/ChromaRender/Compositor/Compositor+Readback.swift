@@ -14,9 +14,11 @@ extension Compositor {
 
     /// Renders an exact slice in the original document coordinates, including effect halos.
     package static func exportExactRegion(_ region: IntRect, in document: Document) throws -> any CompositeBandSource {
-        guard document.bitDepth == .sixteen, document.colorMode == .rgb || document.usesGrayProfile,
-              document.bounds.contains(region), !region.isEmpty else {
-            throw RenderError.commandFailure("Exact export requires a nonempty RGB or Grayscale region in the canvas.")
+        if let reason = Document.exactCompositeReason(mode: document.colorMode, depth: document.bitDepth) {
+            throw RenderError.commandFailure(reason)
+        }
+        guard document.bounds.contains(region), !region.isEmpty else {
+            throw RenderError.commandFailure("Exact export requires a nonempty region in the canvas.")
         }
         return try autoreleasepool { try MetalCompositeBands(document, context: .shared, region: region, exactOutput: true) }
     }

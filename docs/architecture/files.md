@@ -68,7 +68,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 | --- | --- |
 | 1.9 | Cubic shape layers declare `cubic-shapes`. Text layers with character overrides declare `text-runs`. |
 | 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
-| 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents. |
+| 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents, including the retained plane of a destructively cropped vector cache. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
 | 1.5 | RGB with any working profile, including named system spaces, or another non-ink mode with a custom RGB profile. `workingICC` stores the bytes, origin and optional intentionally untagged flag. |
 | 1.4 | Native CMYK carries its `inkICC`, origin, swatches and process rasters. Optional `prefersExactInkProof` preserves the direct-proof preference for conversion to RGB or Grayscale. |
