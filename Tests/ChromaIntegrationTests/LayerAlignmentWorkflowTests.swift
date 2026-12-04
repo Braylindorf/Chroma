@@ -131,18 +131,96 @@ import Testing
         #expect(s.layerAlignmentReason(.spacing(.horizontal)) != nil)
     }
 
-    @Test func nativeCMYKRefusesAlignmentInAvailabilityAndDispatch() throws {
-        let layer = pixels(at: IntPoint(x: 20, y: 20))
-        let rgb = Document(size: size, layers: [layer])
-        let inks = try rgb.convertedInks(profile: CMYKProfile.generic(), format: .cmyk8)
-        let s = session(inks)
+    @Test(arguments: [(ColorMode.rgb, BitDepth.eight), (.rgb, .sixteen), (.rgb, .thirtyTwo),
+                      (.grayscale, .sixteen), (.lab, .sixteen)])
+    func sharedPlacementKeepsRasterStorage(mode: ColorMode, depth: BitDepth) throws {
+        let format = mode.pixelFormat(for: depth)
+        let layer = Layer.pixels("Pixels", buffer: PixelBuffer(width: 10, height: 10, fill: .black),
+                                 at: IntPoint(x: 20, y: 30), format: format)
+        var doc = Document(size: size, pixelFormat: format, layers: [layer])
+        doc.colorMode = mode
+        let s = session(doc)
         s.options.selection.alignTo = .canvas
-        let operation = LayerAlignment.Operation.align(.left)
-        let reason = s.layerAlignmentReason(operation)
-        #expect(reason?.contains("native CMYK") == true)
-        s.alignLayers(operation)
-        #expect(s.statusMessage == reason)
-        #expect(s.history.entries.count == 1)
-        #expect(s.document.activeLayer?.inkRaster?.offset == inks.activeLayer?.inkRaster?.offset)
+        #expect(s.activeTool.keyDown(.right, modifiers: [], s))
+        #expect(s.document.activeLayer?.raster?.offset == IntPoint(x: 21, y: 30))
+        s.alignLayers(.align(.top))
+        #expect(s.document.activeLayer?.raster?.offset == IntPoint(x: 21, y: 0))
+        #expect(s.document.activeLayer?.raster?.surface.storageRevision == layer.raster?.surface.storageRevision)
+        s.undo()
+        #expect(s.document.activeLayer?.raster?.offset == IntPoint(x: 21, y: 30))
+        s.undo()
+        #expect(s.document.activeLayer?.raster?.offset == IntPoint(x: 20, y: 30))
     }
+
+    @Test(arguments: CMYKFormat.allCases, operations)
+    func nativeCMYKCommandsTranslateGroupsAndShareEveryPlate(format: CMYKFormat, operation: LayerAlignment.Operation) throws {
+        func inks(_ origin: IntPoint, side: Int) -> Layer {
+            var raster = CMYKRaster(format: format, at: origin)
+            raster.fill(IntRect(x: origin.x, y: origin.y, width: side, height: side),
+                        with: CMYKSample(ink: [17, 58, 222, format.maximum], alpha: format.maximum - 1))
+            return Layer(name: "Plates", content: .inks(raster))
+        }
+        var a = inks(IntPoint(x: 15, y: 20), side: 10)
+        a.mask = LayerMask(size: size)
+        let b = inks(IntPoint(x: 45, y: 50), side: 15)
+        let c = inks(IntPoint(x: 81, y: 64), side: 12)
+        let group = Layer.group("Inks", children: [a])
+        var doc = Document(size: size, inkFormat: format, profile: try .generic())
+        doc.layers = [group, b, c]
+        doc.setActiveLayer(group.id)
+        doc.selectedLayerIDs = [group.id, b.id, c.id]
+        doc.selection = Selection(rect: IntRect(x: 4, y: 7, width: 129, height: 80), canvas: size)
+        let s = session(doc)
+        for reference in [AlignReference.canvas, .selection] {
+            s.options.selection.alignTo = reference
+            #expect(s.layerAlignmentReason(operation) == nil)
+            s.alignLayers(operation)
+            try #require(s.history.entries.count == 2)
+            #expect(s.document.selection == doc.selection)
+            #expect(s.document.layer(a.id)?.inkRaster?.offset != a.inkRaster?.offset)
+            for original in [a, b, c] {
+                let expected = try #require(original.inkRaster)
+                let actual = try #require(s.document.layer(original.id)?.inkRaster)
+                #expect(actual.revision == expected.revision)
+                for (coord, tile) in expected.tiles {
+                    #expect(actual.tiles[coord]?.storage === tile.storage)
+                }
+            }
+            let placed = s.document.layer(a.id)?.inkRaster?.offset
+            #expect(s.document.layer(a.id)?.mask?.origin == placed.map { $0 - IntPoint(x: 15, y: 20) })
+            s.undo()
+            #expect(s.document.layer(a.id)?.inkRaster?.offset == a.inkRaster?.offset)
+            s.redo()
+            #expect(s.document.layer(a.id)?.inkRaster?.offset == placed)
+            s.undo()
+        }
+    }
+    @Test(arguments: CMYKFormat.allCases)
+    func nativeCMYKAlignmentUsesTheSelectedLayersAlphaUnion(format: CMYKFormat) throws {
+        var first = CMYKRaster(format: format, at: IntPoint(x: 60, y: 40))
+        first.fill(IntRect(x: 60, y: 40, width: 5, height: 5), with: .paper(format))
+        first.edit(IntRect(x: 5, y: 5, width: 1, height: 1)) { _, _ in
+            CMYKSample(ink: [5, 11, 17, format.maximum], alpha: 0)
+        }
+        var second = CMYKRaster(format: format, at: IntPoint(x: 80, y: 50))
+        second.fill(IntRect(x: 80, y: 50, width: 10, height: 10), with: .black(format))
+        var doc = Document(size: size, inkFormat: format, profile: try .generic())
+        let a = Layer(name: "Paper", content: .inks(first))
+        let b = Layer(name: "Black", content: .inks(second))
+        doc.layers = [a, b]
+        doc.setActiveLayer(a.id)
+        doc.selectedLayerIDs = [a.id, b.id]
+        let s = session(doc)
+        s.options.selection.alignTo = .selection
+        s.alignLayers(.align(.left))
+        #expect(s.document.layer(a.id)?.inkRaster?.offset == first.offset)
+        #expect(s.document.layer(b.id)?.inkRaster?.offset == IntPoint(x: 60, y: 50))
+        // A layer whose ink is all hidden has no edge to align.
+        var hidden = CMYKRaster(format: format)
+        hidden.fill(IntRect(x: 4, y: 4, width: 2, height: 2), with: CMYKSample(ink: [1, 1, 1, 1], alpha: 0))
+        #expect(s.layerAlignmentReason(.align(.left)) == nil)
+        s.perform("Hide the ink") { $0.updateLayer(b.id) { $0.content = .inks(hidden) } }
+        #expect(s.layerAlignmentReason(.align(.left)) != nil)
+    }
+
 }

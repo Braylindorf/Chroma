@@ -158,7 +158,6 @@ public enum ImageOps {
                 layer.artboard = board
             }
             VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: doc.pixelFormat)
-            layer.withInks { $0.offset = $0.offset + delta }
             if deletePixels {
                 clipRaster(&layer, to: bounds, format: doc.pixelFormat)
                 if var mask = layer.mask {

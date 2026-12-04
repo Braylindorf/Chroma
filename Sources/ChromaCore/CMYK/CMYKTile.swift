@@ -104,6 +104,43 @@ public struct CMYKTile: Sendable {
         return try body(ink, alpha)
     }
 
+    /// Tests the alpha plane alone; hidden ink does not contribute to placement bounds.
+    package var hasCoverage: Bool {
+        let clear = format == .cmyk8 ? Self.clear8 : Self.clear16
+        let start = format.alphaOffset
+        return storage !== clear
+            && memcmp(storage.address + start, clear.address + start, format.byteCount - start) != 0
+    }
+
+    /// Tight tile-local bounds of covered pixels at the raster's native precision.
+    package func opaqueBounds() -> IntRect? {
+        guard hasCoverage else { return nil }
+        let alpha = storage.address + format.alphaOffset
+        return switch format {
+        case .cmyk8: Self.coverageBounds(alpha.assumingMemoryBound(to: UInt8.self))
+        case .cmyk16: Self.coverageBounds(alpha.assumingMemoryBound(to: UInt16.self))
+        }
+    }
+
+    private static func coverageBounds<T: FixedWidthInteger>(_ alpha: UnsafePointer<T>) -> IntRect? {
+        let side = Tile.size
+        func rowHasCoverage(_ y: Int) -> Bool {
+            let row = alpha + y * side
+            return (0..<side).contains { row[$0] != 0 }
+        }
+        guard let top = (0..<side).first(where: rowHasCoverage),
+              let bottom = (top..<side).last(where: rowHasCoverage) else { return nil }
+        var left = side
+        var right = -1
+        for y in top...bottom {
+            let row = alpha + y * side
+            if let first = (0..<left).first(where: { row[$0] != 0 }) { left = first }
+            if let last = ((right + 1)..<side).last(where: { row[$0] != 0 }) { right = last }
+            if left == 0 && right == side - 1 { break }
+        }
+        return IntRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
+    }
+
     public func sample(at index: Int) -> CMYKSample {
         precondition((0..<Tile.size * Tile.size).contains(index))
         let ink = storage.address

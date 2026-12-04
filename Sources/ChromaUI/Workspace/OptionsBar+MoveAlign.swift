@@ -62,8 +62,8 @@ struct MoveAlignControls: View {
         }
         .buttonStyle(ChromaIconButtonStyle(size: OptionMetrics.height))
         .accessibilityLabel(title)
+        .help(title)
         .disabled(because: reason)
-        .help(reason ?? title)
     }
 }
 

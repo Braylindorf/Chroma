@@ -43,19 +43,17 @@ public enum LayerAlignment {
 
     /// Command enablement from the layer tree at the last committed structural change.
     public struct Availability: Equatable, Sendable {
-        private let isCMYK: Bool
         private let hasPixelSelection: Bool
         private let layerCount: Int
         private let hasMovableLayer: Bool
 
         /// Checks for nonempty content without measuring raster bounds.
         public init(in document: Document) {
-            let subjects = document.colorMode == .cmyk ? [] : LayerAlignment.subjects(in: document, measurePixels: false)
+            let subjects = LayerAlignment.subjects(in: document, measurePixels: false)
             self.init(document, subjects: subjects)
         }
 
         fileprivate init(_ document: Document, subjects: [Subject]) {
-            isCMYK = document.colorMode == .cmyk
             hasPixelSelection = document.selection?.bounds != nil
             layerCount = min(subjects.count, 3)
             hasMovableLayer = subjects.contains { !$0.isLocked }
@@ -63,7 +61,6 @@ public enum LayerAlignment {
 
         /// The reason the operation cannot run, or nil when the selected layers qualify.
         public func reason(for operation: Operation, reference: AlignReference) -> String? {
-            if isCMYK { return "Align and Distribute are unavailable for native CMYK plates." }
             if layerCount == 0 { return "Select a layer with movable content." }
             if !hasMovableLayer { return "The selected layers have locked positions." }
             let minimum = operation.minimumCount(reference, hasPixelSelection: hasPixelSelection)
@@ -76,7 +73,7 @@ public enum LayerAlignment {
     /// Throws when the document or selection does not support the operation.
     public static func offsets(for operation: Operation, reference: AlignReference,
                                in document: Document) throws -> [LayerID: IntPoint] {
-        let subjects = document.colorMode == .cmyk ? [] : subjects(in: document, measurePixels: true)
+        let subjects = subjects(in: document, measurePixels: true)
         if let reason = Availability(document, subjects: subjects).reason(for: operation, reference: reference) {
             throw Refusal(reason)
         }
@@ -212,8 +209,14 @@ public enum LayerAlignment {
             rect = group.children.reduce(CGRect.null) { union, child in
                 bounds(of: child, measurePixels: true).map { union.union($0) } ?? union
             }
-        case .inks, .adjustment, .solidColor, .gradientFill:
-            // Adjustments and fills have no position, and native plates use a separate move path.
+        case .inks(let raster):
+            if !measurePixels {
+                return raster.tiles.values.contains { $0.hasCoverage }
+                    ? CGRect(x: 0, y: 0, width: 1, height: 1) : nil
+            }
+            rect = RasterAlphaBounds.bounds(in: raster.tiles, at: raster.offset) { $0.opaqueBounds() }?.cgRect
+        case .adjustment, .solidColor, .gradientFill:
+            // Adjustments and fills have no position.
             return nil
         }
         guard let rect, !rect.isEmpty, rect.minX.isFinite, rect.maxX.isFinite,

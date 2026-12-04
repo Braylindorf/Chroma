@@ -105,6 +105,31 @@ import Testing
         }
     }
 
+    @Test(arguments: [ColorScheme.light, .dark])
+    func nativeInkMoveEnablesSelectionAndAlignmentWhileTransformExplainsItsGate(scheme: ColorScheme) throws {
+        let size = IntSize(width: 64, height: 48)
+        var doc = Document(size: size, inkFormat: .cmyk16, profile: try .generic(), background: .black(.cmyk16))
+        let id = try #require(doc.activeLayerID)
+        doc.updateLayer(id) { $0.locks = [] }
+        let session = EditorSession(document: doc, name: "Ink Move", app: AppModel(),
+                                    viewDefaults: TestDefaults.make("ink-move-controls"))
+        session.setActiveTool(.move)
+        session.options.selection.alignTo = .canvas
+        let bar = Hosted(OptionsBar().environment(session).environment(session.app).environment(\.colorScheme, scheme),
+                         size: CGSize(width: 2400, height: 60))
+        defer { bar.close() }
+        for label in ["Auto-Select", "Auto-Select Target", "Align Left Edges"] {
+            let control = try #require(bar.controls.first { $0.label == label }, "\(label)")
+            #expect(control.isEnabled)
+            #expect(!control.help.isEmpty)
+        }
+        for label in ["Show Transform Controls", "Free Transform"] {
+            let control = try #require(bar.controls.first { $0.label == label })
+            #expect(!control.isEnabled)
+            #expect(control.help == session.inkReason(.freeTransform))
+        }
+    }
+
     @Test(arguments: [(ToolID.colorSampler, "Clear All", "There are no color samplers."), (.ruler, "Clear", "There is no ruler line."),
                       (.sliceSelect, "Delete", "Click a slice to select it.")])
     func clearingNothingSaysThereIsNothingToClear(_ tool: ToolID, _ label: String, _ reason: String) throws {

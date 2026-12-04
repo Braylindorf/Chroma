@@ -7,6 +7,7 @@ enum VectorGeometry {
         guard delta != .zero else { return }
         VectorMaskGeometry.translate(&layer, by: delta, linkedOnly: linkedMasksOnly)
         layer.withPixels { $0.offset = $0.offset + delta }
+        layer.withInks { $0.offset = $0.offset + delta }
         switch layer.content {
         case .text(var text, var rendered):
             text.origin = text.origin + delta.cgPoint

@@ -145,7 +145,11 @@ final class MoveTool: Tool, SnapFeedbackProviding {
                                 snapper: ctx.makeSnapper(excluding: transform.snapExclusions))
             return
         }
-        let showsControls = ctx.options.selection.showTransformControls
+        if ctx.document.inkFormat != nil {
+            ctx.finishReleasedPaint()
+            if move != nil { commitPending(ctx) }
+        }
+        let showsControls = ctx.document.colorMode != .cmyk && ctx.options.selection.showTransformControls
         if showsControls, TransformLayers.selected(in: ctx.document).count == 1,
            let resize = TextBoxResize(ctx, at: e.location) {
             boxResize = resize
@@ -216,9 +220,9 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         gesture.delta = delta
         // Store before applying: applying redraws the overlay, which reads this gesture's feedback.
         move = gesture
-        if moved {
+        if moved && !gesture.isInkSelection {
             gesture.apply(ctx)
-        } else if feedbackChanged {
+        } else if moved || feedbackChanged {
             ctx.invalidateOverlay()
         }
     }
@@ -258,11 +262,12 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         }
         guard !hasPendingState else { return false }
         guard let delta = key.nudgeDelta(modifiers: modifiers) else { return false }
+        if ctx.document.inkFormat != nil { ctx.finishReleasedPaint() }
         if var gesture = makeMove(ctx, from: .zero, snapping: false) {
             gesture.delta = gesture.clamped(delta)
             guard gesture.delta != .zero else { return true }
-            gesture.apply(ctx)
-            ctx.commit(id.displayName)
+            if !gesture.isInkSelection { gesture.apply(ctx) }
+            gesture.commit(ctx)
         }
         return true
     }
@@ -270,7 +275,8 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
         discardIfStale(ctx, redraw: false)
         if let transform { return transform.overlay(zoom: ctx.viewport.zoom) }
-        guard ctx.options.selection.showTransformControls else { return [] }
+        if let preview = move?.inkSelectionPreview { return [.rect(preview.cgRect, .dashed)] }
+        guard ctx.document.colorMode != .cmyk, ctx.options.selection.showTransformControls else { return [] }
         if TransformLayers.selected(in: ctx.document).count == 1, let layer = ctx.document.activeLayer,
            case .text(let text, _) = layer.content, text.boxSize != nil,
            !layer.locks.contains(.position) {
@@ -298,7 +304,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             }
         } else if let move {
             self.move = nil
-            if move.delta != .zero { ctx.commit(id.displayName) }
+            move.commit(ctx)
         } else if let resize = boxResize {
             boxResize = nil
             if resize.changed { ctx.commit("Resize Text Box") }
@@ -341,7 +347,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         if let move {
             switch move.target {
             case .lifted(let lifted): return [lifted.layerID]
-            case .exactSelection(let id, _): return [id]
+            case .exactSelection(let id, _), .inkSelection(let id, _): return [id]
             case .layers(let ids): return ids
             }
         }
@@ -377,9 +383,11 @@ final class MoveTool: Tool, SnapFeedbackProviding {
                 ctx.showMessage("The layer is locked.")
                 return nil
             }
-            if layer.raster?.surface.format == .rgba16u {
+            if layer.inkRaster != nil || layer.raster?.surface.format == .rgba16u {
                 guard let bounds = selection.bounds else { return nil }
-                var gesture = MoveGesture(base: doc, start: origin, target: .exactSelection(layer.id, selection))
+                let target: MoveGesture.Target = layer.inkRaster != nil
+                    ? .inkSelection(layer.id, selection) : .exactSelection(layer.id, selection)
+                var gesture = MoveGesture(base: doc, start: origin, target: target)
                 if snapping {
                     gesture.snapper = ctx.makeSnapper(excluding: [layer.id])
                     gesture.bounds = bounds.cgRect
@@ -405,6 +413,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         guard movable.contains(where: { id in
             doc.layer(id).map {
                 $0.mask?.isLinked == true || $0.vectorMask?.isLinked == true || $0.raster?.declaredExtent != nil
+                    || $0.inkRaster?.tiles.isEmpty == false
                     || ($0.raster?.surface.format == .rgba16u && $0.raster?.surface.isEmpty == false)
                     || SnapBoundsCache.bounds(of: $0, documentBounds: doc.bounds) != nil
             } ?? false
@@ -453,7 +462,10 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             if layer.locks.contains(.position), applies { return [] }
             if layer.artboard != nil, applies { return [layer.id] }
             var result: [LayerID] = []
-            if applies && (layer.raster != nil || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) { result.append(layer.id) }
+            if applies && (layer.raster != nil || layer.inkRaster != nil
+                           || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) {
+                result.append(layer.id)
+            }
             if let children = layer.children { result += movable(in: children, selected: selected, parentSelected: applies) }
             return result
         }
@@ -465,6 +477,7 @@ private struct MoveGesture {
     enum Target {
         case lifted(LiftedPixels)
         case exactSelection(LayerID, Selection)
+        case inkSelection(LayerID, Selection)
         case layers([LayerID])
     }
     let base: Document
@@ -487,8 +500,28 @@ private struct MoveGesture {
         return ArtboardTools.travel(delta, for: artboardBounds, in: base.bounds)
     }
 
+    var isInkSelection: Bool {
+        if case .inkSelection = target { return true }
+        return false
+    }
+
+    /// Selected ink uses a bounds preview; splitting and compositing the plates happens once on commit.
+    var inkSelectionPreview: IntRect? {
+        guard case .inkSelection(_, let selection) = target, delta != .zero else { return nil }
+        return selection.bounds?.offset(by: delta)
+    }
+
+    func commit(_ ctx: any ToolContext) {
+        guard delta != .zero else { return }
+        if isInkSelection { apply(ctx) }
+        ctx.commit(isInkSelection ? "Move Selection" : ToolID.move.displayName)
+    }
+
     func apply(_ ctx: any ToolContext) {
-        var doc = base
+        // Replay placement from the original layers while retaining live document metadata, such as sampled swatches.
+        var doc = ctx.document
+        doc.layers = base.layers
+        doc.selection = base.selection
         if delta != .zero {
             switch target {
             case .lifted(let picked):
@@ -497,9 +530,10 @@ private struct MoveGesture {
                 picked.apply(to: &doc, quad: quad, mapping: ImageMapping(affine), interpolation: .nearestNeighbor)
             case .exactSelection(let id, let selection):
                 doc.updateLayer(id) { $0.withPixels { $0 = $0.movingExact16(selection, by: delta) } }
-                let shifted = selection.mask.coverage(in: doc.bounds.offset(by: .zero - delta))
-                let result = Selection(mask: shifted)
-                doc.selection = result.isEmpty ? nil : result
+                doc.selection = shiftedSelection(selection, in: doc.bounds)
+            case .inkSelection(let id, let selection):
+                doc.updateLayer(id) { $0.withInks { $0 = $0.moving(selection, by: delta) } }
+                doc.selection = shiftedSelection(selection, in: doc.bounds)
             case .layers(let ids):
                 let colorSpace = doc.colorSpace
                 let format = doc.pixelFormat
@@ -517,6 +551,35 @@ private struct MoveGesture {
         ctx.document = doc
         ctx.invalidate(nil)
         ctx.invalidateOverlay()
+    }
+
+    private func shiftedSelection(_ selection: Selection, in bounds: IntRect) -> Selection? {
+        let shifted = selection.mask.coverage(in: bounds.offset(by: .zero - delta))
+        let result = Selection(mask: shifted)
+        return result.isEmpty ? nil : result
+    }
+}
+
+private extension CMYKRaster {
+    /// Lift from the original plates and composite over the cut backdrop in the same native format.
+    func moving(_ selection: Selection, by delta: IntPoint) -> CMYKRaster {
+        guard let bounds = selection.bounds else { return self }
+        var moved = self
+        moved.edit(bounds) { p, pixel in
+            let weight = selection.coverage(p.x, p.y)
+            guard weight > 0 else { return pixel }
+            return pixel.painted(with: .clear, coverage: weight, format: format, locked: false, erase: true)
+        }
+        moved.edit(bounds.offset(by: delta)) { p, pixel in
+            let source = p - delta
+            let weight = selection.coverage(source.x, source.y)
+            guard weight > 0 else { return pixel }
+            let sample = self.sample(at: source)
+            if weight == 1, pixel.alpha == 0 { return sample }
+            guard sample.alpha > 0 else { return pixel }
+            return pixel.painted(with: sample, coverage: weight, format: format, locked: false, erase: false)
+        }
+        return moved
     }
 }
 

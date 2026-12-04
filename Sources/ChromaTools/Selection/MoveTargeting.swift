@@ -73,6 +73,7 @@ public enum MoveTargeting {
             path.append(layer)
             if let children = layer.children, hit(in: children, at: point, path: &path, documentBounds: documentBounds) { return true }
             if let board = layer.artboard, board.background.color.a > 0 { return true }
+            if layer.inkRaster?.sample(at: point).alpha ?? 0 > 0 { return true }
             if layer.raster?.pixel(atDocument: point).w ?? 0 > 0 { return true }
             if case .solidColor(let color) = layer.content, color.a > 0 { return true }
             if case .gradientFill(let fill) = layer.content, let documentBounds,
@@ -119,35 +120,10 @@ public enum MoveTargeting {
             }
         }
         if layer.kind == .solidColor || layer.kind == .gradientFill { return documentBounds.cgRect }
+        if let raster = layer.inkRaster {
+            return RasterAlphaBounds.bounds(in: raster.tiles, at: raster.offset) { $0.opaqueBounds() }?.cgRect
+        }
         guard let raster = layer.raster else { return nil }
-        return opaqueBounds(of: raster)?.cgRect
-    }
-
-    private nonisolated static func opaqueBounds(of raster: RasterContent) -> IntRect? {
-        let all = raster.surface.tiles
-        guard !all.isEmpty else { return nil }
-        let size = TiledSurface.tileSize
-        var scanned: [TileCoord: IntRect?] = [:]
-        func local(_ c: TileCoord) -> IntRect? {
-            if let r = scanned[c] { return r }
-            let r = all[c]?.opaqueBounds()
-            scanned[c] = r
-            return r
-        }
-        let columns = Dictionary(grouping: all.keys, by: \.x), rows = Dictionary(grouping: all.keys, by: \.y)
-        /// The extreme value over the first line (column or row, in `order`) that has any content.
-        func edge(_ lines: [Int: [TileCoord]], _ order: [Int], _ value: (TileCoord, IntRect) -> Int,
-                  _ pick: ([Int]) -> Int?) -> Int? {
-            for key in order {
-                if let v = pick(lines[key, default: []].compactMap { c in local(c).map { value(c, $0) } }) { return v }
-            }
-            return nil
-        }
-        let xs = columns.keys.sorted(), ys = rows.keys.sorted()
-        guard let minX = edge(columns, xs, { c, r in c.x * size + r.minX }, { $0.min() }),
-              let maxX = edge(columns, xs.reversed(), { c, r in c.x * size + r.maxX }, { $0.max() }),
-              let minY = edge(rows, ys, { c, r in c.y * size + r.minY }, { $0.min() }),
-              let maxY = edge(rows, ys.reversed(), { c, r in c.y * size + r.maxY }, { $0.max() }) else { return nil }
-        return IntRect(x: minX + raster.offset.x, y: minY + raster.offset.y, width: maxX - minX, height: maxY - minY)
+        return RasterAlphaBounds.bounds(in: raster.surface.tiles, at: raster.offset) { $0.opaqueBounds() }?.cgRect
     }
 }

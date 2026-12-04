@@ -750,6 +750,42 @@ import Testing
         }
     }
 
+    @Test func nativeInkPlacementCommandsRunFromTheLayerMenu() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                guard let profile = try? CMYKProfile.generic() else {
+                    Issue.record("Missing the generic ink profile")
+                    return
+                }
+                let size = IntSize(width: 64, height: 32)
+                func inks(at x: Int) -> Layer {
+                    var raster = CMYKRaster(format: .cmyk8, at: IntPoint(x: x, y: 5))
+                    raster.fill(IntRect(x: x, y: 5, width: 4, height: 4), with: .black(.cmyk8))
+                    return Layer(name: "Plates", content: .inks(raster))
+                }
+                let a = inks(at: 5), b = inks(at: 20)
+                let group = Layer.group("Group", children: [b])
+                var doc = Document(size: size, inkFormat: .cmyk8, profile: profile)
+                doc.layers = [a, group]
+                doc.setActiveLayer(a.id)
+                doc.selectedLayerIDs = [a.id, group.id]
+                let s = AppModel.shared.adopt(doc, name: "Ink placement menus")
+                AppModel.shared.activeSession = s
+                s.options.selection.alignTo = .canvas
+                await bar.expect("Align and Distribute accept native plates") {
+                    bar.isEnabled("Layer", "Align", "Left Edges") && bar.isEnabled("Layer", "Distribute", "Left Edges")
+                }
+                bar.choose("Layer", "Distribute", "Left Edges")
+                #expect(s.document.layer(a.id)?.inkRaster?.offset.x == 0)
+                #expect(s.document.layer(b.id)?.inkRaster?.offset.x == 60)
+                s.undo()
+                bar.choose("Layer", "Align", "Left Edges")
+                #expect(s.document.layer(b.id)?.inkRaster?.offset.x == 0)
+                #expect(bar.item("Edit", "Free Transform")?.toolTip == "Free Transform is unavailable for native CMYK plates.")
+            }
+        }
+    }
+
     @Test func solidColorMatchesTheLayersPanelInEveryMode() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

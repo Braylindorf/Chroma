@@ -78,20 +78,23 @@ final class CMYKCanvas {
         }
         let compatible = lastTarget == target && lastSize == doc.size && lastTexture != nil
         let layout = dependencies(doc.layers, in: .zero, depth: 0)
-        let rasters = doc.allLayers.compactMap(\.inkRaster)
+        // Placement is part of the visible layout. A move rechecks the viewport, and hidden rasters
+        // never participate in damage detection, even when they move with selected layers.
+        let visible = Set(layout.map(\.layer))
+        let rasters = doc.allLayers.compactMap { visible.contains($0.id) ? $0.inkRaster : nil }
         var keys = compatible ? lastKeys : [:]
         let coords: [TileCoord]
         if compatible, lastLayout == layout, rasters.count == lastRasters.count {
             var dirty = Set<TileCoord>()
-            for (old, new) in zip(lastRasters, rasters) where old.revision != new.revision || old.offset != new.offset {
+            for (old, new) in zip(lastRasters, rasters) where old.revision != new.revision {
                 func include(_ c: TileCoord, offset: IntPoint) {
                     let changed = TiledSurface.tileRect(c).offset(by: offset).intersection(target.rect)
                     if !changed.isEmpty { dirty.formUnion(TiledSurface.tileCoords(covering: changed)) }
                 }
-                for (c, t) in old.tiles where new.offset != old.offset || new.tiles[c]?.version != t.version {
+                for (c, t) in old.tiles where new.tiles[c]?.version != t.version {
                     include(c, offset: old.offset)
                 }
-                for (c, t) in new.tiles where new.offset != old.offset || old.tiles[c]?.version != t.version {
+                for (c, t) in new.tiles where old.tiles[c]?.version != t.version {
                     include(c, offset: new.offset)
                 }
             }

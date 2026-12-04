@@ -29,7 +29,8 @@ public enum InkOperation: Sendable {
         case .adjustment(.invert), .adjustment(.posterize): return nil
         case .adjustment(let kind): feature = kind.displayName
         case .filter: feature = "Filters"
-        case .transform, .imageSize, .rotate, .freeTransform: feature = "Resampling and transforms"
+        case .freeTransform: feature = "Free Transform"
+        case .transform, .imageSize, .rotate: feature = "Resampling and transforms"
         case .canvasSize, .crop, .trim: return nil
         case .clipboard, .paste, .copyMerged: feature = "Clipboard image editing"
         case .layerEffects: feature = "Layer effects"
@@ -41,7 +42,7 @@ public enum InkOperation: Sendable {
         case .stroke: feature = "Stroking a selection"
         }
         let verb = switch self {
-        case .filter, .transform, .imageSize, .rotate, .freeTransform, .layerEffects, .adjustmentLayer, .clipping: "are"
+        case .filter, .transform, .imageSize, .rotate, .layerEffects, .adjustmentLayer, .clipping: "are"
         default: "is"
         }
         return "\(feature) \(verb) unavailable for native CMYK plates."

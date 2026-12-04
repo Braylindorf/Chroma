@@ -80,7 +80,7 @@ import Testing
             let s = session(doc)
             let original = try #require(s.document.activeLayer?.inkRaster)
             for mode in TransformMode.allCases {
-                #expect(s.layerTransformReason(mode) == "Resampling and transforms are unavailable for native CMYK plates.")
+                #expect(s.layerTransformReason(mode) == "Free Transform is unavailable for native CMYK plates.")
             }
             for (turn, count) in [(LayerTurn.clockwise90, 4), (.half, 2)] {
                 for _ in 0..<count { s.turnActiveLayer(turn) }
@@ -732,7 +732,7 @@ import Testing
         doc.updateLayer(id) { $0.locks = []; $0.vectorMask = mask }
         let editor = session(doc)
         editor.selectTool(.move)
-        drag(editor, from: CGPoint(x: 12, y: 13), to: CGPoint(x: 19, y: 17))
+        drag(editor, from: CGPoint(x: 12, y: 13), to: CGPoint(x: 19, y: 17), modifiers: .control)
         #expect(editor.document.layer(id)?.inkRaster?.offset == IntPoint(x: 7, y: 4))
         let expected = IntRect(x: linked ? 17 : 10, y: linked ? 16 : 12, width: 6, height: 8)
         #expect(editor.document.layer(id)?.vectorMask?.bounds == expected)

@@ -23,18 +23,54 @@ public enum SnapBoundsCache {
     /// reads its perimeter tiles, not every tile.
     public static func bounds(of raster: RasterContent) -> IntRect? {
         if tiles.count > capacity { tiles.removeAll(keepingCapacity: true) }
-        let all = raster.surface.tiles
-        guard !all.isEmpty else { return nil }
-        let size = TiledSurface.tileSize
-        func local(_ coord: TileCoord) -> IntRect? {
-            guard let tile = all[coord] else { return nil }
-            if let cached = tiles[tile.version] { return cached }
-            let r = PixelBuffer(width: size, height: size, data: tile.pixels).opaqueBounds()
-            tiles[tile.version] = r
-            scans += 1
-            return r
+        return RasterAlphaBounds.bounds(in: raster.surface.tiles, at: raster.offset) { tile in
+            cached(tile.version) {
+                let size = TiledSurface.tileSize
+                return PixelBuffer(width: size, height: size, data: tile.pixels).opaqueBounds()
+            }
         }
-        let columns = Dictionary(grouping: all.keys, by: \.x), rows = Dictionary(grouping: all.keys, by: \.y)
+    }
+
+    static func bounds(of raster: CMYKRaster) -> IntRect? {
+        if tiles.count > capacity { tiles.removeAll(keepingCapacity: true) }
+        return RasterAlphaBounds.bounds(in: raster.tiles, at: raster.offset) { tile in
+            cached(tile.version) { tile.opaqueBounds() }
+        }
+    }
+
+    private static func cached(_ version: UInt64, measure: () -> IntRect?) -> IntRect? {
+        if let cached = tiles[version] { return cached }
+        let bounds = measure()
+        tiles[version] = .some(bounds)
+        scans += 1
+        return bounds
+    }
+
+    /// Bounds used to snap to (or with) a layer: its drawn pixels, a fill layer's canvas, nothing for
+    /// groups and adjustments. Text and shape layers use their rendered pixels.
+    public static func bounds(of layer: Layer, documentBounds: IntRect) -> CGRect? {
+        if let board = layer.artboard { return board.rect.cgRect }
+        if layer.kind == .solidColor || layer.kind == .gradientFill { return documentBounds.cgRect }
+        if let raster = layer.inkRaster { return bounds(of: raster)?.cgRect }
+        guard let raster = layer.raster, let r = bounds(of: raster) else { return nil }
+        return r.cgRect
+    }
+}
+
+/// Tight bounds can be found from the first nonempty row or column on each edge of a sparse raster.
+enum RasterAlphaBounds {
+    static func bounds<T>(in tiles: [TileCoord: T], at offset: IntPoint,
+                          tileBounds: (T) -> IntRect?) -> IntRect? {
+        guard !tiles.isEmpty else { return nil }
+        let size = TiledSurface.tileSize
+        var scanned: [TileCoord: IntRect?] = [:]
+        func local(_ coord: TileCoord) -> IntRect? {
+            if let bounds = scanned[coord] { return bounds }
+            let bounds = tiles[coord].flatMap(tileBounds)
+            scanned[coord] = .some(bounds)
+            return bounds
+        }
+        let columns = Dictionary(grouping: tiles.keys, by: \.x), rows = Dictionary(grouping: tiles.keys, by: \.y)
         /// The extreme value over the first line (column or row, in `order`) that has any content.
         func edge(_ lines: [Int: [TileCoord]], _ order: [Int], _ value: (TileCoord, IntRect) -> Int, _ pick: ([Int]) -> Int?) -> Int? {
             for key in order {
@@ -48,15 +84,6 @@ public enum SnapBoundsCache {
               let maxX = edge(columns, xs.reversed(), { c, r in c.x * size + r.maxX }, { $0.max() }),
               let minY = edge(rows, ys, { c, r in c.y * size + r.minY }, { $0.min() }),
               let maxY = edge(rows, ys.reversed(), { c, r in c.y * size + r.maxY }, { $0.max() }) else { return nil }
-        return IntRect(x: minX + raster.offset.x, y: minY + raster.offset.y, width: maxX - minX, height: maxY - minY)
-    }
-
-    /// Bounds used to snap to (or with) a layer: its drawn pixels, a fill layer's canvas, nothing for
-    /// groups and adjustments. Text and shape layers use their rendered pixels.
-    public static func bounds(of layer: Layer, documentBounds: IntRect) -> CGRect? {
-        if let board = layer.artboard { return board.rect.cgRect }
-        if layer.kind == .solidColor || layer.kind == .gradientFill { return documentBounds.cgRect }
-        guard let raster = layer.raster, let r = bounds(of: raster) else { return nil }
-        return r.cgRect
+        return IntRect(x: minX + offset.x, y: minY + offset.y, width: maxX - minX, height: maxY - minY)
     }
 }

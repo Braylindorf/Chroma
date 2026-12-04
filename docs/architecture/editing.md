@@ -446,7 +446,14 @@ is inside the active artboard. Selecting is not a history step. With Expand Laye
 groups holding the target, before the gesture records its revision, so the click can still drag.
 
 The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the same `autoSelectTarget`, so it
-always shows what a click would select.
+always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
+Hidden ink under zero alpha does not count as a hit or extend snap bounds.
+
+Move and arrow-key nudges share integral placement across modes. In native CMYK, whole-layer moves
+change raster offsets and linked mask placement while retaining the same plate storage. A selected-ink
+drag previews the shifted selection bounds and cuts and composites native samples once on commit,
+using the original selection weights. Free Transform, its box and its numeric fields are unavailable
+for native CMYK plates.
 
 ## Text character styles
 
@@ -733,7 +740,7 @@ Align To Canvas uses a common enclosing artboard or the document bounds. Alignme
 explicit rectangle and two for a layer union. Distribution needs three layers with Selection and two
 with Canvas. With an explicit rectangle, the outer content bounds go to its edges. Distribution spaces
 the chosen anchors, and Distribute Spacing equalizes the gaps using each layer's extent. Position-locked
-layers count toward the bounds and keep their position. Native CMYK uses a separate Move path and is gated.
+layers count toward the bounds and keep their position. Native CMYK uses the same placement rules.
 
 `EditorSession.alignLayers` measures and applies integral offsets inside `perform`, after pending tools
 resolve. It uses `VectorGeometry.translate` for layers and linked masks and `ArtboardTools.translate`

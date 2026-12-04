@@ -27,6 +27,32 @@ import Testing
     }
 
     @Test(arguments: CMYKFormat.allCases)
+    func layerOffsetsUpdateVisibleCoverageAcrossTileBoundaries(format: CMYKFormat) throws {
+        let context = try MetalContext()
+        var doc = Document(size: IntSize(width: 512, height: 16), inkFormat: format, profile: try .generic())
+        let id = try #require(doc.activeLayerID)
+        doc.updateLayer(id) { $0.withInks {
+            $0.fill(IntRect(x: 248, y: 0, width: 8, height: 8), with: .black(format))
+        } }
+        var hidden = Layer(name: "Hidden plates", content: try #require(doc.activeLayer?.content))
+        hidden.isVisible = false
+        doc.layers.append(hidden)
+        let target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: 1))
+        let canvas = CMYKCanvas()
+        let first = try canvas.render(doc, target: target, context: context, forCanvas: false)
+        doc.updateLayer(hidden.id) { $0.withInks { $0.offset = IntPoint(x: 8, y: 0) } }
+        let hiddenMove = try canvas.render(doc, target: target, context: context, forCanvas: false)
+        #expect(hiddenMove === first)
+        doc.updateLayer(id) { $0.withInks { $0.offset = IntPoint(x: 8, y: 0) } }
+        let visibleMove = try canvas.render(doc, target: target, context: context, forCanvas: false)
+        let before = context.readback(first)
+        let after = context.readback(visibleMove)
+        #expect(before.pixel(250, 2).w == 1)
+        #expect(after.pixel(250, 2).w == 0)
+        #expect(after.pixel(258, 2) == before.pixel(250, 2))
+    }
+
+    @Test(arguments: CMYKFormat.allCases)
     func mipOfColorManagedComposite(format: CMYKFormat) throws {
         let profile = try CMYKProfile.generic()
         let context = try MetalContext()
