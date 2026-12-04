@@ -86,7 +86,7 @@ public extension EditorSession {
         var l = Layer(name: "Color Fill 1", content: .solidColor(document.constrainColor(color)))
         l.mask = newEffectLayerMask()
         endPendingToolEdits()
-        recordingPaint(.color(document.constrainColor(color))) { addLayer(l, name: "New Fill Layer") }
+        recordingPaint(.color(document.constrainColor(color))) { addLayer(l, name: "New Fill Layer", generatedName: "Color Fill") }
     }
 
     /// Adds the Gradient tool's gradient as a live fill, running up the canvas.
@@ -266,9 +266,12 @@ public extension EditorSession {
     func updateSolidColor(_ id: LayerID, _ color: RGBA, commit: Bool) {
         if let reason = document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
         endPendingToolEdits()
-        document.updateLayer(id) { $0.content = .solidColor(color) }
+        let content = LayerContent.solidColor(document.constrainColor(color))
+        document.updateLayer(id) { $0.content = content }
         onInvalidate?(nil)
-        if commit { self.commit("Modify Fill Layer") }
+        guard commit else { return }
+        if case .solidColor(let before)? = committedDocument.layer(id)?.content, case .solidColor(let after) = content, before == after { return }
+        self.commit("Modify Fill Layer")
     }
 
     /// Live Gradient Fill edit. The compositor draws the fill, so a step of a drag writes only its settings.

@@ -85,6 +85,21 @@ import Testing
         #expect(fill(s, id)?.gradient.stops.first?.color == live && s.history.entries.count == 2, "the commit keeps what was shown")
     }
 
+    /// Solid Color layers are numbered too, and the color they already have is no step.
+    @Test func solidColorLayersFollowTheSameRules() throws {
+        let (s, _) = session(.grayscale)
+        s.addSolidColorLayer(.black)
+        s.addSolidColorLayer(.black)
+        #expect(s.document.layers.suffix(2).map(\.name) == ["Color Fill 1", "Color Fill 2"])
+        let id = try #require(s.document.activeLayerID), count = s.history.entries.count
+        s.updateSolidColor(id, .white, commit: false)
+        s.updateSolidColor(id, .black, commit: true)
+        #expect(s.history.entries.count == count)
+        s.updateSolidColor(id, RGBA(r: 1, g: 0, b: 0), commit: true)
+        guard case .solidColor(let gray)? = s.document.activeLayer?.content else { Issue.record("Not a fill layer"); return }
+        #expect(gray.r == gray.g && gray.g == gray.b && gray.r > 0 && s.history.entries.count == count + 1)
+    }
+
     /// Only the shared app keeps presets in the person's defaults.
     @Test func eachAppHasItsOwnPresets() {
         let defaults = TestDefaults.make("gradient-fill-presets")
