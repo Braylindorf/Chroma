@@ -25,10 +25,19 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         if !hasPlatformEncoder { return "\(displayName) export requires an encoder on this Mac." }
         guard mode == .cmyk else { return nil }
         switch self {
-        case .chroma, .psd, .tiff: return nil
+        case .chroma, .psd, .tiff, .jpeg: return nil
         default: return "\(displayName) export requires converting this CMYK document to RGB."
         }
     }
+    /// The format's gate and any size limit that applies to this canvas.
+    package func unavailableReason(in mode: ColorMode, size: IntSize) -> String? {
+        if let reason = unavailableReason(in: mode) { return reason }
+        if self == .jpeg, mode == .cmyk, !CMYKJPEG.supportsSize(size) {
+            return "This canvas is too large for CMYK JPEG export."
+        }
+        return nil
+    }
+
     /// Why the export dialog fixes the color metadata setting.
     package func profileReason(in mode: ColorMode) -> String? {
         if self == .chroma { return "\(displayName) always keeps the document's color profile." }
@@ -237,6 +246,7 @@ public enum DocumentIO {
         case .chroma: try exportNative(document, options: options, to: url)
         case .psd: try PSDWriter.writeCMYK(document, options: options, to: url)
         case .tiff: try CMYKTIFF.write(document, options: options, url: url)
+        case .jpeg: try CMYKJPEG.write(document, options: options, to: url)
         default: throw IOError.unsupportedFormat("native CMYK in this file format")
         }
     }

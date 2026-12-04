@@ -80,11 +80,30 @@ enum RasterICC {
         return profile
     }
 
-    static func jpegProfile(in data: Data) throws -> (bytes: Data?, segments: [Range<Int>], components: Int?) {
+    struct JPEGHeader {
+        struct Frame {
+            let marker: UInt8
+            let precision: UInt8
+            let width: Int
+            let height: Int
+            let components: Int
+        }
+
+        var frame: Frame?
+        /// Whether the frame's length fits its components. Only CMYK files insist on it.
+        var invalidFrame = false
+        var components: Int? { frame?.components }
+        var applicationTransform: UInt8?
+        var invalidTransform = false
+        var firstScan: Int?
+        var bytes: Data?
         var segments: [Range<Int>] = []
+    }
+
+    static func jpegProfile(in data: Data) throws -> JPEGHeader {
+        var header = JPEGHeader()
         var parts: [Int: Range<Int>] = [:]
         var total: Int?
-        var components: Int?
         var start = 2
         while start <= data.count - 2, data[start] == 255 {
             let markerStart = start
@@ -92,14 +111,29 @@ enum RasterICC {
             guard start < data.count else { break }
             let marker = data[start]
             start += 1
-            if marker == 0xda || marker == 0xd9 { break }
+            if marker == 0xda {
+                header.firstScan = markerStart
+                break
+            }
+            if marker == 0xd9 { break }
             if marker == 0x01 || (0xd0...0xd7).contains(marker) { continue }
             guard start <= data.count - 2 else { throw IOError.corrupt("incomplete JPEG segment") }
             let length = number(data, start, 2)
             guard length >= 2, length <= data.count - start else { throw IOError.corrupt("invalid JPEG segment") }
             let end = start + length
             if (0xc0...0xcf).contains(marker), ![0xc4, 0xc8, 0xcc].contains(marker), length >= 8 {
-                components = Int(data[start + 7])
+                let components = Int(data[start + 7])
+                header.invalidFrame = length != 8 + 3 * components
+                header.frame = JPEGHeader.Frame(marker: marker, precision: data[start + 2],
+                                                width: number(data, start + 5, 2), height: number(data, start + 3, 2),
+                                                components: components)
+            }
+            if marker == 0xee, length >= 7, tag(data, start + 2, "Adobe") {
+                if length < 14 || header.applicationTransform != nil {
+                    header.invalidTransform = true
+                } else {
+                    header.applicationTransform = data[start + 13]
+                }
             }
             if marker == 0xe2, length >= 14, tag(data, start + 2, "ICC_PROFILE\0") {
                 guard length >= 16 else { throw IOError.corrupt("incomplete JPEG ICC segment") }
@@ -109,17 +143,18 @@ enum RasterICC {
                 }
                 total = count
                 parts[part] = (start + 16)..<end
-                segments.append(markerStart..<end)
+                header.segments.append(markerStart..<end)
             }
             start = end
         }
-        guard let total else { return (nil, [], components) }
+        guard let total else { return header }
         var bytes = Data()
         for part in 1...total {
             guard let range = parts[part] else { throw IOError.corrupt("missing JPEG ICC segment") }
             bytes.append(contentsOf: data[range])
         }
-        return (bytes, segments, components)
+        header.bytes = bytes
+        return header
     }
 
     struct WebPChunks {

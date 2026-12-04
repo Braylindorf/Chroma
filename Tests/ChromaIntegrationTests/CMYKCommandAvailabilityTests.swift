@@ -38,7 +38,7 @@ import Testing
     @Test func quickExportAvailabilityMatchesNativeWriter() throws {
         let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         for type in ExportFormat.allCases {
-            #expect((type.unavailableReason(in: .cmyk) == nil) == [.chroma,.psd,.tiff].contains(type))
+            #expect((type.unavailableReason(in: .cmyk) == nil) == [.chroma, .psd, .tiff, .jpeg].contains(type))
             let expected = switch type {
             case .avif: encoders.contains("public.avif")
             case .webp: encoders.contains("org.webmproject.webp")

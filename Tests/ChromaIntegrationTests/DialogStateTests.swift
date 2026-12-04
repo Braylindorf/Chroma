@@ -130,6 +130,28 @@ import Testing
     }
 
     @Test(arguments: [false, true])
+    func cmykJPEGShowsItsExportSettings(dark: Bool) async throws {
+        _ = NSApplication.shared
+        let defaults = TestDefaults.make("cmyk-jpeg-dialog")
+        let app = AppModel(swatchDefaults: defaults)
+        app.preferences = GeneralPreferences(defaults: defaults)
+        let document = Document(size: Self.size, inkFormat: .cmyk16, profile: try .generic())
+        let session = EditorSession(document: document, name: "CMYK JPEG", app: app, viewDefaults: defaults)
+        let host = HostedDialog(ExportDialog(initialFormat: .jpeg)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { host.close() }
+        let ready = await eventually {
+            host.elements.contains { $0.label == "16 bits per channel" && $0.help == "JPEG exports at 8 bits per channel." }
+        }
+        try #require(ready)
+        #expect(host.elements.contains { $0.label == "16 bits per channel" && !$0.isOn && !$0.isEnabled })
+        #expect(host.elements.contains { $0.label == "Embed color profile" && $0.isOn && !$0.isEnabled
+            && $0.help == "CMYK files embed the working profile." })
+        #expect(host.elements.contains { $0.label == "Quality" && $0.isEnabled })
+        #expect(host.elements.contains { $0.label == "Scale" && !$0.isEnabled })
+    }
+
+    @Test(arguments: [false, true])
     func tiffCompressionMenuIsSpecificToTIFF(dark: Bool) async throws {
         let session = Self.hdrSession(.eight)
         let tiff = HostedDialog(ExportDialog(initialFormat: .tiff)

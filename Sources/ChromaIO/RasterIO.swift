@@ -67,6 +67,8 @@ enum RasterIO {
         if container == .tiff, let lab = try TIFFLab.read(data, profile: labProfile, settings: labConversion) {
             return lab
         }
+        let jpeg = container == .jpeg ? try RasterICC.jpegProfile(in: data) : nil
+        if let jpeg, jpeg.components == 4 { return try CMYKJPEG.read(data, header: jpeg, source: source) }
         let hasAlternateColorTags = container == .png || container == .heif
         var colorTag = hasAlternateColorTags ? try RasterColorTag.read(data, container: container) : nil
         if case .hdr(let hdr) = colorTag {
@@ -78,7 +80,7 @@ enum RasterIO {
         )
         if image.colorSpace?.model == .cmyk || properties[kCGImagePropertyColorModel] as? String == "CMYK" {
             guard image.colorSpace?.model == .cmyk, CGImageSourceGetType(source) == UTType.tiff.identifier as CFString else {
-                throw IOError.unsupportedFormat("native CMYK requires a TIFF, layered PSD or Chroma document")
+                throw IOError.unsupportedFormat("native CMYK in this file format")
             }
             let icc = try TIFFProfile.read(data)
             return try CMYKTIFF.read(image, icc: icc, properties: properties)
@@ -90,7 +92,7 @@ enum RasterIO {
         let pngGray = container == .png && data.count > 25 && [0, 4].contains(data[25])
         let tiffGray = container == .tiff
             && (tiff?[kCGImagePropertyTIFFPhotometricInterpretation] as? Int).map { $0 == 0 || $0 == 1 } == true
-        let jpegGray = container == .jpeg ? try RasterICC.jpegProfile(in: data).components == 1 : false
+        let jpegGray = jpeg?.components == 1
         let monochrome = image.colorSpace?.model == .monochrome || pngGray || tiffGray || jpegGray
         let mode: ColorMode = switch (monochrome, image.colorSpace?.model) {
         case (true, _):
@@ -115,7 +117,7 @@ enum RasterIO {
         if mode == .rgb || (mode == .grayscale && bitDepth != .thirtyTwo) {
             let gray = mode == .grayscale
             let bytes = hasAlternateColorTags ? try colorTag?.bytes(gray: gray)
-                : try profileBytes(in: image, data: data, container: container, jpeg2000: jpeg2000)
+                : try (jpeg == nil ? profileBytes(in: image, data: data, container: container, jpeg2000: jpeg2000) : jpeg?.bytes)
             profile = try fileProfile(bytes, gray: gray, container: container, properties: properties, depth: bitDepth)
         } else {
             profile = .system(workingProfile(image.colorSpace, label: properties[kCGImagePropertyProfileName] as? String))
@@ -258,7 +260,7 @@ enum RasterIO {
         return try hdr.document(from: image, depth: depth, orientation: orientation, resolution: resolution(properties))
     }
 
-    private static func resolution(_ properties: [CFString: Any]) -> Double {
+    static func resolution(_ properties: [CFString: Any]) -> Double {
         let dpi = properties[kCGImagePropertyDPIWidth] as? Double ?? properties[kCGImagePropertyDPIHeight] as? Double
         return dpi.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 72
     }
@@ -276,7 +278,7 @@ enum RasterIO {
         return try image(from: decoder)
     }
 
-    private static func image(from source: CGImageSource, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
+    static func image(from source: CGImageSource, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
         let index = CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         if let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -395,6 +397,14 @@ enum RasterIO {
             return try Exact16PNG.write(source, layout: layout, profile: embedded, resolution: resolution ?? 72,
                                         xmpPacket: PhotoMetadataIO.export(photoMetadata, options: options)?.xmpPacket, to: url)
         }
+        try writeImageIO(source, layout: layout, embedded: embedded, resolution: resolution,
+                         format: format, options: options, photoMetadata: photoMetadata, to: url)
+    }
+
+    static func writeImageIO(_ source: any CompositeBandSource, layout: RasterExportLayout, embedded: Data?,
+                             resolution: Double?, format: ExportFormat, options: ExportOptions,
+                             photoMetadata: PhotoMetadata?, to url: URL) throws {
+        try Task.checkCancellation()
         let type = try destinationType(format)
         let provider = try ExportRasterProvider(source, layout: layout)
         // ImageIO requests an entire raster from a direct provider for these formats.

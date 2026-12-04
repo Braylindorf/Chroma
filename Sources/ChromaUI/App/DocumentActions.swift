@@ -374,6 +374,8 @@ private final class FormatPicker: NSObject {
         popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.addItems(withTitles: SaveFormat.allCases.map(\.title))
         popup.selectItem(at: SaveFormat.allCases.firstIndex(of: selected) ?? 0)
+        popup.setAccessibilityLabel("Format")
+        popup.toolTip = "Choose a layered format. Use Export for JPEG or TIFF."
         let label = NSTextField(labelWithString: "Format:")
         let stack = NSStackView(views: [label, popup])
         stack.orientation = .horizontal

@@ -72,12 +72,13 @@ struct ExportDialog: View {
         let outputScale = format.scaleReason(in: doc.colorMode) == nil ? scale : 100
         let w = max(1, Int((Double(doc.size.width) * outputScale / 100).rounded()))
         let h = max(1, Int((Double(doc.size.height) * outputScale / 100).rounded()))
-        DialogFrame(title: "Export", okTitle: "Export…", okDisabledReason: format.unavailableReason(in: doc.colorMode), width: 400, onOK: export, onCancel: { close() }) {
+        DialogFrame(title: "Export", okTitle: "Export…", okDisabledReason: format.unavailableReason(in: doc.colorMode, size: doc.size), width: 400, onOK: export, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 ChromaMenuPicker(label: "Format", selection: $format) {
                     ForEach(ExportFormat.allCases.filter { $0.unavailableReason(in: doc.colorMode) == nil }) { Text($0.displayName).tag($0) }
                 }
-                NumericSliderRow(label: "Quality", value: $quality, range: 0...100, unit: "%")
+                NumericSliderRow(label: "Quality", value: $quality, range: 0...100, unit: "%",
+                                 help: "Higher quality preserves more detail and makes a larger file.")
                     .disabled(because: format.supportsQuality ? nil : "\(format.displayName) has no quality setting.")
                 NumericSliderRow(label: "Scale", value: $scale, range: 1...400, unit: "%", scale: .power(1.5))
                     .disabled(because: format.scaleReason(in: doc.colorMode))
@@ -125,7 +126,7 @@ struct ExportDialog: View {
                 if format == .png { format = session.quickPNGReason == nil ? .png : .chroma }
                 sixteenBit = true
             } else if doc.colorMode == .cmyk {
-                format = .tiff
+                if format.unavailableReason(in: doc.colorMode) != nil { format = .tiff }
                 sixteenBit = doc.bitDepth == .sixteen
             }
         }
@@ -156,7 +157,7 @@ struct ExportDialog: View {
 
     private func export() {
         let snapshot = session.snapshot
-        if let reason = format.unavailableReason(in: snapshot.colorMode) {
+        if let reason = format.unavailableReason(in: snapshot.colorMode, size: snapshot.size) {
             error = reason
             return
         }

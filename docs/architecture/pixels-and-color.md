@@ -274,7 +274,7 @@ when the tool factory cannot edit plates or a command can still invoke an RGB-on
 | Apply Layer Mask | [`Document.applyInkLayerMask`](../../Sources/ChromaCore/CMYK/CMYKLayerEditing.swift) multiplies alpha by the pixel mask, rounding once to the raster’s depth. It retains every ink code and leaves the vector mask editable. Pixels and transparency locks gate the command. |
 | Layer placement | Move, arrow nudges, Align and Distribute translate native ink layers and groups in whole pixels. Whole-layer edits change raster and linked mask placement while sharing the original tiles. Auto-Select and snapping read native alpha. Free Transform and its handles and fields require RGB-backed layers. See [Move tool targeting](editing.md#move-tool-targeting) and [Align and distribute layers](editing.md#align-and-distribute-layers). |
 | Canvas geometry | Crop, Canvas Size and Trim operate on native 8- and 16-bit plates. Their availability is independent of resampling and rotation. See [Crop and canvas geometry](editing.md#crop). |
-| Export | [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) admits Chroma, PSD and TIFF. `DocumentIO.exportInks` checks the format, requires actual size and an embedded working ICC, and calls a plate-aware writer. See [CMYK interchange](files.md#cmyk-interchange). |
+| Export | [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) admits Chroma, PSD, TIFF and JPEG. `DocumentIO.exportInks` checks the format, requires actual size and an embedded working ICC, and calls a plate-aware writer. See [CMYK interchange](files.md#cmyk-interchange). |
 
 ## Tests that guard this
 

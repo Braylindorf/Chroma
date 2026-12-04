@@ -12,8 +12,8 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | User action | Route |
 | --- | --- |
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
-| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports and PSB go through Save As. |
-| Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
+| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG) and PSB go through Save As. |
+| Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
 | Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG, JPEG or TIFF: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
@@ -37,7 +37,7 @@ to linear RGB Float32 store the unbounded pre-shaper result. Integer storage cla
 Straight samples can retain hidden color, which association clears.
 
 Paste and Place use the [reader's assumed profile](#flat-formats-and-memory-use) for untagged input.
-Native CMYK input uses the ink ICC for the proof into the destination. Native CMYK destinations gate both actions.
+Native CMYK input, including JPEG, uses the source ink ICC for the proof into the destination. Native CMYK destinations gate both actions.
 `DocumentIO.readForPlacement` and `RasterIO.readTransferImage` use
 [`LabImageTransfer`](../../Sources/ChromaIO/LabImageTransfer.swift) for Lab placement and external Lab TIFF Paste.
 It converts D50 samples from merged PSD/PSB planes or an ImageIO Lab TIFF provider directly to the destination
@@ -332,6 +332,19 @@ one recognized alpha channel. [`CMYKTIFF.read`](../../Sources/ChromaIO/CMYKTIFF.
 unassociates premultiplied CMYK when possible. The result is one ink raster.
 `CMYKTIFF.write` merges native ink rows into contiguous TIFF strips and embeds the exact ICC bytes.
 
+[`CMYKJPEG`](../../Sources/ChromaIO/CMYKJPEG.swift) reads baseline and progressive four-component JPEGs.
+Markerless CMYK stores positive ink codes. APP14 transform 0 denotes complemented CMYK, and transform 2
+denotes YCCK. ImageIO decodes the four channels, including YCCK's coded color transform. The reader
+copies device samples with the file's polarity into one opaque 8-bit ink raster. APP2 ICC chunks are
+reassembled by sequence number, independently of ImageIO. Untagged input uses Generic CMYK, with the
+Color Settings default applied on Open. JPEG uses the same EXIF orientation and photo metadata handling
+as other ImageIO imports. The frame dimensions and scan lengths are checked before pixel decoding.
+
+JPEG export writes four 8-bit channels with the selected quality and the exact working ICC inside
+the atomic write. The sequential provider shares the printing path's bounded ink bands and rounds the
+associated inks over paper to bytes. Opacity, masks and partial coverage affect the ink on paper.
+The JPEG dimensions and flat raster allocation limit apply before encoding.
+
 ### Lab interchange
 
 Lab PSD/PSB uses PrismColor's D50 `.psd` encoding with a separate alpha plane.
@@ -353,7 +366,7 @@ which can change Lab codes on export.
 On the ImageIO path, [`RasterIO.read`](../../Sources/ChromaIO/RasterIO.swift) decodes the primary image, applies
 orientation and chooses storage from the source model and depth. It recognizes fax-compressed bilevel TIFF even when
 ImageIO expands it to Gray. Non-CMYK flat images become one position-locked Background raster.
-Native CMYK flat import requires [TIFF](#cmyk-interchange). Open and Place both accept JPEG XL and
+Native CMYK flat import supports [TIFF and JPEG](#cmyk-interchange). Open and Place both accept JPEG XL and
 JPEG 2000. [`JPEG2000Header`](../../Sources/ChromaIO/JPEG2000Header.swift) handles boxed files and raw
 codestreams. It reads display or capture resolution from JP2 when present. JPEG XL and JPEG 2000 are
 rejected if ImageIO exposes samples narrower than the file declares.
@@ -402,7 +415,7 @@ untagged PSD round trips untagged where the working profile is only an interpret
 | Document mode | Flat export available through [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) |
 | --- | --- |
 | RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, AVIF, TIFF, WebP, GIF, BMP, OpenEXR and Radiance are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes Grayscale channels in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
-| CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF as the flat choice. It requires actual size and the embedded working profile for TIFF, PSD and Chroma. Quick Export is gated too. |
+| CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF and JPEG as flat choices. It requires actual size and the embedded working profile for TIFF, JPEG, PSD and Chroma. Quick Export is gated too. |
 
 [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) requests 16-bit channels for PNG/TIFF when selected. TIFF
 also honors document depth and packs Bitmap. AVIF normally stores 8-bit color and alpha. Its higher

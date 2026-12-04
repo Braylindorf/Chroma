@@ -25,7 +25,7 @@ package final class PrintRaster {
             .expandedToBlocks(block, within: document.bounds)
         let input = document.colorMode == .cmyk ? InkBands(document, region: source) : try composite(source)
         let bands = PrintBands(input, block: block, isCancelled: isCancelled)
-        let layout = try RasterExportLayout(printing: document)
+        let layout = try RasterExportLayout(opaqueDocument: document, depth: document.bitDepth.rawValue > 8 ? 16 : 8)
         provider = try ExportRasterProvider(bands, layout: layout)
         guard let image = layout.image(size: bands.size, provider: provider.makeProvider(sequential: true)) else {
             throw IOError.writeFailed("could not create the page image")
@@ -114,7 +114,7 @@ private final class PrintBands: CompositeBandSource {
 }
 
 /// A native CMYK composite. The four components of each pixel are cyan, magenta, yellow and black over bare paper.
-private final class InkBands: CompositeBandSource {
+final class InkBands: CompositeBandSource {
     let size: IntSize
     private let document: Document
     private let origin: IntPoint
@@ -131,6 +131,7 @@ private final class InkBands: CompositeBandSource {
 
     func withBand(containing row: Int, _ consume: (CompositeBand) throws -> Void) throws {
         if !rows.contains(row) {
+            try Task.checkCancellation()
             let first = row / bandHeight * bandHeight
             rows = first..<min(first + bandHeight, size.height)
             let document = self.document, origin = self.origin, width = size.width

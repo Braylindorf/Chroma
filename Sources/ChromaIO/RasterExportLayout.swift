@@ -42,12 +42,12 @@ struct RasterExportLayout {
         premultiply = format == .gif || format == .heic || format == .webp
     }
 
-    /// Opaque device samples for a printed page, in the document's own profile. Native CMYK bands carry inks in place of RGBA.
-    init(printing document: Document) throws {
+    /// Opaque device samples. Native CMYK bands carry inks in place of RGBA.
+    init(opaqueDocument document: Document, depth: Int) throws {
         let profile = document.colorProfile
         gray = profile.graySpace
         mode = document.colorMode == .cmyk ? .cmyk : (gray == nil ? .rgb : .grayscale)
-        depth = document.bitDepth.rawValue > 8 ? 16 : 8
+        self.depth = depth
         exportProfile = profile
         untaggedGrayAsRGB = false
         if mode == .cmyk {
