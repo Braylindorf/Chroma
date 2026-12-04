@@ -47,6 +47,58 @@ public extension Document {
         return output
     }
 
+    /// Finds differences from clear coverage or the merged top-left sample, before quantization.
+    package func inkTrimBounds(transparent: Bool) throws -> IntRect? {
+        try validateInkStack()
+        let canvas = bounds
+        guard !canvas.isEmpty else { return nil }
+        let corner = transparent ? AssociatedInks() : mergedInks(at: .zero)
+        func differs(_ value: AssociatedInks) -> Bool {
+            transparent ? value.alpha > 0 : value.alpha != corner.alpha || value.ink != corner.ink
+        }
+        // An opaque stack reaching all four edges can finish after sampling the canvas corners.
+        if transparent,
+           [IntPoint.zero, IntPoint(x: canvas.maxX - 1, y: 0),
+            IntPoint(x: 0, y: canvas.maxY - 1), IntPoint(x: canvas.maxX - 1, y: canvas.maxY - 1)]
+            .allSatisfy({ differs(mergedInks(at: $0)) }) {
+            return canvas
+        }
+
+        var occupied = Set<TileCoord>()
+        let sources = Self.inkMergeSources(layers) { raster in
+            for coord in raster.tiles.keys {
+                let rect = TiledSurface.tileRect(coord).offset(by: raster.offset).intersection(canvas)
+                occupied.formUnion(TiledSurface.tileCoords(covering: rect))
+            }
+        }
+        let missingDiffers = corner.alpha > 0
+        let coords = missingDiffers ? TiledSurface.tileCoords(covering: canvas) : occupied.sorted {
+            ($0.y, $0.x) < ($1.y, $1.x)
+        }
+        let word = bitDepth == .sixteen
+        var found: IntRect?
+        for coord in coords {
+            let tile = TiledSurface.tileRect(coord).intersection(canvas)
+            if found?.contains(tile) == true { continue }
+            if missingDiffers && !occupied.contains(coord) {
+                found = found.union(tile)
+            } else {
+                // Visit the outside rows first. Once the result encloses the tile, its interior cannot extend it.
+                for i in 0..<tile.height {
+                    let y = i.isMultiple(of: 2) ? tile.minY + i / 2 : tile.maxY - 1 - i / 2
+                    let scan = IntRect(x: tile.x, y: y, width: tile.width, height: 1)
+                    if found?.contains(scan) == true { continue }
+                    let row = Self.inkRow(sources, at: scan.origin, width: scan.width, word: word)
+                    guard let first = row.firstIndex(where: differs), let last = row.lastIndex(where: differs) else { continue }
+                    found = found.union(IntRect(x: tile.x + first, y: y, width: last - first + 1, height: 1))
+                    if found?.contains(tile) == true { break }
+                }
+            }
+            if found == canvas { break }
+        }
+        return found
+    }
+
     /// Applies a pixel mask to alpha at native depth. Vector coverage stays on the layer.
     mutating func applyInkLayerMask(_ id: LayerID) throws {
         try validateInkStack()

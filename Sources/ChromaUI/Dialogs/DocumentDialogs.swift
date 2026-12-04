@@ -116,7 +116,6 @@ struct ImageSizeDialog: View {
 
 struct CanvasSizeDialog: View {
     @Environment(EditorSession.self) private var session
-    @Environment(AppModel.self) private var app
     @Environment(\.closeDialog) private var close
     @State private var width = 0.0
     @State private var height = 0.0
@@ -195,18 +194,16 @@ struct CanvasSizeDialog: View {
         let w = relative ? Double(doc.size.width) + width : width
         let h = relative ? Double(doc.size.height) + height : height
         let size = IntSize(width: Int(w), height: Int(h))
-        let color: RGBA? = switch fill {
-        case .background: app.backgroundColor
-        case .foreground: app.foregroundColor
-        case .white: .white
-        case .black: .black
-        case .gray: RGBA(white: 0.5)
-        case .transparent: nil
-        case .other: custom
-        }
-        let a = anchor
         if size != doc.size {
-            session.resizeCanvas(to: size, anchor: a, interfaceFill: color)
+            switch fill {
+            case .background: session.resizeCanvas(to: size, anchor: anchor, swatch: .background)
+            case .foreground: session.resizeCanvas(to: size, anchor: anchor, swatch: .foreground)
+            case .white: session.resizeCanvas(to: size, anchor: anchor, interfaceFill: .white)
+            case .black: session.resizeCanvas(to: size, anchor: anchor, interfaceFill: .black)
+            case .gray: session.resizeCanvas(to: size, anchor: anchor, interfaceFill: RGBA(white: 0.5))
+            case .transparent: session.resizeCanvas(to: size, anchor: anchor, interfaceFill: nil)
+            case .other: session.resizeCanvas(to: size, anchor: anchor, interfaceFill: custom)
+            }
         }
         close()
     }

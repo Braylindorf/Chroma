@@ -689,6 +689,39 @@ import Testing
         }
     }
 
+    @Test func nativeInkCanvasGeometryUsesItsOwnMenuAvailability() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                for format in CMYKFormat.allCases {
+                    guard let profile = try? CMYKProfile.generic() else {
+                        Issue.record("Missing the generic ink profile")
+                        return
+                    }
+                    let doc = Document(size: IntSize(width: 32, height: 32), inkFormat: format, profile: profile,
+                                       background: .paper(format))
+                    let s = AppModel.shared.adopt(doc, name: "Ink geometry menus")
+                    AppModel.shared.activeSession = s
+                    await bar.expect("Canvas Size and Trim are enabled, Crop needs a selection") {
+                        bar.isEnabled("Image", "Canvas Size…") && bar.isEnabled("Image", "Trim")
+                            && bar.item("Image", "Crop")?.toolTip == "Make a selection first."
+                    }
+                    let reason = "Resampling and transforms are unavailable for native CMYK plates."
+                    #expect(bar.item("Image", "Image Size…")?.toolTip == reason)
+                    #expect(bar.item("Image", "Image Rotation")?.toolTip == reason)
+                    let rect = IntRect(x: 3, y: 5, width: 17, height: 13)
+                    s.setSelection(Selection(rect: rect, canvas: doc.size), name: "Select")
+                    await bar.expect("A selection enables Crop") { bar.isEnabled("Image", "Crop") }
+                    bar.choose("Image", "Crop")
+                    #expect(s.document.size == rect.size)
+                    #expect(s.document.activeLayer?.inkRaster?.sample(at: .zero) == .paper(format))
+                    bar.choose("Image", "Canvas Size…")
+                    #expect(s.activeDialog == .canvasSize)
+                    s.activeDialog = nil
+                }
+            }
+        }
+    }
+
     @Test func solidColorMatchesTheLayersPanelInEveryMode() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

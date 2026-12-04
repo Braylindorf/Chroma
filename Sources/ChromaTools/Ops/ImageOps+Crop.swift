@@ -10,11 +10,14 @@ extension ImageOps {
     static func commitCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, samplingRect: CGRect? = nil,
                            aspect: Double, output: CropOutput, deletePixels: Bool, interpolation: Interpolation)
     throws -> (Document, CGAffineTransform)? {
+        if let reason = InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) {
+            throw CropError(reason: reason)
+        }
         let rotates = !rotation.transform.isIdentity
         if rotates, let reason = InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) {
             throw CropError(reason: reason)
         }
-        if output != CropOutput(), let reason = InkOperation.imageSize.reason(mode: doc.colorMode, depth: doc.bitDepth) {
+        if output != CropOutput() || samplingRect != nil, let reason = InkOperation.imageSize.reason(mode: doc.colorMode, depth: doc.bitDepth) {
             throw CropError(reason: reason)
         }
         guard !rect.isEmpty else { throw CropError(reason: "The crop frame is too small.") }

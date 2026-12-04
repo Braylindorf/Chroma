@@ -385,6 +385,7 @@ public final class EditorSession: Identifiable, ToolContext {
             initial.paint.brush.airbrush = false
             initial.paint.pencil.airbrush = false
             initial.paint.eraser.airbrush = false
+            initial.selection.cropOutput = CropOutput()
             initial.selection.showTransformControls = false
             initial.selection.autoSelectLayer = false
             initial.vector.penOutput = .path

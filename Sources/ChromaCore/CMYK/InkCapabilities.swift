@@ -19,6 +19,7 @@ public enum InkOperation: Sendable {
     case filter, transform, canvasSize, imageSize, rotate, freeTransform, clipboard, paste, copyMerged, layerEffects, adjustmentLayer
     case pattern, patternFill
     case colorSelection, merge, clipping, maskApplication, stroke
+    case crop, trim
 
     public func reason(mode: ColorMode, depth: BitDepth) -> String? {
         guard mode == .cmyk else { return nil }
@@ -29,7 +30,7 @@ public enum InkOperation: Sendable {
         case .adjustment(let kind): feature = kind.displayName
         case .filter: feature = "Filters"
         case .transform, .imageSize, .rotate, .freeTransform: feature = "Resampling and transforms"
-        case .canvasSize: feature = "Canvas Size"
+        case .canvasSize, .crop, .trim: return nil
         case .clipboard, .paste, .copyMerged: feature = "Clipboard image editing"
         case .layerEffects: feature = "Layer effects"
         case .adjustmentLayer: feature = "Adjustment and fill layers"

@@ -43,14 +43,54 @@ public enum ImageOps {
 
     /// Changes the canvas size, moving content by the anchor. Any fill is placed beneath existing pixels.
     public static func resizeCanvas(_ doc: Document, to size: IntSize, anchor: Anchor, fill: RGBA?) -> Document {
-        guard InkOperation.canvasSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil else { return doc }
-        guard !size.isEmpty, size != doc.size else { return doc }
+        if let format = doc.inkFormat {
+            guard let fill, fill.a > 0, !size.isEmpty, size != doc.size,
+                  size.width > doc.size.width || size.height > doc.size.height else {
+                return resizeInkCanvas(doc, to: size, anchor: anchor, fill: nil)
+            }
+            guard let profile = doc.cmykProfile,
+                  let ink = fill == .white ? CMYKSample.paper(format) : try? profile.separating(fill, from: .sRGB, format: format)
+            else { return doc }
+            return resizeInkCanvas(doc, to: size, anchor: anchor, fill: ink)
+        }
+        return resizeCanvas(doc, to: size, anchor: anchor, extending: fill.map { color in
+            { additions, out in
+                guard color.a > 0 else { return }
+                extendRGBBackground(&out, additions: additions, fill: color)
+            }
+        })
+    }
+
+    /// Changes canvas dimensions using a native ink recipe for the added area.
+    package static func resizeInkCanvas(_ doc: Document, to size: IntSize, anchor: Anchor, fill: CMYKSample?) -> Document {
+        guard let format = doc.inkFormat else { return doc }
+        return resizeCanvas(doc, to: size, anchor: anchor, extending: fill.map { sample in
+            { additions, out in
+                guard sample.alpha > 0 else { return }
+                if let bottom = out.layers.first, bottom.inkRaster != nil, bottom.locks.contains(.position),
+                   bottom.vectorMask?.affectsCoverage != true {
+                    out.layers[0].withInks { raster in
+                        for area in additions { raster.fillUnder(area, with: sample) }
+                    }
+                } else {
+                    var raster = CMYKRaster(format: format)
+                    for area in additions { raster.fill(area, with: sample) }
+                    out.layers.insert(Layer(name: "Canvas Fill", content: .inks(raster)), at: 0)
+                }
+            }
+        })
+    }
+
+    private static func resizeCanvas(_ doc: Document, to size: IntSize, anchor: Anchor,
+                                     extending: (([IntRect], inout Document) -> Void)?) -> Document {
+        guard InkOperation.canvasSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
+              !size.isEmpty, size != doc.size else { return doc }
         let fraction = anchor.fraction
         let offset = IntPoint(x: anchoredDelta(size.width - doc.size.width, fraction.x),
                               y: anchoredDelta(size.height - doc.size.height, fraction.y))
         var out = crop(doc, to: IntRect(x: -offset.x, y: -offset.y, width: size.width, height: size.height),
                        deletePixels: false)
-        if let fill, fill.a > 0 {
+        if let extending {
             let oldBounds = doc.bounds.offset(by: offset).intersection(out.bounds)
             let additions = [
                 IntRect(x: 0, y: 0, width: size.width, height: oldBounds.minY),
@@ -58,28 +98,28 @@ public enum ImageOps {
                 IntRect(x: 0, y: oldBounds.minY, width: oldBounds.minX, height: oldBounds.height),
                 IntRect(x: oldBounds.maxX, y: oldBounds.minY, width: size.width - oldBounds.maxX, height: oldBounds.height)
             ].filter { !$0.isEmpty }
-            if !additions.isEmpty {
-                if let bottom = out.layers.first, bottom.kind == .pixels, bottom.locks.contains(.position),
-                   bottom.vectorMask?.affectsCoverage != true {
-                    let format = out.pixelFormat
-                    out.updateLayer(bottom.id) { layer in
-                        layer.withPixels {
-                            if $0.surface.format != .rgba16u, format != .rgba16u {
-                                $0.surface = $0.surface.converted(to: format)
-                            }
-                            let color = $0.surface.format == .rgba16u ? doc.constrainColor(fill) : fill
-                            fillAreas(additions, color: color, raster: &$0)
-                        }
-                    }
-                } else {
-                    var layer = Layer.pixels("Canvas Fill", format: doc.pixelFormat)
-                    let color = doc.pixelFormat == .rgba16u ? doc.constrainColor(fill) : fill
-                    layer.withPixels { fillAreas(additions, color: color, raster: &$0) }
-                    out.layers.insert(layer, at: 0)
-                }
-            }
+            if !additions.isEmpty { extending(additions, &out) }
         }
         return out
+    }
+
+    private static func extendRGBBackground(_ doc: inout Document, additions: [IntRect], fill: RGBA) {
+        let format = doc.pixelFormat
+        let constrained = doc.constrainColor(fill)
+        if let bottom = doc.layers.first, bottom.kind == .pixels, bottom.locks.contains(.position),
+           bottom.vectorMask?.affectsCoverage != true {
+            doc.layers[0].withPixels {
+                if $0.surface.format != .rgba16u, format != .rgba16u {
+                    $0.surface = $0.surface.converted(to: format)
+                }
+                let color = $0.surface.format == .rgba16u ? constrained : fill
+                fillAreas(additions, color: color, raster: &$0)
+            }
+        } else {
+            var layer = Layer.pixels("Canvas Fill", format: format)
+            layer.withPixels { fillAreas(additions, color: format == .rgba16u ? constrained : fill, raster: &$0) }
+            doc.layers.insert(layer, at: 0)
+        }
     }
 
     /// Rotates the canvas around its center and expands it to contain the rotated image.
@@ -99,7 +139,8 @@ public enum ImageOps {
 
     /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
     public static func crop(_ doc: Document, to rect: IntRect, deletePixels: Bool = true) -> Document {
-        guard !rect.isEmpty else { return doc }
+        guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
+              !rect.isEmpty else { return doc }
         let delta = IntPoint(x: -rect.x, y: -rect.y)
         var out = doc
         out.size = rect.size
@@ -117,6 +158,7 @@ public enum ImageOps {
                 layer.artboard = board
             }
             VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: doc.pixelFormat)
+            layer.withInks { $0.offset = $0.offset + delta }
             if deletePixels {
                 clipRaster(&layer, to: bounds, format: doc.pixelFormat)
                 if var mask = layer.mask {
@@ -140,6 +182,7 @@ public enum ImageOps {
     }
 
     static func clipRaster(_ layer: inout Layer, to bounds: IntRect, format: PixelFormat) {
+        if layer.withInks({ $0.clip(to: bounds) }) != nil { return }
         let vector = layer.kind == .text || layer.kind == .shape
         layer.withRaster { raster in
             if raster.surface.format == .rgba16u {
@@ -302,7 +345,12 @@ public enum ImageOps {
 
     /// Trims transparent (or top-left-colored) borders of the visible composite.
     public static func trim(_ doc: Document, transparent: Bool = true) -> Document {
-        guard !doc.size.isEmpty else { return doc }
+        guard InkOperation.trim.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
+              !doc.size.isEmpty else { return doc }
+        if doc.inkFormat != nil {
+            guard let bounds = try? doc.inkTrimBounds(transparent: transparent), bounds != doc.bounds else { return doc }
+            return crop(doc, to: bounds)
+        }
         if doc.exact16BitEditingUnavailableReason != nil {
             guard let bounds = TrimComposite.exactBounds(doc, transparent: transparent), bounds != doc.bounds else { return doc }
             return crop(doc, to: bounds)
@@ -478,6 +526,8 @@ public enum ImageOps {
     static func mapped(_ doc: Document, to size: IntSize, mapping: ImageMapping, interpolation: Interpolation,
                                area: Bool = false, scale: CGSize? = nil, boundedSolidFills: Bool = false) -> Document? {
         if size == doc.size, mapping.integerTranslation == .zero { return doc }
+        // Plates aren't resampled, so nothing else may move without them.
+        guard doc.inkFormat == nil else { return nil }
         if doc.layers.contains(where: { $0.contains16BitLayerMask }), mapping.integerTranslation == nil,
            !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return nil }
         var out = doc

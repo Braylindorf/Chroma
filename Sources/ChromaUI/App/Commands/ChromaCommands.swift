@@ -377,10 +377,9 @@ struct ImageCommands: Commands {
                 }
                 .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
                 Button("Crop") { s?.cropToSelection() }
-                    .disabled(a?.needsSelection != nil)
-                    .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
+                    .disabledMenuItem(because: s?.inkReason(.crop) ?? a?.needsSelection)
                 Button("Trim") { s?.trimTransparent() }
-                    .disabledMenuItem(because: s?.inkReason(.transform))
+                    .disabledMenuItem(because: s?.inkReason(.trim))
                 Divider()
                 Button("Duplicate") { s?.duplicateDocument() }
             }

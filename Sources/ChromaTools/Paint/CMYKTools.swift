@@ -36,6 +36,7 @@ public extension ToolID {
              .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
              .lasso, .polygonalLasso, .magneticLasso, .selectionBrush, .objectSelection: return nil
         case .remove, .patch, .contentAwareMove: return "\(displayName) requires a non-CMYK document."
+        case .crop: return InkOperation.crop.reason(mode: mode, depth: depth)
         // Annotation tools only mark up the document; samplers read real inks (`Document.mergedInks`).
         case .colorSampler, .ruler, .slice, .sliceSelect: return nil
         case .artboard: return "Artboards require an RGB-backed document."
@@ -54,7 +55,7 @@ public extension ToolFactory {
         case .move: CMYKMove()
         case .hand, .zoom, .rotateView, .rectangularMarquee, .ellipticalMarquee, .singleRowMarquee, .singleColumnMarquee,
              .lasso, .polygonalLasso, .magneticLasso, .selectionBrush, .objectSelection: make(id)
-        case .colorSampler, .ruler, .slice, .sliceSelect: make(id)
+        case .crop, .colorSampler, .ruler, .slice, .sliceSelect: make(id)
         case .remove, .patch, .contentAwareMove: UnavailableInkTool(id)
         default: UnavailableInkTool(id)
         }

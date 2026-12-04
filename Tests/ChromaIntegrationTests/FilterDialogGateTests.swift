@@ -98,11 +98,18 @@ import Testing
         #expect(session.document.activeLayer?.inkRaster != nil && session.document.activeLayer?.raster == nil)
     }
 
-    @Test func canvasSizeDialogNamesItsOwnCommandInNativeInks() {
-        let session = AppModel().createDocument(.init(size: Self.size, colorMode: .cmyk))
+    @Test(arguments: CMYKFormat.allCases)
+    func nativeInksAllowCanvasSizeAndGateResamplingDialogs(format: CMYKFormat) throws {
+        let app = AppModel(swatchDefaults: TestDefaults.make("ink-geometry-dialogs"))
+        let doc = Document(size: Self.size, inkFormat: format, profile: try .generic())
+        let session = EditorSession(document: doc, name: "Ink geometry dialogs", app: app)
         session.activeDialog = .canvasSize
-        #expect(session.activeDialog == nil)
-        #expect(session.statusMessage == "Canvas Size is unavailable for native CMYK plates.")
-        #expect(session.statusMessage == session.inkReason(.canvasSize))
+        #expect(session.activeDialog == .canvasSize)
+        session.activeDialog = nil
+        for (dialog, operation) in [(DialogRequest.imageSize, InkOperation.imageSize), (.rotateCanvas, .rotate)] {
+            session.activeDialog = dialog
+            #expect(session.activeDialog == nil)
+            #expect(session.statusMessage == session.inkReason(operation))
+        }
     }
 }

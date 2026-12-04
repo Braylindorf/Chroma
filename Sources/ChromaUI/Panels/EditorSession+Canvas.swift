@@ -21,8 +21,19 @@ extension Document {
         return 0
     }
 
+    /// Native recipe at the Background layer's top-left pixel.
+    var backgroundInkAtOrigin: CMYKSample? {
+        guard let i = backgroundLayerIndex, let raster = layers[i].inkRaster else { return nil }
+        let sample = raster.sample(at: .zero)
+        return sample.alpha > 0 ? sample : nil
+    }
+
     /// The Background layer's fill, read from its top-left pixel (O(1): a fill covers the whole layer).
-    var backgroundFill: BackgroundFill {
+    @MainActor var backgroundFill: BackgroundFill {
+        if let ink = backgroundInkAtOrigin, let format = inkFormat, let profile = cmykProfile,
+           let preview = try? InkPreviewTransforms.for(profile).preview([ink], format: format).first {
+            return .color(RGBA(r: preview.r, g: preview.g, b: preview.b, a: 1))
+        }
         guard let i = backgroundLayerIndex, case .pixels(let r) = layers[i].content else { return .transparent }
         let c = RGBA(premultiplied: r.pixel(atDocument: IntPoint(x: 0, y: 0)))
         return c.a <= 0 ? .transparent : .color(RGBA(r: c.r, g: c.g, b: c.b, a: 1))
@@ -36,17 +47,49 @@ extension EditorSession {
         let size = IntSize(width: clampSide(size.width), height: clampSide(size.height))
         endPendingToolEdits()
         guard size != document.size else { return }
+        if document.inkFormat != nil {
+            resizeCanvas(to: size, anchor: .center, inkFill: document.backgroundInkAtOrigin, name: name)
+            return
+        }
         let fill: RGBA? = if case .color(let c) = document.backgroundFill { c } else { nil }
         resizeCanvas(to: size, anchor: .center, fill: fill, name: name)
     }
 
     func resizeCanvas(to size: IntSize, anchor: Anchor, interfaceFill: RGBA?) {
         endPendingToolEdits()
+        guard allows(.canvasSize), !size.isEmpty, size != document.size else { return }
+        if let format = document.inkFormat, let profile = document.cmykProfile {
+            do {
+                let expands = size.width > document.size.width || size.height > document.size.height
+                let ink = try (expands ? interfaceFill : nil).map { color in
+                    color == .white ? .paper(format) : try InkPreviewTransforms.for(profile).separating(color, format: format)
+                }
+                resizeCanvas(to: size, anchor: anchor, inkFill: ink)
+            } catch {
+                showMessage(error.localizedDescription)
+            }
+            return
+        }
         resizeCanvas(to: size, anchor: anchor, fill: interfaceFill.map(document.grayCodeFromInterface))
     }
 
+    func resizeCanvas(to size: IntSize, anchor: Anchor, swatch: ColorTarget) {
+        endPendingToolEdits()
+        if let format = document.inkFormat {
+            let ink = swatch == .background ? document.backgroundInk ?? .paper(format) : document.foregroundInk ?? .black(format)
+            resizeCanvas(to: size, anchor: anchor, inkFill: ink)
+        } else {
+            resizeCanvas(to: size, anchor: anchor, interfaceFill: swatch == .background ? app.backgroundColor : app.foregroundColor)
+        }
+    }
+
+    private func resizeCanvas(to size: IntSize, anchor: Anchor, inkFill: CMYKSample?, name: String = "Canvas Size") {
+        guard allows(.canvasSize), !size.isEmpty, size != document.size else { return }
+        performImmediately(name) { $0 = ImageOps.resizeInkCanvas($0, to: size, anchor: anchor, fill: inkFill) }
+    }
+
     func resizeCanvas(to size: IntSize, anchor: Anchor, fill: RGBA?, name: String = "Canvas Size") {
-        guard allows(.canvasSize) else { return }
+        guard allows(.canvasSize), !size.isEmpty, size != document.size else { return }
         performImmediately(name) { $0 = ImageOps.resizeCanvas($0, to: size, anchor: anchor, fill: fill) }
     }
 

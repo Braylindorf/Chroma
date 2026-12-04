@@ -849,6 +849,16 @@ use the combined inverse transform for a sized rotation, while guides, slices, s
 paths and editable layers follow the geometry of rotation, crop and Image Size. Turning off Delete
 Cropped Pixels keeps off-canvas raster pixels and masks. Rotation and sizing require resampling support.
 
+Native CMYK Crop translates the sparse ink rasters, then clips only boundary tiles when Delete
+Cropped Pixels is on. Whole kept tiles share their allocations, including ink at zero coverage. Canvas
+Size uses the same integer translation with the chosen anchor and retains off-canvas samples. Extension
+color uses native swatch codes or an ICC separation of the chosen sRGB color. White is paper. The fill
+goes beneath retained pixels on an eligible Background layer, or into a bottom Canvas Fill layer.
+The Properties dimensions and orientation extend with the Background layer’s native recipe. Trim
+uses the merged ink stack, checking tile rows for coverage or a difference from the merged upper-left
+pixel. It skips absent or enclosed tiles when they cannot change the bounds. Straighten, rotation,
+and width, height or resolution targets in the Crop tool require resampling support.
+
 `GradientFillGeometry` carries a live fill’s center, direction and scale through canvas crop,
 canvas size, image size, quarter-turn rotations and flips. Nonuniform resize keeps radial gradients
 circular. Arbitrary canvas rotation and perspective crop bake the source into a finite raster before

@@ -335,15 +335,22 @@ public extension EditorSession {
     }
 
     func cropToSelection() {
+        guard allows(.crop) else { return }
+        endPreviewIfNeeded()
         endPendingToolEdits()
-        guard let r = document.selection?.bounds else { showMessage("Make a selection to crop to."); return }
+        guard let r = document.selection?.bounds else { showMessage("Make a selection first."); return }
         let delete = options.selection.deleteCroppedPixels
-        transformDocument("Crop", exactPermutation: true) { ImageOps.crop($0, to: r, deletePixels: delete) }
+        transformDocument("Crop", exactPermutation: true, operation: .crop) { ImageOps.crop($0, to: r, deletePixels: delete) }
         fitOnScreen(animated: false)
     }
 
     func trimTransparent() {
-        transformDocument("Trim") { ImageOps.trim($0, transparent: true) }
+        guard allows(.trim) else { return }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        let result = ImageOps.trim(document)
+        guard result.size != document.size else { return }
+        performImmediately("Trim") { $0 = result }
         fitOnScreen(animated: false)
     }
 

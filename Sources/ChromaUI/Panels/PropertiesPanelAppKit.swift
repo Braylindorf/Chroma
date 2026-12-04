@@ -562,7 +562,7 @@ final class PropertiesContentView: NSView {
             let lo = u.fromPixels(1, resolution: res, reference: ref), hi = u.fromPixels(maxDocumentSide, resolution: res, reference: ref)
             return NumberText.quantize(lo, precision: u.precision)...max(hi, lo)
         }
-        let geometryReason = InkOperation.transform.reason(mode: c.mode, depth: c.depth)
+        let geometryReason = InkOperation.canvasSize.reason(mode: c.mode, depth: c.depth)
         widthField.show(NumberText.quantize(u.fromPixels(w, resolution: res, reference: w), precision: u.precision),
                         precision: u.precision, unit: u.suffix, range: range(w), enabled: geometryReason == nil, reason: geometryReason)
         heightField.show(NumberText.quantize(u.fromPixels(h, resolution: res, reference: h), precision: u.precision),

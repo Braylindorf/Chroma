@@ -178,3 +178,76 @@ extension CMYKRaster {
         if jobs.contains(where: { $0.changed }) { revision = Revision.next() }
     }
 }
+
+extension CMYKRaster {
+    /// Discards samples outside the document rectangle while retaining fully enclosed tile allocations.
+    package mutating func clip(to bounds: IntRect) {
+        let offset = offset
+        let edges = tiles.keys.filter { !bounds.contains(TiledSurface.tileRect($0).offset(by: offset)) }
+        editIndependentTiles(at: edges) { _, tileRect, tile in
+            let kept = tileRect.intersection(bounds)
+            if kept.isEmpty {
+                tile = nil
+                return true
+            }
+            guard var edge = tile else { return false }
+            tile = nil
+            let bytes = edge.format.sampleBytes
+            let column = kept.x - tileRect.x
+            let row = kept.y - tileRect.y
+            edge.editPlanes { inks, alphas in
+                func clear(_ start: Int, _ count: Int) {
+                    memset(inks.baseAddress! + start * 4 * bytes, 0, count * 4 * bytes)
+                    memset(alphas.baseAddress! + start * bytes, 0, count * bytes)
+                }
+                clear(0, row * Tile.size)
+                for y in row..<(row + kept.height) {
+                    let start = y * Tile.size
+                    let right = column + kept.width
+                    clear(start, column)
+                    clear(start + right, Tile.size - right)
+                }
+                let end = (row + kept.height) * Tile.size
+                clear(end, Tile.size * Tile.size - end)
+            }
+            tile = edge
+            return true
+        }
+    }
+
+    /// Places the extension color beneath any retained off-canvas samples on the Background layer.
+    package mutating func fillUnder(_ rect: IntRect, with sample: CMYKSample) {
+        let format = format
+        let fill = AssociatedInks(sample, format: format)
+        let uniform = CMYKTile(format: format, filledWith: sample)
+        editIndependentTiles(in: rect) { _, tileRect, tile in
+            let area = tileRect.intersection(rect)
+            if tile == nil && area == tileRect {
+                tile = uniform
+                return true
+            }
+            var edge = tile ?? CMYKTile(format: format)
+            tile = nil
+            edge.editPlanes { inks, alphas in
+                Self.editRows(format, inks, alphas, tileRect, area) { original in
+                    if original.alpha == format.maximum { return original }
+                    if original.alpha == 0 { return sample }
+                    var composite = fill
+                    composite.composite(AssociatedInks(original, format: format), opacity: 1)
+                    return composite.quantized(to: format)
+                }
+            }
+            tile = edge
+            return true
+        }
+    }
+
+    private static func editRows(_ format: CMYKFormat, _ inks: UnsafeMutableRawBufferPointer,
+                                 _ alphas: UnsafeMutableRawBufferPointer, _ tile: IntRect, _ rect: IntRect,
+                                 _ body: (CMYKSample) -> CMYKSample) {
+        switch format {
+        case .cmyk8: editRows(UInt8.self, inks, alphas, tile, rect) { _, sample in body(sample) }
+        case .cmyk16: editRows(UInt16.self, inks, alphas, tile, rect) { _, sample in body(sample) }
+        }
+    }
+}

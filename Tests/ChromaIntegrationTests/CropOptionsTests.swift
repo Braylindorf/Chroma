@@ -275,26 +275,31 @@ import Testing
         #expect(decoded.cropOverlay == .ruleOfThirds)
     }
 
-    @Test func nativeCMYKDisablesCropAndItsResamplingControls() throws {
+    @Test(arguments: CMYKFormat.allCases)
+    func nativeCMYKEnablesCropAndRefusesResampling(format: CMYKFormat) throws {
         _ = NSApplication.shared
         let app = AppModel(swatchDefaults: TestDefaults.make("crop-ink-swatches"))
         app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("crop-ink-profiles")), files: [])
-        let session = app.createDocument(.init(size: .init(width: 96, height: 72), background: .transparent, colorMode: .cmyk))
-        try #require(session.document.colorMode == .cmyk)
+        let size = IntSize(width: 96, height: 72)
+        let doc = Document(size: size, inkFormat: format, profile: try .generic())
+        let session = EditorSession(document: doc, name: "Ink Crop", app: app)
+        app.toolOptions.selection.cropOutput.width = 48
+        #expect(session.options.selection.cropOutput == CropOutput())
         session.setActiveTool(.crop)
-        #expect(session.activeToolID != .crop)
-        // A second document can inherit the app-wide tool choice.
-        app.activeToolID = .crop
-        let bar = Bar(session, scheme: .dark)
+        #expect(session.activeToolID == .crop)
+        let bar = Bar(session, scheme: format == .cmyk8 ? .light : .dark)
         defer { bar.close() }
+        #expect(bar.isEnabled("Delete Cropped Pixels", settlingOn: true) == true)
         for label in ["Straighten", "Angle", "W", "H", "Resolution", "Clear"] {
             #expect(bar.isEnabled(label, settlingOn: false) == false, "\(bar.labels)")
         }
-        let doc = session.document
         let reason = InkOperation.rotate.reason(mode: .cmyk, depth: doc.bitDepth)
-        let crop = CropTool()
+        let crop = try #require(session.activeTool as? CropTool)
         crop.toggleStraightening(session)
         #expect(!crop.controls.straightening)
+        #expect(session.statusMessage == reason)
+        crop.setAngle(11, session)
+        #expect(crop.controls.angle == 0)
         #expect(session.statusMessage == reason)
         var output = CropOutput()
         output.width = 48

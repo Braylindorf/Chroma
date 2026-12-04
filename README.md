@@ -108,7 +108,7 @@ Save your work as `.chroma`, and export the other formats from it.
 
 ## Good to know
 
-- **CMYK has fewer tools.** In a CMYK document you can paint, fill, erase, select and move on the real inks. Text, shapes, retouching, filters, adjustment layers, effects, resizing and copying need RGB, so design in RGB and convert to CMYK at the end.
+- **CMYK has fewer tools.** In a CMYK document you can paint, fill, erase, select, move and crop on the real inks. Text, shapes, retouching, filters, adjustment layers, effects, changing the image size and copying need RGB, so design in RGB and convert to CMYK at the end.
 - **CMYK profiles.** Chroma includes four European press profiles: coated, uncoated, web coated and newspaper. For another press, such as SWOP or GRACoL in the US, choose **Load Profile File…** and pick the file from your printer.
 - **Your settings** are in `~/Library/Preferences/com.bsuite.chroma.plist`, and your list of projects is in `~/Library/Application Support/com.bsuite.chroma`. Delete both, and the app, to remove Chroma completely. Your documents stay where you saved them.
 
