@@ -744,8 +744,9 @@ representation. Native CMYK uses the ICC display proof of the composite inks. Tr
 source pixels, masks and ink plates as they are. Native CMYK supports Path output.
 
 The document engine can install, remove, enable, link and rasterize vector masks independently
-of the pixel-mask target. Move Auto-Select tests both enabled masks. Select Pixels loads
-the layer’s own alpha, independent of its masks. Linked masks travel with whole-layer edits. Canvas-coordinate edits
+of the pixel-mask target. Their commands are in [Interface](ui.md#vector-masks). Move Auto-Select tests both
+enabled masks. Select Pixels loads the layer’s own alpha, independent of its masks. Linked masks travel with
+whole-layer edits. Canvas-coordinate edits
 such as Image Size and Crop remap both linked and unlinked masks, just as for pixel masks.
 Affine transforms update placement. Perspective transforms retain the original Bézier controls
 and their projective mapping. A group’s vector mask can transfer to its sole child on ungrouping

@@ -5,7 +5,7 @@
 // while such a layer is active, so pixel-to-pixel selection never touches SwiftUI.
 //
 // Layout: the active layer's sections first (Pixel Layer or the group, the kind editor,
-// Layer Mask), then the document's (Canvas, Rulers & Grids, Guides). Every section is a disclosure whose open state
+// Layer Mask, Vector Mask), then the document's (Canvas, Rulers & Grids, Guides). Every section is a disclosure whose open state
 // persists app-wide. With no active layer only the document's sections show.
 import AppKit
 import ChromaCore
@@ -39,6 +39,7 @@ struct PropertiesPanelState: Equatable {
     var body: Body = .document(layerCount: 0)
     /// The active layer's mask: nil when it has none.
     var mask: MaskInfo?
+    var vectorMask: VectorMaskInfo?
     var canvas = CanvasInfo()
     var aids = ViewAids()
 
@@ -46,6 +47,12 @@ struct PropertiesPanelState: Equatable {
         var isEnabled: Bool
         var applyReason: String?
         var paintsMask: Bool
+    }
+
+    struct VectorMaskInfo: Equatable {
+        var shown: LayerRowState.MaskState
+        var editReason: String?
+        var rasterizeReason: String?
     }
 
     /// The Canvas section.
@@ -157,6 +164,10 @@ final class PropertiesController {
             let reason = session.availability.applyMask(for: layer.id)
             s.mask = .init(isEnabled: m.isEnabled, applyReason: reason, paintsMask: session.paintTarget == .mask)
         }
+        if let m = layer.vectorMask {
+            let a = session.availability
+            s.vectorMask = .init(shown: .init(m), editReason: a.editVectorMask(for: layer.id), rasterizeReason: a.rasterizeVectorMask(for: layer.id))
+        }
         return s
     }
 
@@ -177,6 +188,11 @@ final class PropertiesController {
     func selectMask() { if let id = activeID { session.selectMaskPixels(id) } }
     func applyMask() { if let id = activeID { session.applyMask(id) } }
     func deleteMask() { if let id = activeID { session.deleteMask(id) } }
+    func toggleVectorMaskEnabled() { if let id = activeID { session.toggleVectorMaskEnabled(id) } }
+    func toggleVectorMaskLinked() { if let id = activeID { session.toggleVectorMaskLinked(id) } }
+    func selectVectorMask() { if let id = activeID { session.selectVectorMask(id) } }
+    func rasterizeVectorMask() { if let id = activeID { session.rasterizeVectorMask(id) } }
+    func deleteVectorMask() { if let id = activeID { session.deleteVectorMask(id) } }
 
     // MARK: Canvas
 
@@ -269,7 +285,7 @@ final class PropertiesPanelView: NSView {
 
 /// Identifiers of the collapsible sections (their open state persists under these names).
 enum PropertiesSection: String, CaseIterable {
-    case layer, mask, canvas, rulers, guides
+    case layer, mask, vectorMask, canvas, rulers, guides
 }
 
 /// The sections, laid out top to bottom by hand.
@@ -281,6 +297,7 @@ final class PropertiesContentView: NSView {
     // Headers
     private(set) var headers: [PropertiesSection: DisclosureHeaderView] = [
         .layer: DisclosureHeaderView("Pixel Layer"), .mask: DisclosureHeaderView("Layer Mask"),
+        .vectorMask: DisclosureHeaderView("Vector Mask"),
         .canvas: DisclosureHeaderView("Canvas"), .rulers: DisclosureHeaderView("Rulers & Grids"),
         .guides: DisclosureHeaderView("Guides"),
     ]
@@ -300,6 +317,13 @@ final class PropertiesContentView: NSView {
     private let maskApply = ChromaButtonView("Apply")
     private let maskDelete = ChromaButtonView("Delete Mask", kind: .ghost)
     private let maskHint = NSTextField.panelLabel("Painting edits the mask. Black hides, white reveals.", font: Theme.NS.textLabel, color: Theme.NS.muted)
+
+    // Vector mask
+    private let vectorOn = ChromaCheckboxView("Mask on")
+    private let vectorLinked = ChromaCheckboxView("Link to layer")
+    private let vectorSelect = ChromaButtonView("Select")
+    private let vectorRasterize = ChromaButtonView("Rasterize")
+    private let vectorDelete = ChromaButtonView("Delete Mask", kind: .ghost)
 
     // Canvas
     private let widthLabel = NSTextField.panelLabel("W", font: Theme.NS.textLabel, color: Theme.NS.muted)
@@ -346,7 +370,8 @@ final class PropertiesContentView: NSView {
     private var rulerViews: [NSView] { [rulersButton, gridButton, gridPrefsButton, unitPopup] }
     private var guideViews: [NSView] { [guidesButton, lockGuidesButton, smartGuidesButton, guideStylePopup] }
     private var layerViews: [NSView] { [pixelPosition, pixelSize, pixelEmpty, groupChildren, groupBlend] }
-    private var maskViews: [NSView] { [maskOn, maskInvert, maskSelect, maskApply, maskDelete, maskHint] }
+    private var maskViews: [NSView] { [maskOn, maskInvert, maskSelect, maskApply, maskDelete, maskHint] + vectorMaskViews }
+    private var vectorMaskViews: [NSView] { [vectorOn, vectorLinked, vectorSelect, vectorRasterize, vectorDelete] }
 
     /// The SwiftUI editor for adjustment, text, shape, color-fill and artboard layers (only while one is active).
     private var editor: NSHostingController<AnyView>?
@@ -365,10 +390,26 @@ final class PropertiesContentView: NSView {
         maskHint.lineBreakMode = .byWordWrapping
         maskHint.maximumNumberOfLines = 0
         configureButtons()
+        nameMaskControls()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isFlipped: Bool { true }
+
+    /// Both mask sections can show at once, so each control's name says which mask it acts on.
+    private func nameMaskControls() {
+        for (v, name) in [(maskOn, "Layer mask on"), (maskInvert, "Invert layer mask"), (maskSelect, "Select layer mask"),
+                          (maskApply, "Apply layer mask"), (maskDelete, "Delete layer mask"), (vectorOn, "Vector mask on"),
+                          (vectorLinked, "Link vector mask to layer"), (vectorSelect, "Select vector mask"),
+                          (vectorRasterize, "Rasterize vector mask"), (vectorDelete, "Delete vector mask")] as [(NSView, String)] {
+            v.setAccessibilityLabel(name)
+        }
+        vectorOn.help = "Turn the vector mask on or off"
+        vectorLinked.help = "Move and transform the mask with its layer"
+        vectorSelect.help = "Select the mask’s shape"
+        vectorRasterize.help = "Combine it with the layer mask as pixels"
+        vectorDelete.help = "Remove the vector mask"
+    }
 
     private func configureButtons() {
         func icon(_ b: IconButton, _ symbol: String, _ name: String) {
@@ -412,6 +453,11 @@ final class PropertiesContentView: NSView {
         maskSelect.action = { [weak c] in c?.selectMask() }
         maskApply.action = { [weak c] in c?.applyMask() }
         maskDelete.action = { [weak c] in c?.deleteMask() }
+        vectorOn.onToggle = { [weak c] _ in c?.toggleVectorMaskEnabled() }
+        vectorLinked.onToggle = { [weak c] _ in c?.toggleVectorMaskLinked() }
+        vectorSelect.action = { [weak c] in c?.selectVectorMask() }
+        vectorRasterize.action = { [weak c] in c?.rasterizeVectorMask() }
+        vectorDelete.action = { [weak c] in c?.deleteVectorMask() }
 
         widthField.onCommit = { [weak c] v in c?.setCanvasWidth(v) }
         heightField.onCommit = { [weak c] v in c?.setCanvasHeight(v) }
@@ -488,6 +534,14 @@ final class PropertiesContentView: NSView {
         if let m = s.mask {
             maskOn.setOn(m.isEnabled, animated: old?.mask != nil)
             maskApply.setEnabled(m.applyReason == nil, reason: m.applyReason)
+        }
+        if let m = s.vectorMask {
+            for (box, on) in [(vectorOn, m.shown.isEnabled), (vectorLinked, m.shown.isLinked)] {
+                box.setOn(on, animated: old?.vectorMask != nil)
+                box.setEnabled(m.editReason == nil, reason: m.editReason)
+            }
+            vectorRasterize.setEnabled(m.rasterizeReason == nil, reason: m.rasterizeReason)
+            vectorDelete.setEnabled(m.editReason == nil, reason: m.editReason)
         }
         applyCanvas(s.canvas)
         applyAids(s.aids, unit: s.canvas.unit)
@@ -589,6 +643,10 @@ final class PropertiesContentView: NSView {
                 on([maskOn, maskInvert, maskSelect, maskApply, maskDelete])
                 if m.paintsMask { on([maskHint]) }
             }
+        }
+        if state.vectorMask != nil {
+            on([headers[.vectorMask]!])
+            if isOpen(.vectorMask) { on(vectorMaskViews) }
         }
         on([headers[.canvas]!, headers[.rulers]!, headers[.guides]!])
         if isOpen(.canvas) {
@@ -764,6 +822,14 @@ final class PropertiesContentView: NSView {
             break
         }
         if !maskFirst { maskSection() }
+        if state.vectorMask != nil {
+            section(.vectorMask) {
+                for box in [vectorOn, vectorLinked] { put(box, w: box.intrinsicContentSize.width, h: Theme.hitMin); y += Theme.hitMin }
+                y += Theme.space2
+                buttons([vectorSelect, vectorRasterize]); y += Theme.space2
+                put(vectorDelete, w: vectorDelete.intrinsicContentSize.width, h: Theme.hitMin); y += Theme.hitMin
+            }
+        }
 
         section(.canvas) { placeCanvas(pad: pad, inner: inner, y: &y, apply: apply) }
         section(.rulers) { placeToolRow([rulersButton, gridButton, gridPrefsButton], popup: unitPopup, pad: pad, inner: inner, y: &y, apply: apply) }

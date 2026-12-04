@@ -232,6 +232,26 @@ public enum SelectionOps {
         return Selection(mask: coverage)
     }
 
+    /// The shape of a vector mask, on or off, as a selection. An empty path selects everything, as it reveals everything.
+    /// Drawn in bands, so the canvas has no size limit of its own.
+    package static func fromVectorMask(_ mask: VectorMask, canvas: IntSize) throws -> Selection {
+        guard !mask.path.isEmpty else { return .all(canvas) }
+        var layer = Layer(name: "", content: .solidColor(.black))
+        layer.vectorMask = mask
+        layer.vectorMask?.isEnabled = true
+        let shape = LayerCoverage(layer)
+        let covered = mask.bounds.intersection(IntRect(size: canvas))
+        var coverage = GrayBuffer(size: canvas, value: mask.isInverted ? 255 : 0)
+        var top = covered.minY
+        while top < covered.maxY {
+            let rows = min(max(16_777_216 / covered.width, 1), covered.maxY - top)
+            let band = try shape.rasterizedVector(in: IntRect(x: covered.x, y: top, width: covered.width, height: rows), factor: 1, word: false)
+            coverage.placeCoverage(band.buffer, at: band.origin)
+            top += rows
+        }
+        return Selection(mask: coverage)
+    }
+
     /// Gaussian feather with sigma equal to half the feather radius. Three sliding box filters
     /// approximate the separable Gaussian in time independent of the kernel radius.
     public static func feather(_ s: Selection, radius: Double) -> Selection {

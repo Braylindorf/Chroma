@@ -49,12 +49,14 @@ package struct LayerCoverage: Sendable {
     package func rasterized(within domain: IntRect? = nil, word: Bool) throws -> LayerMask? {
         guard let vector else { return pixel }
         let rect = domain.map { vectorCrop.intersection($0) } ?? vectorCrop
-        guard rect.width <= 300_000, rect.height <= 300_000, rect.area <= 67_108_864 else {
-            throw VectorMaskError.rasterTooLarge
-        }
+        guard Self.canRasterize(rect) else { throw VectorMaskError.rasterTooLarge }
         var result = try rasterizedVector(in: rect, factor: 1, word: word)
         result.isLinked = (pixel?.isLinked ?? true) && vector.isLinked
         return result
+    }
+
+    package static func canRasterize(_ rect: IntRect) -> Bool {
+        rect.width <= 300_000 && rect.height <= 300_000 && rect.area <= 67_108_864
     }
 
     /// The rect is in the target grid. Full-resolution coverage multiplies native codes
@@ -232,6 +234,11 @@ extension VectorMask {
 }
 
 public extension Document {
+    /// Why a layer's vector mask can't change while the layer is locked as it is, or nil when it can.
+    static func vectorMaskLockReason(_ locks: LayerLocks) -> String? {
+        locks.contains(.pixels) || locks.contains(.transparency) ? VectorMaskError.lockedPixels.errorDescription : nil
+    }
+
     /// Install bounded geometry on the specified layer, retaining any pixel mask.
     mutating func setVectorMask(_ mask: VectorMask?, for id: LayerID) throws {
         let layer = try vectorMaskEditLayer(id)
@@ -272,9 +279,7 @@ public extension Document {
 
     private func vectorMaskEditLayer(_ id: LayerID) throws -> Layer {
         guard let layer = layer(id) else { throw VectorMaskError.unavailableLayer }
-        guard !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
-            throw VectorMaskError.lockedPixels
-        }
+        guard Self.vectorMaskLockReason(layer.locks) == nil else { throw VectorMaskError.lockedPixels }
         return layer
     }
 }

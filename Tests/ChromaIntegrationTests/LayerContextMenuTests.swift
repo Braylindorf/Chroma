@@ -102,6 +102,7 @@ import Testing
         func describe(_ l: Layer) -> String {
             var parts = ["\(l.id)", l.name, "\(l.kind)", "\(l.isVisible)", "\(l.locks.rawValue)", "\(l.isClippingMask)", "\(l.opacity)"]
             if let m = l.mask { parts.append("mask \(m.identity) \(m.revision) \(m.isEnabled)") }
+            if let m = l.vectorMask { parts.append("vector mask \(m.revision)") }
             if let r = l.raster { parts.append("pixels \(r.surface.tiles.values.map(\.version).sorted())") }
             if let r = l.inkRaster { parts.append("inks \(r.revision)") }
             if let s = l.style { parts.append("style \(s)") }

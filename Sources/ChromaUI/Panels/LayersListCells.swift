@@ -19,7 +19,7 @@ struct LayerRowDecoration: Equatable {
 
 /// The parts of a layer row a click can land on (buttons handle their own clicks).
 enum LayerRowPart: Equatable {
-    case blank, name, thumbnail, mask, fx
+    case blank, name, thumbnail, mask, vectorMask, fx
 }
 
 enum LayerRowMetrics {
@@ -34,6 +34,9 @@ enum LayerRowMetrics {
     /// Space between the last thumbnail and the name: the same visible space as on the thumbnail's other side
     /// (two gaps plus the eye symbol's side bearing inside its 24 pt button).
     static let nameGap: CGFloat = Theme.space3
+    /// A row with both masks shrinks them, then drops the link symbol, to leave its name this much.
+    static let nameMin: CGFloat = 48
+    static let maskMin: CGFloat = 20
     /// Extra indentation of an individual effect's name under the "Effects" header.
     static let effectChildIndent: CGFloat = Theme.space4
 
@@ -79,6 +82,11 @@ class LayerListRowBase: NSView {
     var fillKind: Fill = .none { didSet { if fillKind != oldValue { needsDisplay = true } } }
     /// Empty space at the top of the row that the fill and drop feedback leave out.
     var topInset: CGFloat = 0 { didSet { if topInset != oldValue { needsLayout = true } } }
+    /// What the row shows and the list that names it.
+    var accessibilityItem: (list: LayersListController, item: LayerListItem)? { nil }
+    override func accessibilityLabel() -> String? { accessibilityItem.flatMap { $0.list.accessibilityCellLabel(for: $0.item) } }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { accessibilityItem.flatMap { $0.list.accessibilityActions(for: $0.item) } }
+
     var contentRect: CGRect { CGRect(x: 0, y: topInset, width: bounds.width, height: max(bounds.height - topInset, 0)) }
     var dropZone: LayerDropTarget.Zone? {
         didSet {
@@ -139,6 +147,7 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
 
     weak var list: LayersListController?
     private(set) var id: LayerID?
+    override var accessibilityItem: (list: LayersListController, item: LayerListItem)? { list.flatMap { l in id.map { (l, .layer($0)) } } }
     private var state: LayerRowState?
     private var decoration = LayerRowDecoration()
 
@@ -149,7 +158,8 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
     private let typeIcon = LayerTypeIconView(frame: .zero)
     private let kindBadge = KindBadgeView()
     private let link = SymbolView("link", size: 8)
-    private let mask = MaskThumbView()
+    private let mask = MaskThumbView(.layer)
+    private let vectorMask = MaskThumbView(.vector)
     private let nameLabel = NSTextField(labelWithString: "")
     private var renameBox: RenameFieldBox?
     private let fx = FxBadgeView()
@@ -172,7 +182,7 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
         lock.setAccessibilityRole(.image)
         lock.setAccessibilityLabel("Locked")
         link.setAccessibilityElement(false)
-        for v in [eye, clipArrow, disclosure, thumb, typeIcon, kindBadge, link, mask, nameLabel, fx, lock] as [NSView] { addSubview(v) }
+        for v in [eye, clipArrow, disclosure, thumb, typeIcon, kindBadge, link, mask, vectorMask, nameLabel, fx, lock] as [NSView] { addSubview(v) }
         eye.action = { [weak self] in self.map { $0.list?.eyeClicked($0.id) } }
         disclosure.action = { [weak self] in
             guard let self, let id, let expanded = state?.groupExpanded else { return }
@@ -180,6 +190,7 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
         }
         fx.chevron.action = { [weak self] in self.map { $0.list?.toggleEffects($0.id) } }
         mask.press = { [weak self] in self.map { $0.list?.maskClicked($0.id) } }
+        vectorMask.press = { [weak self] in self.map { $0.list?.vectorMaskClicked($0.id) } }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -199,6 +210,9 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
         }
         if s.mask != nil {
             mask.thumb.show(layer: row.layer, key: row.thumbnails.mask, canvas: s.canvas, colorSpace: row.colorSpace)
+        }
+        if s.vectorMask != nil {
+            vectorMask.thumb.show(layer: row.layer, key: row.thumbnails.vectorMask, canvas: s.canvas, colorSpace: row.colorSpace)
         }
     }
 
@@ -231,9 +245,10 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
         if old?.kind != s.kind { thumb.toolTip = s.kind == .pixels ? "Click to paint on the layer. ⌘-click to select its pixels." : nil }
         thumb.isTarget = s.isActive && !s.paintsMask && s.kind == .pixels
         link.isHidden = s.mask == nil
-        link.alphaValue = s.mask?.isLinked == true ? 1 : 0
         mask.isHidden = s.mask == nil
         if let m = s.mask { mask.show(enabled: m.isEnabled, isTarget: s.paintsMask) }
+        vectorMask.isHidden = s.vectorMask == nil
+        if let m = s.vectorMask { vectorMask.show(enabled: m.isEnabled, isTarget: false) }
         if old?.name != s.name { nameLabel.stringValue = s.name }
         fx.isHidden = s.style == nil
         if let style = s.style {
@@ -257,7 +272,8 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
     /// Whether two states lay the row out differently.
     private static func geometryDiffers(_ a: LayerRowState, _ b: LayerRowState) -> Bool {
         a.depth != b.depth || a.isClippingMask != b.isClippingMask || (a.groupExpanded == nil) != (b.groupExpanded == nil)
-            || a.hasThumbnail != b.hasThumbnail || (a.mask == nil) != (b.mask == nil) || a.name != b.name
+            || a.hasThumbnail != b.hasThumbnail || a.mask?.isLinked != b.mask?.isLinked
+            || (a.vectorMask == nil) != (b.vectorMask == nil) || a.name != b.name
             || (a.style == nil) != (b.style == nil) || a.locks.isEmpty != b.locks.isEmpty || (a.locks == .all) != (b.locks == .all)
             || a.kind != b.kind || a.canvas != b.canvas
     }
@@ -289,12 +305,30 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
         let b = kindBadge.intrinsicContentSize
         kindBadge.frame = CGRect(x: thumbFrame.maxX - b.width + 2, y: thumbFrame.maxY - b.height + 2, width: b.width, height: b.height)
         x += side + gap
+        let linkWidth = link.intrinsicContentSize.width + gap
+        var maskSide = side, showsLink = true
+        if s.mask != nil, s.vectorMask != nil {
+            let trailing = (s.locks.isEmpty ? 0 : lock.intrinsicContentSize.width + gap) + (s.style == nil ? 0 : FxBadgeView.width + gap)
+            let start = x + 2 * (side + gap) + LayerRowMetrics.nameGap - gap
+            var short = LayerRowMetrics.nameMin - (bounds.width - pad - trailing - gap - start - linkWidth)
+            if short > 0 {
+                maskSide = max(LayerRowMetrics.maskMin, (side - short / 2).rounded(.down))
+                short -= 2 * (side - maskSide)
+                showsLink = short <= 0
+            }
+        }
+        link.alphaValue = showsLink && s.mask?.isLinked == true ? 1 : 0
         if s.mask != nil {
-            let l = link.intrinsicContentSize
-            center(link, x: x, size: l)
-            x += l.width + gap
-            mask.frame = CGRect(x: x, y: thumbFrame.minY, width: side, height: side)
-            x += side + gap
+            if showsLink {
+                center(link, x: x, size: link.intrinsicContentSize)
+                x += linkWidth
+            }
+            mask.frame = CGRect(x: x, y: thumbFrame.minY, width: maskSide, height: side)
+            x += maskSide + gap
+        }
+        if s.vectorMask != nil {
+            vectorMask.frame = CGRect(x: x, y: thumbFrame.minY, width: maskSide, height: side)
+            x += maskSide + gap
         }
         x += LayerRowMetrics.nameGap - gap
         var r = bounds.width - pad
@@ -326,6 +360,7 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
     func part(at point: CGPoint) -> LayerRowPart {
         guard let s = state else { return .blank }
         if !mask.isHidden, mask.frame.contains(point) { return .mask }
+        if !vectorMask.isHidden, vectorMask.frame.contains(point) { return .vectorMask }
         if !fx.isHidden, fx.textFrame(in: self).contains(point) { return .fx }
         if thumb.frame.contains(point) { return .thumbnail }
         if !nameLabel.isHidden, nameLabel.frame.insetBy(dx: 0, dy: -4).contains(point), !s.name.isEmpty { return .name }
@@ -448,33 +483,35 @@ final class KindBadgeView: NSView {
     override func updateLayer() { layer?.backgroundColor = Theme.NS.surface.cgColor }
 }
 
-/// The mask thumbnail: a button for VoiceOver ("Layer mask"), clicks come through the list (so a drag that
+/// A mask's thumbnail: a button for VoiceOver ("Layer mask" or "Vector mask"), clicks come through the list (so a drag that
 /// starts here still moves the layer). Shows a red X when the mask is off and the target outline when the
 /// paint tools edit the mask.
 final class MaskThumbView: NSView {
+    enum Kind { case layer, vector }
+    private let kind: Kind
     let thumb = ThumbnailView(isMask: true)
     private let cross = SymbolView("xmark", size: 18, weight: .bold, tint: Theme.NS.danger)
     var press: (() -> Void)?
-    private var enabled = true
 
-    override init(frame: NSRect) {
+    init(_ kind: Kind) {
+        self.kind = kind
         super.init(frame: NSRect(x: 0, y: 0, width: ThumbnailView.side, height: ThumbnailView.side))
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         addSubview(thumb)
         addSubview(cross)
         layer?.masksToBounds = false
-        toolTip = "Click to paint on the mask. ⌘-click to select it, ⇧-click to turn it off or on."
+        toolTip = kind == .layer ? "Click to paint on the mask. ⌘-click to select it, ⇧-click to turn it off or on."
+            : "Vector mask. ⌘-click to select its shape, ⇧-click to turn it off or on."
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func show(enabled: Bool, isTarget: Bool) {
-        self.enabled = enabled
         cross.isHidden = enabled
         thumb.isTarget = isTarget
-        setAccessibilityLabel("Layer mask" + (enabled ? "" : ", off"))
+        setAccessibilityLabel((kind == .layer ? "Layer mask" : "Vector mask") + (enabled ? "" : ", off"))
         setAccessibilityValue(isTarget ? "Painting here" : nil)
     }
 
@@ -553,6 +590,7 @@ final class EffectRowCell: LayerListRowBase {
 
     weak var list: LayersListController?
     private(set) var item: LayerListItem?
+    override var accessibilityItem: (list: LayersListController, item: LayerListItem)? { list.flatMap { l in item.map { (l, $0) } } }
     private let eye = IconButton(size: 24)
     private let title = NSTextField(labelWithString: "")
     private var eyeVisualMinX: CGFloat = 0
@@ -648,9 +686,9 @@ final class EffectRowCell: LayerListRowBase {
 
 // MARK: - Row view
 
-/// The table's row view: no system selection drawing (rows draw their own tint); carries the row's
-/// accessibility (label, selected state and named actions), as the SwiftUI rows did. Built when an assistive
-/// app asks, not on every update.
+/// The table's row view: no system selection drawing (rows draw their own tint). It answers for the row when asked
+/// directly; through the table, assistive apps read the cell (`LayerListRowBase`). Built when an assistive app asks,
+/// not on every update.
 final class LayerListRowView: NSTableRowView {
     weak var list: LayersListController?
     var item: LayerListItem?

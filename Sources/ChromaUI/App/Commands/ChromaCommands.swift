@@ -453,6 +453,21 @@ struct LayerCommands: Commands {
                         .disabledMenuItem(because: a?.hasMask)
                 }
                 .disabled(a?.needsLayer != nil)
+                Menu("Vector Mask") {
+                    let mask = facts?.vectorMask ?? .init()
+                    Button("Reveal All") { if let id = activeID() { s?.addVectorMask(id) } }.disabledMenuItem(because: mask.addReason)
+                    Button("Current Path") { s?.addVectorMaskFromPath() }.disabledMenuItem(because: mask.addFromPathReason)
+                    Divider()
+                    Button("Delete") { if let id = activeID() { s?.deleteVectorMask(id) } }.disabledMenuItem(because: mask.editReason)
+                    Button("Rasterize") { if let id = activeID() { s?.rasterizeVectorMask(id) } }
+                        .disabledMenuItem(because: mask.rasterizeReason)
+                    Divider()
+                    Button(mask.isEnabled ? "Disable" : "Enable") { if let id = activeID() { s?.toggleVectorMaskEnabled(id) } }
+                        .disabledMenuItem(because: mask.editReason)
+                    Button(mask.isLinked ? "Unlink" : "Link") { if let id = activeID() { s?.toggleVectorMaskLinked(id) } }
+                        .disabledMenuItem(because: mask.editReason)
+                }
+                .disabled(a?.needsLayer != nil)
                 Button(facts?.isClippingMask == true ? "Release Clipping Mask" : "Create Clipping Mask") {
                     if let id = activeID() { s?.toggleClippingMask(id) }
                 }

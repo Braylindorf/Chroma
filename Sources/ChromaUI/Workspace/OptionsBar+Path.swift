@@ -62,9 +62,14 @@ struct PathFamilyControls: View {
                         MakePathSelectionControls(path: path) { showsSelection = false }
                     }
                 }
-            Button("Mask") {}
-                .buttonStyle(OptionButtonStyle())
-                .disabled(because: "Vector masks are unavailable.")
+            Button("Mask") {
+                session.addVectorMaskFromPath()
+                CanvasFocus.restore()
+            }
+            .buttonStyle(OptionButtonStyle())
+            .accessibilityLabel("Make vector mask")
+            .help("Mask the active layer with the active path")
+            .disabled(because: session.menuFacts.vectorMask.addFromPathReason)
             Button("Shape") {
                 session.makeShapeFromActivePath()
                 CanvasFocus.restore()

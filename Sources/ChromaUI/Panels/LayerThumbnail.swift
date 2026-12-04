@@ -17,6 +17,9 @@ enum ThumbnailRenderer {
             let signposter = PerfSignpost.panels
             let state = signposter.beginInterval("thumbnail", id: signposter.makeSignpostID())
             defer { signposter.endInterval("thumbnail", state) }
+            if key.isVectorMask {
+                return layer.vectorMask.flatMap { ImageSampling.thumbnail(of: $0, canvas: key.canvas, maxSide: key.maxSide) }
+            }
             if key.isMask, let m = layer.mask { return ImageSampling.thumbnail(of: m, canvas: key.canvas, maxSide: key.maxSide) }
             if let r = layer.raster { return ImageSampling.thumbnail(of: r, canvas: key.canvas, maxSide: key.maxSide, colorSpace: colorSpace, profile: key.workingProfile) }
             if let raster = layer.inkRaster, let profile = key.inkProfile, !Task.isCancelled {

@@ -236,6 +236,8 @@ import Testing
         let names = try #require(list.accessibilityActions(for: .layer(ids[3]))).map(\.name)
         #expect(names == ["Select", "Rename", "Blending Options", "Move up", "Move down", "Hide", "Collapse"])
         #expect(list.accessibilityLabel(for: .effect(ids[1], .dropShadow)) == "Drop Shadow")
+        #expect(effectCell(list, .effect(ids[1], .dropShadow))?.accessibilityLabel() == "Drop Shadow", "the table reads its cells")
+        #expect(cell(list, ids[3])?.accessibilityCustomActions()?.map(\.name) == names)
         #expect(list.accessibilityActions(for: .effects(ids[1]))?.map(\.name) == ["Edit", "Hide"])
     }
 
@@ -333,7 +335,7 @@ import Testing
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
         #expect(titles == ["Rename…", "Duplicate Layer", "Delete Layer", "-", "Select Pixels", "Lock Layer", "Blending Options…",
                            "Copy Layer Style", "Paste Layer Style", "Clear Layer Style", "-", "Add Layer Mask",
-                           "Create Clipping Mask", "-", "Bring Forward", "Send Backward", "-", "Merge Down", "Group Layers"])
+                           "Add Vector Mask", "Add Vector Mask from Current Path", "Create Clipping Mask", "-", "Bring Forward", "Send Backward", "-", "Merge Down", "Group Layers"])
         #expect(menu.items.first { $0.title == "Paste Layer Style" }?.isEnabled == false, "nothing copied yet")
         let inGroup = LayerMenus.layer(row4, session: s, rename: {})
         #expect(inGroup.items.contains { $0.title == "Move Out of Group" })

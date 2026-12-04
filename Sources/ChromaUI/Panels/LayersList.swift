@@ -6,7 +6,8 @@
 // Click selects, ⇧-click selects a range and ⌘-click toggles membership. Double-click on the name
 // renames inline (Return commits, Escape cancels, focus loss commits); double-click elsewhere opens Blending
 // Options; eye (⌥ solos); group disclosure; thumbnails pick the paint target (⌘ selects pixels, ⇧ toggles
-// the mask); fx badge and effect rows (fold, per-effect eyes, double-click edits, drag moves, ⌥ copies);
+// a mask, the vector one included, which takes no paint); fx badge and effect rows (fold, per-effect eyes,
+// double-click edits, drag moves, ⌥ copies);
 // ⌥-click a boundary to clip the upper layer; drag-and-drop reorder; context menus; keyboard (↑/↓, ⇧, ⌘,
 // ←/→, Space, Delete, Return); scroll-to-active only when the row isn't fully visible; hover tint; "No layers".
 import AppKit
@@ -429,8 +430,20 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
     }
 
     func accessibilityValue(for item: LayerListItem) -> String? {
-        guard item.isLayer, let s = model.row(item.layerID)?.state else { return nil }
-        return s.isActive && s.kind == .pixels && !s.paintsMask ? "Painting here" : nil
+        let value = accessibilityStates(for: item).joined(separator: ", ")
+        return value.isEmpty ? nil : value.prefix(1).uppercased() + value.dropFirst()
+    }
+
+    /// The label and the states in one line: a table passes its cells' labels on to assistive apps, but not their values.
+    func accessibilityCellLabel(for item: LayerListItem) -> String? {
+        accessibilityLabel(for: item).map { ([$0] + accessibilityStates(for: item)).joined(separator: ", ") }
+    }
+
+    private func accessibilityStates(for item: LayerListItem) -> [String] {
+        guard item.isLayer, let s = model.row(item.layerID)?.state else { return [] }
+        let states = [s.isActive && s.kind == .pixels && !s.paintsMask ? "painting here" : nil,
+                     s.mask?.isEnabled == false ? "layer mask off" : nil, s.vectorMask?.isEnabled == false ? "vector mask off" : nil]
+        return states.compactMap { $0 }
     }
 
     func accessibilitySelected(_ item: LayerListItem) -> Bool {
@@ -454,6 +467,9 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
                 actions.append(action(expanded ? "Collapse" : "Expand") { $0.session.setGroupExpanded(id, !expanded) })
             }
             if s.mask != nil { actions.append(action("Layer mask") { $0.maskClicked(id, modifiers: []) }) }
+            if let m = s.vectorMask {
+                actions.append(action(m.isEnabled ? "Disable vector mask" : "Enable vector mask") { $0.session.toggleVectorMaskEnabled(id) })
+            }
             if s.style != nil {
                 actions.append(action("Edit Layer Style") { $0.session.openLayerStyle(id, page: firstEffectPage(s.style)) })
             }
@@ -507,6 +523,13 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         if modifiers.contains(.shift) { session.setMaskEnabled(id, !(model.row(id)?.state.mask?.isEnabled ?? true)); return }
         session.selectLayer(id)
         session.paintTarget = .mask
+    }
+
+    func vectorMaskClicked(_ id: LayerID?, modifiers: NSEvent.ModifierFlags = ClickModifiers.flags) {
+        guard let id else { return }
+        if modifiers.contains(.command) { session.selectVectorMask(id); return }
+        if modifiers.contains(.shift) { session.toggleVectorMaskEnabled(id); return }
+        session.selectLayer(id)
     }
 
     private func pixelsThumbClicked(_ id: LayerID, modifiers: NSEvent.ModifierFlags) {
@@ -676,7 +699,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
                 switch pr.part {
                 case .name: beginRename(id)
                 case .fx: session.openLayerStyle(id, page: firstEffectPage(model.row(id)?.state.style))
-                case .mask: break
+                case .mask, .vectorMask: break
                 case .blank, .thumbnail: session.openLayerStyle(id)
                 }
                 return
@@ -684,6 +707,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
             switch pr.part {
             case .thumbnail: pixelsThumbClicked(id, modifiers: mods)
             case .mask: maskClicked(id, modifiers: mods)
+            case .vectorMask: vectorMaskClicked(id, modifiers: mods)
             default: select(id, modifiers: mods)
             }
         case .effects(let id):

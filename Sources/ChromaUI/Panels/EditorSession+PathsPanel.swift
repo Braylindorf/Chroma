@@ -15,6 +15,8 @@ struct PathAvailability {
     let summary: PathsSummary
     let paint: PathOps.PaintAvailability
     let selectionReason: String?
+    /// Why the active layer can't take the path as its vector mask.
+    let vectorMask: String?
 
     /// Tools Stroke Path offers, in menu order: those the engine can stroke with (`PathOps.strokeTools`).
     static let strokeTools: [ToolID] = [.pencil, .brush, .eraser, .backgroundEraser, .cloneStamp, .patternStamp, .smudge,
@@ -37,7 +39,6 @@ struct PathAvailability {
 
     var makeSelection: String? { needsPath }
     var makeWorkPath: String? { selectionReason.map { _ in "Make a selection to turn into a work path." } }
-    var vectorMask: String? { "Vector masks aren't built yet." }
     var delete: String? { summary.activeID == nil ? "Select a path to delete." : nil }
 
     var duplicate: String? {
@@ -49,7 +50,8 @@ struct PathAvailability {
 extension EditorSession {
     /// Reads the observed path summary, paint target facts and selection availability.
     var pathAvailability: PathAvailability {
-        PathAvailability(summary: pathRows.summary, paint: pathPaintAvailability, selectionReason: availability.needsSelection)
+        PathAvailability(summary: pathRows.summary, paint: pathPaintAvailability, selectionReason: availability.needsSelection,
+                         vectorMask: menuFacts.vectorMask.addFromPathReason)
     }
 
     /// The tool the footer's Stroke button uses: the active tool when Stroke Path offers it, else the Brush.

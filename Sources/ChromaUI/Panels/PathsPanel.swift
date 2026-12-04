@@ -50,7 +50,9 @@ private struct PathsFooter: View {
                          reason: a.makeWorkPath, optionHint: true) {
                 if ClickModifiers.option { session.openPathDialog(.makeWorkPath) } else { session.makeWorkPathFromSelection() }
             }
-            footerButton("circle.rectangle.filled.pattern.diagonalline", "Add a vector mask", reason: a.vectorMask) {}
+            footerButton("circle.rectangle.filled.pattern.diagonalline", "Add a vector mask", reason: a.vectorMask) {
+                session.addVectorMaskFromPath()
+            }
             Spacer(minLength: Theme.space1)
             footerButton("plus.square", "Create new path", reason: nil) {
                 session.newPath()

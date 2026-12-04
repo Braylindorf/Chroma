@@ -73,7 +73,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | The Ruler's measurement, Slice Select's selected slice | `RulerTool.readout`, `SliceSelectTool.selection` (through `session.rulerTool`, `session.sliceSelectTool`) | Written when a gesture ends and at most 30 times a second during a ruler drag. |
 | A picture of the document (Navigator, Histogram) | `CompositeRevision(session)` with `CompositeSampler` | Refreshes use `CompositeRevision` (session, pixel and structure revisions). The sampler debounces updates and calls `Compositor.panelPreview` off the main thread, keeping the encoded sample buffer (`preview`) beside the display image. |
 | The histogram in an adjustment's editor | `AdjustmentSource` | Reads the image going into the adjustment, so it doesn't depend on the settings. `refresh` takes a `CompositeRevision` and reads off the main thread with `HistogramReader`. |
-| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). |
+| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). A vector mask's is drawn from its outline at thumbnail size and follows only the mask's revision and the canvas size. |
 | The window's edited dot | `session.isDirty` | Written only when it flips. |
 
 Zoom controls report device pixels per document pixel. `CanvasNSView` updates the session's backing scale
@@ -317,6 +317,25 @@ draws it on its own shape layers (`BoundsMark`: an accent line in a light halo, 
 unrotated), so hovering never repaints the overlay. Expand Layer Group on Click is in
 [Editing](editing.md#move-tool-targeting).
 
+### Vector masks
+
+`Session/EditorSession+VectorMasks.swift` holds the commands: add one that reveals everything or one from the active
+path, delete, enable, link, rasterize, and load the shape as a selection. Layer ▸ Vector Mask, the row's context menu, its
+thumbnail, the Vector Mask section of Properties, Make ▸ Mask and the Paths footer all run them.
+`Availability` (`addVectorMask`, `addVectorMaskFromPath`, `editVectorMask`, `rasterizeVectorMask`) supplies every reason,
+and `MenuFacts.vectorMask` publishes the answers for the active layer. Pixel or transparency locks refuse every change.
+A mask made from a path holds its own copy, so editing the path later leaves the mask alone. Rasterize
+replaces both masks with one layer mask, so it is refused while either is off: what that one holds would be lost.
+
+A row shows the layer mask's thumbnail, then the vector mask's: white inside the outline, gray outside. ⌘-click loads the
+shape as the selection, ⇧-click turns the mask off or on, and a plain click selects the layer, because a vector mask
+takes no paint. A row with both masks narrows their thumbnails, then drops the link symbol, to leave room for the name
+(`LayerRowMetrics.nameMin`). The link symbol is the layer mask's; the vector mask's link is in the menus and Properties.
+
+A table passes on its cells' labels and actions to assistive apps, and neither the row view's nor a cell's value. So a
+Layers cell's label is the layer's name and kind followed by its states, such as a mask that is off
+(`LayersListController.accessibilityCellLabel`).
+
 ### Adjustment layer clipping
 
 The Layers list toggles the upper sibling when Option is held at a boundary between layer rows
@@ -428,7 +447,8 @@ Save Path does), and saved paths drag to reorder. The footer and the panel menu 
 pixels or a layer mask and are refused in native CMYK. Load as Selection, Make Work Path and the list
 commands work in every mode. ⌥-click on Fill, Stroke, Load
 as Selection or Make Work Path opens its dialog (`Dialogs/PathDialogs.swift`, `DialogRequest.path`).
-The path tools' options bars offer Make ▸ Shape. The three pens begin with Path | Shape, and Shape replaces Make with
+The path tools' options bars offer Make ▸ Mask, which masks the active layer as the footer's Add a vector mask does, and
+Make ▸ Shape. The three pens begin with Path | Shape, and Shape replaces Make with
 the Fill, Stroke, Width and alignment controls the shape tools use (`ShapePaintControls`). `PathsSummary` keeps the
 active path's fill and stroke availability for Make ▸ Shape, which also reads the current shape options and document
 mode.
@@ -538,6 +558,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `LayersListTests.swift`, `LayersHeaderTests.swift`, `LayersDragHoverTests.swift`, `PropertiesPanelTests.swift` | The AppKit panels drifting from their row models; drag, hover, rename and key behaviour |
 | `PropertiesPanelTests.swift`, `ArtboardWorkflowTests.swift` | The Artboard section disagreeing with the options bar, the canvas or undo; a typed move that differs from a drag; a number landing on another board; a locked board moving |
 | `ShapePropertiesTests.swift` | A shape's fields disagreeing with its drawn outline, in every kind, mode and depth; lines turning around; a locked shape moving; a linked mask left behind |
+| `VectorMaskCommandsTests.swift`, `VectorMaskPanelTests.swift` | Vector mask commands in every menu and button, layer kind and mode: pixels, undo, refusals; the thumbnail's clicks, shape and redraws; narrow rows; Properties; accessible names |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |

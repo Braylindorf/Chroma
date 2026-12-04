@@ -195,6 +195,31 @@ public extension EditorSession {
             return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
         }
 
+        func addVectorMask(for id: LayerID?) -> String? {
+            guard let l = layer(id) else { return "Select a layer first." }
+            return l.vectorMask == nil ? Document.vectorMaskLockReason(l.locks) : "The layer already has a vector mask."
+        }
+
+        func addVectorMaskFromPath(for id: LayerID?) -> String? {
+            session.pathRows.summary.makeShape.pathReason ?? addVectorMask(for: id)
+        }
+
+        /// Deleting the layer's vector mask, turning it on or off and linking it.
+        func editVectorMask(for id: LayerID?) -> String? {
+            guard let l = layer(id) else { return "Select a layer first." }
+            return l.vectorMask == nil ? "The layer has no vector mask." : Document.vectorMaskLockReason(l.locks)
+        }
+
+        /// The layer mask that replaces both holds what they show, so a mask that is off would be lost.
+        func rasterizeVectorMask(for id: LayerID?) -> String? {
+            if let reason = editVectorMask(for: id) { return reason }
+            guard let l = layer(id), let mask = l.vectorMask else { return nil }
+            if !mask.isEnabled { return "Enable the vector mask to rasterize it." }
+            guard mask.affectsCoverage else { return nil }
+            if l.mask?.isEnabled == false { return "Enable or delete the layer mask first. Rasterizing would replace it." }
+            return LayerCoverage.canRasterize(LayerCoverage(l).vectorCrop) ? nil : VectorMaskError.rasterTooLarge.errorDescription
+        }
+
         public var clippingMask: String? { clippingMask(for: doc.activeLayerID) }
 
         func clippingMask(for id: LayerID?) -> String? { EditorSession.clippingMaskUnavailableReason(in: doc, for: id) }
@@ -329,6 +354,7 @@ public struct MenuFacts: Equatable, Sendable {
     var reasons: [String?] = []
     /// Layer ▸ Layer Mask ▸ Disable/Enable.
     public var maskEnabled: Bool?
+    var vectorMask = VectorMaskFacts()
     /// Layer ▸ Create/Release Clipping Mask.
     public var isClippingMask = false
     var clippingMaskReason: String?
@@ -354,6 +380,16 @@ public struct MenuFacts: Equatable, Sendable {
     var layerFlip: String?
     var transformAgain: String?
 
+    /// The active layer's vector mask, for Layer ▸ Vector Mask, Make ▸ Mask and the Paths panel.
+    struct VectorMaskFacts: Equatable, Sendable {
+        var isEnabled = true
+        var isLinked = true
+        var addReason: String?
+        var addFromPathReason: String?
+        var editReason: String?
+        var rasterizeReason: String?
+    }
+
     /// What the layer-style menu items show for the active layer and the layer selection.
     public struct StyleFacts: Equatable, Sendable {
         public var hasActiveLayer = false
@@ -378,6 +414,10 @@ public struct MenuFacts: Equatable, Sendable {
         activeRasterFormat = active?.raster?.surface.format
         if session.paintTarget == .mask { maskEditReason = a.fill }
         maskEnabled = active?.mask?.isEnabled
+        let id = active?.id
+        vectorMask = VectorMaskFacts(isEnabled: active?.vectorMask?.isEnabled ?? true, isLinked: active?.vectorMask?.isLinked ?? true,
+                                     addReason: a.addVectorMask(for: id), addFromPathReason: a.addVectorMaskFromPath(for: id),
+                                     editReason: a.editVectorMask(for: id), rasterizeReason: a.rasterizeVectorMask(for: id))
         isClippingMask = active?.isClippingMask ?? false
         paragraphText = session.convertibleTextLayer?.isParagraph
         convertTextReason = session.convertTextUnavailableReason

@@ -52,6 +52,25 @@ nonisolated enum ImageSampling {
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
+    /// Canvas-sized thumbnail of a vector mask: white inside the outline, gray outside. Drawn from the outline at this
+    /// size, so the canvas size costs nothing.
+    static func thumbnail(of mask: VectorMask, canvas: IntSize, maxSide: Int) -> CGImage? {
+        let t = fitted(canvas, maxSide: maxSide)
+        guard let ctx = CGContext(data: nil, width: t.width, height: t.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: t.width, height: t.height)
+        let inside: CGFloat = mask.isInverted ? 0.5 : 1
+        ctx.setFillColor(gray: mask.path.isEmpty ? 1 : 1.5 - inside, alpha: 1)
+        ctx.fill(bounds)
+        ctx.translateBy(x: 0, y: bounds.height)
+        ctx.scaleBy(x: bounds.width / CGFloat(max(canvas.width, 1)), y: -bounds.height / CGFloat(max(canvas.height, 1)))
+        ctx.concatenate(mask.transform)
+        ctx.setFillColor(gray: inside, alpha: 1)
+        ctx.addPath(mask.drawing)
+        ctx.fillPath()
+        return ctx.makeImage()
+    }
+
     /// Grayscale image of an 8-bit mask (white = 255).
     static func grayImage(_ g: GrayBuffer) -> CGImage? {
         guard g.width > 0, g.height > 0, let provider = CGDataProvider(data: Data(g.data) as CFData) else { return nil }
@@ -73,6 +92,7 @@ struct ThumbnailKey: Hashable, Sendable {
     var maxSide: Int
     var inkProfile: CMYKProfile? = nil
     var workingProfile: WorkingColorProfile? = nil
+    var isVectorMask = false
 }
 
 /// Process-wide cache of layer and mask thumbnails.

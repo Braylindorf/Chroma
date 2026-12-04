@@ -104,6 +104,22 @@ enum LayerMenus {
                 session.addMask(id, session.document.selection == nil ? .revealAll : .revealSelection)
             })
         }
+        if let m = layer.vectorMask {
+            let reason = a.editVectorMask(for: id)
+            items.append(ActionMenuItem(m.isEnabled ? "Disable Vector Mask" : "Enable Vector Mask", unless: reason) {
+                session.toggleVectorMaskEnabled(id)
+            })
+            items.append(ActionMenuItem(m.isLinked ? "Unlink Vector Mask" : "Link Vector Mask", unless: reason) {
+                session.toggleVectorMaskLinked(id)
+            })
+            items.append(ActionMenuItem("Rasterize Vector Mask", unless: a.rasterizeVectorMask(for: id)) { session.rasterizeVectorMask(id) })
+            items.append(ActionMenuItem("Delete Vector Mask", unless: reason) { session.deleteVectorMask(id) })
+        } else {
+            items.append(ActionMenuItem("Add Vector Mask", unless: a.addVectorMask(for: id)) { session.addVectorMask(id) })
+            items.append(ActionMenuItem("Add Vector Mask from Current Path", unless: a.addVectorMaskFromPath(for: id)) {
+                session.addVectorMaskFromPath(id)
+            })
+        }
         items.append(ActionMenuItem(layer.isClippingMask ? "Release Clipping Mask" : "Create Clipping Mask", unless: a.clippingMask(for: id)) {
             session.toggleClippingMask(id)
         })

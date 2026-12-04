@@ -4,7 +4,8 @@ import CoreGraphics
 extension PathOps {
     /// Geometry facts for Make Shape. Capture these when the active path changes, independently of shape options.
     package struct ShapeAvailability: Equatable {
-        private let pathReason: String?
+        /// Why no command can draw with the path (nil: one can).
+        package let pathReason: String?
         private let canFill: Bool
         private let canStroke: Bool
         private let canStrokeInside: Bool

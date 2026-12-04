@@ -123,6 +123,63 @@ import Testing
         }
     }
 
+    @Test func layerVectorMaskActsOnTheActiveLayer() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument()
+                @MainActor func titles() -> [String]? { bar.item("Layer", "Vector Mask")?.submenu?.items.map { $0.isSeparatorItem ? "-" : $0.title } }
+                @MainActor func expectRefused(_ items: [String: String], _ when: String) async {
+                    await bar.expect("\(when): \(items)") {
+                        for (title, reason) in items {
+                            let item = bar.item("Layer", "Vector Mask", title)
+                            guard item?.isEnabled == false, item?.toolTip == reason else { return false }
+                        }
+                        return true
+                    }
+                }
+                await bar.expect("the submenu is there") {
+                    titles() == ["Reveal All", "Current Path", "-", "Delete", "Rasterize", "-", "Disable", "Unlink"]
+                }
+                await bar.expect("a bare layer takes a mask") { bar.isEnabled("Layer", "Vector Mask", "Reveal All") }
+                let none = "The layer has no vector mask."
+                await expectRefused(["Current Path": "Draw or select a path first.", "Delete": none, "Rasterize": none, "Disable": none,
+                                     "Unlink": none], "no mask")
+                let corners = [CGPoint(x: 4, y: 4), CGPoint(x: 20, y: 4), CGPoint(x: 20, y: 20)].map { PathAnchor($0) }
+                s.perform("Path") { $0.editPath(VectorPath(name: "Corner", subpaths: [Subpath(anchors: corners, isClosed: true)])) }
+                await bar.expect("a path can become a mask") { bar.isEnabled("Layer", "Vector Mask", "Current Path") }
+                @MainActor func mask() -> VectorMask? { s.document.activeLayer?.vectorMask }
+
+                bar.choose("Layer", "Vector Mask", "Current Path")
+                #expect(mask()?.path.subpaths.first?.anchors.count == 3 && s.history.current.name == "Add Vector Mask")
+                let already = "The layer already has a vector mask."
+                await expectRefused(["Reveal All": already, "Current Path": already], "masked")
+                bar.choose("Layer", "Vector Mask", "Disable")
+                #expect(mask()?.isEnabled == false)
+                await bar.expect("the title names the next state") { bar.isEnabled("Layer", "Vector Mask", "Enable") }
+                await expectRefused(["Rasterize": "Enable the vector mask to rasterize it."], "off")
+                bar.choose("Layer", "Vector Mask", "Enable")
+                #expect(mask()?.isEnabled == true)
+                bar.choose("Layer", "Vector Mask", "Unlink")
+                #expect(mask()?.isLinked == false)
+                await bar.expect("and for the link") { bar.isEnabled("Layer", "Vector Mask", "Link") }
+                bar.choose("Layer", "Vector Mask", "Link")
+                #expect(mask()?.isLinked == true)
+                await bar.expect("rasterizing is possible again") { bar.isEnabled("Layer", "Vector Mask", "Rasterize") }
+                bar.choose("Layer", "Vector Mask", "Rasterize")
+                #expect(mask() == nil && s.document.activeLayer?.mask?.value(atDocument: IntPoint(x: 18, y: 6)) == 255)
+                await bar.expect("the layer can take another") { bar.isEnabled("Layer", "Vector Mask", "Reveal All") }
+                bar.choose("Layer", "Vector Mask", "Reveal All")
+                #expect(mask()?.path.isEmpty == true)
+                await bar.expect("and lose it") { bar.isEnabled("Layer", "Vector Mask", "Delete") }
+                bar.choose("Layer", "Vector Mask", "Delete")
+                #expect(mask() == nil && s.history.current.name == "Delete Vector Mask")
+                if let id = s.document.activeLayerID { s.setLocks(id, .pixels) }
+                let locked = "Unlock pixels and transparency to edit its vector mask."
+                await expectRefused(["Reveal All": locked, "Current Path": locked], "locked")
+            }
+        }
+    }
+
     // MARK: Text editing
 
     @Test(arguments: TextScene.allCases) func textEditingItemsActOnTheFocusedField(_ scene: TextScene) async {

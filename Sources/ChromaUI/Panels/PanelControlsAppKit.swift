@@ -20,6 +20,8 @@ final class ChromaButtonView: NSView {
     private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true; applyScale() } } }
     private(set) var isEnabled = true
     private var reason: String?
+    /// What it does, shown as the help tag while the button is enabled.
+    var help: String? { didSet { toolTip = reason ?? help } }
 
     init(_ title: String, kind: Kind = .secondary) {
         self.kind = kind
@@ -58,7 +60,7 @@ final class ChromaButtonView: NSView {
         guard enabled != isEnabled || reason != self.reason else { return }
         isEnabled = enabled
         self.reason = enabled ? nil : reason
-        toolTip = self.reason
+        toolTip = self.reason ?? help
         needsDisplay = true
     }
 
@@ -118,16 +120,21 @@ final class ChromaButtonView: NSView {
     }
     override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; action?(); return true }
     override func isAccessibilityEnabled() -> Bool { isEnabled }
-    override func accessibilityHelp() -> String? { reason }
+    override func accessibilityHelp() -> String? { reason ?? help }
 }
 
 // MARK: - Checkbox
 
 /// The `.chroma` checkbox: a 16 pt rounded box (accent when on, surface with a strong line when off, hover tint),
-/// a check drawn on, and a 13 pt label; 28 pt tall. Space toggles under Full Keyboard Access.
+/// a check drawn on, and a 13 pt label; 28 pt tall. Space toggles under Full Keyboard Access. Disabled, it is flat on
+/// the stage color, keeps showing its state and says why in its help tag.
 final class ChromaCheckboxView: NSView {
     var onToggle: ((Bool) -> Void)?
     private(set) var isOn = false
+    private(set) var isEnabled = true
+    private var reason: String?
+    /// What it does, shown as the help tag while the checkbox is enabled.
+    var help: String? { didSet { toolTip = reason ?? help } }
     private let box = CALayer.still()
     private let check = CAShapeLayer()
     private let ring = CALayer.still()
@@ -165,6 +172,15 @@ final class ChromaCheckboxView: NSView {
         NSSize(width: 16 + Theme.space2 + ceil(label.singleLineSize.width) - 4, height: Theme.hitMin)
     }
 
+    /// Enables the checkbox, or disables it with the reason shown as its help tag.
+    func setEnabled(_ enabled: Bool, reason: String? = nil) {
+        guard enabled != isEnabled || reason != self.reason else { return }
+        isEnabled = enabled
+        self.reason = enabled ? nil : reason
+        toolTip = self.reason ?? help
+        needsDisplay = true
+    }
+
     func setOn(_ on: Bool, animated: Bool) {
         guard on != isOn else { return }
         isOn = on
@@ -198,12 +214,13 @@ final class ChromaCheckboxView: NSView {
     }
 
     override func updateLayer() {
-        box.backgroundColor = (isOn ? Theme.NS.accent : (hovering ? Theme.NS.hoverTint : Theme.NS.surface)).cgColor
-        box.borderWidth = isOn ? 0 : 1
+        let on: NSColor = isOn ? Theme.NS.accent : hovering ? Theme.NS.hoverTint : Theme.NS.surface
+        box.backgroundColor = (isEnabled ? on : Theme.NS.stage).cgColor
+        box.borderWidth = isOn && isEnabled ? 0 : 1
         box.borderColor = Theme.NS.lineStrong.cgColor
-        check.strokeColor = Theme.NS.onAccent.cgColor
+        check.strokeColor = (isEnabled ? Theme.NS.onAccent : Theme.NS.muted).cgColor
         ring.borderColor = Theme.NS.fg.cgColor
-        label.textColor = Theme.NS.fg
+        label.textColor = isEnabled ? Theme.NS.fg : Theme.NS.muted
     }
 
     override func updateTrackingAreas() {
@@ -221,16 +238,19 @@ final class ChromaCheckboxView: NSView {
     override func mouseDown(with event: NSEvent) {}
 
     private func toggle() {
+        guard isEnabled else { return }
         setOn(!isOn, animated: true)
         onToggle?(isOn)
     }
 
-    override var acceptsFirstResponder: Bool { NSApp.isFullKeyboardAccessEnabled && !NSApp.isHandlingMouseEvent }
+    override var acceptsFirstResponder: Bool { isEnabled && NSApp.isFullKeyboardAccessEnabled && !NSApp.isHandlingMouseEvent }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
     override func becomeFirstResponder() -> Bool { ring.isHidden = false; return true }
     override func resignFirstResponder() -> Bool { ring.isHidden = true; return true }
     override func keyDown(with event: NSEvent) { if event.charactersIgnoringModifiers == " " { toggle() } else { super.keyDown(with: event) } }
-    override func accessibilityPerformPress() -> Bool { toggle(); return true }
+    override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; toggle(); return true }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+    override func accessibilityHelp() -> String? { reason ?? help }
 }
 
 // MARK: - Text pieces

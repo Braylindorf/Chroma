@@ -326,7 +326,8 @@ final class ThumbnailView: NSView {
 
     override func layout() {
         super.layout()
-        let f = ImageSampling.fitted(canvas, maxSide: Int(Self.side))
+        // A narrow row gives its masks less than `side`.
+        let f = ImageSampling.fitted(canvas, maxSide: Int(min(bounds.width, bounds.height, Self.side)))
         let r = CGRect(x: (bounds.width - CGFloat(f.width)) / 2, y: (bounds.height - CGFloat(f.height)) / 2,
                        width: CGFloat(f.width), height: CGFloat(f.height))
         for l in [checker, picture] { l.frame = r }

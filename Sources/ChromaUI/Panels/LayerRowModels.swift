@@ -32,6 +32,7 @@ struct LayerRowState: Equatable {
     /// The layer has pixels to show as a thumbnail (the thumbnail's own key is `LayerRowModel.thumbnails`).
     var hasThumbnail: Bool
     var mask: MaskState?
+    var vectorMask: MaskState?
     /// The active layer's mask is the paint target.
     var paintsMask: Bool
     var canvas: IntSize
@@ -42,12 +43,18 @@ struct LayerRowState: Equatable {
     }
 }
 
+extension LayerRowState.MaskState {
+    init(_ mask: VectorMask) { self.init(isEnabled: mask.isEnabled, isLinked: mask.isLinked) }
+}
+
 /// What a row's thumbnails show. Kept apart from `LayerRowState` so a brush stroke (new tile versions)
 /// re-renders only the thumbnail, not the whole row with its buttons, menus and gestures.
 struct RowThumbnails: Equatable {
     /// Changes whenever the pixels shown in the thumbnail change (tile versions, offset, canvas).
     var layer: ThumbnailKey?
     var mask: ThumbnailKey?
+    /// Changes with the vector mask's revision and the canvas size only.
+    var vectorMask: ThumbnailKey?
 }
 
 /// One Layers-panel row. Observed per row: views reading `state` re-render only when this row changes.
@@ -124,6 +131,7 @@ struct PropertiesState: Equatable {
     var locks: LayerLocks = []
     /// nil: no mask; otherwise whether it's enabled.
     var maskEnabled: Bool?
+    var vectorMask: LayerRowState.MaskState?
     var content: Content = .document(layerCount: 0)
 }
 
@@ -351,7 +359,7 @@ public final class LayerRowsModel {
         case .group(let g): g.artboard.map(PropertiesState.Content.artboard) ?? .group(childCount: g.children.count)
         }
         return PropertiesState(layerID: l.id, name: l.name, kind: l.kind, blendMode: l.blendMode, locks: l.locks,
-                               maskEnabled: l.mask?.isEnabled, content: content)
+                               maskEnabled: l.mask?.isEnabled, vectorMask: l.vectorMask.map(LayerRowState.MaskState.init), content: content)
     }
 
     /// Schedules bounds measurements for pixel layers whose current pixels haven't been measured, 0.5 s after
@@ -457,15 +465,20 @@ public final class LayerRowsModel {
         }
         let mask = l.mask.map { LayerRowState.MaskState(isEnabled: $0.isEnabled, isLinked: $0.isLinked) }
         let maskThumb = maskThumbnail(for: l, canvas: canvas)
+        let vectorThumb = l.vectorMask.map {
+            ThumbnailKey(layer: l.id, isMask: true, version: $0.revision, tileCount: 0, offset: .zero, canvas: canvas,
+                         maxSide: LayerThumbnail.pixelSide, isVectorMask: true)
+        }
         let state = LayerRowState(name: l.name, kind: l.kind, depth: depth, parentID: parent, index: index,
                              isVisible: l.isVisible, isEffectivelyVisible: parentVisible && l.isVisible,
                              isClippingMask: index > 0 && l.isClippingMask, isActive: isActive,
                              isSelected: isActive || doc.selectedLayerIDs.contains(l.id), locks: l.locks, style: l.style,
                              groupExpanded: groupExpanded, isArtboard: l.artboard != nil, childCount: childCount, adjustmentKind: adjustment, solidColor: solid,
                              solidColorProfileDigest: solid == nil ? nil : doc.colorProfile.digest,
-                             hasThumbnail: thumb != nil, mask: mask, paintsMask: isActive && l.mask != nil && paintTarget == .mask,
+                             hasThumbnail: thumb != nil, mask: mask, vectorMask: l.vectorMask.map(LayerRowState.MaskState.init),
+                             paintsMask: isActive && l.mask != nil && paintTarget == .mask,
                              canvas: canvas)
-        return (state, RowThumbnails(layer: thumb, mask: maskThumb))
+        return (state, RowThumbnails(layer: thumb, mask: maskThumb, vectorMask: vectorThumb))
     }
 }
 
