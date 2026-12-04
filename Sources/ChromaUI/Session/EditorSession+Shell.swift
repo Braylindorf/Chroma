@@ -284,7 +284,7 @@ public extension EditorSession {
     // MARK: Image
 
     func layerTransformReason(_ mode: TransformMode? = nil) -> String? {
-        mode == .perspective ? menuFacts.perspectiveTransform : menuFacts.layerTransform
+        mode?.usesProjectiveCorners == true ? menuFacts.perspectiveTransform : menuFacts.layerTransform
     }
 
     var transformAgainReason: String? { menuFacts.transformAgain }

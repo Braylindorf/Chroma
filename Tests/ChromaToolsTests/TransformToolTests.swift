@@ -199,6 +199,42 @@ import Testing
         #expect(ctx.commits == ["Free Transform"])
     }
 
+    /// Type stays type, so its box can slant but not taper.
+    @Test func cornerDragsKeepTypeUnderAnAffineMap() throws {
+        let text = TextContent(string: "Type", fontSize: 20, origin: CGPoint(x: 20, y: 40))
+        let ctx = SelectionTestContext(Document(size: size, layers: [
+            Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba8)))
+        ]))
+        SelectionTools.beginFreeTransform(ctx)
+        let tool = ctx.tool(for: .move)
+        func corners() throws -> [CGPoint] {
+            let handles = try #require(tool.overlay(ctx).compactMap { item -> [CGPoint]? in
+                if case .handles(let points) = item { return points }
+                return nil
+            }.first)
+            return [handles[0], handles[2], handles[4], handles[6]]
+        }
+        let start = try corners()
+        func drag(_ modifiers: ToolModifiers) {
+            tool.mouseDown(pointer(start[0].x, start[0].y, modifiers), ctx)
+            tool.mouseDragged(pointer(start[0].x + 5, start[0].y - 7, modifiers), ctx)
+            tool.mouseUp(pointer(start[0].x + 5, start[0].y - 7, modifiers), ctx)
+        }
+        drag([.command, .option, .shift])
+        #expect(ctx.messages.last == "Convert “Type” to a shape or rasterize it to use perspective.")
+        #expect(try corners() == start)
+
+        drag(.command)
+        let slanted = try corners()
+        #expect(slanted[0] != start[0])
+        #expect(slanted[2] == start[2])
+        #expect((slanted[0] + slanted[2]).distance(to: slanted[1] + slanted[3]) < 1e-9)
+        tool.commitPending(ctx)
+        guard case .text(let edited, _) = ctx.document.activeLayer?.content else { Issue.record("The layer should stay type"); return }
+        #expect(edited.transform != text.transform)
+        #expect(ctx.commits == ["Free Transform"])
+    }
+
     @Test func freeTransformUpdatesEditableShapeTransform() {
         let shape = ShapeContent(kind: .rectangle(cornerRadius: 0), rect: CGRect(x: 10, y: 10, width: 30, height: 24))
         let layer = Layer(name: "Shape", content: .shape(shape, rendered: RasterContent()))
@@ -212,6 +248,33 @@ import Testing
         else { Issue.record("The layer should remain an editable shape"); return }
         #expect(edited.rect == shape.rect)
         #expect(CGPoint(x: 10, y: 10).applying(edited.transform) == CGPoint(x: 18, y: 23))
+        #expect(ctx.commits == ["Free Transform"])
+    }
+
+    @Test(arguments: [TransformMode.perspective, .distort, .scale])
+    func cornerPerspectiveKeepsAnEditableShape(_ mode: TransformMode) throws {
+        let bounds = CGRect(x: 10, y: 10, width: 40, height: 30)
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 0), rect: bounds)
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: RasterContent()))
+        let ctx = SelectionTestContext(Document(size: size, layers: [layer]))
+        SelectionTools.beginFreeTransform(ctx, mode: mode)
+        let tool = ctx.tool(for: .move)
+        var modifiers: ToolModifiers = .control
+        if mode == .scale { modifiers.formUnion([.command, .option, .shift]) }
+        tool.mouseDown(pointer(50, 40, modifiers), ctx)
+        tool.mouseDragged(pointer(58, 43, modifiers), ctx)
+        tool.mouseUp(pointer(58, 43, modifiers), ctx)
+        tool.commitPending(ctx)
+        guard case .shape(let edited, let raster) = ctx.document.activeLayer?.content,
+              case .cubicPath(let outline) = edited.kind else {
+            Issue.record("A corner deformation should commit an editable cubic shape")
+            return
+        }
+        #expect(edited.transform == .identity)
+        #expect(outline.subpaths.count == 1)
+        #expect(outline.subpaths.first?.anchors.count == 4)
+        #expect(outline.subpaths.first?.anchors.allSatisfy { !$0.hasInHandle && !$0.hasOutHandle } == true)
+        #expect(!raster.surface.isEmpty)
         #expect(ctx.commits == ["Free Transform"])
     }
 

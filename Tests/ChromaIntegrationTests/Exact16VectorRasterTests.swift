@@ -219,7 +219,7 @@ import Testing
         #expect(!differs)
     }
 
-    @Test func exactVectorPermutationsKeepCacheWordsAndPerspectiveRemainsUnavailable() throws {
+    @Test func exactVectorPermutationsKeepCacheWords() throws {
         let session = makeSession()
         let p = IntPoint(x: 24, y: 29)
         let words = SIMD4<UInt16>(43149, 39523, 57931, 62017)
@@ -228,7 +228,6 @@ import Testing
         let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 24, y: 29, width: 2, height: 2))
         let layer = Layer(name: "Shape", content: .shape(shape, rendered: cache))
         session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
-        #expect(SelectionTools.layerTransformReason(in: session.document, mode: .perspective) != nil)
         for turn: TransformRepeat in [.turn(.clockwise90), .flip(horizontal: true)] {
             SelectionTools.applyLayerTransform(turn, named: "Permute shape", in: session)
             let raster = try #require(session.document.activeLayer?.raster)

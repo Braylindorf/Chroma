@@ -25,23 +25,32 @@ public enum ShapeRenderer {
 
     package static func render(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat,
                                retaining baseline: RasterContent?) -> RasterContent {
+        checkedRender(shape, colorSpace: colorSpace, format: format, retaining: baseline)
+            ?? RasterContent(format: format)
+    }
+
+    /// Returns nil when the painted bounds or cache allocation cannot be represented.
+    package static func checkedRender(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat,
+                                      retaining baseline: RasterContent? = nil,
+                                      maximumArea: Int = .max) -> RasterContent? {
         let space = format == .rgba32f ? VectorDrawing.float32DrawingSpace(colorSpace) : colorSpace
         guard let drawing = drawing(shape, colorSpace: space) else { return RasterContent(format: format) }
         let bounds = drawing.bounds
         guard bounds.width <= CGFloat(TextRenderer.maxSide), bounds.height <= CGFloat(TextRenderer.maxSide),
               abs(bounds.minX) <= CGFloat(Int32.max), abs(bounds.minY) <= CGFloat(Int32.max) else {
-            return RasterContent(format: format)
+            return nil
         }
         let r = IntRect(enclosing: bounds).insetBy(dx: -1, dy: -1)
-        guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide else { return RasterContent(format: format) }
+        guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide,
+              r.area <= maximumArea else { return nil }
         if format == .rgba16u {
             return Exact16VectorRasterizer.render(in: r, colorSpace: colorSpace, retaining: baseline, drawing.draw)
-                ?? baseline ?? RasterContent(format: format)
+                ?? baseline
         }
         if format == .rgba32f {
-            return drawing.rasterizingFloat32(in: r, colorSpace: space) ?? RasterContent(format: format)
+            return drawing.rasterizingFloat32(in: r, colorSpace: space)
         }
-        guard let buffer = drawing.pixels(in: r, colorSpace: space) else { return RasterContent(format: format) }
+        guard let buffer = drawing.pixels(in: r, colorSpace: space) else { return nil }
         return RasterContent(buffer: buffer, at: r.origin, format: format)
     }
 

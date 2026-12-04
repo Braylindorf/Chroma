@@ -9,7 +9,8 @@ struct TransformContent: Sendable {
     let id: LayerID
     let bounds: IntRect
     let linkedMask: LayerMask?
-    let vectorName: String?
+    let isVector: Bool
+    let projectiveRefusal: TransformRefusal?
     let previewSource: TransformPreview.Source?
 
     init(_ member: TransformLayers.Member, bounds: IntRect?, format: PixelFormat,
@@ -18,7 +19,8 @@ struct TransformContent: Sendable {
         let bounds = lifted?.sourceRect ?? bounds ?? .zero
         self.bounds = bounds
         linkedMask = lifted == nil ? member.linkedMask : nil
-        vectorName = member.isVector ? member.layer.name : nil
+        isVector = member.isVector
+        projectiveRefusal = member.projectiveRefusal
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
             let vector = member.isVector && lifted == nil && raster.surface.format != .rgba16u ? member.layer.content : nil
@@ -65,50 +67,71 @@ struct TransformCommit: Sendable {
     let preferPermutation: Bool
     let selection: Selection?
 
-    func finish() -> (document: Document, exact: Bool)? {
-        TransformWorker.finish(layerCount: members.count) { apply() }
+    typealias Outcome = Result<(document: Document, exact: Bool), TransformRefusal>
+
+    func finish() -> Outcome {
+        TransformWorker.finish(layerCount: members.count) { apply() } ?? .failure(.rasterOrMaskLimit)
     }
 
-    private func apply() -> (document: Document, exact: Bool)? {
+    private func apply() -> Outcome {
         var document = base
         if preferPermutation, let permutation = PixelPermutation(mapping), selection?.isHardEdged != false {
             for member in members {
                 guard let mapped = ImageOps.permuteLayer(document, id: member.id, with: permutation, selection: selection)
-                else { return nil }
+                else { return .failure(.rasterOrMaskLimit) }
                 document = mapped
             }
-            return (document, true)
+            return .success((document, true))
         }
         if let lifted {
             lifted.apply(to: &document, quad: quad, mapping: mapping, interpolation: interpolation)
-            return (document, false)
+            return .success((document, false))
         }
         let colorSpace = base.colorSpace
+        let affine = mapping.affine
+        if affine == nil, let refusal = members.lazy.compactMap(\.projectiveRefusal).first {
+            return .failure(refusal)
+        }
         for member in members {
-            var valid = true
+            var refusal: TransformRefusal?
             document.updateLayer(member.id) { layer in
-                if member.vectorName != nil, let affine = mapping.affine {
+                if member.isVector, let affine {
                     VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: base.pixelFormat,
                                          interpolation: interpolation)
+                } else if case .shape(let shape, _) = layer.content {
+                    do throws(ShapeProjection.Failure) {
+                        let projected = try ShapeProjection.project(shape, through: mapping.forward)
+                        guard let cache = ShapeRenderer.checkedRender(projected, colorSpace: colorSpace,
+                                                                       format: base.pixelFormat,
+                                                                       maximumArea: max(67_108_864, base.size.area * 4))
+                        else { refusal = .rasterOrMaskLimit; return }
+                        layer.content = .shape(projected, rendered: cache)
+                    } catch {
+                        refusal = .projectiveShape(layer.name, error)
+                        return
+                    }
                 } else if !member.bounds.isEmpty {
                     layer.withPixels { raster in
                         let format = raster.surface.format == .rgba16u || base.pixelFormat == .rgba16u
                             ? raster.surface.format : base.pixelFormat
                         guard let mapped = ImageResampler.raster(raster, source: member.bounds, mapping: mapping,
                                                                  interpolation: interpolation, format: format)
-                        else { valid = false; return }
+                        else { refusal = .rasterOrMaskLimit; return }
                         raster = mapped
                     }
                 }
-                guard VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: true) else { valid = false; return }
+                guard refusal == nil, VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: true) else {
+                    refusal = .rasterOrMaskLimit
+                    return
+                }
                 if var mask = member.linkedMask {
                     ImageOps.mapMask(&mask, mapping: mapping, interpolation: interpolation)
                     layer.mask = mask
                 }
             }
-            if !valid { return nil }
+            if let refusal { return .failure(refusal) }
         }
-        return (document, false)
+        return .success((document, false))
     }
 }
 

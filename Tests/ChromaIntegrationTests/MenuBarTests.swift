@@ -10,6 +10,34 @@ import Testing
 /// the refresh a shortcut gets. SwiftUI builds command menus only for an app it launched, so each test runs one
 /// in a child process (an exit test) with no Dock icon, no focus and nothing on screen.
 @Suite(.serialized) struct MenuBarTests {
+    @Test func projectiveTransformMenuAcceptsShapesAndExplainsTypeLayers() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument()
+                let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 12, y: 10, width: 20, height: 24))
+                let vector = Layer(name: "Ellipse", content: .shape(shape, rendered: RasterContent()))
+                let text = TextContent(string: "Hello", fontSize: 16, origin: CGPoint(x: 12, y: 16))
+                let type = Layer(name: "Headline", content: .text(text, rendered: RasterContent()))
+                let group = Layer.group("Mixed", children: [type])
+                s.perform("Add layers") { doc in
+                    doc.layers.append(contentsOf: [vector, group])
+                    doc.setActiveLayer(vector.id)
+                }
+                await bar.expect("the shape accepts both projective modes") {
+                    bar.isEnabled("Edit", "Transform", "Perspective") && bar.isEnabled("Edit", "Transform", "Distort")
+                }
+                s.selectLayer(group.id)
+                await bar.expect("the group needs its type layer converted") {
+                    ["Perspective", "Distort"].allSatisfy { mode in
+                        let item = bar.item("Edit", "Transform", mode)
+                        return item?.isEnabled == false
+                            && item?.toolTip == "Convert “Headline” to a shape or rasterize it to use perspective."
+                    }
+                }
+            }
+        }
+    }
+
     @Test func canvasAidCommandsUseTheirOwnShortcutsAndAvailability() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

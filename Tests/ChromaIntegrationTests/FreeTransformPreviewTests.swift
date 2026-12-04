@@ -25,13 +25,14 @@ import Testing
 
     private func session(_ layer: Layer, selection: Selection? = nil,
                          interpolation: Interpolation = .bilinear, canvasSize: IntSize? = nil) -> EditorSession {
-        let app = AppModel()
+        let defaults = TestDefaults.make("free-transform-preview")
+        let app = AppModel(swatchDefaults: defaults)
         app.openWindow = nil
         app.toolOptions.selection.interpolation = interpolation
         var document = Document(size: canvasSize ?? size, pixelFormat: layer.raster?.surface.format ?? .rgba8, layers: [layer])
         document.setActiveLayer(layer.id)
         document.selection = selection
-        let session = EditorSession(document: document, name: "Free Transform", app: app)
+        let session = EditorSession(document: document, name: "Free Transform", app: app, viewDefaults: defaults)
         session.viewport = Viewport(zoom: 1)
         return session
     }
@@ -248,7 +249,7 @@ import Testing
         #expect(try read(frame(s, using: worker)) == committed)
     }
 
-    @Test func mixedContentRefusesPerspectiveAndKeepsEditableGeometry() throws {
+    @Test func mixedContentNamesItsTypeLayerAndKeepsEditableGeometryDuringAffineTransforms() throws {
         let base = pixels()
         let space = ColorProfile.sRGB.cgColorSpace
         let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 12), fill: .black)
@@ -264,7 +265,7 @@ import Testing
         mask.touch()
         fill.mask = mask
         let s = multiSession([backdrop, fill, base, vector, title], selected: [backdrop.id, fill.id, base.id, vector.id, title.id], active: base.id)
-        #expect(s.layerTransformReason(.perspective)?.contains(vector.name) == true)
+        #expect(s.layerTransformReason(.perspective) == "Convert “Editable title” to a shape or rasterize it to use perspective.")
         SelectionTools.beginFreeTransform(s, mode: .perspective)
         #expect(!s.isFreeTransforming)
         s.beginLayerTransform()
@@ -281,6 +282,29 @@ import Testing
         #expect(s.document.layer(backdrop.id)?.kind == .solidColor && s.document.layer(fill.id)?.kind == .solidColor)
         #expect(s.document.layer(fill.id)?.mask?.origin == mask.origin + delta)
         compare(preview, try read(frame(s, using: worker)), tolerance: 0.008)
+    }
+
+    @Test func projectiveShapePreviewMatchesTheSameRasterAsPixels() throws {
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 42, y: 43, width: 48, height: 40), fill: .black)
+        let raster = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba8)
+        let vector = session(Layer(name: "Ellipse", content: .shape(shape, rendered: raster)))
+        let pixels = session(Layer(name: "Cache", content: .pixels(raster)))
+        let vectorWorker = CanvasPreparation(compositor: Compositor())
+        let pixelWorker = CanvasPreparation(compositor: Compositor())
+        let baseline = try read(frame(vector, using: vectorWorker))
+        let bounds = try #require(raster.contentBounds())
+        let start = CGPoint(x: bounds.maxX, y: bounds.maxY)
+        let end = CGPoint(x: start.x + 10, y: start.y + 5)
+        for editor in [vector, pixels] {
+            SelectionTools.beginFreeTransform(editor, mode: .distort)
+            drag(editor.activeTool, editor, from: start, to: end, modifiers: .control)
+        }
+        let vectorPreview = try #require(vector.transformPreview)
+        #expect(vectorPreview.quad == pixels.transformPreview?.quad)
+        #expect(vectorPreview.vectorAffine == nil)
+        let preview = try read(frame(vector, using: vectorWorker))
+        #expect(preview != baseline)
+        compare(preview, try read(frame(pixels, using: pixelWorker)), tolerance: 0)
     }
 
     private func multiSession(_ layers: [Layer], selected: Set<LayerID>, active: LayerID) -> EditorSession {

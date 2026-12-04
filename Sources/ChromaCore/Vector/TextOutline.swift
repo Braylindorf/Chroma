@@ -139,64 +139,11 @@ private final class GlyphOutlines {
 
     private func make(_ glyph: CGGlyph) -> [Subpath]? {
         if !drawsPictures, let path = CTFontCreatePathForGlyph(font, glyph, nil), !path.isEmpty {
-            return Self.wound(Self.contours(of: path))
+            return Self.wound(CubicOutline.contours(of: path, closingOpenContours: true))
         }
         var glyph = glyph
         let ink = CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, nil, 1)
         return ink.width > 0 && ink.height > 0 ? nil : []
-    }
-
-    /// Quadratic curves become the cubics that trace the same points.
-    private static func contours(of path: CGPath) -> [Subpath] {
-        var result: [Subpath] = []
-        var anchors: [PathAnchor] = []
-        func curve(_ control1: CGPoint, _ control2: CGPoint, to point: CGPoint) {
-            guard !anchors.isEmpty else { return }
-            anchors[anchors.count - 1].outHandle = control1
-            anchors.append(PathAnchor(point, in: control2))
-        }
-        func finish() {
-            defer { anchors.removeAll(keepingCapacity: true) }
-            // A curve back to the start arrives at the first anchor.
-            if anchors.count > 1, let last = anchors.last, last.point == anchors[0].point {
-                anchors.removeLast()
-                anchors[0].inHandle = last.inHandle
-            }
-            guard anchors.count > 1 else { return }
-            for i in anchors.indices where isSmooth(anchors[i]) { anchors[i].kind = .smooth }
-            result.append(Subpath(anchors: anchors, isClosed: true))
-        }
-        path.applyWithBlock { element in
-            let p = element.pointee.points
-            switch element.pointee.type {
-            case .moveToPoint:
-                finish()
-                anchors.append(PathAnchor(p[0]))
-            case .addLineToPoint:
-                // Ending where the contour began, it is the closing segment.
-                anchors.append(PathAnchor(p[0]))
-            case .addQuadCurveToPoint:
-                guard let start = anchors.last?.point else { return }
-                func toward(_ end: CGPoint) -> CGPoint {
-                    CGPoint(x: end.x + (p[0].x - end.x) * 2 / 3, y: end.y + (p[0].y - end.y) * 2 / 3)
-                }
-                curve(toward(start), toward(p[1]), to: p[1])
-            case .addCurveToPoint:
-                curve(p[0], p[1], to: p[2])
-            case .closeSubpath:
-                finish()
-            @unknown default: break
-            }
-        }
-        finish()
-        return result
-    }
-
-    private static func isSmooth(_ anchor: PathAnchor) -> Bool {
-        guard anchor.hasInHandle, anchor.hasOutHandle else { return false }
-        let a = anchor.inHandle - anchor.point, b = anchor.outHandle - anchor.point
-        let lengths = hypot(a.x, a.y) * hypot(b.x, b.y)
-        return a.x * b.x + a.y * b.y < 0 && abs(a.x * b.y - a.y * b.x) <= lengths * 0.01
     }
 
     /// Reverses the parts of a glyph that wind clockwise around what they fill. Parts whose bounds are apart don't

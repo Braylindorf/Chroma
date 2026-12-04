@@ -42,7 +42,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         if move != nil || boxResize != nil { commitPending(ctx) }
         ctx.finishReleasedPaint()
         let doc = ctx.document
-        let target: TransformTarget = mode == .perspective ? .perspective : .interactive
+        let target: TransformTarget = mode?.usesProjectiveCorners == true ? .perspective : .interactive
         if let transform {
             if let reason = target.reason(in: doc) {
                 ctx.showMessage(reason)

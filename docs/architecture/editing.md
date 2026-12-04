@@ -222,7 +222,8 @@ or target raster’s format.
   against the committed raster. Affine transforms and Image Size redraw editable geometry in
   native storage. Whole-pixel moves, flips and quarter turns move the cached words directly.
   Transforms resample an imported or destructively cropped plane, or text whose font is unavailable,
-  from its cache to preserve the appearance. Perspective Free Transform requires pixel layers.
+  from its cache to preserve the appearance. Projective Free Transform reprojects editable shape
+  outlines and draws their caches in the document’s native storage.
   Rasterizing a type or shape layer retains its native cache. Tests check authored color and
   coverage within one UInt16 code and verify that returning a live edit to its baseline reuses
   the original tiles.
@@ -567,8 +568,8 @@ once. Artboard frames stay in place. Pixel, text and shape content carry their l
 adjustments and solid fills contribute only theirs, and a fill stays a fill of the whole canvas. Hidden
 layers inside a selected group come along without widening the box. A single pixel layer can lift a
 marquee selection, while a layer set moves whole layers. A locked or position-locked member blocks the
-edit, as does a selected layer that is hidden. Perspective is unavailable when a text or shape member
-requires editable affine geometry.
+edit, as does a selected layer that is hidden. Perspective and Distort require each type layer in the
+set to be converted to a shape or rasterized. Shapes with an initial fill boundary require rasterizing.
 
 `FreeTransform` sends one display-only sample for the set with `ctx.setTransformPreview(_:)`.
 `EditorSession.isFreeTransforming` drives the Move options bar's Free Transform checkbox. Turning it
@@ -577,7 +578,11 @@ Edit ▸ Transform opens that same box in Scale, Rotate, Skew, Distort or Perspe
 modes keeps the current quad and ends the current drag. Modifier chords still override the handle
 behavior. A context without a preview renderer can still display the handles and commit the edit.
 `TransformCommit` reads the original rasters and masks and publishes one document and history step.
-It resamples a layer set serially on a worker so one member's scratch is live at a time. A command
+It processes a layer set serially on a worker so one member's scratch is live at a time. Projective
+shape previews use the captured raster, just as pixel previews do. At commit, `ShapeProjection` applies
+the existing shape transform before the projective map. It fits cubic segments with at most 0.02 px of
+pointwise error and retains the contour operations and fill rules. A control on or across the horizon
+or an outline beyond the supported limits refuses the entire edit. A command
 that resolves the gesture waits for this result before it takes its own snapshot.
 
 The box is also numbers ([`TransformNumbers`](../../Sources/ChromaTools/Selection/TransformNumbers.swift)): the

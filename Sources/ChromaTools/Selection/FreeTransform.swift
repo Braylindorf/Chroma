@@ -24,8 +24,8 @@ final class FreeTransform {
     let snapExclusions: Set<LayerID>
     let source: IntRect
     let lifted: LiftedPixels?
-    private let vectorName: String?
-    private var isVector: Bool { vectorName != nil }
+    private let projectiveRefusal: TransformRefusal?
+    private let hasVectorContent: Bool
     var quad: [CGPoint]
     private(set) var mode: TransformMode
     private var preferPermutation = false
@@ -57,7 +57,8 @@ final class FreeTransform {
         members = zip(layers.members, regions).map {
             TransformContent($0, bounds: $1, format: base.pixelFormat, lifted: lifted, preparePreview: preparePreview)
         }
-        vectorName = members.lazy.compactMap(\.vectorName).first
+        projectiveRefusal = members.lazy.compactMap(\.projectiveRefusal).first
+        hasVectorContent = members.contains(where: \.isVector)
         self.readout = readout
         showNumbers()
     }
@@ -193,8 +194,8 @@ final class FreeTransform {
                 let command = event.modifiers.contains(.command)
                 let perspective = index.isMultiple(of: 2)
                     && (command ? event.modifiers.contains([.option, .shift]) : mode == .perspective)
-                if isVector && perspective {
-                    ctx.showMessage(perspectiveReason)
+                if perspective, let projectiveRefusal {
+                    ctx.showMessage(projectiveRefusal.reason)
                     return
                 }
                 let handle = !command && mode == .skew && index.isMultiple(of: 2)
@@ -372,20 +373,16 @@ final class FreeTransform {
             }
             displayedQuad = nil
         }
-        if members.count > 1 {
+        // Reprojecting a shape belongs to commit even in contexts without a preview renderer.
+        if members.count > 1 || (mapping.affine == nil && hasVectorContent) {
             ctx.invalidateOverlay()
             return true
         }
         return apply(ctx, interpolation: interpolation == .bicubic ? .bilinear : interpolation)
     }
 
-    private var perspectiveReason: String {
-        if let vectorName { return "Perspective is unavailable for “\(vectorName)”." }
-        return "Perspective requires a pixel layer."
-    }
-
     private func invalidMappingReason(_ mapping: ImageMapping, applyingSelection: Bool = false) -> String? {
-        if isVector, mapping.affine == nil { return perspectiveReason }
+        if mapping.affine == nil, let projectiveRefusal { return projectiveRefusal.reason }
         if applyingSelection { return nil }
         for member in members {
             if let mask = member.linkedMask, !mask.bounds.isEmpty, member.mappedMaskBounds(mapping) == nil {
@@ -437,17 +434,19 @@ final class FreeTransform {
         let commit = TransformCommit(base: base, members: members, mapping: mapping, quad: quad, lifted: lifted,
                                      interpolation: interpolation, preferPermutation: preferPermutation,
                                      selection: selection ?? lifted?.selection)
-        guard let result = commit.finish() else {
+        switch commit.finish() {
+        case .success(let result):
+            appliedPermutation = result.exact
+            publish(result.document, in: ctx)
+            return true
+        case .failure(let refusal):
             if lastValidPreview {
                 ctx.document = base
                 ctx.invalidate(nil)
             }
-            ctx.showMessage("The transform exceeds the supported raster or mask dimensions.")
+            ctx.showMessage(refusal.reason)
             return false
         }
-        appliedPermutation = result.exact
-        publish(result.document, in: ctx)
-        return true
     }
 
     private func publish(_ doc: Document, in ctx: any ToolContext) {
@@ -538,7 +537,7 @@ final class FreeTransform {
             let skew = unit * (delta.x * unit.x + delta.y * unit.y)
             out[corner] = out[corner] + skew
             out[next] = out[next] + skew
-        } else if isVector {
+        } else if projectiveRefusal != nil {
             out[corner] = out[corner] + delta
             out[next] = out[next] + delta
         } else if perspective {

@@ -92,7 +92,7 @@ public enum SelectionTools {
 
     /// Shared menu, dispatch and tool reasons that do not need to read pixels.
     public static func layerTransformReason(in doc: Document, mode: TransformMode? = nil) -> String? {
-        let target: TransformTarget = mode == .perspective ? .perspective : .interactive
+        let target: TransformTarget = mode?.usesProjectiveCorners == true ? .perspective : .interactive
         return target.reason(in: doc)
     }
 

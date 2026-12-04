@@ -6,6 +6,8 @@ public enum TransformMode: String, CaseIterable, Sendable {
     case scale, rotate, skew, distort, perspective
 
     public var title: String { rawValue.capitalized }
+
+    package var usesProjectiveCorners: Bool { self == .perspective || self == .distort }
 }
 
 /// A clockwise, counterclockwise or half turn in document space.

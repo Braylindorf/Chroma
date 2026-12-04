@@ -115,6 +115,11 @@ A mask resolves its Boolean boundary before placement or perspective subdivision
 `LayerCoverage` samples outside the boundary and preserves the pixel mask's outside code. Projective placement
 and affine translation reuse the source boundary.
 
+Projective shape previews sample the immutable raster cache through the pixel transform preview.
+A projective commit redraws the fitted cubic outline with `ShapeRenderer` in the document’s tile
+format. An independent shape stroke retains its authored width. A Line shape projects its painted
+shaft and arrowheads as a filled outline.
+
 Word layer masks upload as R16Unorm for direct sampling and use an R32Float box reduction for
 coarse display. `LayerTextureStore` caches whether a word-mask revision is fully revealing. A fully
 revealing plane with a white outside value uses the same constant coverage at every display level.

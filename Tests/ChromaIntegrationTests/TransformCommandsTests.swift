@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaIO
 @testable import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
@@ -374,9 +375,8 @@ import Testing
         style.isEnabled = false
         layer.style = style
         let s = session(Document(size: size, layers: [layer]))
-        #expect(s.layerTransformReason(.perspective)?.contains(layer.name) == true)
-        SelectionTools.beginFreeTransform(s, mode: .perspective)
-        #expect(!s.isFreeTransforming)
+        #expect(s.layerTransformReason(.perspective) == (isText
+            ? "Convert “Type” to a shape or rasterize it to use perspective." : nil))
         s.turnActiveLayer(.clockwise90)
         #expect(s.history.current.name == "Rotate 90° Clockwise")
         #expect(s.document.activeLayer?.kind == layer.kind)
@@ -388,6 +388,192 @@ import Testing
         case .shape(let actual, _): #expect(actual == shape)
         default: Issue.record("The transform rasterized an editable layer")
         }
+    }
+
+    @Test(arguments: [
+        (ColorMode.rgb, PixelFormat.rgba8), (.rgb, .rgba16f), (.rgb, .rgba16u), (.rgb, .rgba32f),
+        (.grayscale, .rgba8), (.grayscale, .rgba16u), (.grayscale, .rgba32f), (.lab, .rgba16u)
+    ])
+    func shapePerspectivePreviewsAndCommitsInNativeStorage(mode: ColorMode, format: PixelFormat) throws {
+        let rect = CGRect(x: 15, y: 16, width: 40, height: 30)
+        let shape = ShapeContent(kind: .ellipse, rect: rect, fill: .white)
+        let secondShape = ShapeContent(kind: .ellipse, rect: rect.offsetBy(dx: 50, dy: 15), fill: .white)
+        var doc = Document(size: size, pixelFormat: format)
+        doc.colorMode = mode
+        func layer(_ shape: ShapeContent) -> Layer {
+            Layer(name: "Ellipse", content: .shape(shape, rendered: ShapeRenderer.render(
+                shape, colorSpace: doc.colorSpace, format: format)))
+        }
+        let first = layer(shape), second = layer(secondShape)
+        doc.layers = [first, second]
+        doc.setActiveLayer(first.id)
+        let s = session(doc)
+
+        s.beginLayerTransform(.distort)
+        drag(s, from: CGPoint(x: 55, y: 46), to: CGPoint(x: 64, y: 50), modifiers: .control)
+        let preview = try #require(s.transformPreview)
+        #expect(preview.vectorAffine == nil)
+        #expect(s.document.layer(first.id)?.raster?.surface.maxVersion == first.raster?.surface.maxVersion)
+        #expect(s.history.entries.count == 1)
+        s.activeTool.commitPending(s)
+        let (projected, cache) = try shapeAndCache(s.document, id: first.id)
+        #expect(projected.kind.isCubicPath)
+        #expect(cache.surface.format == format)
+        #expect(!cache.surface.isEmpty)
+        #expect(s.history.entries.count == 2)
+        s.undo()
+        #expect(try shapeAndCache(s.document, id: first.id).0 == shape)
+        s.redo()
+        #expect(try shapeAndCache(s.document, id: first.id).0 == projected)
+        s.selectLayer(second.id)
+        s.transformAgain()
+        #expect(try shapeAndCache(s.document, id: second.id).0.kind.isCubicPath)
+        #expect(s.history.current.name == "Transform Again")
+
+        if mode == .rgb, format == .rgba16u {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try DocumentIO.writeNative(s.document, to: url)
+            let reopened = try DocumentIO.read(from: url)
+            let (saved, savedCache) = try shapeAndCache(reopened, id: first.id)
+            #expect(saved == projected)
+            #expect(savedCache.surface.format == format)
+            #expect(savedCache.read(documentRect: doc.bounds) == cache.read(documentRect: doc.bounds))
+        }
+    }
+
+    @Test func projectiveModesNameTheTypeMemberOfAGroup() {
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 15, y: 16, width: 40, height: 30))
+        let vector = Layer(name: "Ellipse", content: .shape(shape, rendered: RasterContent()))
+        let text = TextContent(string: "Hello", fontSize: 16, origin: CGPoint(x: 20, y: 30))
+        let type = Layer(name: "Headline", content: .text(text, rendered: RasterContent()))
+        let group = Layer.group("Group", children: [vector, type])
+        let s = session(Document(size: size, layers: [group]))
+        let reason = "Convert “Headline” to a shape or rasterize it to use perspective."
+        for mode in [TransformMode.perspective, .distort] {
+            #expect(s.layerTransformReason(mode) == reason)
+            SelectionTools.beginFreeTransform(s, mode: mode)
+            #expect(!s.isFreeTransforming)
+        }
+        #expect(s.history.entries.count == 1)
+        var mixed = Document(size: size, layers: [vector, type])
+        mixed.selectedLayerIDs = [vector.id, type.id]
+        let selection = session(mixed)
+        #expect(selection.layerTransformReason(.perspective) == reason)
+        selection.beginLayerTransform(.perspective)
+        #expect(!selection.isFreeTransforming)
+        #expect(selection.history.entries.count == 1)
+    }
+
+    @Test func shapeTransformNumbersPreserveAffineAndProjectiveGeometry() throws {
+        let rect = CGRect(x: 20, y: 20, width: 40, height: 30)
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 5), rect: rect)
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: RasterContent()))
+        let s = session(Document(size: size, layers: [layer]))
+        s.beginLayerTransform(.perspective)
+        let affineBox = try #require(SelectionTools.transformReadout(s)?.box)
+        SelectionTools.enterTransformNumber(120, for: .width, box: affineBox, in: s)
+        #expect(s.transformPreview?.vectorAffine != nil)
+        s.activeTool.commitPending(s)
+        #expect(try shapeAndCache(s.document, id: layer.id).0.kind == shape.kind)
+        s.undo()
+        s.beginLayerTransform(.distort)
+        drag(s, from: CGPoint(x: 60, y: 50), to: CGPoint(x: 68, y: 55), modifiers: .control)
+        let distorted = try #require(s.transformPreview)
+        let projectiveBox = try #require(SelectionTools.transformReadout(s)?.box)
+        SelectionTools.enterTransformNumber(130, for: .width, box: projectiveBox, in: s)
+        let resized = try #require(s.transformPreview)
+        #expect(resized.quad != distorted.quad)
+        #expect(resized.vectorAffine == nil)
+        s.activeTool.commitPending(s)
+        #expect(try shapeAndCache(s.document, id: layer.id).0.kind.isCubicPath)
+    }
+
+    @Test func projectiveShapeHonorsPositionLockAndVisibility() {
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 15, y: 16, width: 40, height: 30))
+        var vector = Layer(name: "Ellipse", content: .shape(shape, rendered: RasterContent()))
+        for locked in [false, true] {
+            vector.locks = locked ? .position : []
+            vector.isVisible = locked
+            let s = session(Document(size: size, layers: [vector]))
+            #expect(s.layerTransformReason(.perspective) == (locked ? "“Ellipse” is position-locked." : "“Ellipse” is hidden."))
+            s.beginLayerTransform(.perspective)
+            #expect(!s.isFreeTransforming)
+            #expect(s.history.entries.count == 1)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func groupShapePerspectiveCarriesLinkedMasksAndClipping(linked: Bool) throws {
+        let rect = IntRect(x: 22, y: 18, width: 40, height: 30)
+        let shape = ShapeContent(kind: .ellipse, rect: rect.cgRect, fill: .white)
+        let hiddenShape = Layer(name: "Hidden ellipse", content: .shape(shape, rendered: RasterContent()))
+        var hidden = hiddenShape
+        hidden.isVisible = false
+        var pixels = rasterLayer(format: .rgba8, rect: rect)
+        let originalPixels = try #require(pixels.raster)
+        pixels.mask?.isLinked = linked
+        let originalLayerMask = try #require(pixels.mask)
+        let vectorMask = try vectorClip(x: 28, y: 23, width: 20, height: 16, linked: linked)
+        var vector = Layer(name: "Ellipse", content: .shape(shape, rendered: RasterContent()))
+        vector.vectorMask = vectorMask
+        vector.isClippingMask = true
+        let group = Layer.group("Group", children: [pixels, vector, hidden])
+        let s = session(Document(size: size, layers: [group]))
+
+        s.beginLayerTransform(.perspective)
+        drag(s, from: CGPoint(x: 62, y: 48), to: CGPoint(x: 74, y: 48), modifiers: .control)
+        let preview = try #require(s.transformPreview)
+        #expect(preview.additionalLayers.count == 2)
+        s.activeTool.commitPending(s)
+        #expect(s.history.entries.count == 2)
+        #expect(try shapeAndCache(s.document, id: vector.id).0.kind.isCubicPath)
+        #expect(try shapeAndCache(s.document, id: hidden.id).0.kind.isCubicPath)
+        #expect(s.document.layer(hidden.id)?.isVisible == false)
+        #expect(s.document.layer(vector.id)?.isClippingMask == true)
+        #expect(s.document.layer(vector.id)?.vectorMask?.path == vectorMask.path)
+        #expect((s.document.layer(vector.id)?.vectorMask == vectorMask) == !linked)
+        let movedMask = try #require(s.document.layer(pixels.id)?.mask)
+        let sameMask = movedMask.origin == originalLayerMask.origin && movedMask.wordBuffer == originalLayerMask.wordBuffer
+        #expect(sameMask == !linked)
+        #expect(s.document.layer(pixels.id)?.raster?.planeBounds() != originalPixels.planeBounds())
+        s.undo()
+        #expect(s.document.layer(vector.id)?.vectorMask == vectorMask)
+        #expect(s.document.layer(pixels.id)?.mask?.wordBuffer == originalLayerMask.wordBuffer)
+    }
+
+    @Test(arguments: ["escape", "undo", "tool"])
+    func interruptingAShapePerspectiveDragResolvesItsPreview(_ action: String) throws {
+        let rect = CGRect(x: 20, y: 20, width: 40, height: 30)
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 5), rect: rect)
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: RasterContent()))
+        let s = session(Document(size: size, layers: [layer]))
+        s.beginLayerTransform(.distort)
+        let move = s.activeTool
+        move.mouseDown(ToolEvent(location: CGPoint(x: 60, y: 50), modifiers: .control), s)
+        move.mouseDragged(ToolEvent(location: CGPoint(x: 68, y: 55), modifiers: .control), s)
+        #expect(s.transformPreview != nil)
+        switch action {
+        case "escape": #expect(move.keyDown(.escape, modifiers: [], s))
+        case "undo": s.undo()
+        default: s.selectTool(.brush)
+        }
+        #expect(s.transformPreview == nil)
+        #expect(!s.isFreeTransforming)
+        #expect(s.history.entries.count == (action == "tool" ? 2 : 1))
+        if action == "tool" {
+            #expect(try shapeAndCache(s.document, id: layer.id).0.kind.isCubicPath)
+            s.undo()
+        }
+        #expect(try shapeAndCache(s.document, id: layer.id).0 == shape)
+    }
+
+    private func shapeAndCache(_ doc: ChromaCore.Document, id: LayerID) throws -> (ShapeContent, RasterContent) {
+        let content = try #require(doc.layer(id)?.content)
+        return try #require({
+            if case .shape(let shape, let cache) = content { return (shape, cache) }
+            return nil as (ShapeContent, RasterContent)?
+        }())
     }
 
     @Test func targetReasonsAndNoOpApply() {
@@ -637,10 +823,11 @@ import Testing
     }
 
     private func session(_ document: ChromaCore.Document) -> EditorSession {
-        let app = AppModel()
+        let defaults = TestDefaults.make("transform-commands")
+        let app = AppModel(swatchDefaults: defaults)
         app.openWindow = nil
-        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("transform-commands")), files: [])
-        let session = EditorSession(document: document, name: "Transform Commands", app: app)
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: defaults), files: [])
+        let session = EditorSession(document: document, name: "Transform Commands", app: app, viewDefaults: defaults)
         session.viewport = Viewport(zoom: 1)
         return session
     }

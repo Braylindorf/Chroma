@@ -5,6 +5,20 @@ struct TransformRefusal: Error {
     let reason: String
 
     init(_ reason: String) { self.reason = reason }
+
+    static func projectiveType(_ name: String) -> Self {
+        Self("Convert “\(name)” to a shape or rasterize it to use perspective.")
+    }
+
+    static func projectiveShape(_ name: String, _ failure: ShapeProjection.Failure) -> Self {
+        switch failure {
+        case .initialFill: Self("Rasterize “\(name)” to use perspective on a shape with an initial fill boundary.")
+        case .horizon: Self("The perspective horizon crosses a control point of “\(name)”.")
+        case .outlineLimit: Self("The projected outline of “\(name)” exceeds the supported shape limits.")
+        }
+    }
+
+    static let rasterOrMaskLimit = Self("The transform exceeds the supported raster or mask dimensions.")
 }
 
 /// Resolves the selection in stack order. Descendants inherit a group's selection, so selecting
@@ -17,6 +31,14 @@ struct TransformLayers {
 
         var id: LayerID { layer.id }
         var isVector: Bool { layer.kind == .text || layer.kind == .shape }
+        var projectiveRefusal: TransformRefusal? {
+            switch layer.content {
+            case .text: .projectiveType(layer.name)
+            case .shape(let shape, _) where shape.initialPathFillBounds != nil: .projectiveShape(layer.name, .initialFill)
+            default: nil
+            }
+        }
+
         var linkedMask: LayerMask? { layer.mask?.isLinked == true ? layer.mask : nil }
 
         var linkedVectorMask: VectorMask? { layer.vectorMask?.isLinked == true ? layer.vectorMask : nil }
@@ -74,9 +96,7 @@ struct TransformLayers {
                     if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
                     if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
                     if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
-                    if target == .perspective && member.isVector {
-                        throw TransformRefusal("Perspective is unavailable for “\(layer.name)”.")
-                    }
+                    if target == .perspective, let refusal = member.projectiveRefusal { throw refusal }
                     if !layer.isGroup || member.hasLinkedMask { members.append(member) }
                 }
                 if let children = layer.children {
