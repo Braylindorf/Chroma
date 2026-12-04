@@ -496,6 +496,18 @@ the resident coverage and pickup windows can finish in parallel across tiles. Sp
 stays serial. `CMYKBrushStroke` can process
 independent tiles within a dab during the drag while preserving sample order.
 
+[`CMYKBucket`](../../Sources/ChromaTools/Paint/CMYKBucket.swift) uses the RGB bucket's connected
+scanline traversal and anti-alias feather. Wide fills run on the area worker with a byte of
+coverage per pixel and a bounded cache of merged scanline bands. Selection coverage multiplies the
+fill weight. Transparency lock holds ink coverage fixed. A mask target matches the mask's stored
+gray values and uses the same foreground swatch and grayscale mapping as mask brush strokes.
+
+[`CMYKEyedropper`](../../Sources/ChromaTools/Paint/CMYKEyedropper.swift) finishes released paint
+before sampling. A paint gesture can capture an unpublished ink sample and resolve it on its
+worker. With a mask target, the sampler averages native mask coverage into the corresponding
+interface swatch. The pressed sampler shows the sample-size outline. Escape restores each
+swatch changed during the drag and discards that drag's queued samples.
+
 ### Brush tips
 
 `PaintOptions.tip(for:)` gives the settings and shape a tool paints with. `BrushTool` and `CMYKBrush` both read it, so

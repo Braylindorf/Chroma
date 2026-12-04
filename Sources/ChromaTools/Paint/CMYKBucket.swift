@@ -1,105 +1,159 @@
 import ChromaCore
 import Dispatch
 
-/// Exact five-code flood. A run frontier and one byte per visited pixel bound memory on wide fills.
+/// Matches native plates or a layer mask and publishes one fill from an immutable snapshot.
 @MainActor final class CMYKBucket: Tool {
     let id: ToolID = .paintBucket
-    private var worker: AreaPaintWorker<IntPoint, CMYKRaster?>?
-    private var layerID: LayerID?
-    private var revision: UInt64 = 0
-    private var dirty = IntRect.zero
-    private var ink: PaintInk?
-    var hasPendingState: Bool { worker != nil }
+    private var pending: Fill?
+    var hasPendingState: Bool { pending != nil }
+
+    private enum Edit: Sendable {
+        case inks(CMYKRaster, IntRect, CMYKSample)
+        case mask(AreaPaintResult, RGBA)
+    }
+
+    @MainActor
+    private final class Fill {
+        let layer: Layer
+        let format: CMYKFormat
+        let bounds: IntRect
+        let mask: PaintDestination?
+        var worker: AreaPaintWorker<IntPoint, Edit?>?
+
+        init(layer: Layer, format: CMYKFormat, bounds: IntRect, mask: PaintDestination?) {
+            self.layer = layer
+            self.format = format
+            self.bounds = bounds
+            self.mask = mask
+        }
+
+        isolated deinit { worker?.cancel() }
+    }
+
+    func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        commitPending(ctx)
         ctx.finishReleasedPaint()
-        let d = e.inputDocument(ctx.document), paint = (e.input?.options ?? ctx.options).paint
-        guard let l = d.activeLayer, l.canPaint, d.isEffectivelyVisible(l.id), let original = l.inkRaster, (e.input?.target ?? ctx.paintTarget) == .pixels else {
-            ctx.showMessage("Choose an unlocked CMYK pixel layer."); return
+        guard e.input?.isValid(in: ctx.document) ?? true else { return }
+        let doc = e.inputDocument(ctx.document)
+        let options = (e.input?.options ?? ctx.options).paint
+        guard let format = doc.inkFormat else { return }
+        let isMask = (e.input?.target ?? ctx.paintTarget) == .mask
+        guard let layer = doc.activeLayer else { ctx.showMessage("Select a layer first."); return }
+        let destination: PaintDestination?
+        if isMask {
+            guard layer.mask != nil else { ctx.showMessage("Select a layer mask to fill."); return }
+            guard let mask = PaintDestination(ctx, input: e.input, allowsExact16: true) else { return }
+            destination = mask
+        } else {
+            guard layer.canPaint, doc.isEffectivelyVisible(layer.id), layer.inkRaster != nil else {
+                ctx.showMessage("Choose a visible, unlocked CMYK pixel layer.")
+                return
+            }
+            destination = nil
         }
-        guard paint.fillBlendMode == .normal, paint.fillTolerance == 0, !paint.fillSampleAllLayers, !paint.fillAntiAlias else {
-            ctx.showMessage("CMYK bucket requires Normal mode, zero tolerance, current layer and anti-alias off.")
+        let area = PaintDestination.paintBounds(in: doc)
+        let opacity = Float(clamp(options.fillOpacity, 0, 1))
+        guard opacity > 0, area.contains(e.pixel), doc.selectionCoverage(e.pixel.x, e.pixel.y) > 0 else { return }
+        let fill = Fill(layer: layer, format: format, bounds: doc.bounds, mask: destination)
+        let render: @Sendable (IntPoint) -> Edit?
+        let deferred: Bool
+        if let destination, let mask = layer.mask {
+            let paint = e.input?.foreground ?? ctx.foregroundColor
+            render = { seed in
+                let flood = FloodFill(area: area, selection: destination.selection, seed: seed,
+                                      tolerance: Float(clamp(options.fillTolerance, 0, 255)) / 255)
+                let reference = Int(mask.code(atDocument: seed))
+                let coverage = flood.coverage(contiguous: options.fillContiguous, antialias: options.fillAntiAlias) { x, y in
+                    let point = IntPoint(x: x + area.x, y: y + area.y)
+                    return Float(abs(Int(mask.code(atDocument: point)) - reference)) / 65535
+                }
+                guard let hit = coverage.nonZeroBounds() else { return nil }
+                var edited = layer
+                let dirty = destination.render(into: &edited, in: hit.offset(by: area.origin), mode: .normal, opacity: opacity) { x, y in
+                    paint.premultiplied * coverage.value(x - area.x, y - area.y)
+                }
+                guard dirty != nil else { return nil }
+                return .mask(AreaPaintResult(destination: destination, layer: edited, dirty: dirty), paint)
+            }
+            deferred = true
+        } else if let raster = layer.inkRaster {
+            let ink = e.input?.ink ?? ctx.paintInk(format: format)
+            let locked = layer.locks.contains(.transparency)
+            render = { seed in
+                let source = ink.resolved()
+                guard source.alpha > 0 else { return nil }
+                var result = raster
+                if !options.fillSampleAllLayers, raster.tiles.isEmpty, doc.selection == nil {
+                    let uniform = CMYKSample.clear.painted(with: source, coverage: opacity, format: format, locked: locked, erase: false)
+                    guard uniform != .clear else { return nil }
+                    result.fill(area, with: uniform)
+                    return .inks(result, area, source)
+                }
+                let coverage = CMYKFillCoverage.make(in: doc, raster: raster, area: area, seed: seed, options: options)
+                guard let hit = coverage.nonZeroBounds() else { return nil }
+                let dirty = hit.offset(by: area.origin)
+                result.paintFill(dirty, sample: source, opacity: opacity, selection: doc.selection, locked: locked,
+                                 erase: false, coverage: { x, y in coverage.value(x - area.x, y - area.y) })
+                guard result.revision != raster.revision else { return nil }
+                return .inks(result, dirty, source)
+            }
+            deferred = area.area > 4096 || options.fillSampleAllLayers || ink.pending != nil
+        } else {
             return
         }
-        let area = (d.selection?.bounds ?? d.bounds).intersection(d.bounds)
-        let locked = l.locks.contains(.transparency), opacity = Float(clamp(paint.fillOpacity, 0, 1))
-        guard area.contains(e.pixel), d.selectionCoverage(e.pixel.x,e.pixel.y) > 0, opacity > 0 else { return }
-        let ink = e.input?.ink ?? ctx.paintInk(format: original.format)
-        let match = original.sample(at: e.pixel)
-        let selection = d.selection, contiguous = paint.fillContiguous
-        let render: @Sendable (IntPoint) -> CMYKRaster? = { seed in
-            let sample = ink.resolved()
-            guard match.painted(with: sample, coverage: opacity, format: original.format, locked: locked, erase: false) != match else { return nil }
-            var result = original
-            if original.tiles.isEmpty, selection == nil {
-                let uniform = CMYKSample.clear.painted(with: sample, coverage: opacity, format: original.format, locked: locked, erase: false)
-                result.fill(area, with: uniform)
-                return result
-            }
-            let coverage = contiguous ? Self.flood(original, selection: selection, seed: seed, inside: area, match: match) : nil
-            result.edit(area) { p, old in
-                guard old == match, coverage?[p.x-area.x, p.y-area.y] != 0 else { return old }
-                return old.painted(with: sample, coverage: opacity * (selection?.coverage(p.x,p.y) ?? 1),
-                                   format: original.format, locked: locked, erase: false)
-            }
-            return result
-        }
-        layerID = l.id
-        revision = original.revision
-        dirty = area
-        self.ink = ink
-        if (area.area > 4096 || ink.pending != nil), ctx.supportsDeferredBrushCommit {
-            worker = AreaPaintWorker(render: render, notify: { [weak self, weak ctx] in
-                guard let self, let ctx, let result = worker?.takeResult() else { return }
-                apply(result, ctx)
+        if deferred && ctx.supportsDeferredBrushCommit {
+            pending = fill
+            fill.worker = AreaPaintWorker(render: render, notify: { [weak self, weak fill, weak ctx] in
+                guard let self, let fill, let ctx else { return }
+                publish(fill, ctx)
             })
-            worker?.submit(e.pixel)
-        } else { apply(render(e.pixel), ctx) }
+            fill.worker?.submit(e.pixel)
+        } else if let result = render(e.pixel) {
+            apply(result, to: fill, ctx)
+        }
     }
 
-    nonisolated private static func flood(_ raster: CMYKRaster, selection: Selection?, seed: IntPoint,
-                                          inside area: IntRect, match: CMYKSample) -> GrayBuffer {
-        var mask = GrayBuffer(size: area.size)
-        func available(_ x: Int, _ y: Int) -> Bool {
-            mask[x-area.x,y-area.y] == 0 && (selection?.coverage(x,y) ?? 1) > 0 && raster.sample(at: .init(x: x,y: y)) == match
-        }
-        func grow(_ x: Int, _ y: Int) -> IntRect? {
-            guard available(x,y) else { return nil }
-            var left = x, right = x
-            while left > area.minX && available(left-1,y) { left -= 1 }
-            while right < area.maxX-1 && available(right+1,y) { right += 1 }
-            for i in left...right { mask[i-area.x,y-area.y] = 255 }
-            return IntRect(x: left,y: y,width: right-left+1,height: 1)
-        }
-        var runs = grow(seed.x, seed.y).map { [$0] } ?? []
-        while let r = runs.popLast() {
-            for y in [r.y-1,r.y+1] where y >= area.minY && y < area.maxY {
-                var x = r.x
-                while x < r.maxX {
-                    if let next = grow(x,y) { runs.append(next); x = next.maxX }
-                    else { x += 1 }
-                }
-            }
-        }
-        return mask
+    private func publish(_ fill: Fill, _ ctx: any ToolContext) {
+        guard pending === fill, let result = fill.worker?.takeResult() else { return }
+        pending = nil
+        if let result { apply(result, to: fill, ctx) }
     }
 
-    private func apply(_ raster: CMYKRaster?, _ ctx: any ToolContext) {
-        worker = nil
-        guard let raster, let id = layerID, ctx.document.layer(id)?.inkRaster?.revision == revision else { return }
-        ctx.document.updateLayer(id) { $0.content = .inks(raster) }
-        ctx.invalidate(dirty)
-        if let ink { ctx.commit("Paint Bucket", painting: .ink(ink.resolved())) } else { ctx.commit("Paint Bucket") }
+    private func apply(_ edit: Edit, to fill: Fill, _ ctx: any ToolContext) {
+        let doc = ctx.document
+        let id = fill.layer.id
+        guard doc.inkFormat == fill.format, doc.bounds == fill.bounds else { return }
+        switch edit {
+        case .inks(let raster, let dirty, let source):
+            guard let live = doc.layer(id), let current = live.inkRaster, let original = fill.layer.inkRaster,
+                  current.revision == original.revision, current.offset == original.offset,
+                  live.canPaint, live.locks.contains(.transparency) == fill.layer.locks.contains(.transparency),
+                  doc.isEffectivelyVisible(id) else { return }
+            ctx.document.updateLayer(id) { $0.content = .inks(raster) }
+            ctx.invalidate(dirty)
+            ctx.commit("Paint Bucket", painting: .ink(source))
+        case .mask(let result, let paint):
+            guard let mask = fill.mask, mask.isCurrent(ctx, revision: mask.initialRevision), let dirty = result.dirty else { return }
+            ctx.document.updateLayer(id) { result.image.apply(to: &$0) }
+            ctx.invalidate(dirty)
+            ctx.commit("Paint Bucket", painting: .color(paint))
+        }
     }
 
     func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) { commitPending(ctx) }
+
     func commitPending(_ ctx: any ToolContext) {
-        worker?.drain()
-        if let result = worker?.takeResult() { apply(result, ctx) }
+        guard let pending else { return }
+        pending.worker?.drain()
+        publish(pending, ctx)
     }
-    func cancelPending(_ ctx: any ToolContext) { worker?.cancel(); worker = nil }
+
+    func cancelPending(_ ctx: any ToolContext) { pending = nil }
+
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
-        guard key == .escape && hasPendingState else { return false }
+        guard key == .escape, hasPendingState else { return false }
         cancelPending(ctx)
         return true
     }

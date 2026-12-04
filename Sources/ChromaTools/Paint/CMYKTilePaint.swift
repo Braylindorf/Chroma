@@ -110,6 +110,13 @@ public extension CMYKRaster {
     /// independently, including hidden ink, selection coverage and locked transparency.
     mutating func paintFill(_ rect: IntRect, sample: CMYKSample, opacity: Float, selection: Selection?,
                             locked: Bool, erase: Bool) {
+        paintFill(rect, sample: sample, opacity: opacity, selection: selection, locked: locked, erase: erase, coverage: nil)
+    }
+}
+
+extension CMYKRaster {
+    mutating func paintFill(_ rect: IntRect, sample: CMYKSample, opacity: Float, selection: Selection?,
+                            locked: Bool, erase: Bool, coverage: (@Sendable (Int, Int) -> Float)?) {
         guard !rect.isEmpty, opacity > 0, erase || sample.alpha > 0 else { return }
         let format = self.format
         let flat = CMYKSample.clear.painted(with: sample, coverage: opacity, format: format, locked: locked, erase: erase)
@@ -117,34 +124,40 @@ public extension CMYKRaster {
         editIndependentTiles(in: rect) { _, tileRect, tile in
             if tile == nil, flat == .clear { return false }
             let overlap = rect.intersection(tileRect)
-            if tile == nil && selection == nil && overlap == tileRect {
+            if tile == nil && selection == nil && coverage == nil && overlap == tileRect {
                 tile = uniform
                 return true
             }
             var out = tile ?? CMYKTile(format: format)
-            tile = nil
-            out.editPlanes { inks, alphas in
-                func blend<T: FixedWidthInteger & UnsignedInteger & SIMDScalar>(_ type: T.Type) {
+            let changed = out.editPlanes { inks, alphas in
+                func blend<T: FixedWidthInteger & UnsignedInteger & SIMDScalar>(_ type: T.Type) -> Bool {
                     let color = inks.bindMemory(to: SIMD4<T>.self), alpha = alphas.bindMemory(to: T.self)
+                    let opaque = !locked && !erase && sample.alpha == format.maximum
+                    var changed = false
                     for y in overlap.minY..<overlap.maxY {
                         var i = (y - tileRect.y) * Tile.size + overlap.x - tileRect.x
                         for x in overlap.minX..<overlap.maxX {
+                            defer { i += 1 }
+                            let weight = opacity * (selection?.coverage(x, y) ?? 1) * (coverage?(x, y) ?? 1)
+                            guard weight > 0 else { continue }
                             let old = CMYKSample(ink: SIMD4(truncatingIfNeeded: color[i]), alpha: UInt16(alpha[i]))
-                            let value = old.painted(with: sample, coverage: opacity * (selection?.coverage(x, y) ?? 1),
-                                                    format: format, locked: locked, erase: erase)
+                            let value = opaque && weight == 1 ? sample
+                                : old.painted(with: sample, coverage: weight, format: format, locked: locked, erase: erase)
+                            guard value != old else { continue }
                             color[i] = SIMD4(clamping: value.ink)
                             alpha[i] = T(clamping: value.alpha)
-                            i += 1
+                            changed = true
                         }
                     }
+                    return changed
                 }
                 switch format {
-                case .cmyk8: blend(UInt8.self)
-                case .cmyk16: blend(UInt16.self)
+                case .cmyk8: return blend(UInt8.self)
+                case .cmyk16: return blend(UInt16.self)
                 }
             }
-            tile = out
-            return true
+            if changed { tile = out }
+            return changed
         }
     }
 }

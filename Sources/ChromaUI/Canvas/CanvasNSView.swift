@@ -1045,6 +1045,12 @@ public final class CanvasNSView: MTKView, CanvasHosting {
                 if mods.contains(.shift) { session.dockHidden.toggle() } else { session.panelsHidden.toggle() }
                 return true
             }
+            if key == .escape, session.menuFacts.colorMode == .cmyk, let dragTool, dragTool.id == .eyedropper,
+               dragTool.keyDown(key, modifiers: mods, session) {
+                refreshOverlay()
+                updateCursor()
+                return true
+            }
             let input = session.document.inkFormat.map { CanvasGestureInput(tool: tool.id, format: $0, context: session) }
             let layers = key == .delete ? session.document.selectedLayerIDs : []
             return applyCanvasKey(key, mods, tool, input: input, layers: layers)

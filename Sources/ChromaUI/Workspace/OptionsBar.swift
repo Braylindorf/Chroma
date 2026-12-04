@@ -32,6 +32,10 @@ struct OptionsBar: View {
         .keepsTextEditing()
     }
 
+    private var cmykMaskSamplingReason: String? {
+        session.menuFacts.colorMode == .cmyk && session.paintTarget == .mask ? "Samples the selected layer mask." : nil
+    }
+
     @ViewBuilder
     private func controls(for tool: ToolID) -> some View {
         switch tool {
@@ -69,21 +73,24 @@ struct OptionsBar: View {
                        title: { $0.rawValue.capitalized }, help: "Add or remove saturation", width: 100)
             ScrubField(label: "Flow", value: bind(\.paint.toningExposure), range: 0...1, scale: 100, unit: "%", help: "Strength of each stroke")
         case .paintBucket:
-            BlendMenu(selection: bind(\.paint.fillBlendMode))
-                .disabled(because: session.menuFacts.colorMode == .cmyk ? "This option is unavailable for native CMYK." : nil)
+            // The bucket fills ink plates in Normal, whichever mode other documents use.
+            if session.menuFacts.colorMode == .cmyk {
+                BlendMenu(selection: .constant(.normal), disabledReason: "Paint Bucket supports only Normal blend mode in CMYK.")
+            } else {
+                BlendMenu(selection: bind(\.paint.fillBlendMode))
+            }
             ScrubField(label: "Opacity", value: bind(\.paint.fillOpacity), range: 0...1, scale: 100, unit: "%", help: "Fill opacity")
             ScrubField(label: "Tolerance", value: bind(\.paint.fillTolerance), range: 0...255, help: "How different a color can be and still fill (0–255)")
-                .disabled(because: session.menuFacts.colorMode == .cmyk ? "This option is unavailable for native CMYK." : nil)
             OptionToggle(title: "Anti-alias", isOn: bind(\.paint.fillAntiAlias), help: "Smooth the fill's edge")
-                .disabled(because: session.menuFacts.colorMode == .cmyk ? "This option is unavailable for native CMYK." : nil)
             OptionToggle(title: "Contiguous", isOn: bind(\.paint.fillContiguous), help: "Fill only connected pixels")
             OptionToggle(title: "All Layers", isOn: bind(\.paint.fillSampleAllLayers), help: "Match colors in the merged image")
-                .disabled(because: session.menuFacts.colorMode == .cmyk ? "This option is unavailable for native CMYK." : nil)
+                .disabled(because: cmykMaskSamplingReason)
         case .gradient:
             GradientControls()
         case .eyedropper:
             SampleSizeMenu()
             SampleAllLayersToggle()
+                .disabled(because: cmykMaskSamplingReason)
         case .rectangularMarquee, .ellipticalMarquee:
             SelectionModeControl()
             ScrubField(label: "Feather", value: bind(\.selection.feather), range: 0...1000, unit: "px", precision: 1, help: "Soften the new selection's edge")
@@ -215,9 +222,12 @@ struct SelectAndMaskButton: View {
 
 struct BlendMenu: View {
     @Binding var selection: ChromaCore.BlendMode
+    var disabledReason: String? = nil
     var body: some View {
         OptionMenu(label: "Mode", selection: $selection, options: ChromaCore.BlendMode.menuSections.flatMap { $0 },
-                   title: \.displayName, sections: ChromaCore.BlendMode.menuSections, help: "How paint blends with the pixels below", width: 120)
+                   title: \.displayName, sections: ChromaCore.BlendMode.menuSections,
+                   help: disabledReason ?? "How paint blends with the pixels below", width: 120)
+            .disabled(because: disabledReason)
     }
 }
 

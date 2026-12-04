@@ -255,6 +255,13 @@ so their composite can differ from a merged ink proof.
 See [Editing](editing.md#pending-state-and-the-command-boundary) for the profile and mode conversion worker,
 undo publication and the flattened CMYK copy.
 
+Native CMYK Paint Bucket compares the maximum difference across coverage and the four associated
+ink channels. Current-layer matching multiplies each straight ink code by coverage and normalizes
+by the square of the channel maximum. This gives both bit depths the same 0–255 tolerance scale
+and treats all zero-coverage pixels as equivalent. Sample All Layers compares associated values
+from the merged stack and writes only to the active layer. Paint Bucket fills in
+Normal blend mode in CMYK, whatever mode it has in other documents.
+
 ## Adding a native-ink operation
 
 Add support at the UI, dispatch and engine boundaries together. Enabling a menu item is insufficient

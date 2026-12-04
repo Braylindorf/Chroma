@@ -1,4 +1,5 @@
 import ChromaCore
+import CoreGraphics
 import Dispatch
 import Synchronization
 
@@ -56,12 +57,21 @@ public extension ToolContext {
         var format: CMYKFormat?
         var latest: CMYKSampleJob?
         var ready: CMYKSample?
+        var center: IntPoint?
+        var size = 1
+        var originalForeground: Swatch?
+        var originalBackground: Swatch?
         var worker: AreaPaintWorker<CMYKSampleJob, (CMYKSampleJob, CMYKSample)>?
+    }
+
+    private enum Swatch: Equatable {
+        case ink(CMYKSample)
+        case maskColor(RGBA)
     }
 
     private var pending: [Gesture] = []
     private var current: Gesture?
-    var hasPendingState: Bool { !pending.isEmpty }
+    var hasPendingState: Bool { current != nil || !pending.isEmpty }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         ctx.finishReleasedPaint()
@@ -71,8 +81,14 @@ public extension ToolContext {
     func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) { sample(e, ctx) }
     func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
         sample(e, ctx)
-        current = nil
+        endGesture(ctx)
     }
+
+    func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
+        guard let current, let center = current.center else { return [] }
+        return [.brushOutline(center: center.cgPoint + CGPoint(x: 0.5, y: 0.5), diameter: Double(current.size))]
+    }
+
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .eyedropper }
 
     private struct Key: Equatable, Sendable {
@@ -120,15 +136,15 @@ public extension ToolContext {
         return job
     }
 
-    /// A manual edit supersedes earlier requests for this swatch. Strokes retain their own
-    /// reference to the sampled recipe, so replacing the swatch cannot recolor queued paint.
+    /// A manual edit supersedes earlier requests for this swatch and ends a drag that samples to it.
+    /// Strokes retain their own reference to the sampled recipe, so replacing the swatch cannot recolor queued paint.
     func replace(_ recipe: PaintInk, background: Bool, _ ctx: any ToolContext) {
         pending.removeAll { gesture in
             guard gesture.key?.background == background else { return false }
             gesture.worker?.cancel()
-            if gesture === current { current = nil }
             return true
         }
+        if current?.key?.background == background { endGesture(ctx) }
         guard let job = recipe.pending else { ctx.setSampledInk(recipe.stored, background: background); return }
         let gesture = Gesture()
         gesture.key = Key(revision: ctx.structureRevision, layer: nil, rect: .zero, merged: false,
@@ -159,19 +175,36 @@ public extension ToolContext {
         let doc = e.inputDocument(ctx.document)
         guard let gesture = current, doc.bounds.contains(e.pixel), let format = doc.inkFormat else { return }
         let options = (e.input?.options ?? ctx.options).paint
-        let merged = options.eyedropperSampleAllLayers
+        let isMask = (e.input?.target ?? ctx.paintTarget) == .mask
+        let merged = !isMask && options.eyedropperSampleAllLayers
         let raster = doc.activeLayer?.inkRaster
-        guard merged || raster != nil else { ctx.showMessage("Choose a CMYK pixel layer."); return }
+        let mask = isMask ? doc.activeLayer?.mask : nil
+        guard merged || (isMask ? mask != nil : raster != nil) else {
+            ctx.showMessage(isMask ? "Select a layer mask to sample." : "Choose a CMYK pixel layer.")
+            return
+        }
         let size = clamp(options.eyedropperSampleSize, 1, 101) | 1
         let rect = IntRect(x: e.pixel.x-size/2, y: e.pixel.y-size/2, width: size, height: size).intersection(doc.bounds)
         let key = Key(revision: ctx.structureRevision, layer: doc.activeLayerID, rect: rect,
                       merged: merged, background: e.modifiers.contains(.option), pointSample: size == 1)
+        if gesture.center != e.pixel || gesture.size != size {
+            gesture.center = e.pixel
+            gesture.size = size
+            ctx.invalidateOverlay()
+        }
         guard key != gesture.key else { return }
+        gesture.key = key
+        if let mask {
+            // Mask paint uses the interface swatches. This bounded scalar average is ready
+            // immediately for an Option-pick followed by a mask brush or fill.
+            let gray = Self.maskGray(mask, in: rect)
+            set(.maskColor(RGBA(r: gray, g: gray, b: gray)), background: key.background, gesture: gesture, format: format, ctx)
+            return
+        }
         let request = Request(key: key, document: doc, raster: raster, format: format)
         gesture.profile = doc.cmykProfile
         gesture.format = format
         let job = CMYKSampleJob { request.average() }
-        gesture.key = key
         gesture.latest = job
         gesture.ready = nil
         if pending.last !== gesture { pending.append(gesture) }
@@ -192,16 +225,86 @@ public extension ToolContext {
             pending.removeFirst()
             gesture.worker = nil
             guard gesture.format == ctx.document.inkFormat, gesture.profile?.digest == ctx.document.cmykProfile?.digest else { continue }
-            if (key.background ? ctx.document.backgroundInk : ctx.document.foregroundInk) != ink {
-                ctx.setSampledInk(ink, background: key.background)
+            guard let format = gesture.format else { continue }
+            set(.ink(ink), background: key.background, gesture: gesture, format: format, ctx)
+        }
+    }
+
+    private static func maskGray(_ mask: LayerMask, in rect: IntRect) -> Float {
+        let origin = mask.origin
+        let overlap = rect.intersection(IntRect(origin: origin, size: mask.size))
+        var sum = (rect.area - overlap.area) * Int(mask.defaultValue) * 257
+        func accumulate<T: BinaryInteger>(_ pixels: [T], scale: Int) -> Int {
+            guard !overlap.isEmpty else { return 0 }
+            let stride = mask.size.width
+            return pixels.withUnsafeBufferPointer { pixels in
+                var total = 0
+                for y in overlap.minY..<overlap.maxY {
+                    let start = (y - origin.y) * stride + overlap.x - origin.x
+                    for i in start..<(start + overlap.width) { total += Int(pixels[i]) }
+                }
+                return total * scale
             }
         }
+        if let words = mask.wordBuffer { sum += accumulate(words.data, scale: 1) }
+        else { sum += accumulate(mask.buffer.data, scale: 257) }
+        return Float(Double(sum) / (Double(rect.area) * 65535))
+    }
+
+    private func set(_ swatch: Swatch, background: Bool, gesture: Gesture, format: CMYKFormat, _ ctx: any ToolContext) {
+        let previous: Swatch
+        switch swatch {
+        case .ink:
+            previous = .ink(background ? ctx.document.backgroundInk ?? .paper(format)
+                                       : ctx.document.foregroundInk ?? .black(format))
+        case .maskColor:
+            previous = .maskColor(background ? ctx.backgroundColor : ctx.foregroundColor)
+        }
+        guard swatch != previous else { return }
+        // Capture on the first publication, after earlier queued gestures have published.
+        if gesture === current {
+            if background {
+                if gesture.originalBackground == nil { gesture.originalBackground = previous }
+            } else if gesture.originalForeground == nil { gesture.originalForeground = previous }
+        }
+        apply(swatch, background: background, ctx)
+    }
+
+    private func apply(_ swatch: Swatch, background: Bool, _ ctx: any ToolContext) {
+        switch swatch {
+        case .ink(let ink): ctx.setSampledInk(ink, background: background)
+        case .maskColor(let color):
+            if background { ctx.backgroundColor = color }
+            else { ctx.foregroundColor = color }
+        }
+    }
+
+    private func endGesture(_ ctx: any ToolContext) {
+        guard current != nil else { return }
+        current = nil
+        ctx.invalidateOverlay()
+    }
+
+    private func cancelGesture(_ ctx: any ToolContext) {
+        guard let gesture = current else { return }
+        gesture.worker?.cancel()
+        pending.removeAll { $0 === gesture }
+        if let foreground = gesture.originalForeground { apply(foreground, background: false, ctx) }
+        if let background = gesture.originalBackground { apply(background, background: true, ctx) }
+        endGesture(ctx)
+        publish(ctx)
+    }
+
+    func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+        guard key == .escape, current != nil else { return false }
+        cancelGesture(ctx)
+        return true
     }
 
     func commitPending(_ ctx: any ToolContext) {
         for gesture in pending { gesture.worker?.drain() }
         publish(ctx, atCommandBoundary: true)
-        current = nil
+        endGesture(ctx)
     }
     func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {
         if !includeInProgress { commitPending(ctx) }
@@ -209,6 +312,6 @@ public extension ToolContext {
     func cancelPending(_ ctx: any ToolContext) {
         for gesture in pending { gesture.worker?.cancel() }
         pending.removeAll()
-        current = nil
+        cancelGesture(ctx)
     }
 }

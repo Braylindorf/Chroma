@@ -129,7 +129,7 @@ final class PaintBucket: Tool {
 }
 
 /// A run-based flood keeps the frontier small even when a 4K fill spans the canvas.
-private struct FloodFill {
+struct FloodFill {
     let area: IntRect
     let selection: GrayBuffer?
     let seed: IntPoint
@@ -171,7 +171,7 @@ private struct FloodFill {
         }
     }
 
-    private func coverage(contiguous: Bool, antialias: Bool, distance: (Int, Int) -> Float) -> GrayBuffer {
+    func coverage(contiguous: Bool, antialias: Bool, distance: (Int, Int) -> Float) -> GrayBuffer {
         let start = seed - area.origin
         let width = area.width, height = area.height
         let feather = max(4 / Float(255), tolerance / 4)
