@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS 26 or later · Apple silicon · 14 MB</sub>
+  <sub>macOS 26 or later · Apple silicon · 16 MB</sub>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 <table>
   <tr>
     <td width="25%"><strong>Layers</strong></td>
-    <td>Groups, masks, clipping, blend modes, artboards, 15 kinds of adjustment layer, and effects such as shadows, glows, bevels and strokes.</td>
+    <td>Groups, pixel and vector masks, clipping, blend modes, artboards, color and gradient fills, 15 kinds of adjustment layer, and effects such as shadows, glows, bevels and strokes.</td>
   </tr>
   <tr>
     <td width="25%"><strong>Painting</strong></td>
@@ -101,6 +101,7 @@ Prefer to compile it yourself? See [Build from source](#build-from-source).
 | Chroma (`.chroma`) | ✓ | ✓ | Keeps everything you can edit. |
 | PSD and PSB | ✓ | ✓ | Keeps layers, groups, masks, effects, paths and most adjustments. Text and shapes become pixels. |
 | PNG, JPEG, HEIC, TIFF, GIF, BMP | ✓ | ✓ | One flat image. |
+| OpenEXR, Radiance HDR | ✓ | ✓ | One flat image. Keeps values brighter than white. |
 | AVIF, WebP | ✓ | If your Mac can write it | One flat image. |
 | JPEG XL, JPEG 2000 | ✓ | — | One flat image. |
 
