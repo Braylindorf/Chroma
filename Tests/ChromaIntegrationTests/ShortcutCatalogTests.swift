@@ -730,7 +730,8 @@ private extension KeyChord {
 
     init() {
         _ = NSApplication.shared
-        session = EditorSession(document: Document(size: IntSize(width: 120, height: 100), background: Self.paper), name: "Keys", app: AppModel())
+        session = EditorSession(document: Document(size: IntSize(width: 120, height: 100), background: Self.paper), name: "Keys", app: AppModel(),
+                                viewDefaults: TestDefaults.make("shortcut-keys"))
         canvas = CanvasNSView(session: session)
         window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 320, height: 240), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
