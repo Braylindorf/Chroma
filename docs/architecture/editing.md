@@ -221,7 +221,7 @@ or target raster’s format.
   `Exact16VectorRasterizer` encodes directly into destination tiles and compares candidates
   against the committed raster. Affine transforms and Image Size redraw editable geometry in
   native storage. Whole-pixel moves, flips and quarter turns move the cached words directly.
-  Transforms resample an imported or destructively cropped plane, or text whose font is unavailable,
+  Transforms resample an imported plane, or text whose font is unavailable,
   from its cache to preserve the appearance. Projective Free Transform reprojects editable shape
   outlines and draws their caches in the document’s native storage.
   Rasterizing a type or shape layer retains its native cache. Tests check authored color and

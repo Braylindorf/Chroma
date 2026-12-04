@@ -1,5 +1,5 @@
 import ChromaCore
-import ChromaTools
+@testable import ChromaTools
 import CoreGraphics
 import Foundation
 @testable import ChromaUI
@@ -173,30 +173,45 @@ import Testing
         #expect(raster.contentBounds() == IntRect(x: 48, y: 48, width: 16, height: 16))
     }
 
-    @Test func imageSizeDoesNotBringBackTheCutSideOfAShape() throws {
-        let session = makeSession()
-        let shape = ShapeContent(kind: .rectangle(cornerRadius: 0),
-                                 rect: CGRect(x: 16, y: 24, width: 32, height: 16))
-        let raster = ShapeRenderer.render(shape, colorSpace: session.document.colorSpace, format: .rgba16u)
-        let layer = Layer(name: "Shape", content: .shape(shape, rendered: raster))
-        session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
-        session.transformDocument("Crop") {
-            ImageOps.crop($0, to: IntRect(x: 32, y: 0, width: 80, height: 55))
+    /// Deleting cropped pixels leaves a shape's outline whole, so its drawing stays whole too. Moving it inwards shows
+    /// the same shape as resizing the image, which draws it again.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u], [false, true])
+    func croppingKeepsAShapeWhole(format: PixelFormat, rotated: Bool) throws {
+        let shape = ShapeContent(kind: .rectangle(cornerRadius: 0), rect: CGRect(x: 16, y: 24, width: 32, height: 16), fill: color)
+        let document = Document(size: IntSize(width: 120, height: 80), pixelFormat: format)
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(
+            shape, colorSpace: document.colorSpace, format: format)))
+        var doc = document
+        doc.layers = [layer]
+        doc.setActiveLayer(layer.id)
+        let rect = IntRect(x: 32, y: 0, width: 80, height: 55)
+        var cropped = ImageOps.crop(doc, to: rect)
+        var whole = IntRect(x: -16, y: 24, width: 32, height: 16)
+        if rotated {
+            // Half a turn puts the shape at x 72 to 104, and the crop cuts it at 88.
+            var output = CropOutput()
+            output.width = 176
+            let turn = try #require(ImageOps.rotationGeometry(doc.size, .half))
+            cropped = try #require(try ImageOps.commitCrop(doc, rotation: turn, rect: IntRect(x: 0, y: 0, width: 88, height: 80), aspect: 1.1,
+                                                           output: output, deletePixels: true, interpolation: .nearestNeighbor)).0
+            whole = IntRect(x: 144, y: 80, width: 64, height: 32)
         }
-        session.resizeImage(to: .init(width: 160, height: 110), interpolation: .nearestNeighbor, resolution: 72)
-        let output = try #require(session.document.activeLayer?.raster)
-        #expect(output.contentBounds() == IntRect(x: 0, y: 48, width: 32, height: 32))
-        #expect(output.exact16Pixel(at: .init(x: -1, y: 50)) == .zero)
+        #expect(cropped.activeLayer?.raster?.contentBounds() == whole)
+        let doubled = ImageOps.resizeImage(cropped, to: IntSize(width: cropped.size.width * 2, height: cropped.size.height * 2),
+                                           interpolation: .nearestNeighbor)
+        #expect(doubled.activeLayer?.raster?.contentBounds()
+                == IntRect(x: whole.x * 2, y: whole.y * 2, width: whole.width * 2, height: whole.height * 2))
     }
 
-    /// Editing a cropped shape draws it again, so a later resize has no reason to keep the old samples.
+    /// Editing a shape with imported samples draws it again, so a later resize has no reason to keep them.
     @Test func anEditedShapeIsDrawnAgainByALaterImageSize() throws {
         let session = makeSession()
         let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 16, y: 12, width: 33, height: 21), fill: color)
         let space = session.document.colorSpace
-        let layer = Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space, format: .rgba16u)))
+        var imported = ShapeRenderer.render(shape, colorSpace: space, format: .rgba16u)
+        imported.declaredExtent = imported.planeBounds()?.offset(by: .zero - imported.offset)
+        let layer = Layer(name: "Shape", content: .shape(shape, rendered: imported))
         session.perform("Add vector") { $0.layers = [layer]; $0.setActiveLayer(layer.id) }
-        session.transformDocument("Crop") { ImageOps.crop($0, to: IntRect(x: 32, y: 0, width: 80, height: 55)) }
         guard case .shape(var edited, let cut)? = session.document.activeLayer?.content else {
             Issue.record("The layer lost its editable content.")
             return

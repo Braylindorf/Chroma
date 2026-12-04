@@ -131,7 +131,7 @@ enum VectorGeometry {
         let exact = raster.surface.format == .rgba16u
         if preservePermutation || exact, let permuted = raster.permuting(mapping) { return permuted }
         guard exact else { return nil }
-        // An imported or cropped plane can carry pixels that the geometry cannot reconstruct.
+        // An imported plane can carry pixels that the geometry cannot reconstruct.
         guard raster.declaredExtent != nil || keepSamples() else { return nil }
         guard let bounds = raster.planeBounds() else { return raster }
         return ImageResampler.raster(raster, source: bounds, mapping: mapping,

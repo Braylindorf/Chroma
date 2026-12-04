@@ -111,7 +111,6 @@ extension ImageOps {
                 }
                 VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
                                       interpolation: interpolation, area: false, cacheTransform: transform)
-                if let clip { clipRaster(&layer, to: clip, format: format) }
             } else {
                 layer.withPixels { raster in
                     let source = raster.surface.format == .rgba16u ? raster.planeBounds()
