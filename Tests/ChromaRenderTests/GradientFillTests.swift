@@ -45,6 +45,35 @@ func gradientFillPrecisionAndMidpoints(format: PixelFormat) throws {
     }
 }
 
+/// A mirrored angle gradient turns the other way, on the graphics processor as in the reference.
+@Test(arguments: [false, true]) func gradientFillMirroredAngleMatchesTheReference(reflected: Bool) throws {
+    var fill = GradientFill(style: .angle, angle: 20)
+    fill.reflectedAngle = reflected
+    let doc = Document(size: IntSize(width: 24, height: 18), pixelFormat: .rgba32f,
+                       layers: [Layer(name: "Gradient Fill", content: .gradientFill(fill))])
+    let cpu = CPUComposite(doc)
+    let colors = try Compositor().samplePrecise(doc, in: doc.bounds).colors
+    for (x, y) in [(3, 2), (20, 4), (6, 15), (18, 14)] {
+        expectPixel(colors[y * 24 + x], cpu.pixel(at: IntPoint(x: x, y: y)), tolerance: 0.00001)
+    }
+    let above = cpu.pixel(at: IntPoint(x: 18, y: 3)).x, below = cpu.pixel(at: IntPoint(x: 18, y: 14)).x
+    #expect((above < below) != reflected)
+}
+
+/// Only a mask that hides everything outside its own pixels gives an aligned gradient a smaller frame.
+@Test func gradientFillFrameFollowsMasksThatHideTheirSurroundings() {
+    let canvas = IntRect(x: 0, y: 0, width: 40, height: 20)
+    let fill = GradientFill()
+    var layer = Layer(name: "Gradient Fill", content: .gradientFill(fill))
+    layer.mask = LayerMask(size: IntSize(width: 10, height: 6), fill: 90, origin: IntPoint(x: 5, y: 4))
+    layer.mask?.defaultValue = 255
+    #expect(fill.bounds(in: canvas, for: layer) == canvas)
+    layer.mask?.defaultValue = 0
+    #expect(fill.bounds(in: canvas, for: layer) == IntRect(x: 5, y: 4, width: 10, height: 6))
+    layer.mask?.isEnabled = false
+    #expect(fill.bounds(in: canvas, for: layer) == canvas)
+}
+
 @Test func gradientFillMatchesOpaqueGradientOverlay() throws {
     let fill = GradientFill(gradient: .twoColor(.black, RGBA(r: 2.25, g: 0.13, b: 0.77)), style: .diamond,
                             angle: 37, scale: 0.8, reverse: true, dither: true)

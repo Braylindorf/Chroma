@@ -7,7 +7,7 @@ public enum PathOps {
     /// Rasterizes with nonzero winding, then feathers and combines the coverage with the prior selection.
     public static func selection(from path: VectorPath, canvas: IntSize, feather: Double, antiAlias: Bool,
                                  combining base: Selection?, mode: SelectionMode) -> Selection? {
-        let mask = SelectionOps.rasterize(path.cgPath, canvas: canvas, antiAlias: antiAlias, feather: feather, rule: .winding)
+        let mask = SelectionOps.rasterize(path.filledPath(in: IntRect(origin: .zero, size: canvas).cgRect), canvas: canvas, antiAlias: antiAlias, feather: feather, rule: .winding)
         return SelectionGesture.combine(mask, with: base?.size == canvas ? base : nil, mode: mode)
     }
 

@@ -82,7 +82,7 @@ final class PathRowsModel {
         let current = active.flatMap(row)
         let s = PathsSummary(activeID: current?.id, activeName: current?.name, activeIsWorkPath: current?.isWorkPath ?? false,
                              activeHasAnchors: current.map { !$0.path.isEmpty } ?? false,
-                             makeShape: PathOps.ShapeAvailability(path: current?.path), hasWorkPath: doc.workPath != nil, savedCount: doc.paths.count)
+                             makeShape: PathOps.ShapeAvailability(path: current?.path, canvas: doc.bounds), hasWorkPath: doc.workPath != nil, savedCount: doc.paths.count)
         if s != summary { summary = s }
         for l in listeners.values { l(change) }
     }

@@ -13,6 +13,7 @@ enum PSDPathResources {
     static func read(_ body: inout ByteReader, name: String, size: IntSize) throws -> VectorPath {
         guard body.remaining % recordBytes == 0 else { throw IOError.corrupt("truncated PSD path record") }
         var path = VectorPath(name: name)
+        var initialFill: Bool?
         while body.remaining > 0 {
             var record = try body.section(recordBytes)
             let selector = try record.u16()
@@ -20,9 +21,15 @@ enum PSDPathResources {
             case 0, 3:
                 let count = try record.u16()
                 guard count <= body.remaining / recordBytes else { throw IOError.corrupt("truncated PSD subpath") }
+                let code = Int16(try record.i16())
+                let rule = try record.u16()
+                // Older length records reserve both fields as zero and use one even-odd component.
+                let legacy = code == 0 && rule == 0
+                let operation = legacy ? nil : Operation(rawValue: code)?.pathOperation
                 let closed = selector == 0
                 let linked = closed ? 1 : 4
-                var subpath = Subpath(isClosed: closed)
+                let fillRule: PathComponentFillRule? = rule == 1 || legacy ? .evenOdd : nil
+                var subpath = Subpath(isClosed: closed, operation: operation, fillRule: fillRule)
                 subpath.anchors.reserveCapacity(count)
                 for _ in 0..<count {
                     let knot = try body.u16()
@@ -36,15 +43,25 @@ enum PSDPathResources {
                 path.subpaths.append(subpath)
             case 1, 2, 4, 5:
                 throw IOError.corrupt("PSD knot without a subpath")
+            case 8:
+                let flag = try record.u16()
+                if flag <= 1 { initialFill = flag == 1 }
             default:
-                break // Fill rules, clipboard data and future standalone records.
+                break // Clipboard data and future standalone records.
             }
         }
+        if path.subpaths.first?.operation == .combine,
+           path.subpaths.first?.fillRule == nil, initialFill != true,
+           !path.subpaths.dropFirst().contains(where: \.usesBooleanGeometry) {
+            // The conventional first Combine record also encodes a single implicit winding component.
+            path.subpaths[0].operation = nil
+        }
+        if let initialFill, initialFill != path.startsFilled { path.initialFill = initialFill }
         return path
     }
 
-    /// A single nonzero-winding component is representable as a Chroma vector mask.
-    /// Inversion and Boolean operations require the file's cached coverage.
+    /// The editable path of a layer's vector mask. An inverted mask, or records Chroma doesn't define,
+    /// leave the file's cached coverage in use.
     static func vectorMask(_ body: inout ByteReader, size: IntSize) throws -> VectorMask? {
         guard try body.u32() == 3 else { return nil }
         let flags = try body.u32()
@@ -56,14 +73,12 @@ enum PSDPathResources {
             switch try record.u16() {
             case 0, 3:
                 let count = try record.u16()
-                let operation = try record.i16()
-                guard count > 0, started ? operation == -1 : (operation == -1 || operation == 1),
-                      try record.u16() == 2 else { return nil }
+                guard count > 0, (-1...3).contains(try record.i16()), (1...2).contains(try record.u16()) else { return nil }
                 started = true
                 try check.skip(count * recordBytes)
             case 6: break
             case 8:
-                guard try record.u16() == 0 else { return nil }
+                guard try record.u16() <= 1 else { return nil }
             default: return nil
             }
         }
@@ -100,6 +115,28 @@ enum PSDPathResources {
         return data
     }
 
+    private enum Operation: Int16 {
+        case exclude = 0, combine = 1, subtract = 2, intersect = 3
+
+        init(_ operation: PathOperation) {
+            switch operation {
+            case .exclude: self = .exclude
+            case .combine: self = .combine
+            case .subtract: self = .subtract
+            case .intersect: self = .intersect
+            }
+        }
+
+        var pathOperation: PathOperation {
+            switch self {
+            case .exclude: .exclude
+            case .combine: .combine
+            case .subtract: .subtract
+            case .intersect: .intersect
+            }
+        }
+    }
+
     private static func readPoint(_ body: inout ByteReader, size: IntSize) throws -> CGPoint {
         let y = Double(try body.i32()) / scale * Double(size.height)
         let x = Double(try body.i32()) / scale * Double(size.width)
@@ -110,16 +147,21 @@ enum PSDPathResources {
         var body = Data()
         body.appendBE(UInt16(6)) // Path fill rule.
         body.append(Data(count: 24))
-        body.appendBE(UInt16(8)) // Initial fill starts empty.
-        body.append(Data(count: 24))
+        body.appendBE(UInt16(8))
+        body.appendBE(UInt16(path.startsFilled ? 1 : 0))
+        body.append(Data(count: 22))
+        let implicitWinding = !path.usesBooleanGeometry
+        var componentRule: PathComponentFillRule?
         for (index, subpath) in path.subpaths.enumerated() {
             guard let count = UInt16(exactly: subpath.anchors.count) else {
                 throw IOError.writeFailed("a PSD subpath can hold at most 65,535 anchors")
             }
             body.appendBE(UInt16(subpath.isClosed ? 0 : 3))
             body.appendBE(count)
-            body.appendBE(Int16(index == 0 ? 1 : -1)) // Combine one component containing all subpaths.
-            body.appendBE(UInt16(2)) // Nonzero winding, as used by PathOps.
+            let operation = subpath.operation.map(Operation.init)?.rawValue
+            body.appendBE(operation ?? (index == 0 && implicitWinding ? 1 : -1))
+            if index == 0 || subpath.operation != nil { componentRule = subpath.fillRule }
+            body.appendBE(UInt16((subpath.fillRule ?? componentRule) == .evenOdd ? 1 : 2))
             body.append(Data(count: 18))
             let linked = subpath.isClosed ? 1 : 4
             for anchor in subpath.anchors {

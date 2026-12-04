@@ -51,7 +51,7 @@ public extension ShapeContent {
     func isPlaced(like other: ShapeContent) -> Bool {
         guard rect == other.rect, transform == other.transform else { return false }
         if case .path(let a, _) = kind, case .path(let b, _) = other.kind { return a == b }
-        if kind.isCubicPath || other.kind.isCubicPath { return kind == other.kind }
+        if kind.isCubicPath || other.kind.isCubicPath { return kind == other.kind && initialPathFillBounds == other.initialPathFillBounds }
         return true
     }
 }

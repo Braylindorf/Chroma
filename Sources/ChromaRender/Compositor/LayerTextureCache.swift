@@ -42,13 +42,13 @@ final class LayerTextureCache {
     }
 
     private func vectorBinding(_ coverage: LayerCoverage, in region: IntRect, word: Bool,
-                               context: MetalContext) throws -> Mask? {
+                               context: MetalContext, needsLinkedMask: Bool) throws -> Mask? {
         guard let vector = coverage.vector else { return nil }
-        let rect = grid.covering(vector.bounds).intersection(region)
+        let rect = vector.isInverted && needsLinkedMask ? region : grid.covering(coverage.vectorCrop).intersection(region)
         let binding = try context.layerTextures.binding(for: coverage, rect: rect, factor: grid.factor,
                                                         word: word, context: context)
         return Mask(revision: vector.revision, rect: rect, texture: binding?.texture,
-                    defaultValue: 0, is16Bit: word, residency: binding?.residency)
+                    defaultValue: Float(coverage.vectorOutside) / 255, is16Bit: word, residency: binding?.residency)
     }
 
     private(set) var rasters: [LayerID: Raster] = [:]
@@ -90,7 +90,8 @@ final class LayerTextureCache {
                     if let transformed = node.transformedVectorMask { maskedLayer.vectorMask = transformed }
                     if node.transform?.linkedMaskBounds != nil { maskedLayer.mask = nil }
                     let coverage = LayerCoverage(maskedLayer)
-                    masks[layer.id] = try vectorBinding(coverage, in: region, word: node.vectorMaskWords, context: context)
+                    masks[layer.id] = try vectorBinding(coverage, in: region, word: node.vectorMaskWords, context: context,
+                                                       needsLinkedMask: node.transform?.linkedMaskBounds != nil)
                 } else if let mask = layer.mask, mask.isEnabled, node.transform?.linkedMaskBounds == nil {
                     let rect = grid.covering(mask.bounds.offset(by: mask.origin)).intersection(region)
                     let binding: LayerTextureStore.Binding?

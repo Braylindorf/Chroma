@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import ChromaCore
 import ChromaRender
-import ChromaTools
+@testable import ChromaTools
 @testable import ChromaUI
 import Testing
 
@@ -33,7 +33,7 @@ func gradientFillRasterizeMaskMergeAndUndo(format: PixelFormat) throws {
     try check()
     s.rasterizeLayer(layer.id)
     #expect(s.document.layer(layer.id)?.raster?.surface.format == format)
-    #expect(s.document.layer(layer.id)?.mask != nil)
+    #expect(s.document.layer(layer.id)?.mask?.is16Bit == (format == .rgba16u))
     try check()
     s.undo()
     #expect(s.document.layer(layer.id)?.kind == .gradientFill)
@@ -71,6 +71,39 @@ func gradientFillRasterizeMaskMergeAndUndo(format: PixelFormat) throws {
     s.rasterizeLayer(layer.id)
     #expect(s.history.current.id == locked)
     #expect(s.document.layer(layer.id)?.kind == .gradientFill)
+}
+
+/// The Magic Wand compares the layer's own 16-bit colors. All eight of these are the same in 8 bits.
+@MainActor
+@Test func gradientFillWandComparesSixteenBitColors() throws {
+    let fill = GradientFill(gradient: .twoColor(RGBA(white: 32768 / 65535), RGBA(white: 32772 / 65535)), angle: 0)
+    let layer = Layer(name: "Gradient Fill", content: .gradientFill(fill))
+    let defaults = TestDefaults.make("gradient-fill-wand")
+    let app = AppModel(swatchDefaults: defaults)
+    let s = EditorSession(document: Document(size: IntSize(width: 8, height: 4), pixelFormat: .rgba16u, layers: [layer]),
+                          name: "Gradient Fill", app: app, viewDefaults: defaults)
+    app.toolOptions.selection.wandTolerance = 0
+    app.toolOptions.selection.antiAlias = false
+    s.setActiveTool(.magicWand)
+    let click = ToolEvent(location: CGPoint(x: 1.5, y: 1.5))
+    s.activeTool.mouseDown(click, s)
+    s.activeTool.mouseUp(click, s)
+    #expect(s.document.selection?.bounds == IntRect(x: 1, y: 0, width: 2, height: 4))
+}
+
+/// Beside a pixel layer in a transform, a gradient fill has no place of its own, so its lock doesn't refuse the drag.
+@MainActor
+@Test func gradientFillStaysPutWhenTransformedWithOthers() throws {
+    var fill = Layer(name: "Gradient Fill", content: .gradientFill(GradientFill()))
+    fill.locks = [.position]
+    let paint = Layer.pixels("Paint", buffer: PixelBuffer(width: 8, height: 8, fill: .white), at: IntPoint(x: 2, y: 2))
+    var document = Document(size: IntSize(width: 24, height: 24), layers: [fill, paint])
+    document.activeLayerID = paint.id
+    document.selectedLayerIDs = [fill.id, paint.id]
+    #expect(TransformTarget.interactive.reason(in: document) == nil)
+    document.selectedLayerIDs = [fill.id]
+    document.activeLayerID = fill.id
+    #expect(TransformTarget.interactive.reason(in: document) != nil)
 }
 
 @MainActor

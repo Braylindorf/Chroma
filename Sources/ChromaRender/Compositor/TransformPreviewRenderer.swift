@@ -133,7 +133,7 @@ final class TransformPreviewRenderer {
         try encoder.setBytes(&parameters, length: MemoryLayout.size(ofValue: parameters), index: 0)
         dispatch(encoder, pipeline: pipeline, size: size)
         return .init(revision: vector.revision, rect: vector.rect, texture: texture,
-                     defaultValue: 0, is16Bit: vector.is16Bit, residency: residency)
+                     defaultValue: vector.defaultValue * outside, is16Bit: vector.is16Bit, residency: residency)
     }
 
     private func drawVector(_ preview: TransformPreview, vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?,

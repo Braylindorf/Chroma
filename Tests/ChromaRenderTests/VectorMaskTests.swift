@@ -135,6 +135,62 @@ import Testing
         #expect(result.pixel(4, 4).w == 0)
     }
 
+    enum LinkedMask: CaseIterable { case layer, vector, layerWithCutout }
+
+    /// A gradient fill aligned with its layer spans its masks, so it looks the same while they are dragged as once they land.
+    @Test(arguments: LinkedMask.allCases) func aGradientFillFollowsItsMasksDuringATransform(masks: LinkedMask) throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        let size = IntSize(width: 48, height: 24), delta = IntPoint(x: 15, y: 4)
+        let pixel = IntRect(x: 4, y: 3, width: 14, height: 12)
+        var layer = Layer(name: "Gradient Fill", content: .gradientFill(GradientFill(angle: 0)))
+        if masks != .vector {
+            layer.mask = LayerMask(size: pixel.size, fill: 255, origin: pixel.origin)
+            layer.mask?.defaultValue = 0
+        }
+        if masks == .vector { layer.vectorMask = try mask(in: pixel.cgRect) }
+        if masks == .layerWithCutout { layer.vectorMask = try mask(in: CGRect(x: 8, y: 6, width: 4, height: 4), operation: .subtract) }
+        let move = CGAffineTransform(translationX: CGFloat(delta.x), y: CGFloat(delta.y))
+        var landed = layer
+        landed.mask?.origin = pixel.origin + delta
+        landed.vectorMask = layer.vectorMask?.applying(move)
+
+        let hasLayerMask = masks != .vector
+        let source = TransformPreview.Source(layerID: layer.id, raster: RasterContent(format: .rgba8), bounds: .zero, remainder: nil,
+                                             selection: nil, linkedMaskBounds: hasLayerMask ? pixel : nil)
+        let moved = pixel.offset(by: delta).cgRect
+        let quad = [CGPoint(x: moved.minX, y: moved.minY), CGPoint(x: moved.maxX, y: moved.minY),
+                    CGPoint(x: moved.maxX, y: moved.maxY), CGPoint(x: moved.minX, y: moved.maxY)]
+        let inverse = simd_double3x3(SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(Double(-delta.x), Double(-delta.y), 1))
+        let preview = TransformPreview(source: source, quad: quad, inverse: inverse, bounds: .zero,
+                                       linkedMaskBounds: hasLayerMask ? pixel.offset(by: delta) : nil, nearest: true, isIdentity: false)
+        let dragged = try display(Document(size: size, layers: [layer]), compositor: Compositor(context: context), transform: preview)
+        let placed = try display(Document(size: size, layers: [landed]), compositor: Compositor(context: context))
+        #expect(placed.pixel(20, 8).w == 1 && placed.pixel(6, 8).w == 0)
+        #expect(placed.pixel(24, 11).w == (masks == .layerWithCutout ? 0 : 1))
+        var worst: Float = 0
+        for y in 0..<size.height {
+            for x in 0..<size.width {
+                let difference = dragged.pixel(x, y) - placed.pixel(x, y)
+                worst = max(worst, max(abs(difference.x), abs(difference.w)))
+            }
+        }
+        #expect(worst < 0.005)
+    }
+
+    /// The same outline can switch from showing its inside to hiding it, which changes everything around it.
+    @Test func turningAMaskInsideOutRedrawsItsSurroundings() throws {
+        let context = try MetalContext(frameBackend: "legacy")
+        let live = Compositor(context: context)
+        let rect = CGRect(x: 4, y: 3, width: 14, height: 10)
+        var layer = Layer(name: "Ink", content: .solidColor(.white))
+        layer.vectorMask = try mask(in: rect)
+        var document = Document(size: IntSize(width: Tile.size * 3, height: 24), layers: [layer])
+        #expect(try display(document, compositor: live).pixel(Tile.size + 6, 5).w == 0)
+        try document.setVectorMask(try mask(in: rect, operation: .subtract), for: layer.id)
+        let after = try display(document, compositor: live)
+        #expect(after.pixel(Tile.size + 6, 5).w == 1 && after.pixel(6, 5).w == 0)
+    }
+
     @Test func movingVectorMaskInvalidatesTheLiveDisplay() throws {
         let context = try MetalContext(frameBackend: "legacy")
         let live = Compositor(context: context)
@@ -235,11 +291,11 @@ import Testing
         #expect(pixels.pixel(3, 3) == SIMD4<Float>(repeating: 1))
     }
 
-    private func mask(in rect: CGRect) throws -> VectorMask {
+    private func mask(in rect: CGRect, operation: PathOperation? = nil) throws -> VectorMask {
         let points = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
                       CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
         return try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [
-            Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)
+            Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true, operation: operation)
         ])))
     }
 

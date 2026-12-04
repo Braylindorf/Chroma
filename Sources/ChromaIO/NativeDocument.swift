@@ -15,6 +15,13 @@ enum NativeDocument {
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
     fileprivate static let gradientFillsFeature = "gradient-fills"
+    fileprivate static let pathOperationsFeature = "path-operations"
+
+    fileprivate static func requirePathOperations(_ used: Bool, in features: Set<String>) throws {
+        if used, !features.contains(pathOperationsFeature) {
+            throw IOError.corrupt("Boolean paths require the path-operations feature")
+        }
+    }
 
     /// Version 1.9 wraps the existing storage layout in a feature declaration. The base version
     /// keeps ICC, tile and mask checks independent of the list of document features.
@@ -23,8 +30,9 @@ enum NativeDocument {
         let baseVersion: Int
 
         func validate() throws {
-            let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature, NativeDocument.vectorMasksFeature,
-                             NativeDocument.gradientFillsFeature]
+            let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
+                             NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
+                             NativeDocument.pathOperationsFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -73,6 +81,19 @@ enum NativeDocument {
         if hasTextRuns { features.append(textRunsFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
+        let booleanPaths = ((document.workPath.map { [$0] } ?? []) + document.paths).filter(\.usesBooleanGeometry)
+        guard booleanPaths.allSatisfy({ CubicOutline(subpaths: $0.subpaths) != nil }) else {
+            throw IOError.writeFailed("invalid Boolean document path geometry")
+        }
+        if !booleanPaths.isEmpty || layers.contains(where: { layer in
+                if layer.vectorMask?.path.usesBooleanGeometry == true { return true }
+                if case .shape(let shape, _) = layer.content, case .cubicPath(let outline) = shape.kind {
+                    return outline.usesBooleanGeometry || shape.initialPathFillBounds != nil
+                }
+                return false
+            }) {
+            features.append(pathOperationsFeature)
+        }
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
@@ -248,7 +269,7 @@ private struct Manifest: Codable {
 
     func document(read: NativeChunks.Reader, version: Int, features: Set<String>) throws -> Document {
         guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
-        if workPath != nil || paths != nil { try validatePaths() }
+        if workPath != nil || paths != nil { try validatePaths(features: features) }
         let restored = try layers.map { try $0.layer(read: read, features: features) }
         try NativeDocument.validateArtboards(restored)
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
@@ -310,10 +331,14 @@ private struct Manifest: Codable {
         return document
     }
 
-    private func validatePaths() throws {
+    private func validatePaths(features: Set<String>) throws {
         var ids: Set<UUID> = []
         func validate(_ path: VectorPath) throws {
             guard ids.insert(path.id).inserted else { throw IOError.corrupt("duplicate document path ID") }
+            try NativeDocument.requirePathOperations(path.usesBooleanGeometry, in: features)
+            if path.usesBooleanGeometry, CubicOutline(subpaths: path.subpaths) == nil {
+                throw IOError.corrupt("invalid Boolean document path geometry")
+            }
             for subpath in path.subpaths {
                 for anchor in subpath.anchors {
                     guard anchor.point.x.isFinite, anchor.point.y.isFinite,
@@ -366,6 +391,10 @@ private struct StoredLayer: Codable {
             guard shape.kind.isCubicPath else { return }
             let t = shape.transform
             let r = shape.rect
+            if let domain = shape.initialPathFillBounds,
+               domain.isEmpty || ![domain.minX, domain.minY, domain.maxX, domain.maxY].allSatisfy({ abs($0) <= 1e9 }) {
+                throw IOError.corrupt("invalid initial shape fill bounds")
+            }
             guard [t.a, t.b, t.c, t.d, t.tx, t.ty, r.origin.x, r.origin.y, r.width, r.height, shape.strokeWidth]
                 .allSatisfy({ abs($0) <= 1e9 }),
                   [shape.fill, shape.stroke].compactMap({ $0 }).allSatisfy({
@@ -388,6 +417,10 @@ private struct StoredLayer: Codable {
             case .shape(let shape, let raster):
                 guard features.contains(NativeDocument.cubicShapesFeature) || !shape.kind.isCubicPath else {
                     throw IOError.corrupt("cubic shape layers require the cubic-shapes feature")
+                }
+                if case .cubicPath(let outline) = shape.kind {
+                    try NativeDocument.requirePathOperations(outline.usesBooleanGeometry || shape.initialPathFillBounds != nil,
+                                                             in: features)
                 }
                 try Self.validateCubicShape(shape)
                 return .shape(shape, rendered: try raster.raster(read: read))
@@ -446,6 +479,7 @@ private struct StoredLayer: Codable {
         guard vectorMask == nil || features.contains(NativeDocument.vectorMasksFeature) else {
             throw IOError.corrupt("vector masks require the vector-masks feature")
         }
+        try NativeDocument.requirePathOperations(vectorMask?.path.usesBooleanGeometry == true, in: features)
         layer.vectorMask = vectorMask
         layer.isClippingMask = isClippingMask
         layer.style = style

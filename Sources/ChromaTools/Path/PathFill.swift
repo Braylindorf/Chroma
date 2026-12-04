@@ -14,7 +14,7 @@ extension PathOps {
         }
         guard opacity.isFinite, opacity > 0, color.a > 0, let layer = ctx.document.activeLayer else { return }
         guard let destination = PaintDestination(ctx, allowsExact16: true), !destination.selectionBounds.isEmpty else { return }
-        let path = path.cgPath
+        let path = path.filledPath(in: ctx.document.bounds.cgRect)
         let color = ctx.document.constrainColor(color)
         let strength = Float(min(opacity, 1))
         let preserve = preserveTransparency || destination.preserveTransparency

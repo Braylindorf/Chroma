@@ -217,6 +217,8 @@ public struct ShapeContent: Codable, Sendable, Equatable {
     /// Bounding rect in document coordinates (for `.line`, minX/minY → maxX/maxY is the segment;
     /// width/height may be negative to encode direction). Cubic outlines derive their bounds from their anchors.
     public var rect: CGRect
+    /// Local canvas boundary carried by a cubic shape made from a path that starts filled.
+    public var initialPathFillBounds: CGRect?
     public var fill: RGBA?
     public var stroke: RGBA?
     public var strokeWidth: Double

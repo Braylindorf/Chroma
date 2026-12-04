@@ -21,10 +21,22 @@ package struct LayerCoverage: Sendable {
         return (base * mask * maximum).rounded() / maximum
     }
 
-    /// Pointer hit testing uses geometry directly and does not populate the raster cache.
+    /// Bounds of nondefault coverage and the code outside those bounds.
+    package var vectorCrop: IntRect {
+        guard let vector else { return .zero }
+        if vector.isInverted, let pixel { return vector.bounds.union(pixel.bounds.offset(by: pixel.origin)) }
+        return vector.bounds
+    }
+
+    package var vectorOutside: UInt8 {
+        vector?.isInverted == true ? pixel?.defaultValue ?? 255 : 0
+    }
+
+    /// Tests whether the masks reveal any coverage at a pointer pixel.
     package func revealsPixel(at point: IntPoint) -> Bool {
         guard pixel?.code(atDocument: point) != 0 else { return false }
         guard let vector else { return true }
+        if vector.isInverted { return vector.sample(at: point, word: false) > 0 }
         guard vector.bounds.contains(point) else { return false }
         let rect = CGRect(x: point.x, y: point.y, width: 1, height: 1)
         var inverse = vector.transform.inverted()
@@ -33,11 +45,10 @@ package struct LayerCoverage: Sendable {
             || vector.drawing.intersects(CGPath(rect: rect, transform: &inverse))
     }
 
-    /// A stored mask for an explicit bake or exchange. Its outside coverage is zero
-    /// anywhere the vector path clips; a disabled or empty vector leaves the pixel mask intact.
+    /// A stored mask for an explicit bake or exchange. The outside code includes both masks.
     package func rasterized(within domain: IntRect? = nil, word: Bool) throws -> LayerMask? {
         guard let vector else { return pixel }
-        let rect = domain.map { vector.bounds.intersection($0) } ?? vector.bounds
+        let rect = domain.map { vectorCrop.intersection($0) } ?? vectorCrop
         guard rect.width <= 300_000, rect.height <= 300_000, rect.area <= 67_108_864 else {
             throw VectorMaskError.rasterTooLarge
         }
@@ -49,7 +60,7 @@ package struct LayerCoverage: Sendable {
     /// The rect is in the target grid. Full-resolution coverage multiplies native codes
     /// and rounds once. Reduced previews box-sample the pixel mask over the same grid.
     package func rasterizedVector(in rect: IntRect, factor: Int, word: Bool) throws -> LayerMask {
-        var output = LayerMask(size: .zero, fill: 0, origin: rect.origin)
+        var output = LayerMask(size: .zero, fill: vectorOutside, origin: rect.origin)
         guard let vector, !rect.isEmpty else { return output }
         var codes = try vector.codes(in: rect, factor: factor, word: word)
         if let pixel {
@@ -168,7 +179,7 @@ extension VectorMask {
     }()
 
     package func sample(at point: IntPoint, word: Bool) -> Float {
-        guard bounds.contains(point) else { return 0 }
+        guard bounds.contains(point) else { return isInverted ? 1 : 0 }
         let size = 64
         let rect = IntRect(x: floorDiv(point.x, size) * size, y: floorDiv(point.y, size) * size,
                            width: size, height: size)
@@ -212,11 +223,11 @@ extension VectorMask {
         if word {
             var words = [UInt16](repeating: 0, count: rect.area)
             try draw(&words, bits: 16, flags: CGBitmapInfo.byteOrder16Little.rawValue)
-            return words
+            return isInverted ? words.map { UInt16.max - $0 } : words
         }
         var bytes = [UInt8](repeating: 0, count: rect.area)
         try draw(&bytes, bits: 8, flags: 0)
-        return bytes.map(UInt16.init)
+        return isInverted ? bytes.map { UInt16(UInt8.max - $0) } : bytes.map(UInt16.init)
     }
 }
 

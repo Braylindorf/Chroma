@@ -294,7 +294,8 @@ private struct ShapeEditorFields: View {
             Group {
                 NumericSliderRow(label: "Stroke width", value: $shape.strokeWidth, range: 0...288, precision: 1, unit: "px", scale: .power(2), onCommit: onCommit)
                 let openOutline = if case .cubicPath(let outline) = shape.kind {
-                    !outline.subpaths.contains { $0.isClosed && $0.anchors.count > 1 }
+                    !outline.usesBooleanGeometry && shape.initialPathFillBounds == nil
+                        && !outline.subpaths.contains { $0.isClosed && $0.anchors.count > 1 }
                 } else { false }
                 ChromaSegmented("Stroke alignment",
                                 selection: Binding(get: { openOutline ? .center : shape.strokeAlignment },

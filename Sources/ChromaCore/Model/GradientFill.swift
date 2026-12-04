@@ -70,13 +70,14 @@ public struct GradientFill: Codable, Equatable, Sendable {
         return result
     }
 
-    package func bounds(in canvas: IntRect, for layer: Layer) -> IntRect {
+    /// `movedMask` is where a transform preview draws the layer mask.
+    package func bounds(in canvas: IntRect, for layer: Layer, movedMask: IntRect? = nil) -> IntRect {
         guard alignWithLayer else { return canvas }
         var bounds = canvas
         if let pixel = layer.mask, pixel.isEnabled, pixel.defaultValue == 0 {
-            bounds = bounds.intersection(pixel.bounds.offset(by: pixel.origin))
+            bounds = bounds.intersection(movedMask ?? pixel.bounds.offset(by: pixel.origin))
         }
-        if let vector = layer.vectorMask, vector.affectsCoverage {
+        if let vector = layer.vectorMask, vector.affectsCoverage, !vector.isInverted {
             bounds = bounds.intersection(vector.bounds)
         }
         return bounds.isEmpty ? canvas : bounds

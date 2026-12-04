@@ -100,7 +100,7 @@ final class LayerStyleCache {
                     let id = layer.id
                     var source = layer
                     if let mask = node.transformedVectorMask { source.vectorMask = mask }
-                    let bounds = fill.bounds(in: documentBounds, for: source)
+                    let bounds = fill.bounds(in: documentBounds, for: source, movedMask: node.transform?.linkedMaskBounds)
                     let previous = fills[id]
                     if previous?.value != fill || previous?.bounds != bounds {
                         if let previous, previous.bounds != bounds { fillAlignmentChanged = true }

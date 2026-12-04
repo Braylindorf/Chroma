@@ -20,8 +20,7 @@ struct VectorMaskProjection: Codable, Sendable, Equatable {
 
     func drawing(_ outline: CubicOutline) -> CGPath? {
         let matrix = matrix
-        guard [x, y, w].allSatisfy({ abs($0.x) <= 1e15 && abs($0.y) <= 1e15 && abs($0.z) <= 1e15 }),
-              matrix.determinant.isFinite, matrix.determinant != 0 else { return nil }
+        guard isValid else { return nil }
         let path = CGMutablePath()
         var remaining = 262_144
         for contour in outline.subpaths where contour.anchors.count > 1 {
@@ -44,6 +43,64 @@ struct VectorMaskProjection: Codable, Sendable, Equatable {
             }
         }
         return path.copy()
+    }
+
+    private var isValid: Bool {
+        [x, y, w].allSatisfy { abs($0.x) <= 1e15 && abs($0.y) <= 1e15 && abs($0.z) <= 1e15 }
+            && matrix.determinant.isFinite && matrix.determinant != 0
+    }
+
+    /// Projects an already resolved area. Exact projective lines and adaptively subdivided
+    /// rational curves preserve the Boolean edges across the entire mask.
+    func drawing(_ source: CGPath) -> CGPath? {
+        guard isValid else { return nil }
+        let matrix = matrix
+        let path = CGMutablePath()
+        var remaining = 262_144
+        var current = SIMD3<Double>.zero
+        var start = current
+        var valid = true
+        func mapped(_ point: CGPoint) -> SIMD3<Double> { matrix * SIMD3(point.x, point.y, 1) }
+        func usable(_ h: SIMD3<Double>, from origin: SIMD3<Double>) -> Bool {
+            h.z != 0 && h.z.sign == origin.z.sign && abs(h.x / h.z) <= 1e9 && abs(h.y / h.z) <= 1e9
+        }
+        source.applyWithBlock { element in
+            guard valid, remaining > 0 else { valid = false; return }
+            let points = element.pointee.points
+            switch element.pointee.type {
+            case .moveToPoint:
+                let next = mapped(points[0])
+                guard usable(next, from: next) else { valid = false; return }
+                path.move(to: Self.project(next))
+                current = next
+                start = next
+            case .addLineToPoint:
+                let next = mapped(points[0])
+                guard usable(next, from: start) else { valid = false; return }
+                path.addLine(to: Self.project(next))
+                current = next
+                remaining -= 1
+            case .addQuadCurveToPoint:
+                let control = mapped(points[0]), end = mapped(points[1])
+                guard usable(control, from: start), usable(end, from: start) else { valid = false; return }
+                valid = Self.append(current, (current + 2 * control) / 3, (end + 2 * control) / 3, end,
+                                    to: path, remaining: &remaining)
+                current = end
+            case .addCurveToPoint:
+                let b = mapped(points[0]), c = mapped(points[1]), end = mapped(points[2])
+                guard usable(b, from: start), usable(c, from: start), usable(end, from: start) else {
+                    valid = false; return
+                }
+                valid = Self.append(current, b, c, end, to: path, remaining: &remaining)
+                current = end
+            case .closeSubpath:
+                path.closeSubpath()
+                current = start
+            @unknown default:
+                valid = false
+            }
+        }
+        return valid ? path.copy() : nil
     }
 
     private static func project(_ p: SIMD3<Double>) -> CGPoint {

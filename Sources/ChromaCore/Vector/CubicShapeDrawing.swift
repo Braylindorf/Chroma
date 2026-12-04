@@ -1,12 +1,13 @@
 import CoreGraphics
 
-/// Paint geometry in shape space, before the layer transform. Open contours always get a centered stroke.
+/// Paint geometry in shape space, before the layer transform. Boolean strokes follow the resolved boundary.
 struct CubicShapeDrawing {
     let fill: CGPath?
     let stroke: CGPath?
 
     init(_ outline: CubicOutline, shape: ShapeContent) {
-        let path = outline.cgPath
+        let domain = shape.initialPathFillBounds
+        let path = outline.drawing(initialFill: domain)
         fill = (shape.fill?.a ?? 0) > 0 ? path : nil
         guard (shape.stroke?.a ?? 0) > 0, shape.strokeWidth.isFinite, shape.strokeWidth > 0 else {
             stroke = nil
@@ -17,7 +18,15 @@ struct CubicShapeDrawing {
             ShapeRenderer.strokeOutline(path, width: width, closed: false)
         }
 
-        if shape.strokeAlignment == .center {
+        if outline.usesBooleanGeometry || domain != nil {
+            stroke = outline.cachedStroke(domain: domain, width: shape.strokeWidth, alignment: shape.strokeAlignment) {
+                if shape.strokeAlignment == .center { return stroked(path, width: shape.strokeWidth) }
+                let wide = stroked(path, width: shape.strokeWidth * 2)
+                return shape.strokeAlignment == .inside
+                    ? wide.intersection(path, using: .winding)
+                    : wide.subtracting(path, using: .winding)
+            }
+        } else if shape.strokeAlignment == .center {
             stroke = stroked(path, width: shape.strokeWidth)
         } else {
             let closed = CubicOutline.cgPath(for: outline.subpaths.filter(\.isClosed))

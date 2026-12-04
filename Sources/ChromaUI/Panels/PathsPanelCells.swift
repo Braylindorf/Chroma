@@ -133,7 +133,9 @@ final class PathThumbnailView: NSView {
 
     func show(_ path: VectorPath, canvas: IntSize) {
         guard path != self.path || canvas != self.canvas else { return }
-        if path.subpaths != self.path?.subpaths { outline = path.cgPath }
+        if path.subpaths != self.path?.subpaths || path.initialFill != self.path?.initialFill || canvas != self.canvas {
+            outline = path.filledPath(in: IntRect(origin: .zero, size: canvas).cgRect)
+        }
         self.path = path
         self.canvas = canvas
         needsDisplay = true

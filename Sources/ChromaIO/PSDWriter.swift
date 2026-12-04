@@ -63,8 +63,8 @@ enum PSDWriter {
                         }
                     }
                 } else if let gradient {
-                    length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(bounds.width),
-                                                        rows: bounds.height, count: 1, large: large) { _, row, output in
+                    length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
+                                                             rows: bounds.height, depth: depth, large: large) { _, row, output in
                         layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
                             gradient.color(at: IntPoint(x: bounds.x + $0, y: bounds.y + row)).premultiplied
                         }

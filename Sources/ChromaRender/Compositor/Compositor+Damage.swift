@@ -9,7 +9,7 @@ struct CompositeDamage {
 
     private var rasters: [LayerID: Raster] = [:]
     private var masks: [LayerID: UInt64] = [:]
-    private var vectorMasks: [LayerID: (revision: UInt64, bounds: IntRect)] = [:]
+    private var vectorMasks: [LayerID: (revision: UInt64, bounds: IntRect, inverted: Bool)] = [:]
 
     mutating func update(_ layers: [Layer], within bounds: IntRect) -> IntRect? {
         var dirty: IntRect?
@@ -38,9 +38,9 @@ struct CompositeDamage {
             let before = vectorMasks[layer.id]
             let current = layer.vectorMask.flatMap { $0.affectsCoverage ? $0 : nil }
             if before?.revision != current?.revision {
-                vectorMasks[layer.id] = current.map { ($0.revision, $0.bounds) }
+                vectorMasks[layer.id] = current.map { ($0.revision, $0.bounds, $0.isInverted) }
                 // Enabling or removing the clip changes the previously unbounded coverage.
-                if let before, let current {
+                if let before, let current, before.inverted == current.isInverted {
                     dirty = dirty.union(before.bounds.union(current.bounds))
                 } else {
                     dirty = dirty.union(bounds)

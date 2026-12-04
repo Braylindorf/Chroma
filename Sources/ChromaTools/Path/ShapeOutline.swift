@@ -148,7 +148,8 @@ final class ShapeOutlineEditor {
         guard let shape = edit.outline.shape(drawing: draft) else { return refuse(ctx) }
         if shape != edit.shown {
             let raster: RasterContent
-            if let delta = edit.outline.path.wholePixelMove(to: draft), case .shape(_, var drawn) = edit.original {
+            if shape.initialPathFillBounds == nil, let delta = edit.outline.path.wholePixelMove(to: draft),
+               case .shape(_, var drawn) = edit.original {
                 drawn.offset = drawn.offset + delta
                 raster = drawn
             } else {

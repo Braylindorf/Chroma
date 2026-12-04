@@ -221,13 +221,13 @@ final class CMYKCanvas {
             let maskRect: IntRect?
             let maskTex: (any MTLTexture)?
             let outside: Float
-            if let vector = coverage.vector {
-                let crop = vector.bounds.intersection(region)
+            if coverage.vector != nil {
+                let crop = coverage.vectorCrop.intersection(region)
                 maskRect = crop
                 let binding = try context.layerTextures.binding(for: coverage, rect: crop, factor: 1,
                                                                 word: word, context: context)
                 maskTex = binding?.texture
-                outside = 0
+                outside = Float(coverage.vectorOutside) / 255
             } else {
                 maskRect = mask.map { $0.bounds.offset(by: $0.origin).intersection(region) }
                 if let mask, let maskRect, !maskRect.isEmpty {

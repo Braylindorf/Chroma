@@ -151,7 +151,7 @@ public enum ShapeRenderer {
             if closed { p.closeSubpath() }
             return p
         case .cubicPath(let outline):
-            return outline.cgPath
+            return outline.drawing(initialFill: shape.initialPathFillBounds)
         }
     }
 

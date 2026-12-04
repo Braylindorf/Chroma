@@ -111,6 +111,9 @@ or at document resolution for readback. `LayerTextureStore` keys these uploads b
 pixel-mask placement and default, grid, crop and precision. The composite samples the product through
 its existing mask input, including for clipping bases, adjustment layers, groups and styles. CPU
 sampling uses bounded vector tiles. Native ink rendering uses the same combined coverage.
+A mask resolves its Boolean boundary before placement or perspective subdivision. For an inverted area,
+`LayerCoverage` samples outside the boundary and preserves the pixel mask's outside code. Projective placement
+and affine translation reuse the source boundary.
 
 Word layer masks upload as R16Unorm for direct sampling and use an R32Float box reduction for
 coarse display. `LayerTextureStore` caches whether a word-mask revision is fully revealing. A fully
@@ -291,10 +294,11 @@ exact UInt16. Uniform text uses the single-color line drawing path.
 
 A cubic shape's `CubicOutline` stores subpaths and their handles in untransformed document pixels.
 `ShapeContent.transform` maps that outline to the canvas. Its `rect` does not define the outline.
-`CubicShapeDrawing` fills by nonzero winding, including the implicit closing edge of open contours,
-matching Fill Path and Make Selection. Holes have the opposite winding. Open contours always get a
-centered stroke. Closed contours use their combined winding region for inside and outside alignment.
-Move and discrete pixel permutations can reuse cached samples. Affine scaling redraws the Béziers
+`CubicShapeDrawing` fills by nonzero winding, including the implicit closing edge of open contours.
+For outlines without operations, open contours get a centered stroke and closed contours use their
+combined winding region for inside and outside alignment. A Boolean shape fills and strokes the
+resolved boundary. Its local area and most recent stroke geometry are cached on the immutable outline.
+The shape's painted alpha supplies Move hit testing. Move and discrete pixel permutations can reuse cached samples. Affine scaling redraws the Béziers
 in the document format, including exact UInt16.
 
 RGB-backed precise readback and export render in chunks, including the halo each effect needs across chunk edges. See [LayerStyleChunkingTests](../../Tests/ChromaRenderTests/LayerStyleChunkingTests.swift).

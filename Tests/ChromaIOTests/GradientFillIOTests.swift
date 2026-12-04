@@ -128,3 +128,67 @@ func gradientFillPSDAndPSBRoundTrip(fileExtension: String) throws {
     var truncated = ByteReader(Data(bytes("CstS").dropLast()))
     #expect(throws: IOError.self) { try PSDAdjustments.read("GdFl", from: &truncated) }
 }
+
+/// A mask that starts full and subtracts an area clips the gradient outside that area. It has no finite bounds,
+/// so the gradient keeps the canvas as its reference, and a PSD keeps the mask's contours.
+@Test(arguments: [true, false])
+func gradientFillKeepsAVectorMaskWithContourOperations(startsFilled: Bool) throws {
+    func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ operation: PathOperation?) -> Subpath {
+        Subpath(anchors: [CGPoint(x: x, y: y), CGPoint(x: x + w, y: y), CGPoint(x: x + w, y: y + h), CGPoint(x: x, y: y + h)]
+            .map { PathAnchor($0) }, isClosed: true, operation: operation)
+    }
+    let hole = rect(6, 2, 4, 4, .subtract)
+    let path = VectorPath(name: "Clip", subpaths: startsFilled ? [hole] : [rect(2, 1, 12, 6, nil), hole])
+    let fill = GradientFill(angle: 0)
+    var layer = Layer(name: "Gradient Fill", content: .gradientFill(fill))
+    layer.vectorMask = try #require(VectorMask(path: path))
+    let doc = Document(size: IntSize(width: 20, height: 8), layers: [layer])
+    #expect(fill.bounds(in: doc.bounds, for: layer)
+        == (startsFilled ? doc.bounds : IntRect(x: 2, y: 1, width: 12, height: 6)))
+    let cpu = CPUComposite(doc)
+    #expect(cpu.pixel(at: IntPoint(x: 4, y: 3)).w == 1)
+    #expect(cpu.pixel(at: IntPoint(x: 7, y: 3)).w == 0)
+    #expect(cpu.pixel(at: IntPoint(x: 18, y: 3)).w == (startsFilled ? 1 : 0))
+    var flat = PixelBuffer(width: doc.size.width, height: doc.size.height)
+    for y in 0..<flat.height {
+        for x in 0..<flat.width { flat.setPixel(x, y, cpu.pixel(at: IntPoint(x: x, y: y))) }
+    }
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("cutout.psd")
+        try DocumentIO.writePSD(doc, flattened: flat, to: url)
+        let opened = try DocumentIO.read(from: url)
+        let mask = try #require(opened.layers.first?.vectorMask)
+        #expect(opened.layers.first?.kind == .gradientFill)
+        #expect(mask.path.subpaths.map(\.operation) == path.subpaths.map(\.operation))
+        #expect(mask.path.startsFilled == startsFilled)
+        let again = CPUComposite(opened)
+        for y in 0..<doc.size.height {
+            for x in 0..<doc.size.width {
+                let point = IntPoint(x: x, y: y)
+                #expect(again.pixel(at: point) == cpu.pixel(at: point))
+            }
+        }
+    }
+}
+
+/// The vector mask record's invert flag and unknown operations have no editable counterpart here.
+@Test func psdVectorMaskRecordsChromaDoesNotDefineAreRefused() throws {
+    let square = Subpath(anchors: [CGPoint(x: 1, y: 1), CGPoint(x: 5, y: 1), CGPoint(x: 5, y: 5)].map { PathAnchor($0) },
+                         isClosed: true)
+    let size = IntSize(width: 8, height: 8)
+    let mask = try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [square])))
+    let data = try #require(try PSDPathResources.writeVectorMask(mask, size: size))
+    func read(_ offset: Int?, _ value: UInt8) throws -> VectorMask? {
+        var changed = data
+        if let offset { changed[offset] = value }
+        var reader = ByteReader(changed)
+        return try PSDPathResources.vectorMask(&reader, size: size)
+    }
+    // An 8-byte header, two 26-byte records, then the length record: selector, count, operation, rule.
+    let length = 8 + 2 * 26
+    #expect(try read(nil, 0) != nil)
+    #expect(try read(7, 1) == nil)
+    #expect(try read(length + 5, 4) == nil)
+    #expect(try read(length + 7, 3) == nil)
+    #expect(try read(8 + 26 + 3, 2) == nil)
+}

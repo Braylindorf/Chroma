@@ -101,9 +101,12 @@ must be finite with magnitude at most one billion document pixels. Text override
 split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A layer’s optional `vectorMask`
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
 projective mapping. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
-midpoints, alpha, finite colors, angle, scale and center offset. Documents with no declared features use the corresponding base version and omit
-the feature fields. PSD exports editable text through its rendered layer pixels. Vector clipping uses
-a pixel mask combined with any enabled pixel mask, except for representable Gradient Fill vector masks.
+midpoints, alpha, finite colors, angle, scale and center offset. Operations, even-odd components and
+initial fill overrides on document paths, cubic shapes and vector masks require `path-operations`.
+Boolean document paths use the same limits as cubic outlines. Shapes created from initially filled paths
+store the local canvas in `initialPathFillBounds`. Documents with no declared features use the corresponding
+base version and omit the feature fields. PSD exports editable text through its rendered layer pixels. Vector
+clipping uses a pixel mask combined with any enabled pixel mask, except for representable Gradient Fill vector masks.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and
@@ -208,10 +211,18 @@ the decoded planes in a temporary file so it can read the corresponding rows fro
 | Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. The reader maps recognized descriptor fields into Chroma’s model. |
 | Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. On import, a vector-masked solid shape can use its cached pixels so the fill retains its original coverage. |
 | Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |
-| Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions. A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and imports geometry without PSD clipping, Boolean path operations, symmetry or shape origination data. |
+| Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions. A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and retains component operations and fill rules. Clipping, symmetry and shape origination are outside document-path exchange. |
 | User slices and color samplers | [`PSDAnnotationResources`](../../Sources/ChromaIO/PSDAnnotationResources.swift) writes version 6 of resource 1050 and reads versions 6, 7 and 8. User slice bounds, names and order survive. Auto and layer slices and web metadata are omitted. Sampler positions and order use resource 1073 (version 3 on write, versions 1–3 on read). The reader also accepts legacy resource 1038 and skips alpha-channel DisplayInfo (1077). Sampler readout settings are outside the document model. [`Document.validateAnnotations`](../../Sources/ChromaCore/Model/Annotations.swift) clips imported slices, drops off-canvas samplers and enforces the sampler limit. |
 | Document guides | [`PSDGuideResource`](../../Sources/ChromaIO/PSDGuideResource.swift) reads and writes resource 1032. Guide positions round to the nearest signed 1/32 pixel, including positions outside the canvas. Non-finite positions and rounded values outside the representable range are omitted. The last valid resource supplies the guide list when the file contains duplicates. |
 | Other document state | [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes resolution, aspect, global light and applicable profile data. The native pixel selection and selected-layer set remain native-format fields. |
+
+PSD/PSB length records carry the component operation after the knot count. The extended values are
+−1 for continuation, 0 for Exclude, 1 for Combine, 2 for Subtract and 3 for Intersect. The next word
+supplies even-odd (1) or nonzero winding (2). Unknown values use continuation and winding defaults
+while retaining the contour. A conventional leading Combine in a single winding component is implicit.
+
+The zero-filled legacy length record uses even-odd. Selector 8 specifies the initial fill with 0 for
+empty and 1 for full coverage.
 
 [`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) skips invalid optional path, guide, slice and sampler
 payloads inside valid resource boundaries. Invalid resource framing can prevent opening the file.

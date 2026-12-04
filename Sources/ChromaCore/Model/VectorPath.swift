@@ -32,14 +32,37 @@ public struct PathAnchor: Codable, Sendable, Hashable {
     public var hasOutHandle: Bool { outHandle != point }
 }
 
+/// How a component's filled area changes the accumulated path area.
+public enum PathOperation: String, Codable, Sendable, Hashable {
+    case combine, subtract, intersect, exclude
+}
+
+/// The fill rule within one path component.
+public enum PathComponentFillRule: String, Codable, Sendable, Hashable {
+    case winding, evenOdd
+}
+
 /// A connected run of cubic Bézier segments.
 public struct Subpath: Codable, Sendable, Hashable {
     public var anchors: [PathAnchor]
     public var isClosed: Bool
+    /// Starts a component. A nil operation continues the previous component, or starts the first.
+    public var operation: PathOperation?
+    /// The rule set by the first contour of a component. Nil means nonzero winding.
+    public var fillRule: PathComponentFillRule?
+
+    package var usesBooleanGeometry: Bool { operation != nil || fillRule == .evenOdd }
 
     public init(anchors: [PathAnchor] = [], isClosed: Bool = false) {
         self.anchors = anchors
         self.isClosed = isClosed
+    }
+
+    public init(anchors: [PathAnchor] = [], isClosed: Bool = false, operation: PathOperation?,
+                fillRule: PathComponentFillRule? = nil) {
+        self.init(anchors: anchors, isClosed: isClosed)
+        self.operation = operation
+        self.fillRule = fillRule
     }
 }
 
@@ -49,6 +72,11 @@ public struct VectorPath: Codable, Sendable, Hashable, Identifiable {
     public var id: UUID
     public var name: String
     public var subpaths: [Subpath]
+    /// The imported initial fill, when it differs from the default inferred from the first operation.
+    public var initialFill: Bool?
+
+    package var startsFilled: Bool { initialFill ?? (subpaths.first?.operation == .subtract) }
+    package var usesBooleanGeometry: Bool { initialFill != nil || subpaths.contains(where: \.usesBooleanGeometry) }
 
     public init(id: UUID = UUID(), name: String, subpaths: [Subpath] = []) {
         self.id = id

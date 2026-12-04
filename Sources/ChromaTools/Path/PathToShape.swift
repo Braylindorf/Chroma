@@ -9,11 +9,11 @@ extension PathOps {
         private let canStroke: Bool
         private let canStrokeInside: Bool
 
-        package init(path: VectorPath?) {
-            self.init(path: path, outline: path.flatMap { CubicOutline(subpaths: $0.subpaths) })
+        package init(path: VectorPath?, canvas: IntRect = .zero) {
+            self.init(path: path, outline: path.flatMap { CubicOutline(subpaths: $0.subpaths) }, canvas: canvas)
         }
 
-        fileprivate init(path: VectorPath?, outline: CubicOutline?) {
+        fileprivate init(path: VectorPath?, outline: CubicOutline?, canvas: IntRect) {
             guard let path, !path.isEmpty else {
                 pathReason = "Draw or select a path first."
                 canFill = false
@@ -29,7 +29,14 @@ extension PathOps {
                 return
             }
             pathReason = nil
-            let geometry = outline.cgPath
+            let domain = path.startsFilled ? canvas.cgRect : nil
+            let geometry = outline.drawing(initialFill: domain)
+            if outline.usesBooleanGeometry || domain != nil {
+                canFill = !geometry.isEmpty
+                canStroke = canFill
+                canStrokeInside = canFill
+                return
+            }
             let bounds = geometry.boundingBoxOfPath
             canFill = outline.subpaths.contains(where: Self.enclosesArea)
             canStroke = bounds.width > 0 || bounds.height > 0
@@ -87,7 +94,7 @@ extension PathOps {
         ctx.finishReleasedPaint()
         let path = ctx.document.activePath
         let outline = path.flatMap { CubicOutline(subpaths: $0.subpaths) }
-        let availability = ShapeAvailability(path: path, outline: outline)
+        let availability = ShapeAvailability(path: path, outline: outline, canvas: ctx.document.bounds)
         let options = ctx.options.vector
         let foreground = ctx.foregroundColor
         if let reason = availability.reason(mode: ctx.document.colorMode, depth: ctx.document.bitDepth,
@@ -96,7 +103,8 @@ extension PathOps {
             return
         }
         guard let outline else { return }
-        let shape = options.styledShape(.cubicPath(outline), rect: .zero, document: ctx.document, foreground: foreground)
+        var shape = options.styledShape(.cubicPath(outline), rect: .zero, document: ctx.document, foreground: foreground)
+        if path?.startsFilled == true { shape.initialPathFillBounds = ctx.document.bounds.cgRect }
         let raster = ShapeRenderer.render(shape, colorSpace: ctx.document.colorSpace, format: ctx.document.pixelFormat)
         guard let bounds = raster.contentBounds() else {
             ctx.showMessage("The path produces no drawable shape at these settings.")

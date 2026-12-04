@@ -726,7 +726,7 @@ Commands, tool switches and Undo discard a path drag while the pointer is down. 
 Return or Escape with the pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
-Per-subpath Boolean operations and Free Transform Path are unavailable.
+Free Transform Path and controls for changing Boolean operations are unavailable.
 
 With Magnetic on, click to start, then move or drag along an edge. Click to fasten a point, Delete
 to step back, or hold Option to click a straight segment or drag freehand. Return fits an open
@@ -752,7 +752,15 @@ and their projective mapping. A group’s vector mask can transfer to its sole c
 when that child has no vector mask. Other masked groups require the group to retain its clip.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
-`PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's
+Path contours without an operation continue the preceding component. The first contour sets the component's
+fill rule, which defaults to nonzero winding. Combine, Subtract, Intersect and Exclude start components and
+apply their filled areas in order. Open contours close for area calculations. A leading Subtract starts
+from full coverage unless the file supplies an initial fill. Fill Path, Make Selection and thumbnails
+bound an initially filled path by the canvas. Make Shape carries that canvas boundary in shape space,
+so moving the shape moves the boundary with it. Stroke Path, the editing overlay and contour selection
+use the original Béziers.
+
+`PathOps` converts resolved area with feathering and ordinary selection modes, or traces the selection's
 50% coverage edge while keeping the opposite winding of holes. Make Work Path replaces the pixel selection
 with the traced path in one step. Fill Path offers feathering, antialiasing and an option to preserve pixel
 alpha. It clips the result to the pixel selection, honors transparency locks and uses color luma on a mask.
