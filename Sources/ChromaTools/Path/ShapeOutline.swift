@@ -2,7 +2,7 @@ import ChromaCore
 import CoreGraphics
 
 /// A curved shape layer's outline as the path tools edit it: in document pixels, through the layer's transform.
-struct ShapeOutline {
+struct ShapeOutline: Sendable {
     let layer: LayerID
     let shape: ShapeContent
     /// Its ID is the layer's.
@@ -120,8 +120,14 @@ final class ShapeOutlineEditor {
     func show(_ draft: VectorPath, _ ctx: any ToolContext) {
         guard let edit, edit.draft != draft else { return }
         self.edit?.draft = draft
-        guard let shape = edit.outline.shape(drawing: draft) else { return }
-        preview.submit(shape, colorSpace: ctx.document.colorSpace,
+        show(ctx) { draft }
+    }
+
+    /// Shows an outline worked out off the main thread.
+    func show(_ ctx: any ToolContext, drawing make: @escaping @Sendable () -> VectorPath?) {
+        guard let edit else { return }
+        let outline = edit.outline
+        preview.submit({ make().flatMap(outline.shape) }, colorSpace: ctx.document.colorSpace,
                        format: ctx.document.vectorRasterFormat(edit.outline.layer)) { [weak self] in
             self?.deliver($0)
         }

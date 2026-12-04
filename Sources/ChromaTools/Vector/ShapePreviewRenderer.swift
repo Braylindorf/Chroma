@@ -11,7 +11,7 @@ final class ShapePreviewRenderer: Sendable {
         let bounds: IntRect?
     }
 
-    private let worker = PreviewWorker<(raster: RasterContent, bounds: IntRect?)>("Chroma shape preview")
+    private let worker = PreviewWorker<(shape: ShapeContent, raster: RasterContent, bounds: IntRect?)?>("Chroma shape preview")
 
     func isLive(_ generation: UInt64) -> Bool { worker.isLive(generation) }
     func cancel() { worker.cancel() }
@@ -19,11 +19,19 @@ final class ShapePreviewRenderer: Sendable {
     /// Queues `shape` for rendering. `deliver` runs on the main actor with the result, unless `cancel()` came first.
     func submit(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat,
                 deliver: @escaping @MainActor @Sendable (Result) -> Void) {
+        submit({ shape }, colorSpace: colorSpace, format: format, deliver: deliver)
+    }
+
+    /// The same for a shape worked out on the worker. Nil shows nothing.
+    func submit(_ make: @escaping @Sendable () -> ShapeContent?, colorSpace: CGColorSpace, format: PixelFormat,
+                deliver: @escaping @MainActor @Sendable (Result) -> Void) {
         worker.submit({
+            guard let shape = make() else { return nil }
             let raster = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format)
-            return (raster, raster.contentBounds())
+            return (shape, raster, raster.contentBounds())
         }, deliver: { output, generation in
-            deliver(Result(generation: generation, shape: shape, raster: output.raster, bounds: output.bounds))
+            guard let output else { return }
+            deliver(Result(generation: generation, shape: output.shape, raster: output.raster, bounds: output.bounds))
         })
     }
 }

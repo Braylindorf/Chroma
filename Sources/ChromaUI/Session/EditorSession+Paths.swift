@@ -36,6 +36,7 @@ public extension EditorSession {
 
     /// Deletes a saved path, the Work Path or the active layer's vector mask.
     func deletePath(_ id: UUID) {
+        PathTools.discardTransform(ofPath: id, in: self)
         preparePathCommand()
         if let layer = document.activeLayerID, id == document.vectorMaskPath?.id { deleteVectorMask(layer); return }
         guard document.path(id) != nil else { return }

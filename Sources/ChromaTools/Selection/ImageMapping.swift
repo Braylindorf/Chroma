@@ -16,7 +16,9 @@ struct ImageMapping: Sendable {
         inverse = forward.inverse
     }
 
-    init?(source: IntRect, quad: [CGPoint]) {
+    init?(source: IntRect, quad: [CGPoint]) { self.init(source: source.cgRect, quad: quad) }
+
+    init?(source: CGRect, quad: [CGPoint]) {
         guard !source.isEmpty, quad.count == 4, quad.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
         let (a, b, c, d) = (quad[0], quad[1], quad[2], quad[3])
         // A homography with a pole inside the source cannot map a convex bounded rectangle.
@@ -38,7 +40,7 @@ struct ImageMapping: Sendable {
         let width = Double(source.width), height = Double(source.height)
         let sourceToUnit = simd_double3x3(
             SIMD3(1 / width, 0, 0), SIMD3(0, 1 / height, 0),
-            SIMD3(-Double(source.x) / width, -Double(source.y) / height, 1)
+            SIMD3(-Double(source.minX) / width, -Double(source.minY) / height, 1)
         )
         forward = unitToQuad * sourceToUnit
         inverse = forward.inverse

@@ -16,7 +16,7 @@ final class VectorMaskOutlineEditor {
         var shownDraft: VectorPath
     }
 
-    private let preview = PreviewWorker<VectorMask?>("Chroma vector mask preview")
+    private let preview = PreviewWorker<(mask: VectorMask, draft: VectorPath)?>("Chroma vector mask preview")
     private var edit: Edit?
     private weak var context: (any ToolContext)?
 
@@ -40,14 +40,22 @@ final class VectorMaskOutlineEditor {
     func show(_ draft: VectorPath, _ ctx: any ToolContext) {
         guard let edit, edit.draft != draft else { return }
         self.edit?.draft = draft
-        let original = edit.original
-        preview.submit({ original.replacingOutline(with: draft) }, deliver: { [weak self] mask, generation in
-            self?.deliver(mask, of: draft, generation)
+        show(ctx) { draft }
+    }
+
+    /// Shows an outline worked out off the main thread.
+    func show(_ ctx: any ToolContext, drawing make: @escaping @Sendable () -> VectorPath?) {
+        guard let original = edit?.original else { return }
+        preview.submit({
+            guard let draft = make(), let mask = original.replacingOutline(with: draft) else { return nil }
+            return (mask, draft)
+        }, deliver: { [weak self] made, generation in
+            if let made { self?.deliver(made.mask, of: made.draft, generation) }
         })
     }
 
-    private func deliver(_ mask: VectorMask?, of draft: VectorPath, _ generation: UInt64) {
-        guard let mask, let edit, let ctx = context, preview.isLive(generation),
+    private func deliver(_ mask: VectorMask, of draft: VectorPath, _ generation: UInt64) {
+        guard let edit, let ctx = context, preview.isLive(generation),
               edit.revision == ctx.structureRevision, holdsEdit(edit, ctx) else { return }
         put(mask, of: draft, edit, ctx)
     }

@@ -29,7 +29,7 @@ struct PenShapeFixture {
         app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: defaults), files: [])
         app.foregroundColor = RGBA(r: 1, g: 0, b: 0)
         if shapes { app.toolOptions.vector = try app.toolOptions.vector.drawingPenShapes() }
-        session = EditorSession(document: document, name: "Pen shape", app: app)
+        session = EditorSession(document: document, name: "Pen shape", app: app, viewDefaults: defaults)
         session.viewport = Viewport(zoom: 2, center: .zero)
     }
 

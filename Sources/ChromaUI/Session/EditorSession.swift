@@ -268,11 +268,14 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored let pathRows = PathRowsModel()
     /// Bumped when the active tool's overlay should be redrawn.
     public private(set) var overlayRevision = 0
-    /// Whether a Free Transform is pending (the Move options bar's checkbox). Written only when it changes.
+    /// Whether a Free Transform of layers or of a path is pending (the options bar's checkbox). Written only when it changes.
     public private(set) var isFreeTransforming = false
     public private(set) var freeTransformMode: TransformMode?
     /// The contours Path Selection has selected (its options bar). Written only when they change, so never during a drag.
     private(set) var selectedContours: Set<Int> = []
+    /// What the transform commands do with the path under the active path tool. Nil when they take the layers. Written
+    /// only when it changes.
+    private(set) var pathTransform: PathTransformFacts?
     @ObservationIgnored var lastLayerTransform: TransformRepeat?
     @ObservationIgnored private var transformSelectionCoverage: (revision: UInt64, isHard: Bool)?
 
@@ -330,6 +333,7 @@ public final class EditorSession: Identifiable, ToolContext {
         layerRows.update(from: document, paintTarget: paintTarget)
         pathRows.update(from: document)
         refreshMenuFacts()
+        refreshPathTransform()
     }
 
     /// Keeps at most `limit` history entries. Not an edit: the document, its saved state and pending tool work stay.
@@ -458,7 +462,17 @@ public final class EditorSession: Identifiable, ToolContext {
         overlayRevision += 1
         refreshFreeTransformState()
         refreshSelectedContours()
+        refreshPathTransform()
         onOverlayInvalidate?()
+    }
+
+    func refreshPathTransform() {
+        // A tool made for the other kind of document is about to be replaced.
+        let tool = usingInkTools == (document.colorMode == .cmyk) ? toolCache[app.activeToolID] : nil
+        // A gesture changes the path once, on release.
+        guard tool?.hasPendingState != true || isFreeTransforming else { return }
+        let facts = PathTools.transformFacts(for: app.activeToolID, tool: tool, in: self)
+        if facts != pathTransform { pathTransform = facts }
     }
 
     private func refreshSelectedContours() {
@@ -734,6 +748,7 @@ public final class EditorSession: Identifiable, ToolContext {
             refreshMenuFacts()
             refreshPathPaintAvailability()
             refreshSelectedContours()
+            refreshPathTransform()
         }
         if pixels {
             pixelRevision += 1

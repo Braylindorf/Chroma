@@ -26,6 +26,7 @@ extension EditorSession {
     }
 
     func deleteVectorMask(_ id: LayerID) {
+        PathTools.discardTransform(ofPath: id.raw, in: self)
         editVectorMask("Delete Vector Mask", unless: { $0.editVectorMask(for: id) }) { try $0.removeVectorMask(for: id) }
     }
 

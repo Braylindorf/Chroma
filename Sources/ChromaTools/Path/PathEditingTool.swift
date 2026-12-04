@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 @MainActor
-final class PathEditingTool: Tool {
+final class PathEditingTool: Tool, SnapFeedbackProviding {
     private enum Edit {
         case append(PathAnchorIndex, closing: Bool, curvature: Bool)
         case freeform
@@ -44,17 +44,17 @@ final class PathEditingTool: Tool {
     private var gesture: Gesture?
     private lazy var magneticTrace = MagneticTraceGesture()
     private var magneticGesture: Gesture?
-    private var trackedPath: VectorPath?
+    var trackedPath: VectorPath?
     /// The shape layer `trackedPath` is the outline of (nil: it is a document path or a vector mask).
-    private var trackedLayer: LayerID?
-    private var selected: Set<PathAnchorIndex> = []
-    private var selectedSubpaths: Set<Int> = []
+    var trackedLayer: LayerID?
+    var selected: Set<PathAnchorIndex> = []
+    var selectedSubpaths: Set<Int> = []
     private var drawing: Int?
     private var pointer: CGPoint?
     private var modifiers: ToolModifiers = []
-    private var hover: PathHit?
-    private let shapes = ShapeOutlineEditor()
-    private let masks = VectorMaskOutlineEditor()
+    var hover: PathHit?
+    let shapes = ShapeOutlineEditor()
+    let masks = VectorMaskOutlineEditor()
     let merge = ContourMerge()
     /// The shape layer being drawn. It outlives closing and undo, which can leave the contour open again.
     private var contourLayer: LayerID?
@@ -63,8 +63,17 @@ final class PathEditingTool: Tool {
     /// Shape layers this tool began. One with a single anchor draws nothing and goes when drawing ends.
     private var begun: Set<LayerID> = []
 
+    /// The open Free Transform of the path.
+    var transform: PathTransform? {
+        didSet { if transform == nil { readout.close() } }
+    }
+    let readout = TransformReadout()
+    /// What the transform commands move, for the path and selection it was worked out for.
+    var lastScope: (path: VectorPath, contours: Set<Int>, anchors: Set<PathAnchorIndex>, scope: PathTransformScope?)?
+
     init(_ id: ToolID) { self.id = id }
-    var hasPendingState: Bool { gesture != nil || magneticGesture != nil }
+    var hasPendingState: Bool { gesture != nil || magneticGesture != nil || transform != nil }
+    var snapFeedback: SnapFeedback? { transform?.snapFeedback }
 
     private var effectiveID: ToolID {
         guard id == .pen else { return id }
@@ -76,22 +85,22 @@ final class PathEditingTool: Tool {
     private static func draws(_ id: ToolID) -> Bool { id == .pen || id == .curvaturePen || id == .freeformPen }
 
     /// The selected document path or vector mask, or the outline of the active curved shape layer.
-    private func target(_ ctx: any ToolContext) -> VectorPath? {
+    func target(_ ctx: any ToolContext) -> VectorPath? {
         ctx.document.activePath ?? shapes.outline(in: ctx.document)?.path
     }
 
-    private func track(_ path: VectorPath?, _ ctx: any ToolContext) {
+    func track(_ path: VectorPath?, _ ctx: any ToolContext) {
         trackedPath = path
         trackedLayer = path != nil && ctx.document.activePath == nil ? ctx.document.activeLayerID : nil
     }
 
     /// Whether the tool's selection means the contours of `path`, however they combine.
-    private func tracks(_ path: VectorPath) -> Bool {
+    func tracks(_ path: VectorPath) -> Bool {
         guard let trackedPath else { return false }
         return trackedPath == path || trackedPath.hasSameContours(as: path)
     }
 
-    private func sync(_ ctx: any ToolContext) {
+    func sync(_ ctx: any ToolContext) {
         let path = target(ctx)
         if trackedPath != path, let path, tracks(path) {
             // Undo and Redo of an operation leave the contours, and so what is selected, as they are.
@@ -163,6 +172,13 @@ final class PathEditingTool: Tool {
     }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            takeTyped(ctx)
+            transform.mouseDown(e.location, zoom: ctx.viewport.zoom, option: e.modifiers.contains(.option),
+                                snapper: ctx.makeSnapper(excluding: transform.snapExclusions))
+            return
+        }
         if id == .freeformPen, magneticGesture != nil || (e.input?.options ?? ctx.options).path.magnetic {
             magneticDown(e, ctx)
             return
@@ -340,6 +356,8 @@ final class PathEditingTool: Tool {
     }
 
     func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform { transform.update(e, ctx); return }
         if magneticGesture != nil {
             guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
             magneticTrace.mouseDragged(e, ctx)
@@ -478,6 +496,13 @@ final class PathEditingTool: Tool {
     }
 
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            transform.update(event, ctx)
+            transform.endDrag()
+            ctx.invalidateOverlay()
+            return
+        }
         if magneticGesture != nil {
             guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
             magneticTrace.mouseUp(event, ctx)
@@ -491,6 +516,7 @@ final class PathEditingTool: Tool {
     }
 
     func commitPending(_ ctx: any ToolContext) {
+        if transform != nil { commitTransform(ctx); return }
         if magneticGesture != nil { finishMagnetic(closed: false, ctx); return }
         guard let g = gesture else { return }
         gesture = nil
@@ -567,6 +593,7 @@ final class PathEditingTool: Tool {
 
     func cancelPending(_ ctx: any ToolContext) {
         guard hasPendingState else { return }
+        if transform != nil { endTransform(ctx); return }
         if magneticGesture != nil {
             magneticTrace.reset()
             magneticGesture = nil
@@ -576,12 +603,13 @@ final class PathEditingTool: Tool {
         ctx.invalidateOverlay()
     }
 
-    private func cancelEdits(_ ctx: any ToolContext) {
+    func cancelEdits(_ ctx: any ToolContext) {
         shapes.cancel(ctx)
         masks.cancel(ctx)
     }
 
     func deactivate(_ ctx: any ToolContext) {
+        if transform != nil { commitTransform(ctx) }
         cancelPending(ctx)
         discardUnfinishedLayer(ctx)
         drawing = nil
@@ -592,9 +620,13 @@ final class PathEditingTool: Tool {
         modifiers = []
     }
 
-    func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) { cancelPending(ctx) }
+    func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
+        if transform != nil { resolveTransform(removing: layers, ctx) } else { cancelPending(ctx) }
+    }
 
     func mouseMoved(_ event: ToolEvent, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        guard transform == nil else { return }
         if magneticGesture != nil {
             guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
             magneticTrace.mouseMoved(event, ctx)
@@ -614,6 +646,12 @@ final class PathEditingTool: Tool {
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        discardIfStale(ctx)
+        if let transform {
+            self.modifiers = modifiers
+            transform.modifiersChanged(modifiers, ctx)
+            return
+        }
         if magneticGesture != nil {
             guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
             magneticTrace.modifiersChanged(modifiers, ctx)
@@ -624,6 +662,7 @@ final class PathEditingTool: Tool {
     }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
+        if transform != nil { return .move }
         let drawing = contour(ctx)
         return switch (effectiveID, hover) {
         case (.pen, .anchor(let index)) where index.subpath == drawing && index.anchor == 0
@@ -641,6 +680,7 @@ final class PathEditingTool: Tool {
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
+        if let transform, transform.revision == ctx.structureRevision { return transformOverlay(transform, ctx) }
         if let g = magneticGesture, magneticTrace.matches(ctx) {
             return [.pathGeometry(g.original, selected: [])] + magneticTrace.overlay()
         }
@@ -674,6 +714,8 @@ final class PathEditingTool: Tool {
     }
 
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+        discardIfStale(ctx)
+        if transform != nil { return transformKey(key, ctx) }
         if magneticGesture != nil {
             switch key {
             case .return: finishMagnetic(closed: false, ctx)

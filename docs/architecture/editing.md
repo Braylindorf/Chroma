@@ -495,6 +495,7 @@ one worker's rules onto another kind of work.
 | Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
 | Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. A finished result shows even when a newer request has overtaken it, so the pixels follow a pointer that never rests. |
 | Vector mask preview | `Path/VectorMaskOutline.swift` | The same queue (`PreviewWorker`), building the dragged mask. |
+| Path perspective preview | `Path/PathTransform.swift` | The same queue, fitting the outline that the overlay draws. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
@@ -585,6 +586,11 @@ marquee selection, while a layer set moves whole layers. A locked or position-lo
 edit, as does a selected layer that is hidden. Perspective and Distort require each type layer in the
 set to be converted to a shape or rasterized. Shapes with an initial fill boundary require rasterizing.
 
+[`TransformBox`](../../Sources/ChromaTools/Selection/TransformBox.swift) is the box itself: corners, handles, drags,
+snapping, numbers and the reference point. `FreeTransform` moves layers with it and `PathTransform`
+[a path](#transforming-a-path). `TransformHost` is the tool that has one open, Move or a path tool, and the options bar
+and Edit ▸ Transform reach it through `SelectionTools`.
+
 `FreeTransform` sends one display-only sample for the set with `ctx.setTransformPreview(_:)`.
 `EditorSession.isFreeTransforming` drives the Move options bar's Free Transform checkbox. Turning it
 off applies the transform as Return does. Mode, the box's numbers and Interpolation appear while the box is open.
@@ -602,7 +608,7 @@ that resolves the gesture waits for this result before it takes its own snapshot
 The box is also numbers ([`TransformNumbers`](../../Sources/ChromaTools/Selection/TransformNumbers.swift)): the
 document position of its reference point in pixels, width and height in percent of the original, and an angle, a
 horizontal and a vertical skew in degrees. The sides are scaled, then skewed, then turned clockwise. Corners hold one
-number less than that, so `FreeTransform` keeps the numbers while the box is open: turning it keeps the skews, and any
+number less than that, so `TransformBox` keeps the numbers while the box is open: turning it keeps the skews, and any
 other drag keeps the angle. `set(_:to:in:)` changes one number about the reference point through the same `present` as a
 drag. A distorted box shows the numbers of the parallelogram through the middles of its edges, and an edit scales, turns
 or skews all four corners alike, so its distortion stays. An entry equal to the rounded number on show changes nothing.
@@ -619,7 +625,7 @@ step. `TransformPreview.referencePoint` carries it to `encodeTransformHandles`, 
 
 `TransformReadout` is what the fields observe. It is written when an edit or a drag ends and at most 30 times a second
 during one. Its `box` changes with each opened box, and an entry names the box it is for. `ScrubField.onTyping` reports a
-number that is still being typed, and the Move tool takes it in before the box is dragged, turned or applied, so it never
+number that is still being typed, and the tool takes it in before the box is dragged, turned or applied, so it never
 reaches another box or goes in twice. Return in a field enters the number and leaves the box open, and Escape there only
 puts the old number back.
 
@@ -773,12 +779,12 @@ off-canvas points.
 | Direct Selection | Moves anchors, handles or a segment's endpoints. Drag a marquee to pick anchors and hold Shift to add to the selection. |
 
 `PathEditingTool` keeps provisional geometry in the AppKit overlay during a gesture and writes it on release.
-Commands, tool switches and Undo discard a path drag while the pointer is down. For the Pen and Curvature Pen,
+Commands, tool switches and Undo discard a path drag while the pointer is down, but not an open
+[transform](#transforming-a-path). For the Pen and Curvature Pen,
 Return or Escape with the pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
 Undo and Redo between a contour’s anchors go on drawing it from the state they show, until it is ended.
-Free Transform Path is unavailable.
 
 With Magnetic on, click to start, then move or drag along an edge. Click to fasten a point, Delete
 to step back, or hold Option to click a straight segment or drag freehand. Return fits an open
@@ -887,6 +893,36 @@ builds the mask (combining contours can take longer than a pointer event) and pu
 writes one history step and cancelling puts the original mask back. Pixel and transparency locks refuse, as for
 every vector mask command. Hidden layers and masks that are off can be edited. Merge bounds a mask that starts
 filled by the canvas. A mask with no contour left reveals everything.
+
+### Transforming a path
+
+While a path tool is active, Free Transform, Edit ▸ Transform, the flips and Again act on what the tool edits: the
+visible document path, the active layer's vector mask or the outline of its curved shape. The layer's pixels stay as they
+are. Path Selection's selected contours or Direct Selection's selected anchors limit what moves, and with nothing selected
+the whole path does. The pens and the anchor tools always take the whole path, because the anchor they mark is the last
+one they touched. With no path to edit, the commands take the layers.
+
+`PathTools.transformFacts` answers what there is and why it can't be transformed. `EditorSession.pathTransform` keeps the
+answer for the menus and the options bar and is written only when it changes. Edit names the commands Free Transform Path
+and Transform Path, or Points when some anchors of a contour move and others stay. A document path needs no unlocked
+layer and works in native CMYK. A shape and a mask refuse as they do for their tools.
+
+`PathTransformScope` holds the contours or anchors that move and the box around them: around the curves, or around the
+anchors alone when only some of a contour move. Perspective and Distort need whole contours. A box with no width or
+height, around a straight line or one anchor, isn't scaled that way and refuses them too. `PathPlacement` is the map from
+the box to its corners. Affine maps move anchors and handles alike, so smooth anchors stay smooth. Perspective goes
+through `ShapeProjection`, which keeps straight segments and fits curves to within 0.02 px, so they can get more anchors.
+Contour operations and fill rules stay.
+
+A pointer event works out the corners and the map and checks the rectangle around all control points against the
+horizon and the coordinate limit. The overlay maps the path when it draws, or draws the last one that a `PreviewWorker`
+fitted for perspective, which may trail the box. A shape and a mask follow through the same previews as in a drag of
+their anchors, and their workers map the outline too.
+
+Return, another tool, layer or path and any other command apply the transform as one history step. Escape and Undo put
+back what was there. Deleting the path, its mask or its layer drops it. Delete does nothing while the box is open. Turns
+and flips go around the middle of the box, with no pixel grid to stay on. Again shares the session's last transform with
+layers.
 
 ## Crop
 
@@ -1006,6 +1042,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/ToolInvariantSweepTests.swift` | The same invariants from an independent harness, across tools × targets × gestures × interleavings |
 | `Tests/ChromaIntegrationTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
 | `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
+| `Tests/ChromaIntegrationTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
 | `Tests/ChromaIntegrationTests/PathSelectionContourTests.swift`, `ContourCommandTests.swift`, `Tests/ChromaCoreTests/ContourEditingTests.swift` | Path Selection's operations and Merge from the options bar on paths and shapes: coverage, component splits, refusals, Undo, files, commands during a drag |

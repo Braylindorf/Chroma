@@ -283,14 +283,47 @@ public extension EditorSession {
 
     // MARK: Image
 
-    func layerTransformReason(_ mode: TransformMode? = nil) -> String? {
-        mode?.usesProjectiveCorners == true ? menuFacts.perspectiveTransform : menuFacts.layerTransform
+    /// Free Transform and its submenu named for what they act on: layers, or the path under the active path tool.
+    var transformTitles: (free: String, submenu: String) {
+        guard let path = pathTransform else { return ("Free Transform", "Transform") }
+        return path.movesPoints ? ("Free Transform Points", "Transform Points") : ("Free Transform Path", "Transform Path")
     }
 
-    var transformAgainReason: String? { menuFacts.transformAgain }
+    func layerTransformReason(_ mode: TransformMode? = nil) -> String? {
+        let projective = mode?.usesProjectiveCorners == true
+        if let path = pathTransform { return projective ? path.perspectiveReason : path.reason }
+        return projective ? menuFacts.perspectiveTransform : menuFacts.layerTransform
+    }
+
+    var transformAgainReason: String? {
+        guard let path = pathTransform, let operation = lastLayerTransform else { return menuFacts.transformAgain }
+        return operation.isProjective ? path.perspectiveReason : path.reason
+    }
+    var turnReason: String? { pathTransform.map(\.reason) ?? menuFacts.layerTurn }
+    var flipReason: String? { pathTransform.map(\.reason) ?? menuFacts.layerFlip }
+
+    /// The document's own answer to `pathTransform`, for running a command.
+    private var currentPathTransform: PathTransformFacts? {
+        PathTools.transformFacts(for: activeToolID, tool: activeTool, in: self)
+    }
+
+    /// Applies a command to the path in one step, after the box that is open and anything else unfinished.
+    private func transformPath(_ path: PathTransformFacts, _ operation: TransformRepeat, named name: String) {
+        if let reason = operation.isProjective ? path.perspectiveReason : path.reason { showMessage(reason); return }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        PathTools.applyTransform(operation, named: name, with: activeToolID, in: self)
+    }
 
     func beginLayerTransform(_ mode: TransformMode? = nil) {
         finishReleasedPaint()
+        if let path = currentPathTransform {
+            if let reason = mode?.usesProjectiveCorners == true ? path.perspectiveReason : path.reason { showMessage(reason); return }
+            endPreviewIfNeeded()
+            if !isFreeTransforming { endPendingToolEdits() }
+            PathTools.beginTransform(with: activeToolID, mode: mode, in: self)
+            return
+        }
         if let reason = SelectionTools.layerTransformReason(in: document, mode: mode) {
             showMessage(reason)
             return
@@ -301,6 +334,10 @@ public extension EditorSession {
 
     func turnActiveLayer(_ turn: LayerTurn) {
         let operation = TransformRepeat.turn(turn)
+        if let path = currentPathTransform {
+            if !SelectionTools.turnOpenTransform(turn, in: self) { transformPath(path, operation, named: turn.title) }
+            return
+        }
         if let reason = SelectionTools.repeatTransformReason(operation, in: document,
                                                              hardSelection: hardInkTransformSelection()) {
             showMessage(reason)
@@ -314,6 +351,7 @@ public extension EditorSession {
 
     func transformAgain() {
         guard let operation = lastLayerTransform else { showMessage("Apply a transform first."); return }
+        if let path = currentPathTransform { transformPath(path, operation, named: "Transform Again"); return }
         if let reason = SelectionTools.repeatTransformReason(operation, in: document,
                                                              hardSelection: hardInkTransformSelection()) {
             showMessage(reason)
@@ -325,6 +363,10 @@ public extension EditorSession {
     }
 
     func flipActiveLayer(horizontal: Bool) {
+        if let path = currentPathTransform {
+            transformPath(path, .flip(horizontal: horizontal), named: horizontal ? "Flip Horizontal" : "Flip Vertical")
+            return
+        }
         if let reason = SelectionTools.flipLayerReason(in: document) {
             showMessage(reason)
             return

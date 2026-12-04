@@ -32,8 +32,8 @@ package enum ShapeProjection {
     }
 
     /// Contours that follow the mapped ones within `tolerance`.
-    static func project(_ contours: [Subpath], transform: CGAffineTransform = .identity,
-                        through matrix: simd_double3x3) throws(Failure) -> [Subpath] {
+    package static func project(_ contours: [Subpath], transform: CGAffineTransform = .identity,
+                                through matrix: simd_double3x3) throws(Failure) -> [Subpath] {
         var remaining = CubicOutline.elementLimit
         var side: FloatingPointSign?
         return try contours.map { contour throws(Failure) in

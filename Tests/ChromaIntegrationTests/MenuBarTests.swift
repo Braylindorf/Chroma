@@ -645,6 +645,69 @@ import Testing
         }
     }
 
+    /// Their titles, their reasons and what they act on follow the tool, the path and what is selected of it.
+    @Test func transformCommandsTakeThePathUnderAPathTool() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument()
+                let square = Subpath(anchors: [(4, 4), (14, 4), (14, 12), (4, 12)].map { PathAnchor(CGPoint(x: $0.0, y: $0.1)) }, isClosed: true)
+                let locked = "“Background” is position-locked."
+                await bar.expect("the layer is locked") { bar.item("Edit", "Free Transform")?.toolTip == locked }
+                s.setActiveTool(.pathSelection)
+                await bar.pass(3)
+                #expect(bar.item("Edit", "Free Transform")?.toolTip == locked, "there is no path to take")
+                s.perform("Path") { $0.editPath(VectorPath(name: "Work Path", subpaths: [square])) }
+                await bar.expect("the commands take the path") { bar.isEnabled("Edit", "Free Transform Path") }
+                #expect(bar.item("Edit", "Free Transform") == nil && bar.item("Edit", "Transform") == nil)
+                for title in ["Scale", "Rotate", "Skew", "Distort", "Perspective", "Rotate 180°", "Rotate 90° Clockwise",
+                              "Rotate 90° Counter Clockwise", "Flip Horizontal", "Flip Vertical"] {
+                    #expect(bar.isEnabled("Edit", "Transform Path", title), "\(title)")
+                }
+                #expect(bar.item("Edit", "Transform Path", "Again")?.toolTip == "Apply a transform first.")
+
+                bar.choose("Edit", "Transform Path", "Rotate 90° Clockwise")
+                let turned = [(13, 3), (13, 13), (5, 13), (5, 3)].map { CGPoint(x: $0.0, y: $0.1) }
+                #expect(s.history.current.name == "Rotate 90° Clockwise" && s.document.activePath?.subpaths.first?.anchors.map(\.point) == turned)
+                await bar.expect("Again repeats it") { bar.isEnabled("Edit", "Transform Path", "Again") }
+                #expect(bar.press(17, [.maskCommand, .maskShift]))
+                #expect(s.history.current.name == "Transform Again" && s.activeToolID == .pathSelection)
+                #expect(bar.press(17, .maskCommand))
+                #expect(s.isFreeTransforming && s.activeToolID == .pathSelection)
+                s.activeTool.cancelPending(s)
+
+                s.setActiveTool(.directSelection)
+                let corner = s.document.activePath?.subpaths.first?.anchors.first?.point ?? .zero
+                s.activeTool.mouseDown(ToolEvent(location: corner, viewLocation: corner), s)
+                s.activeTool.mouseUp(ToolEvent(location: corner, viewLocation: corner), s)
+                await bar.expect("one anchor is Points") { bar.isEnabled("Edit", "Free Transform Points") }
+                for title in ["Distort", "Perspective"] {
+                    let item = bar.item("Edit", "Transform Points", title)
+                    #expect(item?.isEnabled == false && item?.toolTip == "Perspective and Distort need whole contours. Select all their anchors.", "\(title)")
+                }
+                #expect(bar.isEnabled("Edit", "Transform Points", "Skew"))
+
+                s.setActiveTool(.move)
+                await bar.expect("the Move tool is for layers") { bar.item("Edit", "Free Transform")?.toolTip == locked }
+                #expect(bar.item("Edit", "Transform", "Skew")?.isEnabled == false)
+                s.setActiveTool(.pathSelection)
+                await bar.expect("back to the path") { bar.isEnabled("Edit", "Free Transform Path") }
+                s.undo(); s.undo(); s.undo()
+                await bar.expect("undoing the path leaves the layer") { bar.item("Edit", "Free Transform")?.toolTip == locked }
+                s.redo()
+                await bar.expect("and redoing brings the path back") { bar.isEnabled("Edit", "Free Transform Path") }
+                let path = s.document.activePath?.id
+                s.selectPath(nil)
+                await bar.expect("a path that isn't selected isn't taken") { bar.item("Edit", "Free Transform")?.toolTip == locked }
+                s.selectPath(path)
+                let other = bar.openDocument()
+                await bar.expect("another document has no path") { bar.item("Edit", "Free Transform")?.toolTip == locked }
+                AppModel.shared.activeSession = s
+                await bar.expect("this one still does") { bar.isEnabled("Edit", "Free Transform Path") }
+                #expect(other.history.entries.count == 1)
+            }
+        }
+    }
+
     @Test func shortcutsFollowTheDocumentAndItsDialogs() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

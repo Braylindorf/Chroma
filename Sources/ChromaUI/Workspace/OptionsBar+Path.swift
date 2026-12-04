@@ -9,6 +9,15 @@ struct PathFamilyControls: View {
     @State private var showsSelection = false
 
     var body: some View {
+        if session.isFreeTransforming {
+            FreeTransformToggle()
+            OpenTransformControls()
+        } else {
+            toolControls
+        }
+    }
+
+    @ViewBuilder private var toolControls: some View {
         switch tool {
         case .pen, .freeformPen, .curvaturePen:
             let session = session

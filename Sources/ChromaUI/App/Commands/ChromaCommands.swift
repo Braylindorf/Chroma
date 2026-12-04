@@ -46,6 +46,7 @@ struct MenuState: Equatable {
     var isEditingText = false
     var textActions = TextActions()
     var hasEditToCancel = false
+    var pathTransform: PathTransformFacts?
     var documentWindow = MenuWindowState.DocumentWindow()
 
     @MainActor init(_ app: AppModel) {
@@ -74,6 +75,7 @@ struct MenuState: Equatable {
         isPrinting = s.isPrinting
         lastFilter = s.lastFilter?.kind
         paintTarget = s.paintTarget
+        pathTransform = s.pathTransform
         hasLastSelection = s.lastSelection != nil
         canZoomIn = s.viewSummary.canZoomIn
         canZoomOut = s.viewSummary.canZoomOut
@@ -256,10 +258,10 @@ struct EditCommands: Commands {
                 Button("Stroke…") { s?.activeDialog = .stroke }
                     .disabledMenuItem(because: a?.stroke)
                 Divider()
-                Button("Free Transform") { s?.beginLayerTransform() }
+                Button(s?.transformTitles.free ?? "Free Transform") { s?.beginLayerTransform() }
                     .keyboardShortcut("t")
                     .disabledMenuItem(because: s == nil ? "Open a document first." : s?.layerTransformReason())
-                Menu("Transform") {
+                Menu(s?.transformTitles.submenu ?? "Transform") {
                     Button("Again") { s?.transformAgain() }
                         .keyboardShortcut("t", modifiers: [.command, .shift])
                         .disabledMenuItem(because: s == nil ? "Open a document first." : s?.transformAgainReason)
@@ -271,13 +273,13 @@ struct EditCommands: Commands {
                     Divider()
                     ForEach(LayerTurn.allCases, id: \.self) { turn in
                         Button(turn.title) { s?.turnActiveLayer(turn) }
-                            .disabledMenuItem(because: s == nil ? "Open a document first." : s?.menuFacts.layerTurn)
+                            .disabledMenuItem(because: s == nil ? "Open a document first." : s?.turnReason)
                     }
                     Divider()
                     Button("Flip Horizontal") { s?.flipActiveLayer(horizontal: true) }
-                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.menuFacts.layerFlip)
+                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.flipReason)
                     Button("Flip Vertical") { s?.flipActiveLayer(horizontal: false) }
-                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.menuFacts.layerFlip)
+                        .disabledMenuItem(because: s == nil ? "Open a document first." : s?.flipReason)
                 }
             }
         }

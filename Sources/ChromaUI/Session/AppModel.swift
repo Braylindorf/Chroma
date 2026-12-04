@@ -120,6 +120,8 @@ public final class AppModel {
     /// document window is main. Maintained by the shell from window notifications.
     public internal(set) var activeSession: EditorSession? {
         didSet {
+            // The tool may have changed in another window.
+            if oldValue !== activeSession { activeSession?.refreshPathTransform() }
             guard let previous = oldValue, previous !== activeSession else { return }
             previous.pendingTool(for: .rotateView)?.commitPending(previous)
             (previous.pendingTool(for: .crop) as? CropTool)?.endStraightening(previous)

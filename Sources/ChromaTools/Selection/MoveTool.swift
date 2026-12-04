@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 @MainActor
-final class MoveTool: Tool, SnapFeedbackProviding {
+final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     let id = ToolID.move
     private var transform: FreeTransform? {
         didSet { if transform == nil { readout.close() } }
@@ -29,13 +29,10 @@ final class MoveTool: Tool, SnapFeedbackProviding {
 
     func didPresentTransform(_ preview: TransformPreview) -> Bool { transform?.didPresent(preview) ?? false }
 
-    var hasTransform: Bool { transform != nil }
     var hasPendingState: Bool { transform != nil || move != nil || boxResize != nil }
     var snapFeedback: SnapFeedback? { transform?.snapFeedback ?? move?.feedback ?? boxResize?.feedback }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .move }
-
-    var transformMode: TransformMode? { transform?.mode }
 
     func beginTransform(_ ctx: any ToolContext, mode: TransformMode? = nil) {
         discardIfStale(ctx)
@@ -81,61 +78,9 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         ctx.invalidateOverlay()
     }
 
-    // MARK: Numbers
+    var openBox: TransformBox? { transform }
 
-    /// The box named `box`, if it is still the open one.
-    private func openTransform(_ box: UInt64, _ ctx: any ToolContext) -> FreeTransform? {
-        discardIfStale(ctx)
-        return readout.box == box ? transform : nil
-    }
-
-    /// Enters a number from the options bar, unless the tool already took it from the field it was typed into.
-    func enter(_ value: Double, for field: TransformField, box: UInt64, _ ctx: any ToolContext) {
-        guard let transform = openTransform(box, ctx) else { return }
-        let taken = readout.taken
-        readout.typed = nil
-        readout.taken = nil
-        if let taken, taken.field == field, taken.value == value { return }
-        transform.set(field, to: value, in: ctx)
-    }
-
-    func typing(_ value: Double?, for field: TransformField, box: UInt64) {
-        guard readout.box == box else { return }
-        if let value {
-            readout.typed = (field, value)
-            readout.taken = nil
-        } else if readout.typed?.field == field {
-            readout.typed = nil
-        }
-    }
-
-    func setReference(_ anchor: Anchor, box: UInt64, _ ctx: any ToolContext) {
-        guard openTransform(box, ctx) != nil else { return }
-        takeTyped(ctx)
-        transform?.setReference(anchor, in: ctx)
-    }
-
-    /// A number still in its field was typed for the box as it is, so it goes in before the box is dragged, turned or
-    /// applied. The field enters it again when it is left.
-    private func takeTyped(_ ctx: any ToolContext) {
-        guard let transform, let typed = readout.typed else { return }
-        readout.typed = nil
-        readout.taken = typed
-        transform.set(typed.field, to: typed.value, in: ctx)
-    }
-
-    /// Turns the pending box and consumes any mouse-up from the previous drag.
-    func turnTransform(_ turn: LayerTurn, in ctx: any ToolContext) -> Bool {
-        discardIfStale(ctx)
-        guard let transform else { return false }
-        takeTyped(ctx)
-        if let reason = TransformTarget.permutation.reason(in: ctx.document) {
-            ctx.showMessage(reason)
-        } else {
-            transform.turn(turn, in: ctx)
-        }
-        return true
-    }
+    func turnReason(_ ctx: any ToolContext) -> String? { TransformTarget.permutation.reason(in: ctx.document) }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         discardIfStale(ctx)
@@ -359,7 +304,9 @@ final class MoveTool: Tool, SnapFeedbackProviding {
     /// restored history or changed layers outside this tool, or a layer it edits is gone. Its previews
     /// start from that snapshot, so continuing would write the old document back over the newer one. The
     /// newer document stays as it is (no commit, no revert). O(1) plus a layer lookup per pending layer.
-    private func discardIfStale(_ ctx: any ToolContext, redraw: Bool = true) {
+    func discardIfStale(_ ctx: any ToolContext) { discardIfStale(ctx, redraw: true) }
+
+    private func discardIfStale(_ ctx: any ToolContext, redraw: Bool) {
         guard hasPendingState else { return }
         guard ctx.structureRevision != pendingRevision || pendingLayerIDs.contains(where: { ctx.document.layer($0) == nil })
         else { return }

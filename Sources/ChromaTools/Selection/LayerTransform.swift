@@ -46,11 +46,15 @@ public enum LayerTurn: CaseIterable, Sendable {
         if quad.allSatisfy({ $0.x == $0.x.rounded() && $0.y == $0.y.rounded() }) {
             return affine(in: IntRect(enclosing: bounds))
         }
+        return affine(around: bounds.midpoint)
+    }
+
+    /// The turn about any point, with no pixel grid to stay on.
+    func affine(around center: CGPoint) -> CGAffineTransform {
         let size = IntSize(width: 1, height: 1)
         guard var turn = ImageOps.rotationGeometry(size, canvasRotation)?.transform else { return .identity }
         turn.tx = 0
         turn.ty = 0
-        let center = bounds.midpoint
         return CGAffineTransform(translationX: -center.x, y: -center.y)
             .concatenating(turn)
             .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
@@ -82,15 +86,15 @@ public struct TransformRepeat: Sendable {
         self.interpolation = interpolation
     }
 
-    init(source: IntRect, mapping: ImageMapping, interpolation: Interpolation) {
-        let center = source.cgRect.midpoint
+    init(source: CGRect, mapping: ImageMapping, interpolation: Interpolation) {
+        let center = source.midpoint
         if let affine = mapping.affine {
             geometry = .affine(CGAffineTransform(translationX: center.x, y: center.y)
                 .concatenating(affine)
                 .concatenating(CGAffineTransform(translationX: -center.x, y: -center.y)))
         } else {
             let mappedCenter = mapping.point(center)
-            let quad = source.cgRect.corners.map {
+            let quad = source.corners.map {
                 let point = mapping.point($0) - mappedCenter
                 return CGPoint(x: point.x / Double(source.width), y: point.y / Double(source.height))
             }
@@ -98,6 +102,9 @@ public struct TransformRepeat: Sendable {
         }
         self.interpolation = interpolation
     }
+
+    /// Whether it puts something in perspective, which not everything can take.
+    public var isProjective: Bool { if case .projective = geometry { true } else { false } }
 
     var target: TransformTarget {
         switch geometry {
@@ -107,18 +114,20 @@ public struct TransformRepeat: Sendable {
         }
     }
 
-    func quad(in bounds: IntRect) -> [CGPoint] {
-        let center = bounds.cgRect.midpoint
+    func quad(in bounds: IntRect) -> [CGPoint] { quad(in: bounds.cgRect) { $0.affine(in: bounds) } }
+
+    func quad(in bounds: CGRect, turning: (LayerTurn) -> CGAffineTransform) -> [CGPoint] {
+        let center = bounds.midpoint
         switch geometry {
         case .turn(let turn):
-            return bounds.cgRect.corners.map { $0.applying(turn.affine(in: bounds)) }
+            return bounds.corners.map { $0.applying(turning(turn)) }
         case .flip(let horizontal):
-            return bounds.cgRect.corners.map {
+            return bounds.corners.map {
                 CGPoint(x: horizontal ? 2 * center.x - $0.x : $0.x,
                         y: horizontal ? $0.y : 2 * center.y - $0.y)
             }
         case .affine(let affine):
-            return bounds.cgRect.corners.map { center + ($0 - center).applying(affine) }
+            return bounds.corners.map { center + ($0 - center).applying(affine) }
         case .projective(let points, let offset):
             return points.map { center + offset + CGPoint(x: $0.x * Double(bounds.width), y: $0.y * Double(bounds.height)) }
         }

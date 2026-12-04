@@ -38,43 +38,49 @@ public enum SelectionTools {
         return true
     }
 
-    /// Whether the Move tool holds a pending Free Transform.
-    public static func hasFreeTransform(_ ctx: any ToolContext) -> Bool {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.hasTransform ?? false
+    /// The tool holding the open transform box: Move, or a path tool.
+    private static func transformHost(_ ctx: any ToolContext) -> (any TransformHost)? {
+        for id in [.move] + PathTools.ids {
+            if let host = ctx.pendingTool(for: id) as? any TransformHost, host.openBox != nil { return host }
+        }
+        return nil
     }
+
+    /// Whether a Free Transform of layers or of a path is pending.
+    public static func hasFreeTransform(_ ctx: any ToolContext) -> Bool { transformHost(ctx) != nil }
 
     /// Advances the current transform handles to the sample shown by the canvas.
     public static func didPresentTransform(_ preview: TransformPreview, in ctx: any ToolContext) -> Bool {
         (ctx.tool(for: .move) as? MoveTool)?.didPresentTransform(preview) ?? false
     }
 
-    /// The default manipulation of the open bounds, if the Move tool holds a transform.
+    /// The default manipulation of the open bounds, if there is one.
     public static func freeTransformMode(_ ctx: any ToolContext) -> TransformMode? {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.transformMode
+        transformHost(ctx)?.openBox?.mode
     }
 
     /// The open box as numbers, for the options bar. It belongs to the tool and stays the same from box to box.
     public static func transformReadout(_ ctx: any ToolContext) -> TransformReadout? {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.readout
+        transformHost(ctx)?.readout
     }
 
     /// Changes one number of the box it was entered for (`TransformReadout.box`). Another box ignores it.
     public static func enterTransformNumber(_ value: Double, for field: TransformField, box: UInt64, in ctx: any ToolContext) {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.enter(value, for: field, box: box, ctx)
+        transformHost(ctx)?.enter(value, for: field, box: box, ctx)
     }
 
     /// Reports a number being typed for a box, or nil once its field has put the old one back. Whatever happens to the
     /// box next takes it in first.
     public static func typeTransformNumber(_ value: Double?, for field: TransformField, box: UInt64, in ctx: any ToolContext) {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.typing(value, for: field, box: box)
+        transformHost(ctx)?.typing(value, for: field, box: box)
     }
 
     /// Puts the reference point on a corner, an edge or the middle of the open box.
     public static func setTransformReference(_ anchor: Anchor, box: UInt64, in ctx: any ToolContext) {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.setReference(anchor, box: box, ctx)
+        transformHost(ctx)?.setReference(anchor, box: box, ctx)
     }
 
-    /// Edit ▸ Free Transform (⌘T) switches to Move and starts a pending transform.
+    /// Edit ▸ Free Transform (⌘T) on layers switches to Move and starts a pending transform.
     public static func beginFreeTransform(_ ctx: any ToolContext) {
         beginFreeTransform(ctx, mode: nil)
     }
@@ -112,7 +118,7 @@ public enum SelectionTools {
     /// A discrete turn changes the pending box when one is open.
     @discardableResult
     public static func turnOpenTransform(_ turn: LayerTurn, in ctx: any ToolContext) -> Bool {
-        (ctx.pendingTool(for: .move) as? MoveTool)?.turnTransform(turn, in: ctx) ?? false
+        transformHost(ctx)?.turnTransform(turn, in: ctx) ?? false
     }
 
     /// Applies a transform as one history step. The caller resolves pending edits before applying it.
