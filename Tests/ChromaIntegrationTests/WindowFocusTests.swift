@@ -104,6 +104,15 @@ import Testing
         await pump(0.1)
     }
 
+    /// The window a click at `p` opens. Beside the other suites SwiftUI sometimes drops a press, so it may take another.
+    private func open(at p: NSPoint, in w: NSWindow) async throws -> NSWindow {
+        for _ in 0..<6 where w.childWindows?.isEmpty != false {
+            await click(at: p, in: w)
+            await pump(until: { w.childWindows?.isEmpty == false }, timeout: 3)
+        }
+        return try #require(w.childWindows?.first)
+    }
+
     /// The text view of an open picker, which asks for the keyboard as it appears. Another suite's window can become
     /// the key one of this inactive process at that moment, and SwiftUI then leaves the focus where it was. The picker
     /// gets it here only in that case.
@@ -181,9 +190,7 @@ import Testing
             ws.canvas.textEditor?.setSelection(anchor: 3, head: 1)
             let bar = try #require(Self.find(KeepsTextEditingView.self, in: ws.window.contentView!).first)
             let frame = bar.convert(bar.bounds, to: nil)
-            await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
-            await pump(until: { ws.window.childWindows?.isEmpty == false })
-            let picker = try #require(ws.window.childWindows?.first)
+            let picker = try await open(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
             #expect((320...400).contains(picker.frame.height))
             #expect(picker.alphaValue == 1)
             #expect(ws.session.textEditingLayerID == id)
@@ -206,8 +213,7 @@ import Testing
             #expect(ws.canvas.textEditor?.anchor == 3 && ws.canvas.textEditor?.head == 1)
             #expect(ws.window.firstResponder === ws.canvas.textEditor?.view)
 
-            await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
-            let reopened = try #require(ws.window.childWindows?.first)
+            let reopened = try await open(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
             let content = try #require(reopened.contentView)
             let input = try #require(Self.find(FontPickerInput.InputView.self, in: content).first)
             #expect(!input.showsKeyboardFocus)
