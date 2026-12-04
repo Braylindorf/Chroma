@@ -12,7 +12,9 @@ enum CMYKTIFF {
         let format: CMYKFormat = options.sixteenBit ? .cmyk16 : native
         try TIFFStripWriter.write(size: doc.size, colors: 4, alpha: nil, depth: format.depth.rawValue, photometric: 5,
                                   profile: profile.bytes, resolution: doc.resolution,
-                                  compression: options.tiffCompression, to: url) { emit in
+                                  compression: options.tiffCompression,
+                                  xmpPacket: PhotoMetadataIO.export(doc.photoMetadata, options: options)?.xmpPacket,
+                                  to: url) { emit in
             var bytes = Data(count: doc.size.width * 5 * format.sampleBytes)
             for y in 0..<doc.size.height {
                 try Task.checkCancellation()

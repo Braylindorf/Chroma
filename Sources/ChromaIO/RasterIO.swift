@@ -11,12 +11,18 @@ enum RasterIO {
                      labConversion: InkConversionSettings = .init()) throws -> Document {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         if let hdr = try HDRRaster.read(data, extension: url.pathExtension.lowercased()) { return hdr }
-        if let exact = try exactRows(data) { return exact }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
-              CGImageSourceGetType(source) != nil else {
+        let exact = try exactRows(data)
+        let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions)
+        if var direct = exact {
+            direct.photoMetadata = source.flatMap(PhotoMetadataIO.read)
+            return direct
+        }
+        guard let source, CGImageSourceGetType(source) != nil else {
             throw IOError.unsupportedFormat(url.pathExtension)
         }
-        return try read(source, data: data, labProfile: labProfile, labConversion: labConversion)
+        var document = try read(source, data: data, labProfile: labProfile, labConversion: labConversion)
+        document.photoMetadata = PhotoMetadataIO.read(source)
+        return document
     }
 
     private static func exactRows(_ data: Data) throws -> Document? {
@@ -356,7 +362,7 @@ enum RasterIO {
 
     static func write(_ input: any CompositeBandSource, profile: WorkingColorProfile, resolution: Double?,
                       format: ExportFormat, options: ExportOptions, documentMode: ColorMode = .rgb,
-                      bitDepth: BitDepth = .eight, to url: URL) throws {
+                      bitDepth: BitDepth = .eight, photoMetadata: PhotoMetadata? = nil, to url: URL) throws {
         try Task.checkCancellation()
         let source = try ScaledExportBands.source(input, scale: options.scale)
         if format.isHDR {
@@ -367,7 +373,8 @@ enum RasterIO {
         if profile.graySpace != nil { try profile.requireGray(.export, depth: bitDepth) }
         if documentMode == .lab, format == .tiff {
             let depth = max(bitDepth.rawValue, options.sixteenBit ? 16 : 8)
-            return try TIFFLab.write(source, profile: profile, resolution: resolution, depth: depth, options: options, to: url)
+            return try TIFFLab.write(source, profile: profile, resolution: resolution, depth: depth, options: options,
+                                     xmpPacket: PhotoMetadataIO.export(photoMetadata, options: options)?.xmpPacket, to: url)
         }
 
         let layout = RasterExportLayout(format: format, profile: profile, options: options,
@@ -378,12 +385,15 @@ enum RasterIO {
             return try TIFFStripWriter.write(size: source.size, colors: layout.colorChannels,
                                              alpha: documentMode == .bitmap ? false : nil, depth: layout.depth,
                                              photometric: monochrome ? 1 : 2, profile: embedded,
-                                             resolution: resolution ?? 72, compression: options.tiffCompression, to: url) { emit in
+                                             resolution: resolution ?? 72, compression: options.tiffCompression,
+                                             xmpPacket: PhotoMetadataIO.export(photoMetadata, options: options)?.xmpPacket,
+                                             to: url) { emit in
                 try layout.writePackedRows(source, emit: emit)
             }
         }
         if format == .png, options.sixteenBit {
-            return try Exact16PNG.write(source, layout: layout, profile: embedded, resolution: resolution ?? 72, to: url)
+            return try Exact16PNG.write(source, layout: layout, profile: embedded, resolution: resolution ?? 72,
+                                        xmpPacket: PhotoMetadataIO.export(photoMetadata, options: options)?.xmpPacket, to: url)
         }
         let type = try destinationType(format)
         let provider = try ExportRasterProvider(source, layout: layout)
@@ -399,7 +409,7 @@ enum RasterIO {
                   let destination = CGImageDestinationCreateWithDataConsumer(consumer, type.identifier as CFString, 1, nil)
             else { throw IOError.writeFailed("could not create the \(format.displayName) encoder") }
             let encoded = Result { try finalize(destination, image: image, resolution: resolution,
-                                                format: format, options: options) }
+                                                format: format, options: options, photoMetadata: photoMetadata) }
             try provider.checkError()
             if let error = output.error { throw error }
             try encoded.get()
@@ -420,8 +430,10 @@ enum RasterIO {
     }
 
     private static func finalize(_ destination: CGImageDestination, image: CGImage, resolution: Double?,
-                                 format: ExportFormat, options: ExportOptions) throws {
+                                 format: ExportFormat, options: ExportOptions, photoMetadata: PhotoMetadata? = nil) throws {
+        // Clipboard and native previews use the PNG encoder without file metadata.
         var metadata: [CFString: Any] = [:]
+        if resolution != nil { metadata[kCGImagePropertyOrientation] = 1 }
         if let resolution, resolution.isFinite, resolution > 0 {
             metadata[kCGImagePropertyDPIWidth] = resolution
             metadata[kCGImagePropertyDPIHeight] = resolution
@@ -431,7 +443,13 @@ enum RasterIO {
             // ImageIO rejects AVIF at exactly 1.0. Keep the top of the slider in its lossy range.
             metadata[kCGImageDestinationLossyCompressionQuality] = format == .avif ? min(quality, 0.9999) : quality
         }
-        CGImageDestinationAddImage(destination, image, metadata as CFDictionary)
+        if format.metadataUnavailableReason == nil, let photoMetadata,
+           let tags = PhotoMetadataIO.exportTags(photoMetadata, options: options) {
+            metadata[kCGImageMetadataShouldExcludeGPS] = options.metadata != .all || !options.includeLocation
+            CGImageDestinationAddImageAndMetadata(destination, image, tags, metadata as CFDictionary)
+        } else {
+            CGImageDestinationAddImage(destination, image, metadata as CFDictionary)
+        }
         guard CGImageDestinationFinalize(destination) else {
             throw IOError.writeFailed("ImageIO could not encode \(format.displayName)")
         }

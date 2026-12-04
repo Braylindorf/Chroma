@@ -112,12 +112,12 @@ enum TIFFLab {
     }
 
     static func write(_ source: any CompositeBandSource, profile: WorkingColorProfile, resolution: Double?,
-                      depth: Int, options: ExportOptions, to url: URL) throws {
+                      depth: Int, options: ExportOptions, xmpPacket: Data? = nil, to url: URL) throws {
         let transform = try LabConversion(profile: profile.apple, direction: .deviceToLab, options: options.labConversion.options())
         let labProfile = options.embedColorProfile ? try AppleProfile.named(CGColorSpace.genericLab).profile.bytes : nil
         try TIFFStripWriter.write(size: source.size, colors: 3, alpha: nil, depth: depth, photometric: 8,
                                   profile: labProfile, resolution: resolution ?? 72, compression: options.tiffCompression,
-                                  to: url) { emit in
+                                  xmpPacket: xmpPacket, to: url) { emit in
             var row = 0
             while row < source.size.height {
                 try Task.checkCancellation()

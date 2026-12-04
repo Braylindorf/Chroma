@@ -228,6 +228,7 @@ public enum DocumentActions {
         case .psd:
             var options = ExportOptions()
             options.labConversion = labConversion
+            options.includeLocation = true
             try exportDocument(doc, format: .psd, options: options, to: url)
         case .chroma: try DocumentIO.writeNative(doc, to: url)
         }
@@ -252,11 +253,13 @@ public enum DocumentActions {
             guard response == .OK, let url = panel.url else { return }
             s.endPendingToolEdits()
             let doc = s.committedDocument
+            var sharing = ExportOptions()
+            sharing.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
+            s.app.preferences.share(in: &sharing)
+            let options = sharing
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
             Task {
                 let result = await runExport(format: format) {
-                    var options = ExportOptions()
-                    options.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
                     try exportDocument(doc, format: format, options: options, to: url)
                 }
                 switch result {
@@ -296,7 +299,7 @@ public enum DocumentActions {
         }
         switch format {
         case .chroma:
-            try DocumentIO.writeNative(document, to: url)
+            try DocumentIO.exportNative(document, options: options, to: url)
         case .psd:
             let composite = try Compositor.exportSource(for: document)
             try DocumentIO.writePSD(document, composite: composite, options: options, to: url)

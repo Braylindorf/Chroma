@@ -6,12 +6,12 @@ enum TIFFStripWriter {
     typealias Emit = (Data, Bool) throws -> Void
 
     static func write(size: IntSize, colors: Int, alpha: Bool?, depth: Int, photometric: UInt16,
-                      profile: Data?, resolution: Double, compression: TIFFCompression, to url: URL,
+                      profile: Data?, resolution: Double, compression: TIFFCompression, xmpPacket: Data? = nil, to url: URL,
                       pixels: (Emit) throws -> Void) throws {
         // When coverage is unknown, size the file for the alpha-bearing result.
         let inputChannels = colors + (alpha == false ? 0 : 1)
         let plan = try plan(size: size, channels: inputChannels, depth: depth,
-                            profileSize: profile?.count ?? 0, compression: compression)
+                            profileSize: (profile?.count ?? 0) + (xmpPacket?.count ?? 0), compression: compression)
         let predictor = compression != .none && (depth == 8 || depth == 16)
         let sampleBytes = depth / 8
         try FileIO.atomically(to: url, withTemporaryURL: { output, temporary in
@@ -115,7 +115,7 @@ enum TIFFStripWriter {
             if !(try output.offset()).isMultiple(of: 2) { try output.write(contentsOf: Data([0])) }
             guard let directory = UInt32(exactly: try output.offset()) else { throw tooLarge }
             try writeDirectory(size: size, channels: colors + (hasAlpha ? 1 : 0), depth: depth,
-                               photometric: photometric, profile: profile, resolution: resolution,
+                               photometric: photometric, profile: profile, xmpPacket: xmpPacket, resolution: resolution,
                                compression: compression, predictor: predictor, alpha: hasAlpha,
                                strips: strips, rows: plan.rows, at: directory, to: output)
             try output.seek(toOffset: 4)
@@ -165,7 +165,7 @@ enum TIFFStripWriter {
     }
 
     private static func writeDirectory(size: IntSize, channels: Int, depth: Int, photometric: UInt16, profile: Data?,
-                                       resolution: Double, compression: TIFFCompression, predictor: Bool, alpha: Bool,
+                                       xmpPacket: Data?, resolution: Double, compression: TIFFCompression, predictor: Bool, alpha: Bool,
                                        strips: [(offset: UInt32, length: UInt32)], rows: Int, at directoryOffset: UInt32,
                                        to output: FileHandle) throws {
         var fields: [Field] = []
@@ -197,6 +197,9 @@ enum TIFFStripWriter {
         }
         if alpha { add(338, 3, [UInt16(2)]) }
         add(339, 3, [UInt16](repeating: depth == 32 ? 3 : 1, count: channels))
+        if let xmpPacket {
+            fields.append(Field(tag: 700, type: 1, count: UInt32(xmpPacket.count), value: xmpPacket))
+        }
         if let profile {
             fields.append(Field(tag: 34675, type: 7, count: UInt32(profile.count), value: profile))
         }

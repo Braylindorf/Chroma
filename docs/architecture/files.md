@@ -14,7 +14,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
 | Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports and PSB go through Save As. |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
-| Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
+| Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
 | Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG, JPEG or TIFF: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
 | Print / Page Setup | [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) ends pending edits and prints `committedDocument` through the system print panel. See [Printing](#printing). |
@@ -51,6 +51,31 @@ Unmarked RGB or Gray input can keep associated provider samples in Float32 throu
 until storage in the destination format. `EditorSession.copyFloat32` publishes a clipped tagged PNG alongside a
 private lossless one-layer image encoded by [`DocumentIO.encodeFloat32Clipboard`](../../Sources/ChromaIO/DocumentIO+Float32Clipboard.swift)
 as `.chroma`. The private image preserves extended values and Float32 coverage for Copy and Copy Merged.
+
+## Photo metadata
+
+[PhotoMetadataIO](../../Sources/ChromaIO/PhotoMetadataIO.swift) reads EXIF, IPTC, TIFF, GPS and XMP through
+the raster decoder's ImageIO source. Direct 16-bit PNG and TIFF imports open a metadata-only source.
+The document carries a copy-on-write UTF-8 XMP packet of at most 256 KiB. Malformed and oversized packets
+are optional data and can be discarded. The packet excludes orientation, sample dimensions and layout,
+resolution, color-profile tags, thumbnails and opaque maker notes. The pixel and ICC paths supply the
+output orientation, size, resolution and color description.
+
+Saving a Chroma or PSD document keeps the packet, including location. Chroma stores it in the optional
+`photoMetadata` manifest field, which changes neither the version nor the features: a reader without the
+field opens the document and leaves the packet behind. PSD and PSB use image resource 1060 (XMP). Standalone EXIF and IPTC PSD
+resources have separate binary layouts and are outside this mapping.
+
+Export offers All, Copyright and contact only, or None. GPS and structured location fields require an
+explicit opt-in for each Export dialog. Quick Export, slices and artboards use the remembered metadata
+selection with location off. Copy, Paste, Place and layer/path dragging exchange image or layer data
+without applying photo metadata to the destination.
+
+JPEG, HEIC, AVIF, ordinary PNG, GIF and platform-encodable WebP use ImageIO for descriptive tags. The
+direct PNG writer stores the packet in an XMP iTXt chunk. TIFF stores it in tag 700, including exact
+16-bit, CMYK and Lab. These writers leave the sample stream and ICC payload independent of the packet.
+BMP and Radiance have no standard photo metadata fields. OpenEXR has individual header attributes and
+no standard field for the full EXIF, IPTC and XMP packet.
 
 ## Native `.chroma` container
 

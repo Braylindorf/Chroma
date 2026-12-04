@@ -55,6 +55,7 @@ struct ExportDialog: View {
     @State private var sixteenBit = false
     @State private var exrHalf: Bool?
     @State private var embedProfile = true
+    @State private var includeLocation = false
     @State private var error: String?
     @State private var isExporting = false
 
@@ -109,6 +110,7 @@ struct ExportDialog: View {
                 if let profileReason, profileValue == false || format.isHDR {
                     Text(profileReason).font(Theme.textLabel).foregroundStyle(Theme.muted)
                 }
+                metadataControls
                 FactRow(label: "Output", value: format.isLayered ? "\(doc.size.width) × \(doc.size.height) px, with layers"
                                                                   : "\(w) × \(h) px")
                 if !format.supportsTransparency {
@@ -132,6 +134,26 @@ struct ExportDialog: View {
         .onChange(of: format) { _, _ in error = nil }
     }
 
+    private var metadataControls: some View {
+        let preferences = session.app.preferences
+        let reason = format.metadataUnavailableReason
+        let locationReason = reason ?? (preferences.exportMetadata == .all ? nil : "Choose All metadata to include location.")
+        return Group {
+            ChromaMenuPicker(label: "Metadata",
+                             selection: Binding(get: { reason == nil ? preferences.exportMetadata : .none },
+                                                set: { preferences.exportMetadata = $0 })) {
+                ForEach(ExportMetadata.allCases) { Text($0.displayName).tag($0) }
+            }
+            .help(reason ?? "Choose which photo details to share.")
+            .disabled(because: reason)
+            Toggle("Include location", isOn: Binding(get: { locationReason == nil && includeLocation },
+                                                     set: { includeLocation = $0 }))
+                .toggleStyle(.chroma)
+                .help(locationReason ?? "Include GPS coordinates and other location tags in this export.")
+                .disabled(because: locationReason)
+        }
+    }
+
     private func export() {
         let snapshot = session.snapshot
         if let reason = format.unavailableReason(in: snapshot.colorMode) {
@@ -150,6 +172,7 @@ struct ExportDialog: View {
         opts.quality = quality / 100
         opts.scale = format.scaleReason(in: snapshot.colorMode) == nil ? scale / 100 : 1
         opts.tiffCompression = session.app.preferences.tiffCompression
+        session.app.preferences.share(in: &opts, includingLocation: includeLocation)
         opts.sixteenBit = ExportDepth(format, depth: snapshot.bitDepth, requested: sixteenBit).isSixteenBit
         if format == .exr { opts.exrPrecision = (exrHalf ?? (snapshot.bitDepth != .thirtyTwo)) ? .half : .full }
         opts.embedColorProfile = format.fixedProfileSetting(for: snapshot) ?? embedProfile

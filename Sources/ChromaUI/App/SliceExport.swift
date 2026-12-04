@@ -164,6 +164,7 @@ enum SliceExport {
             }
             var exportOptions = ExportOptions()
             exportOptions.tiffCompression = s.app.preferences.tiffCompression
+            s.app.preferences.share(in: &exportOptions)
             let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
             Task {

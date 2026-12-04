@@ -86,6 +86,7 @@ enum PSDReader {
         var slices: [Slice] = []
         var samplers: [ColorSampler]?
         var legacySamplers: [ColorSampler]?
+        var photoMetadata: PhotoMetadata?
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
@@ -120,6 +121,8 @@ enum PSDReader {
                     if value.isValid { pixelAspectRatio = value }
                 case 0x040F:
                     profileData = Data(try body.bytes(count))
+                case PhotoMetadataIO.psdXMPResource where signature == "8BIM" && count <= PhotoMetadata.maximumByteCount:
+                    photoMetadata = PhotoMetadataIO.read(packet: body.data[body.offset..<body.end]) ?? photoMetadata
                 case 1041:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
@@ -434,6 +437,7 @@ enum PSDReader {
             try validateComposite(&source, header: header)
         }
         var document = Document(size: header.size, resolution: settings.resolution, workingProfile: profile, pixelFormat: header.format, layers: layers)
+        document.photoMetadata = settings.photoMetadata
         if layers.isEmpty {
             document.layers = []
             document.setActiveLayer(nil)

@@ -102,6 +102,10 @@ public struct ExportOptions: Sendable, Equatable {
     public var scale: Double = 1
     /// Intent and black point compensation for Lab file channels.
     public var labConversion = InkConversionSettings()
+    /// Which descriptive photo tags the export may share.
+    public var metadata: ExportMetadata = .all
+    /// Include location tags with All metadata.
+    public var includeLocation = false
     public init() {}
 }
 
@@ -157,6 +161,15 @@ public enum DocumentIO {
     /// Writes the native layered format (round-trips the editable document state).
     public static func writeNative(_ document: Document, to url: URL) throws {
         try NativeDocument.write(document, to: url)
+    }
+
+    /// Exports the native document with the chosen metadata sharing policy.
+    package static func exportNative(_ document: Document, flattened: PixelBuffer? = nil,
+                                     options: ExportOptions, to url: URL) throws {
+        guard options.scale == 1 else { throw IOError.writeFailed("Chroma export requires actual size") }
+        var copy = document
+        copy.photoMetadata = PhotoMetadataIO.export(document.photoMetadata, options: options)
+        try NativeDocument.write(copy, flattened: flattened, to: url)
     }
 
     /// Writes a layered 8-bit PSD. `flattened` is the document composite.
@@ -221,7 +234,7 @@ public enum DocumentIO {
         guard options.scale == 1 else { throw IOError.writeFailed("CMYK export requires actual size") }
         guard options.embedColorProfile else { throw IOError.writeFailed("CMYK export requires its working profile") }
         switch format {
-        case .chroma: try NativeDocument.write(document, to: url)
+        case .chroma: try exportNative(document, options: options, to: url)
         case .psd: try PSDWriter.writeCMYK(document, options: options, to: url)
         case .tiff: try CMYKTIFF.write(document, options: options, url: url)
         default: throw IOError.unsupportedFormat("native CMYK in this file format")
@@ -234,8 +247,7 @@ public enum DocumentIO {
         if document.colorMode == .cmyk { return try exportInks(document, format: format, options: options, to: url) }
         switch format {
         case .chroma:
-            guard options.scale == 1 else { throw IOError.writeFailed("Chroma export requires actual size") }
-            try NativeDocument.write(document, flattened: flattened, to: url)
+            try exportNative(document, flattened: flattened, options: options, to: url)
         case .psd:
             try writePSD(document, flattened: flattened, options: options, to: url)
         default:
@@ -252,14 +264,13 @@ public enum DocumentIO {
         }
         switch format {
         case .chroma:
-            guard options.scale == 1 else { throw IOError.writeFailed("Chroma export requires actual size") }
-            try NativeDocument.write(document, to: url)
+            try exportNative(document, options: options, to: url)
         case .psd:
             try writePSD(document, composite: composite, options: options, to: url)
         default:
             try RasterIO.write(composite, profile: document.colorProfile, resolution: document.resolution,
                                format: format, options: options, documentMode: document.colorMode,
-                               bitDepth: document.bitDepth, to: url)
+                               bitDepth: document.bitDepth, photoMetadata: document.photoMetadata, to: url)
         }
     }
 

@@ -16,6 +16,8 @@ public struct Document: Sendable {
     public var size: IntSize
     /// Pixels per inch (metadata, used by Image Size and export).
     public var resolution: Double
+    /// Descriptive metadata imported with the photo and shared by document snapshots.
+    public var photoMetadata: PhotoMetadata?
     public var colorProfile: WorkingColorProfile
     /// Original ICC characterization for process inks. RGB documents have no process profile.
     public var cmykProfile: CMYKProfile?

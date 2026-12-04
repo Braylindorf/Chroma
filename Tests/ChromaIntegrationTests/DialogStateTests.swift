@@ -184,6 +184,120 @@ import Testing
         #expect(help.help == text)
     }
 
+    @Test(arguments: [false, true])
+    func photoMetadataControlsShowSharingPolicyInBothAppearances(dark: Bool) async throws {
+        _ = NSApplication.shared
+        let defaults = TestDefaults.make("photo-metadata-dialog-\(dark)")
+        let preferences = GeneralPreferences(defaults: defaults)
+        #expect(preferences.exportMetadata == .all)
+        let session = try Self.session(.rgb, .eight)
+        session.app.preferences = preferences
+        let supported = HostedDialog(ExportDialog(initialFormat: .png)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { supported.close() }
+        let defaultHelp = "Include GPS coordinates and other location tags in this export."
+        let defaultLocation = await eventually {
+            supported.elements.contains { $0.label == "Include location" && $0.help == defaultHelp && $0.isEnabled && !$0.isOn }
+        }
+        #expect(defaultLocation)
+        #expect(supported.elements.contains { $0.label == "Metadata" && $0.help == "Choose which photo details to share." && $0.isEnabled })
+
+        preferences.exportMetadata = .copyrightAndContact
+        #expect(GeneralPreferences(defaults: defaults).exportMetadata == .copyrightAndContact)
+        let restricted = await eventually {
+            supported.elements.contains { $0.label == "Include location" && !$0.isEnabled && !$0.isOn
+                && $0.help == "Choose All metadata to include location." }
+        }
+        #expect(restricted)
+
+        let unsupported = HostedDialog(ExportDialog(initialFormat: .bmp)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { unsupported.close() }
+        let reason = try #require(ExportFormat.bmp.metadataUnavailableReason)
+        let disabled = await eventually {
+            unsupported.elements.contains { $0.label == "Metadata" && !$0.isEnabled && $0.help == reason }
+                && unsupported.elements.contains { $0.label == "Include location" && !$0.isEnabled && !$0.isOn && $0.help == reason }
+        }
+        #expect(disabled)
+        #expect(preferences.exportMetadata == .copyrightAndContact)
+    }
+
+    /// Quick Export, slices and artboards have no location checkbox, and the dialog's counts only beside All.
+    @Test func exportsShareWhatThePersonChose() {
+        let preferences = GeneralPreferences(defaults: TestDefaults.make("photo-metadata-sharing"))
+        for choice in ExportMetadata.allCases {
+            preferences.exportMetadata = choice
+            var options = ExportOptions()
+            options.includeLocation = true
+            preferences.share(in: &options)
+            #expect(options.metadata == choice && !options.includeLocation)
+            preferences.share(in: &options, includingLocation: true)
+            #expect(options.metadata == choice && options.includeLocation == (choice == .all))
+        }
+    }
+
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
+    func editedPhotoExportsFromSessionAndCopySharesOnlyPixels(depth: BitDepth) async throws {
+        _ = NSApplication.shared
+        var photo = try Self.document(.rgb, depth)
+        let metadata = try #require(PhotoMetadata(xmpPacket: Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+              <tiff:Make>SessionCamera</tiff:Make><exif:GPSLatitude>13,30N</exif:GPSLatitude>
+            </rdf:Description></rdf:RDF></x:xmpmeta>
+            """.utf8)))
+        photo.photoMetadata = metadata
+        let app = AppModel()
+        let session = EditorSession(document: photo, name: "Photo", app: app)
+        let size = IntSize(width: 12, height: 8)
+        session.resizeImage(to: size, interpolation: .nearestNeighbor, resolution: 144)
+        #expect(session.document.size == size && session.document.photoMetadata == metadata)
+        session.undo()
+        #expect(session.document.size == photo.size && session.document.photoMetadata == metadata)
+        session.redo()
+        #expect(session.document.size == size && session.document.photoMetadata == metadata)
+        session.resizeImage(to: size, interpolation: .nearestNeighbor, resolution: 144)
+        #expect(session.document.photoMetadata == metadata)
+
+        let captured = session.committedDocument
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await DocumentActions.runExport(format: .png) {
+            var options = ExportOptions()
+            options.sixteenBit = depth == .sixteen
+            try DocumentActions.exportDocument(captured, format: .png, options: options, to: url)
+        }.get()
+        let exported = try DocumentIO.read(from: url)
+        let packet = String(decoding: try #require(exported.photoMetadata).xmpPacket, as: UTF8.self)
+        #expect(exported.size == size && packet.contains("SessionCamera") && !packet.contains("GPSLatitude"))
+
+        // Saving is not sharing: the file the person keeps still knows where the photo was taken.
+        for format in [SaveFormat.chroma, .psd] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format == .psd ? "psd" : "chroma")")
+            defer { try? FileManager.default.removeItem(at: file) }
+            #expect(await withCheckedContinuation { done in DocumentActions.write(session, to: file, format: format) { done.resume(returning: $0) } })
+            let saved = try #require(DocumentIO.read(from: file).photoMetadata)
+            #expect(String(decoding: saved.xmpPacket, as: UTF8.self).contains("GPSLatitude"), "\(format)")
+        }
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        session.copy(to: board)
+        let png = try #require(board.data(forType: .png))
+        #expect(png.range(of: Data("SessionCamera".utf8)) == nil)
+        if let native = board.data(forType: EditorSession.float32ClipboardType) {
+            #expect(try DocumentIO.decodeFloat32Clipboard(native).photoMetadata == nil)
+        }
+        let destination = EditorSession(document: Document(size: size), name: "New", app: app)
+        #expect(destination.document.photoMetadata == nil)
+        let paste = try #require(destination.paste(from: board))
+        await paste.value
+        #expect(destination.document.layers.count == 2 && destination.document.photoMetadata == nil)
+        let placement = try #require(destination.placeImage(photo, named: "Placed", centeredAt: .zero))
+        await placement.value
+        #expect(destination.document.layers.count == 3 && destination.document.photoMetadata == nil)
+    }
+
     private static func hdrSession(_ depth: BitDepth) -> EditorSession {
         let app = AppModel()
         app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("hdr-export-dialog")), files: [])

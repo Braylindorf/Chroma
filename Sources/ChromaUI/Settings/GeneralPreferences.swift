@@ -35,6 +35,7 @@ final class GeneralPreferences {
         /// Also the launch argument `-ChromaAppearance`.
         static let appearance = "ChromaAppearance"
         static let tiffCompression = "chroma.export.tiffCompression"
+        static let exportMetadata = "chroma.export.metadata"
         static let historyLimit = "chroma.historyLimit"
     }
     static let appearanceVariable = "CHROMA_APPEARANCE"
@@ -52,6 +53,15 @@ final class GeneralPreferences {
     /// Lossless compression used by Export and Export Slices.
     var tiffCompression: TIFFCompression {
         didSet { if tiffCompression != oldValue { defaults?.set(tiffCompression.rawValue, forKey: Key.tiffCompression) } }
+    }
+    /// The metadata selection used by Export and Quick Export.
+    var exportMetadata: ExportMetadata {
+        didSet { if exportMetadata != oldValue { defaults?.set(exportMetadata.rawValue, forKey: Key.exportMetadata) } }
+    }
+    /// Sets what an export shares about the photo. Location goes along only when the person asked for it in that export.
+    func share(in options: inout ExportOptions, includingLocation: Bool = false) {
+        options.metadata = exportMetadata
+        options.includeLocation = exportMetadata == .all && includingLocation
     }
     /// The appearance in use: the one Chroma was started with, or the saved choice.
     private(set) var appearance: AppearanceChoice
@@ -73,6 +83,7 @@ final class GeneralPreferences {
     init(defaults: UserDefaults? = nil, environment: [String: String] = [:], launchArguments: [String: Any] = [:]) {
         self.defaults = defaults
         tiffCompression = defaults?.string(forKey: Key.tiffCompression).flatMap(TIFFCompression.init(rawValue:)) ?? .defaultChoice
+        exportMetadata = defaults?.string(forKey: Key.exportMetadata).flatMap(ExportMetadata.init(rawValue:)) ?? .all
         opensDocumentsAsTabs = defaults?.object(forKey: Key.documentsAsTabs) as? Bool ?? true
         fillsScreen = defaults?.object(forKey: Key.fillScreen) as? Bool ?? true
         let forced = AppearanceChoice(stored: environment[Self.appearanceVariable])

@@ -230,6 +230,7 @@ private struct Manifest: Codable {
     let activePathID: UUID?
     let features: [String]?
     let baseVersion: Int?
+    let photoMetadata: NativePhotoMetadata?
 
     init(_ document: Document, extended: Bool, storesWorkingICC: Bool, features: [String]?, baseVersion: Int,
          write: NativeChunks.Writer) throws {
@@ -237,6 +238,7 @@ private struct Manifest: Codable {
         self.baseVersion = features == nil ? nil : baseVersion
         size = document.size
         resolution = document.resolution
+        photoMetadata = document.photoMetadata.map(NativePhotoMetadata.init)
         workingICC = storesWorkingICC ? document.colorProfile : nil
         colorProfile = storesWorkingICC ? nil : document.colorProfile.legacyName ?? .sRGB
         inkICC = document.cmykProfile?.bytes
@@ -280,6 +282,7 @@ private struct Manifest: Codable {
                                 layers: restored, background: nil)
         // New documents get a default layer. A saved tree can be intentionally empty.
         document.layers = restored
+        document.photoMetadata = photoMetadata?.value
         document.colorMode = colorMode ?? .rgb
         document.bitDepth = storedDepth
         let exact = storedFormat == .rgba16u || read.hasStoredWordRasters

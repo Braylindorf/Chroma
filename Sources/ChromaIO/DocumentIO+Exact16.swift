@@ -46,10 +46,12 @@ extension DocumentIO {
         let gray = document.colorMode == .grayscale
         let outputProfile = gray && document.colorProfile.graySpace == nil ? WorkingColorProfile.genericGray() : document.colorProfile
         let profile = options.embedColorProfile ? outputProfile.bytes : nil
+        let xmpPacket = PhotoMetadataIO.export(document.photoMetadata, options: options)?.xmpPacket
         switch format {
         case .png:
             try FileIO.atomically(to: url) { output in
-                try Exact16PNG.write(raster, size: document.size, gray: gray, profile: profile, resolution: document.resolution) {
+                try Exact16PNG.write(raster, size: document.size, gray: gray, profile: profile,
+                                     resolution: document.resolution, xmpPacket: xmpPacket) {
                     try output.write(contentsOf: $0)
                 }
             }
@@ -57,7 +59,7 @@ extension DocumentIO {
             let alpha = try !Exact16Rows.isOpaque(raster, size: document.size)
             try TIFFStripWriter.write(size: document.size, colors: gray ? 1 : 3, alpha: alpha, depth: 16,
                                       photometric: gray ? 1 : 2, profile: profile, resolution: document.resolution,
-                                      compression: options.tiffCompression, to: url) { emit in
+                                      compression: options.tiffCompression, xmpPacket: xmpPacket, to: url) { emit in
                 try Exact16Rows.encode(raster, size: document.size, gray: gray, littleEndian: false, alpha: alpha) {
                     try emit($0, !alpha)
                 }
@@ -72,7 +74,8 @@ extension DocumentIO {
                                               format: ExportFormat, options: ExportOptions, to url: URL) throws {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
         try RasterIO.write(composite, profile: document.colorProfile, resolution: document.resolution, format: format,
-                           options: options, documentMode: document.colorMode, bitDepth: document.bitDepth, to: url)
+                           options: options, documentMode: document.colorMode, bitDepth: document.bitDepth,
+                           photoMetadata: document.photoMetadata, to: url)
     }
 
     package static func encodeExact16Clipboard(_ raster: RasterContent, size: IntSize,

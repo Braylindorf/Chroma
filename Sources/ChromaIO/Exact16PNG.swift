@@ -157,10 +157,11 @@ enum Exact16PNG {
     }
 
     static func write(_ raster: RasterContent, size: IntSize, gray: Bool, profile: Data?, resolution: Double,
-                      clipboard: Bool = false, output: (Data) throws -> Void) throws {
+                      clipboard: Bool = false, xmpPacket: Data? = nil, output: (Data) throws -> Void) throws {
         _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 8)
         let alpha = try !Exact16Rows.isOpaque(raster, size: size)
-        try writeHeader(size: size, gray: gray, alpha: alpha, profile: profile, resolution: resolution, output: output)
+        try writeHeader(size: size, gray: gray, alpha: alpha, profile: profile, resolution: resolution,
+                        xmpPacket: xmpPacket, output: output)
         let rowBytes = size.width * ((gray ? 1 : 3) + (alpha ? 1 : 0)) * 2 + 1
         let rowsPerBand = max(1, (2 << 20) / rowBytes)
         if clipboard && size.height > rowsPerBand {
@@ -177,7 +178,7 @@ enum Exact16PNG {
 
     /// Consume each composite band once. Scratch holds converted rows while opacity is resolved.
     static func write(_ source: any CompositeBandSource, layout: RasterExportLayout,
-                      profile: Data?, resolution: Double, to url: URL) throws {
+                      profile: Data?, resolution: Double, xmpPacket: Data? = nil, to url: URL) throws {
         let size = source.size
         guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else {
             throw IOError.writeFailed("invalid 16-bit PNG dimensions")
@@ -194,7 +195,8 @@ enum Exact16PNG {
             try scratch.seek(toOffset: 0)
             try FileIO.atomically(to: url) { output in
                 func write(_ bytes: Data) throws { try output.write(contentsOf: bytes) }
-                try writeHeader(size: size, gray: colors == 1, alpha: !opaque, profile: profile, resolution: resolution, output: write)
+                try writeHeader(size: size, gray: colors == 1, alpha: !opaque, profile: profile,
+                                resolution: resolution, xmpPacket: xmpPacket, output: write)
                 let stride = (colors + 1) * 2
                 var scanline = Data(count: size.width * (opaque ? colors * 2 : stride) + 1)
                 _ = try compress(level: Z_DEFAULT_COMPRESSION, raw: false, rows: { consume in
@@ -222,7 +224,7 @@ enum Exact16PNG {
     }
 
     private static func writeHeader(size: IntSize, gray: Bool, alpha: Bool, profile: Data?, resolution: Double,
-                                    output: (Data) throws -> Void) throws {
+                                    xmpPacket: Data?, output: (Data) throws -> Void) throws {
         var header = Data()
         header.appendBE(UInt32(size.width))
         header.appendBE(UInt32(size.height))
@@ -239,6 +241,11 @@ enum Exact16PNG {
             preamble.append(chunk("pHYs", density))
         }
         try output(profile.map { try RasterICCExport.exact($0, in: preamble, container: .png) } ?? preamble)
+        if let xmpPacket {
+            // The registered XMP iTXt keyword, followed by uncompressed UTF-8 with no language tag.
+            let keyword = Data("XML:com.adobe.xmp\0\0\0\0\0".utf8)
+            try output(chunk("iTXt", keyword + xmpPacket))
+        }
     }
 
     private struct CompressedBand {

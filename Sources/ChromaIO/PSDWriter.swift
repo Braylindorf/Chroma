@@ -218,7 +218,8 @@ enum PSDWriter {
         guard let count = Int16(exactly: records.count) else {
             throw IOError.writeFailed("PSD layer data exceeds the format limits")
         }
-        let resources = try makeResources(document, layout: layout, embedProfile: options.embedColorProfile)
+        let resources = try makeResources(document, layout: layout, embedProfile: options.embedColorProfile,
+                                          xmpPacket: PhotoMetadataIO.export(document.photoMetadata, options: options)?.xmpPacket)
         let unicodePathNames = try PSDPathResources.writeUnicodeNames(document.paths, large: large)
         let (hasAlpha, writeComposite) = try composite(layout, large, !records.isEmpty)
         let channelCount = layout.colorCount + (hasAlpha ? 1 : 0)
@@ -452,7 +453,8 @@ enum PSDWriter {
                       mask: layer.mask)
     }
 
-    private static func makeResources(_ document: Document, layout: PSDColorLayout, embedProfile: Bool) throws -> Data {
+    private static func makeResources(_ document: Document, layout: PSDColorLayout, embedProfile: Bool,
+                                      xmpPacket: Data?) throws -> Data {
         var resources = Data()
         let resolution = document.resolution.isFinite && document.resolution > 0 ? document.resolution : 72
         let fixed = UInt32(clamp((resolution * 65536).rounded(), 1, Double(UInt32.max)))
@@ -514,6 +516,7 @@ enum PSDWriter {
         if !samplers.isEmpty { try resource(PSDAnnotationResources.samplersID, bytes: samplers, to: &resources) }
         let guides = try PSDGuideResource.write(document.guides)
         if !guides.isEmpty { try resource(PSDGuideResource.id, bytes: guides, to: &resources) }
+        if let xmpPacket { try resource(PhotoMetadataIO.psdXMPResource, bytes: xmpPacket, to: &resources) }
         return resources
     }
 
