@@ -141,8 +141,8 @@ commit writes.
   menu item has (the canvas, tools, panels, Select and Mask) are in `ShortcutCatalog.keys`: add an entry with the
   handler, and a case that presses it to `ShortcutCatalogTests`, which fails for an entry it doesn't know.
 - Two items must never share a shortcut. Of two that do, AppKit can leave the key off either, so the menus may not show
-  the clash. `MenuShortcutAudit` finds it by comparing who holds each key with and without a document. Curves and the
-  system's Minimize share ⌘M, the one clash it allows.
+  the clash. `MenuShortcutAudit` finds it by comparing who holds each key with and without a document. `MainMenu`
+  gives the system's Minimize ⌃⌘M, because Curves has ⌘M.
 - A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
   live-preview plumbing is in `DialogChrome.swift`. What a dialog shows on the canvas ends when `activeDialog` changes,

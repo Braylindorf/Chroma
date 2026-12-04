@@ -27,16 +27,12 @@ import Testing
         // A key held in any state counts: of two items with one shortcut, AppKit can leave the key off either.
         // Its own View menu is hidden, and its items still hold their keys.
         for (_, path, item) in items(includingHidden: true) where !item.keyEquivalent.isEmpty { owners[keys(item), default: []].insert(path) }
-        let shared = owners.filter { $0.value.count > 1 && $0.value != knownClashes[$0.key] }.map { "\($0.key): \($0.value.sorted())" }
+        let shared = owners.filter { $0.value.count > 1 }.map { "\($0.key): \($0.value.sorted())" }
         #expect(shared == [], "\(state): items that share a shortcut")
     }
 
     /// The items seen holding each shortcut, over every `run` in this process.
     private static var owners: [String: Set<String>] = [:]
-    /// Curves has the shortcut macOS gives Minimize. Whichever item AppKit enables first keeps it.
-    static let knownClashes: [String: Set<String>] = ["⌘M": ["Image ▸ Adjustments ▸ Curves", "Window ▸ Minimize"]]
-    /// The known clashes no `run` came across, which have to leave `knownClashes`.
-    static var clashesNotSeen: [String] { knownClashes.filter { owners[$0.key] != $0.value }.keys.sorted() }
 
     private static func items(includingHidden: Bool) -> [(section: String, path: String, item: NSMenuItem)] {
         var found: [(section: String, path: String, item: NSMenuItem)] = []

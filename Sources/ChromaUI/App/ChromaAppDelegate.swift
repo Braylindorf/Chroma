@@ -23,7 +23,7 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
         NSWindow.allowsAutomaticWindowTabbing = true
         TextEditingKeys.install()
         DispatchQueue.main.async { MenuRefresher.install() }
-        DispatchQueue.main.async { MainMenuOrder.install() }
+        DispatchQueue.main.async { MainMenu.install() }
         DispatchQueue.main.async { UndoMenuTitles.install() }
         ResponsivenessProbe.startIfRequested()
         #if DEBUG

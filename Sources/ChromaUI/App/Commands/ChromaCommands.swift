@@ -595,7 +595,7 @@ struct ViewCommands: Commands {
         let window = MenuWindowState.shared.documentWindow
         let documentWindow = { s.flatMap(SessionWindows.shared.window(for:)) }
         // View belongs after Filter. SwiftUI places the system View menu after Edit, so the view commands
-        // live in our own View menu and `MainMenuOrder` hides the emptied system one (in place: moving
+        // live in our own View menu and `MainMenu` hides the emptied system one (in place: moving
         // SwiftUI's menu items breaks its updates).
         CommandGroup(replacing: .toolbar) {}
         CommandGroup(replacing: .sidebar) {}

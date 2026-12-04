@@ -106,11 +106,15 @@ import Testing
     @Test func theShortcutsListHasTheWholeAppsMenus() async {
         await #expect(processExitsWith: .success) {
             await SettingsApp.run { ui in
+                // The app's delegate does this.
+                MainMenu.install()
                 MenuShortcutAudit.run("no window")
                 let s = await ui.open("Front")
                 await ui.pass(5)
                 MenuShortcutAudit.run("a document window")
-                #expect(MenuShortcutAudit.clashesNotSeen == [])
+                let curves = ui.item("Image", "Adjustments", "Curves…"), minimize = ui.item("Window", "Minimize")
+                #expect(curves?.keyEquivalent == "m" && curves?.keyEquivalentModifierMask == .command)
+                #expect(minimize?.keyEquivalent == "m" && minimize?.keyEquivalentModifierMask == [.command, .control])
                 s.activeDialog = .keyboardShortcuts
                 await ui.pass(5)
                 MenuShortcutAudit.run("the dialog is open")
