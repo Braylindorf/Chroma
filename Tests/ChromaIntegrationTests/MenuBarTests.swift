@@ -640,6 +640,55 @@ import Testing
     }
 
     /// The menu hands over `session.foregroundColor` and the Layers panel's button a gray-encoded interface color.
+    @Test func nativeInkLayerCommandsReachTheActiveDocument() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                for format in CMYKFormat.allCases {
+                    guard let profile = try? CMYKProfile.generic() else {
+                        Issue.record("Missing the generic ink profile")
+                        return
+                    }
+                    let doc = Document(size: IntSize(width: 32, height: 32), inkFormat: format, profile: profile)
+                    let s = AppModel.shared.adopt(doc, name: "Ink menus")
+                    AppModel.shared.activeSession = s
+                    await bar.expect("a single ink layer can't merge") {
+                        bar.item("Layer", "Merge Down")?.toolTip == "There's no layer below to merge into."
+                            && bar.item("Layer", "Merge Visible")?.toolTip == "Only one layer is visible."
+                    }
+                    s.newLayer()
+                    guard let id = s.document.activeLayerID else {
+                        Issue.record("Missing the active ink layer")
+                        return
+                    }
+                    s.addMask(id, .hideAll)
+                    s.setLocks(id, [.pixels])
+                    await bar.expect("lock reason in the mask submenu") {
+                        bar.item("Layer", "Layer Mask", "Apply")?.toolTip == "Unlock pixels and transparency to apply the layer mask."
+                    }
+                    s.setLocks(id, [])
+                    await bar.expect("the ink layer mask can be applied") { bar.isEnabled("Layer", "Layer Mask", "Apply") }
+                    bar.choose("Layer", "Layer Mask", "Apply")
+                    #expect(s.history.current.name == "Apply Layer Mask")
+                    await bar.expect("both ink layers can merge") {
+                        bar.isEnabled("Layer", "Merge Down") && bar.isEnabled("Layer", "Merge Visible")
+                    }
+                    #expect(bar.press(14, .maskCommand))
+                    #expect(s.history.current.name == "Merge Down")
+                    s.undo()
+                    await bar.expect("both ink layers can merge again") { bar.isEnabled("Layer", "Merge Visible") }
+                    bar.choose("Layer", "Merge Visible")
+                    #expect(s.history.current.name == "Merge Visible")
+                    await bar.expect("the ink stack can be flattened") { bar.isEnabled("Layer", "Flatten Image") }
+                    bar.choose("Layer", "Flatten Image")
+                    #expect(s.document.activeLayer?.inkRaster?.sample(at: .zero) == .paper(format))
+                    await bar.expect("the flattened ink stack is already flat") {
+                        bar.item("Layer", "Flatten Image")?.toolTip == "The image is already flat."
+                    }
+                }
+            }
+        }
+    }
+
     @Test func solidColorMatchesTheLayersPanelInEveryMode() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

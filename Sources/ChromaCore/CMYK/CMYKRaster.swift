@@ -147,6 +147,12 @@ extension CMYKRaster {
         _ edit: @escaping @Sendable (TileCoord, IntRect, inout CMYKTile?) -> Bool) {
         let origin = offset
         let coords = TiledSurface.tileCoords(covering: rect.offset(by: .zero - origin))
+        editIndependentTiles(at: coords, parallel: rect.area >= Tile.size * Tile.size, edit)
+    }
+
+    mutating func editIndependentTiles(at coords: [TileCoord], parallel: Bool = true,
+        _ edit: @escaping @Sendable (TileCoord, IntRect, inout CMYKTile?) -> Bool) {
+        let origin = offset
         struct Job {
             var coord: TileCoord
             var tile: CMYKTile?
@@ -160,7 +166,7 @@ extension CMYKRaster {
                 let tileRect = TiledSurface.tileRect(coord).offset(by: origin)
                 output[index].changed = edit(coord, tileRect, &output[index].tile)
             }
-            if rect.area >= Tile.size * Tile.size && output.count > 1 {
+            if parallel && output.count > 1 {
                 DispatchQueue.concurrentPerform(iterations: output.count, execute: run)
             } else {
                 for index in output.indices { run(index) }

@@ -15,7 +15,6 @@ import Testing
 
     private static let size = IntSize(width: 64, height: 48)
     private let lastLayer = "A document needs at least one layer."
-    private let merging = "Merging layers is unavailable for native CMYK plates."
     private let effects = "Layer effects are unavailable for native CMYK plates."
 
     // MARK: Documents
@@ -271,16 +270,28 @@ import Testing
         for above in ["Type", "Invert", "Board", "Top"] {
             try expect("Merge Down", on: above, in: s, disabled: "The layer below isn't a pixel layer.")
         }
-        let inks = try session(.cmyk8, stack(.cmyk8))
-        for layer in ["Bottom", "Masked", "High", "Top"] { try expect("Merge Down", on: layer, in: inks, disabled: merging) }
+        for mode in [Mode.cmyk8, .cmyk16] {
+            let inks = try session(mode, stack(mode))
+            try expect("Merge Down", on: "Bottom", in: inks, disabled: "There's no layer below to merge into.")
+            try expect("Merge Down", on: "Masked", in: inks, disabled: nil)
+            try expect("Merge Down", on: "High", in: inks, disabled: nil)
+            try expect("Merge Down", on: "Top", in: inks, disabled: "The layer below isn't a pixel layer.")
+            let group = try #require(inks.document.allLayers.first { $0.name == "Group" })
+            inks.setVisibility(group.id, false)
+            try expect("Merge Down", on: "High", in: inks, disabled: "Show both layers to merge them.")
+        }
     }
 
-    @Test func applyLayerMaskIsRefusedForPlatesAndLockedExactAlpha() throws {
+    @Test func applyLayerMaskRespectsCoverageLocks() throws {
         try expect("Apply Layer Mask", on: "Masked", in: try session(.rgb8, stack(.rgb8)), disabled: nil)
         try expect("Apply Layer Mask", on: "Masked", in: try session(.rgb16, stack(.rgb16)), disabled: nil)
         for mode in [Mode.cmyk8, .cmyk16] {
-            try expect("Apply Layer Mask", on: "Masked", in: try session(mode, stack(mode)),
-                       disabled: "Applying a layer mask is unavailable for native CMYK plates.")
+            let inks = try session(mode, stack(mode))
+            try expect("Apply Layer Mask", on: "Masked", in: inks, disabled: nil)
+            let masked = try #require(inks.document.layers.first { $0.name == "Masked" })
+            inks.setLocks(masked.id, [.transparency])
+            try expect("Apply Layer Mask", on: "Masked", in: inks,
+                       disabled: "Unlock pixels and transparency to apply the layer mask.")
         }
         for locks in [LayerLocks.transparency, .pixels] {
             var layers = stack(.rgb16)

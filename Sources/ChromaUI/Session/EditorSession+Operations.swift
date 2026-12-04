@@ -454,6 +454,14 @@ public extension EditorSession {
         endPendingToolEdits()
         guard let l = document.layer(id), let m = l.mask else { return }
         if let reason = availability.applyMask(for: id) { showMessage(reason); return }
+        if document.colorMode == .cmyk {
+            do {
+                try perform("Apply Layer Mask") { try $0.applyInkLayerMask(id) }
+            } catch {
+                showMessage(error.localizedDescription)
+            }
+            return
+        }
         perform("Apply Layer Mask") { d in
             if case .gradientFill(let fill) = l.content {
                 var pixelMaskOnly = l
@@ -513,17 +521,24 @@ public extension EditorSession {
         guard allows(.merge) else { return }
         endPendingToolEdits()
         if let reason = availability.flatten { showMessage(reason); return }
-        let raster: RasterContent
-        if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
+        let content: LayerContent
+        if document.colorMode == .cmyk {
             do {
-                raster = try compositor.rasterizingExact16(document, whiteMatte: true)
+                content = .inks(try document.rasterizingInks(paperMatte: true))
+            } catch {
+                showMessage(error.localizedDescription)
+                return
+            }
+        } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
+            do {
+                content = .pixels(try compositor.rasterizingExact16(document, whiteMatte: true))
             } catch {
                 showMessage("\(error)")
                 return
             }
         } else if document.pixelFormat == .rgba32f {
             do {
-                raster = try compositor.rasterizingFloat32(document, whiteMatte: true)
+                content = .pixels(try compositor.rasterizingFloat32(document, whiteMatte: true))
             } catch {
                 showMessage("\(error)")
                 return
@@ -533,10 +548,10 @@ public extension EditorSession {
             // Flatten onto a white background.
             var bg = PixelBuffer(width: flat.width, height: flat.height, fill: .white)
             bg.composite(flat, at: .zero)
-            raster = document.makeRaster(bg)
+            content = .pixels(document.makeRaster(bg))
         }
         perform("Flatten Image") { d in
-            var l = Layer(name: "Background", content: .pixels(raster))
+            var l = Layer(name: "Background", content: content)
             l.locks = [.position]
             d.layers = [l]
             d.setActiveLayer(l.id)
@@ -547,30 +562,37 @@ public extension EditorSession {
     func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
-        let raster: RasterContent
-        if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
+        let content: LayerContent
+        if document.colorMode == .cmyk {
+            do {
+                content = .inks(try document.rasterizingInks(only: ids))
+            } catch {
+                showMessage(error.localizedDescription)
+                return
+            }
+        } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
             let previous = document.layer(target)?.raster
             let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: document.bounds) : nil
             do {
-                raster = try compositor.rasterizingExact16(document, only: ids, retaining: baseline)
+                content = .pixels(try compositor.rasterizingExact16(document, only: ids, retaining: baseline))
             } catch {
                 showMessage("\(error)")
                 return
             }
         } else if document.pixelFormat == .rgba32f {
             do {
-                raster = try compositor.rasterizingFloat32(document, only: ids)
+                content = .pixels(try compositor.rasterizingFloat32(document, only: ids))
             } catch {
                 showMessage("\(error)")
                 return
             }
         } else {
-            raster = document.makeRaster(compositor.flatten(document, only: ids))
+            content = .pixels(document.makeRaster(compositor.flatten(document, only: ids)))
         }
         perform(name) { d in
             for id in ids where id != target { d.removeLayer(id) }
             d.updateLayer(target) { l in
-                l.content = .pixels(raster)
+                l.content = content
                 // The flatten baked opacity, mask, clipping and effects into the pixels; reset them so
                 // nothing is applied twice.
                 l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil; l.isClippingMask = false

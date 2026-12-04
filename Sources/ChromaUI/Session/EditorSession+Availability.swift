@@ -114,7 +114,6 @@ public extension EditorSession {
         public var mergeDown: String? { mergeDown(for: doc.activeLayerID) }
 
         func mergeDown(for id: LayerID?) -> String? {
-            if let reason = InkOperation.merge.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
             guard let id, let sib = doc.siblings(of: id) else { return "Select a layer first." }
             guard sib.index > 0 else { return "There's no layer below to merge into." }
             let below = sib.layers[sib.index - 1]
@@ -191,6 +190,11 @@ public extension EditorSession {
             if let reason = InkOperation.maskApplication.reason(mode: doc.colorMode, depth: doc.bitDepth) { return reason }
             guard let l = layer(id) else { return "Select a layer first." }
             if l.mask == nil { return "The layer has no mask." }
+            if doc.colorMode == .cmyk {
+                guard l.inkRaster != nil else { return "Masks can be applied to pixel layers only." }
+                return l.locks.contains(.pixels) || l.locks.contains(.transparency)
+                    ? CMYKDocumentError.lockedMaskApplication.errorDescription : nil
+            }
             if l.kind == .gradientFill { return EditorSession.gradientRasterizeReason(l, in: doc) }
             return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
         }

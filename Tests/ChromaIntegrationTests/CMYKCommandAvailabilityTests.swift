@@ -26,6 +26,15 @@ import Testing
         #expect(s.app.toolOptions.selection.mode == .replace)
     }
 
+    @Test(arguments: CMYKFormat.allCases)
+    func nativeLayerCapabilities(format: CMYKFormat) {
+        for operation in [InkOperation.merge, .maskApplication] {
+            #expect(operation.reason(mode: .cmyk, depth: format.depth) == nil)
+            #expect(operation.reason(mode: .cmyk, depth: .thirtyTwo) == "Native CMYK requires 8 or 16 bits per channel.")
+        }
+        #expect(InkOperation.clipping.reason(mode: .cmyk, depth: format.depth) == "Clipping masks are unavailable for native CMYK plates.")
+    }
+
     @Test func quickExportAvailabilityMatchesNativeWriter() throws {
         let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         for type in ExportFormat.allCases {

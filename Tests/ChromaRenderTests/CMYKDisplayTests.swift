@@ -84,3 +84,36 @@ import Testing
         }
     }
 }
+
+extension CMYKDisplayTests {
+    @Test(arguments: CMYKFormat.allCases)
+    func mergedInkTilesKeepTheMetalCanvasProof(format: CMYKFormat) throws {
+        let context = try MetalContext()
+        let size = IntSize(width: 261, height: 3)
+        var doc = Document(size: size, inkFormat: format, profile: try .generic())
+        let step = format.maximum / 15
+        let backdrop = CMYKSample(ink: SIMD4(3, 12, 6, 0) &* step, alpha: format.maximum)
+        let foreground = CMYKSample(ink: SIMD4(12, 3, 9, 3) &* step, alpha: format.maximum / 3)
+        var back = CMYKRaster(format: format)
+        back.fill(doc.bounds, with: backdrop)
+        var front = CMYKRaster(format: format, at: IntPoint(x: 3, y: -1))
+        front.fill(IntRect(x: 254, y: -1, width: 5, height: 3), with: foreground)
+        let bottom = Layer(name: "Backdrop", content: .inks(back))
+        let top = Layer(name: "Foreground", content: .inks(front))
+        doc.layers = [bottom, top]
+
+        let compositor = Compositor(context: context)
+        let before = context.readback(try compositor.render(doc))
+        let result = try doc.rasterizingInks(only: [bottom.id, top.id])
+        doc.layers = [Layer(name: "Merged", content: .inks(result))]
+        let after = context.readback(try compositor.render(doc))
+        var maximum: Float = 0
+        for y in 0..<size.height {
+            for x in 0..<size.width {
+                let a = before.pixel(x, y), b = after.pixel(x, y)
+                for c in 0..<4 { maximum = max(maximum, abs(a[c] - b[c])) }
+            }
+        }
+        #expect(maximum <= 1 / Float(format.maximum))
+    }
+}

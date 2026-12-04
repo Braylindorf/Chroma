@@ -30,10 +30,13 @@ public struct AssociatedInks: Sendable {
 
 public enum CMYKDocumentError: LocalizedError {
     case missingProfile, mixedStorage, unsupportedLayer(String)
+    case invalidMergeLayers, lockedMaskApplication
     public var errorDescription: String? {
         switch self {
         case .missingProfile: "The CMYK document requires an ICC profile and an 8- or 16-bit depth."
         case .mixedStorage: "The layer storage does not match the document's process channels."
+        case .invalidMergeLayers: "Choose layers from the same group or the top-level stack."
+        case .lockedMaskApplication: "Unlock pixels and transparency to apply the layer mask."
         case .unsupportedLayer(let name): "“\(name)” uses a layer feature unavailable in native CMYK."
         }
     }
@@ -87,6 +90,10 @@ public extension Document {
     /// Composites a scanline of a validated native stack. Each sparse tile is looked up once
     /// per intersecting span, including for a layer placed at a non-tile-aligned offset.
     func mergedInkRow(at origin: IntPoint, width: Int) -> [AssociatedInks] {
+        Self.inkRow(layers, at: origin, width: width, word: bitDepth == .sixteen)
+    }
+
+    internal static func inkRow(_ layers: [Layer], at origin: IntPoint, width: Int, word: Bool) -> [AssociatedInks] {
         guard width > 0 else { return [] }
         func row(_ layers: [Layer]) -> [AssociatedInks] {
             var output = Array(repeating: AssociatedInks(), count: width)
@@ -94,7 +101,7 @@ public extension Document {
                 let opacity = layer.opacity * layer.fillOpacity
                 let coverage = LayerCoverage(layer)
                 func weight(_ x: Int) -> Float {
-                    opacity * coverage.value(at: IntPoint(x: origin.x+x, y: origin.y), word: bitDepth == .sixteen)
+                    opacity * coverage.value(at: IntPoint(x: origin.x+x, y: origin.y), word: word)
                 }
                 if let group = layer.children {
                     let source = row(group)

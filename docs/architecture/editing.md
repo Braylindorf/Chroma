@@ -371,6 +371,10 @@ Rules that follow:
 - A new kind of pending work joins the existing boundary: implement `resolvePendingPaint` or
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
 
+Merge Down, Merge Visible, Flatten Image and Apply Layer Mask settle pending tool edits and set one
+history entry per command. Native CMYK edits the plates directly in either depth. See the
+[native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
+
 `assignRGBProfile` and `convertRGBProfile` live in
 [`EditorSession+RGBProfile.swift`](../../Sources/ChromaUI/Session/EditorSession+RGBProfile.swift).
 `assignGrayProfile`, `convertGrayProfile`, `convertGrayMode` and `cancelGrayProfileConversion` live in

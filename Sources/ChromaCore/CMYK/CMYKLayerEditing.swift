@@ -1,0 +1,141 @@
+import Foundation
+
+public extension Document {
+    /// Composites the visible ink stack, or selected siblings, into native straight plates.
+    /// A sibling merge leaves ancestor groups live. A paper matte covers exactly the canvas.
+    func rasterizingInks(only ids: Set<LayerID>? = nil, paperMatte: Bool = false) throws -> CMYKRaster {
+        try validateInkStack()
+        guard let format = inkFormat else { throw CMYKDocumentError.mixedStorage }
+        let selected: [Layer]
+        if let ids {
+            guard let first = ids.first, let siblings = siblings(of: first)?.layers else {
+                throw CMYKDocumentError.invalidMergeLayers
+            }
+            selected = siblings.filter { ids.contains($0.id) }
+            guard selected.count == ids.count else { throw CMYKDocumentError.invalidMergeLayers }
+        } else {
+            selected = layers
+        }
+
+        var occupied = Set<TileCoord>()
+        let canvas = bounds
+        let sources = Self.inkMergeSources(selected) { raster in
+            for coord in raster.tiles.keys {
+                let rect = TiledSurface.tileRect(coord).offset(by: raster.offset)
+                occupied.formUnion(TiledSurface.tileCoords(covering: paperMatte ? rect.intersection(canvas) : rect))
+            }
+        }
+        if !paperMatte, sources.count == 1, let source = sources.first,
+           source.opacity == 1, source.fillOpacity == 1, source.mask?.isEnabled != true,
+           source.vectorMask?.affectsCoverage != true, let raster = source.inkRaster {
+            return raster
+        }
+
+        let used = occupied
+        let coords = paperMatte ? TiledSurface.tileCoords(covering: canvas) : Array(used)
+        let paper = paperMatte ? CMYKTile(format: format, filledWith: .paper(format)) : nil
+        var output = CMYKRaster(format: format)
+        output.editIndependentTiles(at: coords) { coord, tileRect, tile in
+            let area = paperMatte ? tileRect.intersection(canvas) : tileRect
+            if let paper, area == tileRect, !used.contains(coord) {
+                tile = paper
+            } else {
+                tile = Self.composeInkTile(sources, format: format, tileRect: tileRect, area: area, paperMatte: paperMatte)
+            }
+            return tile != nil
+        }
+        return output
+    }
+
+    /// Applies a pixel mask to alpha at native depth. Vector coverage stays on the layer.
+    mutating func applyInkLayerMask(_ id: LayerID) throws {
+        try validateInkStack()
+        guard let layer = layer(id) else { return }
+        guard layer.inkRaster != nil else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
+        guard let mask = layer.mask else { return }
+        guard !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
+            throw CMYKDocumentError.lockedMaskApplication
+        }
+        updateLayer(id) {
+            $0.withInks { $0.applyPixelMask(mask) }
+            $0.mask = nil
+        }
+    }
+
+    /// Drop empty and hidden branches while collecting the tiles each contributing raster can touch.
+    private static func inkMergeSources(_ layers: [Layer], include: (CMYKRaster) -> Void) -> [Layer] {
+        layers.compactMap { layer in
+            guard layer.isVisible, layer.opacity > 0, layer.fillOpacity > 0 else { return nil }
+            if let raster = layer.inkRaster, !raster.tiles.isEmpty {
+                include(raster)
+                return layer
+            }
+            guard let children = layer.children else { return nil }
+            let sources = inkMergeSources(children, include: include)
+            guard !sources.isEmpty else { return nil }
+            var group = layer
+            group.withChildren { $0 = sources }
+            return group
+        }
+    }
+
+    private static func composeInkTile(_ sources: [Layer], format: CMYKFormat, tileRect: IntRect, area: IntRect,
+                                       paperMatte: Bool) -> CMYKTile? {
+        var tile = CMYKTile(format: format)
+        let hasCoverage = tile.editPlanes { inks, alphas in
+            func write<T: FixedWidthInteger & UnsignedInteger & SIMDScalar>(_: T.Type) -> Bool {
+                let ink = inks.bindMemory(to: SIMD4<T>.self)
+                let alpha = alphas.bindMemory(to: T.self)
+                var hasCoverage = false
+                for y in area.minY..<area.maxY {
+                    let row = inkRow(sources, at: IntPoint(x: area.x, y: y), width: area.width, word: format == .cmyk16)
+                    let start = (y - tileRect.y) * Tile.size + area.x - tileRect.x
+                    for x in row.indices {
+                        var composite = row[x]
+                        if paperMatte { composite.alpha = 1 }
+                        let sample = composite.quantized(to: format)
+                        guard sample.alpha > 0 else { continue }
+                        ink[start + x] = SIMD4(truncatingIfNeeded: sample.ink)
+                        alpha[start + x] = T(sample.alpha)
+                        hasCoverage = true
+                    }
+                }
+                return hasCoverage
+            }
+            return format == .cmyk16 ? write(UInt16.self) : write(UInt8.self)
+        }
+        return hasCoverage ? tile : nil
+    }
+}
+
+private extension CMYKRaster {
+    mutating func applyPixelMask(_ mask: LayerMask) {
+        let crop = mask.bounds.offset(by: mask.origin)
+        let offset = offset
+        let coords = tiles.keys.filter {
+            mask.defaultValue != 255 || crop.intersects(TiledSurface.tileRect($0).offset(by: offset))
+        }
+        editIndependentTiles(at: coords) { _, rect, tile in
+            guard var edited = tile else { return false }
+            tile = nil
+            let format = edited.format
+            edited.editPlanes { _, alphas in
+                func multiply<T: FixedWidthInteger & UnsignedInteger>(_: T.Type) {
+                    let alpha = alphas.bindMemory(to: T.self)
+                    for y in rect.minY..<rect.maxY {
+                        for x in rect.minX..<rect.maxX {
+                            let i = (y - rect.y) * Tile.size + x - rect.x
+                            guard alpha[i] != 0 else { continue }
+                            let maskCode = UInt32(mask.code(atDocument: IntPoint(x: x, y: y)))
+                            // The odd divisor has no half ties and the rounding bias fits in UInt32.
+                            alpha[i] = T((UInt32(alpha[i]) * maskCode + 32767) / 65535)
+                        }
+                    }
+                }
+                if format == .cmyk16 { multiply(UInt16.self) } else { multiply(UInt8.self) }
+            }
+            tile = edited
+            return true
+        }
+    }
+}

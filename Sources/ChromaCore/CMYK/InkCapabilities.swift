@@ -35,9 +35,8 @@ public enum InkOperation: Sendable {
         case .adjustmentLayer: feature = "Adjustment and fill layers"
         case .pattern, .patternFill: feature = "Pattern editing"
         case .colorSelection: feature = "Color-based selection"
-        case .merge: feature = "Merging layers"
+        case .merge, .maskApplication: return nil
         case .clipping: feature = "Clipping masks"
-        case .maskApplication: feature = "Applying a layer mask"
         case .stroke: feature = "Stroking a selection"
         }
         let verb = switch self {
