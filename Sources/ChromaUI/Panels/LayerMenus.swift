@@ -82,7 +82,7 @@ enum LayerMenus {
         if layer.kind == .pixels || layer.raster != nil {
             items.append(ActionMenuItem("Select Pixels", unless: a.loadSelection(for: id)) { session.selectLayerPixels(id) })
         }
-        if [.text, .shape, .solidColor, .gradientFill].contains(layer.kind)
+        if [.text, .shape, .solidColor, .gradientFill, .patternFill].contains(layer.kind)
             || (layer.raster?.surface.format == .rgba16u && layer.style?.hasVisibleEffects == true) {
             items.append(ActionMenuItem("Rasterize Layer", unless: a.rasterize(for: id)) { session.rasterizeLayer(id) })
         }
@@ -95,7 +95,7 @@ enum LayerMenus {
         if let m = layer.mask {
             items.append(ActionMenuItem(m.isEnabled ? "Disable Layer Mask" : "Enable Layer Mask") { session.setMaskEnabled(id, !m.isEnabled) })
             items.append(ActionMenuItem("Invert Layer Mask") { session.invertMask(id) })
-            if layer.kind == .pixels || layer.kind == .gradientFill {
+            if [.pixels, .gradientFill, .patternFill].contains(layer.kind) {
                 items.append(ActionMenuItem("Apply Layer Mask", unless: a.applyMask(for: id)) { session.applyMask(id) })
             }
             items.append(ActionMenuItem("Delete Layer Mask") { session.deleteMask(id) })

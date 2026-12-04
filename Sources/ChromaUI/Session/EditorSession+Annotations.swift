@@ -52,13 +52,14 @@ extension EditorSession {
             showMessage("“\(blocker.name)” is locked. Unlock its position and pixels to straighten it.")
             return
         }
-        switch layer.content {
-        case .adjustment, .solidColor, .gradientFill:
+        let staysPut = if case .patternFill(let fill) = layer.content { !fill.linkWithLayer } else {
+            [.adjustment, .solidColor, .gradientFill].contains(layer.kind)
+        }
+        if staysPut {
             guard layer.mask != nil || layer.vectorMask != nil else {
                 showMessage("“\(layer.name)” has no pixels to rotate.")
                 return
             }
-        default: break
         }
         let id = layer.id, interpolation = options.selection.interpolation
         transformDocument("Straighten Layer", operation: .rotate) { ImageOps.rotateLayer($0, id, degrees: degrees, interpolation: interpolation) }

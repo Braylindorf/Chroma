@@ -462,7 +462,10 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             if layer.locks.contains(.position), applies { return [] }
             if layer.artboard != nil, applies { return [layer.id] }
             var result: [LayerID] = []
-            if applies && (layer.raster != nil || layer.inkRaster != nil
+            let linkedPattern: Bool
+            if case .patternFill(let fill) = layer.content { linkedPattern = fill.linkWithLayer }
+            else { linkedPattern = false }
+            if applies && (layer.raster != nil || layer.inkRaster != nil || linkedPattern
                            || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) {
                 result.append(layer.id)
             }

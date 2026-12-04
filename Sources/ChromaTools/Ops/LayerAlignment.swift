@@ -215,7 +215,7 @@ public enum LayerAlignment {
                     ? CGRect(x: 0, y: 0, width: 1, height: 1) : nil
             }
             rect = RasterAlphaBounds.bounds(in: raster.tiles, at: raster.offset) { $0.opaqueBounds() }?.cgRect
-        case .adjustment, .solidColor, .gradientFill:
+        case .adjustment, .solidColor, .gradientFill, .patternFill:
             // Adjustments and fills have no position.
             return nil
         }

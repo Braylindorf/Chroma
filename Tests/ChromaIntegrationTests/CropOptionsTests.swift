@@ -319,6 +319,21 @@ import Testing
         #expect(session.history.entries.count == 1)
     }
 
+    /// A layer that can't be resampled at the new size refuses the crop. It never keeps its old pixels in the new canvas.
+    @Test func aTiltedCropThatCannotResampleALayerIsRefused() throws {
+        let sheet = PixelBuffer(width: 200, height: 200, fill: RGBA.white)
+        let doc = Document(size: IntSize(width: 40, height: 40),
+                           layers: [.pixels("Sheet", buffer: sheet), Layer.pixels("Empty")])
+        var output = CropOutput()
+        output.width = 100_000
+        let tilted = try #require(ImageOps.rotationGeometry(doc.size, .arbitrary(degrees: 15)))
+        let rect = IntRect(x: 20, y: 20, width: 10, height: 10)
+        #expect(throws: (any Error).self) {
+            try ImageOps.commitCrop(doc, rotation: tilted, rect: rect, aspect: 1, output: output,
+                                    deletePixels: false, interpolation: .bilinear)
+        }
+    }
+
     @Test func overlayFollowsTheFrameAndATinyLineDoesNotChangeIt() throws {
         let session = makeSession(Document(size: IntSize(width: 96, height: 72)))
         let tool = try #require(session.activeTool as? CropTool)

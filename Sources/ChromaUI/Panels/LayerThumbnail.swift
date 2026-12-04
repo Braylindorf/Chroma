@@ -25,6 +25,10 @@ enum ThumbnailRenderer {
                 return ImageSampling.thumbnail(of: fill, mode: key.colorMode ?? .rgb, canvas: key.canvas, maxSide: key.maxSide,
                                                colorSpace: colorSpace, profile: key.workingProfile)
             }
+            if let fill = key.patternFill {
+                return ImageSampling.thumbnail(of: fill, mode: key.colorMode ?? .rgb, canvas: key.canvas,
+                                               maxSide: key.maxSide, colorSpace: colorSpace, profile: key.workingProfile)
+            }
             if let r = layer.raster { return ImageSampling.thumbnail(of: r, canvas: key.canvas, maxSide: key.maxSide, colorSpace: colorSpace, profile: key.workingProfile) }
             if let raster = layer.inkRaster, let profile = key.inkProfile, !Task.isCancelled {
                 var doc = Document(size: key.canvas, inkFormat: raster.format, profile: profile)

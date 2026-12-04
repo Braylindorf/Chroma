@@ -1,6 +1,6 @@
 import ChromaCore
 @testable import ChromaRender
-import ChromaTools
+@testable import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
 import Metal
@@ -167,6 +167,82 @@ import Testing
         compare(preview, committed)
         session.undo()
         #expect(try read(frame(session, using: worker)) == base)
+    }
+
+    private func patternFill(_ layer: Layer?) -> PatternFill? {
+        if case .patternFill(let fill)? = layer?.content { fill } else { nil }
+    }
+
+    /// A linked pattern has the canvas for its box. It turns and scales live, in the drag and after it.
+    @Test(arguments: ["move", "scale", "rotate"], [false, true])
+    func aLinkedPatternPreviewsItsCommit(_ gesture: String, masked: Bool) throws {
+        let cells = Pattern(name: "Cells", width: 3, height: 2, rgba8: Data([
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255, 255, 255, 0, 128, 0, 255, 255, 0
+        ]))
+        let fill = PatternFill(pattern: cells, scale: 4)
+        var layer = Layer(name: "Pattern", content: .patternFill(fill))
+        if masked {
+            var mask = LayerMask(size: IntSize(width: 48, height: 40), fill: 255)
+            mask.origin = origin
+            mask.defaultValue = 0
+            layer.mask = mask
+        }
+        let session = session(layer)
+        let box = masked ? IntRect(origin: origin, size: IntSize(width: 48, height: 40)).cgRect : IntRect(size: size).cgRect
+        let worker = CanvasPreparation(compositor: Compositor())
+        let base = try read(frame(session, using: worker))
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let (from, to) = switch gesture {
+        case "move": (CGPoint(x: box.midX, y: box.midY), CGPoint(x: box.midX + 17, y: box.midY + 8))
+        case "scale": (CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.maxX - 21, y: box.maxY - 11))
+        default: (TransformPreview.rotationHandle(for: box.corners, zoom: 1), CGPoint(x: box.maxX, y: box.minY))
+        }
+        drag(tool, session, from: from, to: to, modifiers: gesture == "rotate" ? [] : .control)
+        #expect(session.transformPreview?.isIdentity == false)
+        #expect(patternFill(session.document.activeLayer) == fill)
+        let preview = try read(frame(session, using: worker))
+        #expect(preview != base)
+        tool.commitPending(session)
+        #expect(session.history.current.name == "Free Transform")
+        let moved = try #require(patternFill(session.document.activeLayer))
+        #expect(moved != fill && moved.storage === fill.storage)
+        compare(preview, try read(frame(session, using: worker)), tolerance: masked ? 0.025 : 0.008)
+        session.undo()
+        #expect(try read(frame(session, using: worker)) == base)
+    }
+
+    /// An unlinked pattern stays where it is while its mask moves, and has nothing to transform without one.
+    @Test func anUnlinkedPatternStaysUnderItsMask() throws {
+        let cells = Pattern(name: "Cells", width: 2, height: 1, rgba8: Data([255, 0, 0, 255, 0, 0, 255, 255]))
+        let fill = PatternFill(pattern: cells, scale: 5, linkWithLayer: false)
+        var layer = Layer(name: "Pattern", content: .patternFill(fill))
+        let bare = session(layer)
+        SelectionTools.beginFreeTransform(bare)
+        #expect(!bare.isFreeTransforming)
+        #expect(bare.statusMessage == "Link the pattern to the layer or add a linked mask to transform it.")
+        var mask = LayerMask(size: IntSize(width: 48, height: 40), fill: 255)
+        mask.origin = origin
+        mask.defaultValue = 0
+        layer.mask = mask
+        let session = session(layer)
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let center = CGPoint(x: origin.x + 24, y: origin.y + 20)
+        drag(tool, session, from: center, to: center + CGPoint(x: 13, y: 6), modifiers: .control)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let preview = try read(frame(session, using: worker))
+        tool.commitPending(session)
+        #expect(session.document.activeLayer?.mask?.origin == origin + IntPoint(x: 13, y: 6))
+        #expect(patternFill(session.document.activeLayer) == fill)
+        compare(preview, try read(frame(session, using: worker)), tolerance: 0.008)
+    }
+
+    @Test func aLinkedPatternNamesWhyPerspectiveIsUnavailable() {
+        let fill = PatternFill(pattern: Pattern.builtInPresets[0])
+        let session = session(Layer(name: "Weave", content: .patternFill(fill)))
+        #expect(session.layerTransformReason(.perspective) == "Rasterize “Weave” to use perspective on its pattern.")
+        #expect(session.layerTransformReason(.scale) == nil)
     }
 
     @Test(arguments: [true, false]) func masksUseTheCorrectCoordinates(linked: Bool) throws {

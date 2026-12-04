@@ -60,7 +60,7 @@ final class ViewportComposite {
         let didRefine: Bool
     }
 
-    private let styles = LayerStyleCache(budget: 40 * 1024 * 1024)
+    let styles = LayerStyleCache(budget: 40 * 1024 * 1024)
     private var checkpoints = RenderTextureLRU<CheckpointKey, Checkpoint>(budget: 48 * 1024 * 1024)
     private var state: [[DisplayLayerState]] = []
     private var previousMode: ColorMode?

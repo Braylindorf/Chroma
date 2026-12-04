@@ -5,6 +5,8 @@ enum VectorGeometry {
     static func translate(_ layer: inout Layer, by delta: IntPoint, colorSpace: CGColorSpace, format: PixelFormat,
                           linkedMasksOnly: Bool = false, renderCache: Bool = true) {
         guard delta != .zero else { return }
+        let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
+        _ = layer.mapPatternFill(by: shift, linkedOnly: linkedMasksOnly)
         VectorMaskGeometry.translate(&layer, by: delta, linkedOnly: linkedMasksOnly)
         layer.withPixels { $0.offset = $0.offset + delta }
         layer.withInks { $0.offset = $0.offset + delta }
@@ -17,7 +19,6 @@ enum VectorGeometry {
             }
             layer.content = .text(text, rendered: rendered)
         case .shape(var shape, var rendered):
-            let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
             if shape.kind.isCubicPath {
                 shape.transform = shape.transform.concatenating(shift)
                 if renderCache { rendered.offset = rendered.offset + delta }

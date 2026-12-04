@@ -381,6 +381,9 @@ public extension EditorSession {
                 case .gradientFill(let fill):
                     layer.content = .pixels(fill.raster(in: IntRect(size: size), for: l, format: format))
                     if format == .rgba16u { layer.mask?.promoteTo16Bit() }
+                case .patternFill(let fill):
+                    layer.content = .pixels(fill.raster(in: IntRect(size: size), format: format))
+                    if format == .rgba16u { layer.mask?.promoteTo16Bit() }
                 case .solidColor(let color) where format == .rgba16u || format == .rgba32f:
                     var raster = RasterContent(format: format)
                     raster.surface.fill(premultiplied: color.premultiplied, in: IntRect(size: size))
@@ -490,10 +493,18 @@ public extension EditorSession {
             return
         }
         perform("Apply Layer Mask") { d in
-            if case .gradientFill(let fill) = l.content {
+            if [.gradientFill, .patternFill].contains(l.kind) {
                 var pixelMaskOnly = l
                 pixelMaskOnly.vectorMask = nil
-                let raster = fill.raster(in: d.bounds, for: l, format: d.pixelFormat, applying: LayerCoverage(pixelMaskOnly))
+                let coverage = LayerCoverage(pixelMaskOnly)
+                let raster: RasterContent
+                switch l.content {
+                case .gradientFill(let fill):
+                    raster = fill.raster(in: d.bounds, for: l, format: d.pixelFormat, applying: coverage)
+                case .patternFill(let fill):
+                    raster = fill.raster(in: d.bounds, format: d.pixelFormat, applying: coverage)
+                default: return
+                }
                 d.updateLayer(id) {
                     $0.content = .pixels(raster)
                     $0.mask = nil

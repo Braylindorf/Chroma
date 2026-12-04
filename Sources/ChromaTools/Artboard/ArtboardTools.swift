@@ -93,7 +93,7 @@ public enum ArtboardTools {
         }
         if let children = layer.children { return children.contains { overlaps($0, rect, canvas: canvas) } }
         switch layer.content {
-        case .adjustment, .solidColor, .gradientFill:
+        case .adjustment, .solidColor, .gradientFill, .patternFill:
             guard let mask = layer.mask, mask.isEnabled, mask.defaultValue == 0 else { return canvas.intersects(rect) }
             return mask.bounds.offset(by: mask.origin).intersects(rect)
         default:
@@ -118,6 +118,7 @@ public enum ArtboardTools {
     package static func translate(_ layer: inout Layer, by delta: IntPoint) {
         guard delta != .zero else { return }
         // A whole-pixel move reuses raster tiles and vector caches at the shifted origin.
+        _ = layer.mapPatternFill(by: CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y)), linkedOnly: true)
         VectorMaskGeometry.translate(&layer, by: delta)
         layer.withRaster { $0.offset = $0.offset + delta }
         switch layer.content {

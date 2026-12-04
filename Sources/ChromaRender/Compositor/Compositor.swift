@@ -291,6 +291,7 @@ struct LayerSignature: Equatable {
     var adjustment: Adjustment?
     var color: RGBA?
     var gradientFill: GradientFill?
+    var patternFill: PatternFill?
     var artboard: Artboard?
     var maskOrigin: IntPoint?
     var maskSize: IntSize?
@@ -313,6 +314,7 @@ struct LayerSignature: Equatable {
         if case .adjustment(let value) = layer.content { adjustment = value }
         if case .solidColor(let value) = layer.content { color = value }
         if case .gradientFill(let value) = layer.content { gradientFill = value }
+        if case .patternFill(let value) = layer.content { patternFill = value }
         maskOrigin = layer.mask?.origin
         maskSize = layer.mask?.size
         maskDefault = layer.mask?.defaultValue

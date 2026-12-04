@@ -78,6 +78,8 @@ public enum MoveTargeting {
             if case .solidColor(let color) = layer.content, color.a > 0 { return true }
             if case .gradientFill(let fill) = layer.content, let documentBounds,
                fill.covers(point, in: documentBounds, for: layer) { return true }
+            if case .patternFill(let fill) = layer.content, fill.isValid, documentBounds?.contains(point) != false,
+               fill.sampler().pixel(at: point).w > 0 { return true }
             path.removeLast()
         }
         return false
@@ -119,7 +121,7 @@ public enum MoveTargeting {
                 return r?.union(b) ?? b
             }
         }
-        if layer.kind == .solidColor || layer.kind == .gradientFill { return documentBounds.cgRect }
+        if [.solidColor, .gradientFill, .patternFill].contains(layer.kind) { return documentBounds.cgRect }
         if let raster = layer.inkRaster {
             return RasterAlphaBounds.bounds(in: raster.tiles, at: raster.offset) { $0.opaqueBounds() }?.cgRect
         }

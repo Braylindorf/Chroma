@@ -513,6 +513,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         case .adjustment: "\(s.adjustmentKind?.displayName ?? "") adjustment layer"
         case .solidColor: "color fill layer"
         case .gradientFill: "gradient fill layer"
+        case .patternFill: "pattern fill layer"
         }
     }
 

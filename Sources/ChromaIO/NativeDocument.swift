@@ -14,6 +14,7 @@ enum NativeDocument {
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
 
@@ -32,7 +33,7 @@ enum NativeDocument {
         func validate() throws {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
                              NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
-                             NativeDocument.pathOperationsFeature]
+                             NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -53,6 +54,12 @@ enum NativeDocument {
             if case .gradientFill(let fill) = layer.content { return fill.isValid }
             return true
         }) else { throw IOError.writeFailed("invalid gradient fill") }
+        if layers.contains(where: { $0.kind == .patternFill }) {
+            guard layers.allSatisfy({ layer in
+                if case .patternFill(let fill) = layer.content { return fill.isValid }
+                return true
+            }) else { throw IOError.writeFailed("invalid pattern fill") }
+        }
         let extended = document.colorMode != .rgb || document.bitDepth != document.pixelFormat.bitDepth
             || document.pixelAspectRatio != .square || document.pixelFormat == .rgba32f || exact
             || layers.contains { $0.raster?.surface.format == .rgba32f }
@@ -81,6 +88,7 @@ enum NativeDocument {
         if hasTextRuns { features.append(textRunsFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
+        if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
         let booleanPaths = ((document.workPath.map { [$0] } ?? []) + document.paths).filter(\.usesBooleanGeometry)
         guard booleanPaths.allSatisfy({ CubicOutline(subpaths: $0.subpaths) != nil }) else {
             throw IOError.writeFailed("invalid Boolean document path geometry")
@@ -231,6 +239,7 @@ private struct Manifest: Codable {
     let features: [String]?
     let baseVersion: Int?
     let photoMetadata: NativePhotoMetadata?
+    let patterns: [NativePattern]?
 
     init(_ document: Document, extended: Bool, storesWorkingICC: Bool, features: [String]?, baseVersion: Int,
          write: NativeChunks.Writer) throws {
@@ -251,6 +260,7 @@ private struct Manifest: Codable {
         bitDepth = extended ? document.bitDepth : nil
         pixelAspectRatio = extended ? document.pixelAspectRatio : nil
         layers = try document.layers.map { try StoredLayer($0, write: write) }
+        patterns = write.patterns.isEmpty ? nil : write.patterns
         selection = try document.selection.map { try StoredGray($0.mask, write: write) }
         activeLayerID = document.activeLayerID
         selectedLayerIDs = document.selectedLayerIDs
@@ -272,6 +282,13 @@ private struct Manifest: Codable {
     func document(read: NativeChunks.Reader, version: Int, features: Set<String>) throws -> Document {
         guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
         if workPath != nil || paths != nil { try validatePaths(features: features) }
+        if patterns != nil {
+            guard features.contains(NativeDocument.patternFillsFeature) else {
+                throw IOError.corrupt("pattern fills require the pattern-fills feature")
+            }
+            guard colorMode != .cmyk, inkICC == nil else { throw IOError.unsupportedFormat("Pattern Fill in native CMYK") }
+            try read.loadPatterns(patterns ?? [])
+        }
         let restored = try layers.map { try $0.layer(read: read, features: features) }
         try NativeDocument.validateArtboards(restored)
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
@@ -367,6 +384,7 @@ private struct StoredLayer: Codable {
         case adjustment(Adjustment)
         case solidColor(RGBA)
         case gradientFill(GradientFill)
+        case patternFill(index: Int, placement: PatternFill.Placement)
 
         init(_ content: LayerContent, write: NativeChunks.Writer) throws {
             switch content {
@@ -383,6 +401,7 @@ private struct StoredLayer: Codable {
             case .adjustment(let adjustment): self = .adjustment(adjustment)
             case .solidColor(let color): self = .solidColor(color)
             case .gradientFill(let fill): self = .gradientFill(fill)
+            case .patternFill(let fill): self = .patternFill(index: try write.pattern(fill.storage), placement: fill.placement)
             }
         }
 
@@ -437,6 +456,11 @@ private struct StoredLayer: Codable {
                     throw IOError.corrupt("gradient fills require the gradient-fills feature")
                 }
                 return .gradientFill(fill)
+            case .patternFill(let index, let placement):
+                guard features.contains(NativeDocument.patternFillsFeature), placement.isValid else {
+                    throw IOError.corrupt("invalid pattern fill placement or missing pattern-fills feature")
+                }
+                return .patternFill(PatternFill(storage: try read.pattern(index), placement: placement))
             }
         }
     }

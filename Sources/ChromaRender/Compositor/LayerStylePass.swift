@@ -1,6 +1,7 @@
 import ChromaCore
 import Foundation
 import Metal
+import simd
 
 /// Builds backdrop-independent effect masks and applies them to the raw layer composite.
 final class LayerStylePass {
@@ -35,6 +36,20 @@ final class LayerStylePass {
         var flags: UInt32
         var seed: UInt32
         var factor: UInt32
+    }
+
+    private struct PatternArguments {
+        var clip: simd_float4x4
+        var canvas: SIMD4<Float>
+        var phase: SIMD2<Float>
+        var axisX: SIMD2<Float>
+        var axisY: SIMD2<Float>
+        var period: SIMD2<Float>
+        var origin: SIMD2<Int32>
+        var first: SIMD2<Int32>
+        var second: SIMD2<Int32>
+        var factor: UInt32
+        var levelMix: Float
     }
 
     private let context: MetalContext
@@ -78,6 +93,39 @@ final class LayerStylePass {
         try run("chroma_gradient_fill", compute, size: region.size, textures: [texture]) {
             try $0.setBytes(&args, length: MemoryLayout<GradientFillArguments>.stride, index: 0)
             $0.setBuffer(ramp, offset: 0, index: 1)
+        }
+        return CompositePlane(texture: texture, origin: region.origin, residency: command.registerDisplayResource(texture))
+    }
+
+    func patternTile(_ fill: PatternFill, region: IntRect, canvas: IntRect, grid: DisplayGrid,
+                     cache: LayerStyleCache, compute: FrameComputeEncoder) throws -> CompositePlane {
+        let texture = try sourceTexture(region.size)
+        let sampler = fill.sampler(footprint: grid.factor)
+        let key = LayerStyleCache.PatternKey(pixels: fill.storage, level: sampler.levelIndex)
+        let buffers: LayerStyleCache.PatternBuffers
+        if let cached = cache.patternBuffers.value(for: key) {
+            buffers = cached
+        } else {
+            let first = try buffer(sampler.first.pixels)
+            let second = sampler.first.size == sampler.second.size ? first : try buffer(sampler.second.pixels)
+            buffers = LayerStyleCache.PatternBuffers(first: first, second: second)
+            cache.patternBuffers.store(buffers, for: key, bytes: first.length + (first === second ? 0 : second.length))
+            cache.patternBuffers.trim()
+        }
+        let origin = SIMD2(Double(region.x * grid.factor), Double(region.y * grid.factor))
+        let edges = sampler.clipEdges(relativeTo: origin)
+        let clip = edges.isEmpty ? simd_float4x4(columns: (.zero, .zero, .zero, .zero)) : simd_float4x4(edges[0], edges[1], edges[2], edges[3])
+        var args = PatternArguments(
+            clip: clip, canvas: Self.vector(canvas), phase: sampler.phase(at: origin),
+            axisX: SIMD2<Float>(sampler.axes.columns.0), axisY: SIMD2<Float>(sampler.axes.columns.1),
+            period: sampler.period, origin: Self.vector(region.origin),
+            first: SIMD2(Int32(sampler.first.size.width), Int32(sampler.first.size.height)),
+            second: SIMD2(Int32(sampler.second.size.width), Int32(sampler.second.size.height)),
+            factor: UInt32(grid.factor), levelMix: sampler.mix)
+        try run("chroma_pattern_fill", compute, size: region.size, textures: [texture]) {
+            try $0.setBytes(&args, length: MemoryLayout<PatternArguments>.stride, index: 0)
+            $0.setBuffer(buffers.first, offset: 0, index: 1)
+            $0.setBuffer(buffers.second, offset: 0, index: 2)
         }
         return CompositePlane(texture: texture, origin: region.origin, residency: command.registerDisplayResource(texture))
     }

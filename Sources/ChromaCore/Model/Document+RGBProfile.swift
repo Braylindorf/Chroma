@@ -46,7 +46,7 @@ extension Document {
     private func applyingWorkingColorEdit(_ transform: Exact16ColorConversion.Transform,
                                           destinationFormat: PixelFormat?) throws -> Document {
         let edit = WorkingProfileEdit(transform: transform, extended: (destinationFormat?.bitDepth ?? bitDepth) == .thirtyTwo,
-                                      destinationFormat: destinationFormat)
+                                      destinationFormat: destinationFormat, documentFormat: pixelFormat)
         var result = self
         for id in allLayers.map(\.id) {
             try Task.checkCancellation()
@@ -61,6 +61,7 @@ private struct WorkingProfileEdit {
     let transform: Exact16ColorConversion.Transform
     let extended: Bool
     let destinationFormat: PixelFormat?
+    let documentFormat: PixelFormat
     var inputs: Int { transform.inputChannels }
     var outputs: Int { transform.outputChannels }
 
@@ -71,6 +72,8 @@ private struct WorkingProfileEdit {
         switch layer.content {
         case .solidColor(let fill): layer.content = .solidColor(try color(fill))
         case .gradientFill(let fill): layer.content = .gradientFill(try fill.mappingColors(color))
+        case .patternFill(let fill):
+            layer.content = .patternFill(try patternFill(fill))
         case .text(let text, let rendered):
             layer.content = .text(try text.mappingColors(color), rendered: rendered)
         case .shape(var shape, let rendered):
@@ -102,6 +105,59 @@ private struct WorkingProfileEdit {
         }
         func channel(_ i: Int) -> Float { extended ? rgb[i] : clamp(rgb[i], 0, 1) }
         return RGBA(r: channel(0), g: channel(outputs == 1 ? 0 : 1), b: channel(outputs - 1), a: value.a)
+    }
+
+    /// The pattern is a contiguous pixel plane. Process it in tile-sized batches through
+    /// the same packed device-code conversion as a raster, without changing its period.
+    private func patternFill(_ fill: PatternFill) throws -> PatternFill {
+        guard fill.isValid else { return fill }
+        let pattern = fill.pattern
+        let input = pattern.rgba32f ?? pattern.rgba16 ?? pattern.rgba8
+        let format = pattern.fillFormat
+        let target = destinationFormat ?? documentFormat
+        let tilePixels = Tile.size * Tile.size
+        let pixels = pattern.width * pattern.height
+        let stride = format.bytesPerPixel
+        var output = Data(capacity: pixels * target.bytesPerPixel)
+        for start in Swift.stride(from: 0, to: pixels, by: tilePixels) {
+            try Task.checkCancellation()
+            let count = min(tilePixels, pixels - start)
+            let offset = input.startIndex + start * stride
+            var bytes = Data(input[offset..<(offset + count * stride)])
+            if count < tilePixels { bytes.append(Data(count: (tilePixels - count) * stride)) }
+            let tile = bytes.withUnsafeBytes { Tile(format: format, bytes: $0) }
+            var surface = TiledSurface(format: format)
+            let origin = TileCoord(x: 0, y: 0)
+            surface.setTile(tile, at: origin)
+            // An authored pattern can have a deeper source plane than the document.
+            let edit = format == target || destinationFormat != nil ? self
+                : WorkingProfileEdit(transform: transform, extended: extended, destinationFormat: target, documentFormat: target)
+            try edit.raster(&surface)
+            if let converted = surface.tiles[origin] {
+                converted.withUnsafeBytes { output.append(contentsOf: $0.prefix(count * target.bytesPerPixel)) }
+            } else {
+                output.append(Data(count: count * target.bytesPerPixel))
+            }
+        }
+        var converted: Pattern
+        switch target {
+        case .rgba8:
+            converted = Pattern(id: pattern.id, name: pattern.name, width: pattern.width,
+                                height: pattern.height, rgba8: output)
+        case .rgba16u:
+            let words = output.withUnsafeBytes { Array($0.bindMemory(to: SIMD4<UInt16>.self)) }
+            converted = Pattern(name: pattern.name, size: pattern.size, words: words)
+        case .rgba16f, .rgba32f:
+            let colors = output.withUnsafeBytes { bytes in
+                (0..<pixels).map {
+                    target == .rgba32f ? bytes.loadUnaligned(fromByteOffset: $0 * 16, as: SIMD4<Float>.self)
+                        : SIMD4<Float>(bytes.loadUnaligned(fromByteOffset: $0 * 8, as: SIMD4<Float16>.self))
+                }
+            }
+            converted = Pattern(name: pattern.name, size: pattern.size, floatPixels: colors)
+        }
+        converted.id = pattern.id
+        return PatternFill(storage: PatternFillPixels(converted), placement: fill.placement)
     }
 
     private func raster(_ surface: inout TiledSurface) throws {

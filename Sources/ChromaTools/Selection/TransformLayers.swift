@@ -28,12 +28,18 @@ struct TransformLayers {
         let layer: Layer
         /// Hidden layers of a selected group come along and have no part in the box.
         let isShown: Bool
+        let canvas: IntRect
 
         var id: LayerID { layer.id }
+        var movesPattern: Bool {
+            if case .patternFill(let fill) = layer.content { return fill.linkWithLayer }
+            return false
+        }
         var isVector: Bool { layer.kind == .text || layer.kind == .shape }
         var projectiveRefusal: TransformRefusal? {
             switch layer.content {
             case .text: .projectiveType(layer.name)
+            case .patternFill where movesPattern: TransformRefusal("Rasterize “\(layer.name)” to use perspective on its pattern.")
             case .shape(let shape, _) where shape.initialPathFillBounds != nil: .projectiveShape(layer.name, .initialFill)
             default: nil
             }
@@ -45,7 +51,7 @@ struct TransformLayers {
         var hasLinkedMask: Bool { linkedMask != nil || linkedVectorMask != nil }
 
         var canHaveBounds: Bool {
-            isShown && (isVector || linkedMask?.bounds.isEmpty == false || linkedVectorMask?.bounds.isEmpty == false
+            isShown && (isVector || movesPattern || linkedMask?.bounds.isEmpty == false || linkedVectorMask?.bounds.isEmpty == false
                 || layer.raster.map { !$0.surface.isEmpty || $0.declaredExtent?.isEmpty == false } == true
                 || layer.inkRaster?.tiles.isEmpty == false)
         }
@@ -53,6 +59,7 @@ struct TransformLayers {
         func bounds(forCommand: Bool = false,
                     rasterBounds: (RasterContent) -> IntRect? = transformRasterBounds) -> IntRect? {
             if let bounds = transformBounds(layer, rasterBounds: rasterBounds) { return bounds }
+            if movesPattern, !hasLinkedMask { return canvas }
             if forCommand {
                 if let ink = layer.inkRaster?.losslessBounds() { return ink }
                 if let raster = layer.raster, let allocated = raster.surface.allocatedBounds {
@@ -88,10 +95,11 @@ struct TransformLayers {
             for layer in layers {
                 let applies = insideSelection || selected.contains(layer.id)
                 let shown = visible && layer.isVisible
-                let member = Member(layer: layer, isShown: shown)
+                let member = Member(layer: layer, isShown: shown, canvas: doc.bounds)
                 // Adjustments and solid fills cover the canvas. Only their masks have a place on it.
                 let hasPlace = layer.kind != .adjustment && layer.kind != .solidColor
                     && (layer.kind != .gradientFill || target == .canvasFlip)
+                    && (layer.kind != .patternFill || member.movesPattern)
                 if applies && (hasPlace || member.hasLinkedMask) {
                     if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
                     if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
@@ -118,6 +126,7 @@ struct TransformLayers {
             case .group: reason = "The group has no content to transform."
             case .adjustment: reason = "Adjustment layers have no content to transform."
             case .gradientFill: reason = "Gradient fill layers have no pixels to transform. Rasterize the layer first."
+            case .patternFill: reason = "Link the pattern to the layer or add a linked mask to transform it."
             case .solidColor: reason = "Solid color layers have no bounds to transform."
             default: reason = selected.isEmpty ? "Select a layer to transform." : "The selected layers have no content to transform."
             }

@@ -229,6 +229,7 @@ public enum ImageOps {
         let source = IntRect(enclosing: boundingRect(corners)).intersection(doc.bounds)
         var rasterized = false
         var bakedGradient = false
+        var bakedPattern = false
         func rectify(_ layer: inout Layer) throws {
             guard shouldContinue() else { throw CancellationError() }
             if var board = layer.artboard {
@@ -243,22 +244,26 @@ public enum ImageOps {
                 layer.content = .pixels(raster)
                 rasterized = true
             }
-            let gradientFormat: PixelFormat?
+            let fillFormat: PixelFormat?
             if case .gradientFill(let fill) = layer.content {
                 layer.content = .pixels(fill.raster(in: source, referenceCanvas: doc.bounds, for: layer, format: .rgba32f))
-                gradientFormat = doc.pixelFormat == .rgba16u ? .rgba32f : doc.pixelFormat
+                fillFormat = doc.pixelFormat == .rgba16u ? .rgba32f : doc.pixelFormat
                 bakedGradient = true
+            } else if case .patternFill(let fill) = layer.content {
+                layer.content = .pixels(fill.raster(in: source, format: .rgba32f))
+                fillFormat = doc.pixelFormat == .rgba16u ? .rgba32f : doc.pixelFormat
+                bakedPattern = true
             } else {
-                gradientFormat = nil
+                fillFormat = nil
             }
             try layer.withPixels { raster in
                 guard let warped = ImageResampler.raster(raster, source: source, mapping: mapping, interpolation: interpolation,
-                                                         clip: output, format: gradientFormat, sourcePlane: plane,
+                                                         clip: output, format: fillFormat, sourcePlane: plane,
                                                          shouldContinue: shouldContinue) else {
                     throw PerspectiveCropError(reason: "Couldn’t resample the crop at the requested size.")
                 }
                 raster = warped
-                if gradientFormat != nil, doc.pixelFormat == .rgba16u {
+                if fillFormat != nil, doc.pixelFormat == .rgba16u {
                     raster.surface = raster.surface.converted(to: .rgba16u)
                 }
             }
@@ -322,6 +327,7 @@ public enum ImageOps {
         var notices: [String] = []
         if rasterized { notices.append("Rasterized text and shape layers.") }
         if bakedGradient { notices.append("Rasterized gradient fill layers.") }
+        if bakedPattern { notices.append("Rasterized pattern fill layers.") }
         if result.guides.count < doc.guides.count { notices.append("Removed guides that no longer fit the canvas axes.") }
         if let transform = mapping.affine {
             result.paths = doc.paths.map { $0.applying(transform) }
@@ -431,14 +437,14 @@ public enum ImageOps {
         out.updateLayer(id) { layer in
             let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
             mappedAll = mapLayer(&layer, mapping: mapping, interpolation: interpolation, area: false,
-                                 colorSpace: doc.colorSpace, format: doc.pixelFormat)
+                                 colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedPatternOnly: true)
             mapGradient(&layer, from: oldGradientBounds, newCanvas: doc.bounds, by: affine)
             layer.withChildren { children in
                 walk(&children) {
                     if mappedAll {
                         let oldGradientBounds = gradientBounds($0, in: doc.bounds)
                         mappedAll = mapLayer(&$0, mapping: mapping, interpolation: interpolation, area: false,
-                                             colorSpace: doc.colorSpace, format: doc.pixelFormat)
+                                             colorSpace: doc.colorSpace, format: doc.pixelFormat, linkedPatternOnly: true)
                         mapGradient(&$0, from: oldGradientBounds, newCanvas: doc.bounds, by: affine)
                     }
                 }
@@ -555,6 +561,10 @@ public enum ImageOps {
 
     /// Makes a canvas-spanning fill finite before rotating it onto transparent corners.
     static func boundCanvasFill(_ layer: inout Layer, to doc: Document) -> Bool {
+        if case .patternFill(let fill) = layer.content {
+            layer.content = .patternFill(fill.bounded(to: doc.bounds))
+            return false
+        }
         if case .gradientFill(let fill) = layer.content {
             layer.content = .pixels(fill.raster(in: doc.bounds, for: layer, format: .rgba32f))
             return doc.pixelFormat == .rgba16u
@@ -592,7 +602,7 @@ public enum ImageOps {
     @discardableResult
     private static func mapLayer(_ layer: inout Layer, mapping: ImageMapping, interpolation: Interpolation, area: Bool,
                                  colorSpace: CGColorSpace, format: PixelFormat, scale: CGSize? = nil,
-                                 linkedMasksOnly: Bool = false) -> Bool {
+                                 linkedMasksOnly: Bool = false, linkedPatternOnly: Bool = false) -> Bool {
         if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapExactMask(layer.mask, mapping: mapping) { return false }
         var mappedRaster = true
         layer.withPixels { raster in
@@ -613,6 +623,8 @@ public enum ImageOps {
                 raster = result
             }
         }
+        if let affine = mapping.affine,
+           !layer.mapPatternFill(by: affine, linkedOnly: linkedMasksOnly || linkedPatternOnly) { return false }
         guard mappedRaster, VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: linkedMasksOnly) else { return false }
         if let scale {
             VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,

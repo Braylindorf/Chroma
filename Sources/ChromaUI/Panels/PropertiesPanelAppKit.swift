@@ -157,7 +157,7 @@ final class PropertiesController {
         case .document(let n): s.body = .document(layerCount: n)
         case .pixels(let b): s.body = .pixels(b)
         case .group(let n): s.body = .group(name: layer.name, children: n, blend: layer.blendMode.displayName)
-        case .adjustment, .text, .shape, .solidColor, .gradientFill, .artboard: s.body = .editor(layer.id, layer.kind)
+        case .adjustment, .text, .shape, .solidColor, .gradientFill, .patternFill, .artboard: s.body = .editor(layer.id, layer.kind)
         }
         if let m = layer.mask {
             let reason = session.availability.applyMask(for: layer.id)

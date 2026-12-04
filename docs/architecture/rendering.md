@@ -103,7 +103,7 @@ state lets two compositors use the same immutable uploads while updating their o
 | [`LayerPyramid`](../../Sources/ChromaRender/Compositor/LayerPyramid.swift) | Downsampled tiles depend on the source format, contributing tile versions, grid geometry and partial canvas edge. A box can cross into right, bottom and diagonal neighbors at a nonaligned offset. Mask keys include revision, crop, factor, origin, outside value and edge. |
 | [`ViewportComposite.CheckpointKey`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift) | A checkpoint covers a canvas, chunk, grid and layer-prefix count. Reuse also checks dependencies within the chunk. The split stays at a clipping-chain boundary so restoring a prefix preserves the clipping base. |
 | [`DisplayOverview.cached`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) | A shared immutable overview holds working-encoded pixels. Reuse checks bounds and display layer state, including global light. The overview can seed progressive display and supply a coarse image to panels. |
-| [`ThumbnailKey`](../../Sources/ChromaUI/Components/ImageSampling.swift) | Layer thumbnails key on the working profile for RGB-backed rasters and gradient fills, or the ink profile for native ink rasters. A gradient fill's settings are part of the key. |
+| [`ThumbnailKey`](../../Sources/ChromaUI/Components/ImageSampling.swift) | Layer thumbnails key on the working profile for RGB-backed rasters and live fills, or the ink profile for native ink rasters. A live fill’s settings are part of the key. |
 | [`LayerStyleCache.TileKey`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) | Geometry is indexed by layer and effect rectangle. Reuse checks layer signatures, source tile versions in the effect halo, mask and transform revisions and alignment. The backdrop can change independently. |
 
 Vector masks draw coverage with Core Graphics on the preparation queue, in the current display grid
@@ -164,6 +164,19 @@ layers. Exact readback and export use Float32. `LayerStyleCache` owns the raw fi
 data. Their inputs are the fill settings, alignment, layer ID and display grid. The compositor blends
 the raw tiles through the normal layer path, so a sibling stroke and a mask edit that leaves alignment
 unchanged reuse the source. The CPU composite and explicit raster bakes sample the same Float32 table.
+
+### Pattern Fill layers
+
+[`PatternFill`](../../Sources/ChromaCore/Model/PatternFill.swift) repeats a shared pixel tile
+from a document-space origin. It retains its authored scale and angle and composes affine document edits
+with them, including nonuniform resizing and reflection. Linking makes layer moves and affine
+transforms carry the pattern origin with the layer. Canvas edits carry linked and unlinked periods alike.
+
+CPU and Metal sample associated color from the same periodic pyramid. The base level preserves native
+sample precision at aligned 100% scale. Area-reduced levels and wrapped bilinear taps handle
+minification without dark borders at the repeat. `LayerStyleCache` retains the raw visible fill tiles
+and bounds GPU lookup buffers independently of the canvas size. Both Metal queues dispatch the fill
+kernel through `CompositePass`, then apply the ordinary layer masks, opacity, blending, effects, and clipping.
 
 ### Artboard scopes
 

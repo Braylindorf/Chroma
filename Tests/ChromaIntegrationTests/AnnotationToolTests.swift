@@ -449,6 +449,22 @@ import Testing
         #expect(c.history.entries.count == cmykSteps)
     }
 
+    /// A linked pattern turns with its layer. An unlinked one has nothing to turn without a mask.
+    @Test(arguments: [true, false]) func straightenTurnsALinkedPattern(linked: Bool) throws {
+        let s = Self.session()
+        let fill = PatternFill(pattern: Pattern.builtInPresets[0], linkWithLayer: linked)
+        let id = try #require(s.document.activeLayerID)
+        s.perform("Pattern") { $0.updateLayer(id) { $0.content = .patternFill(fill) } }
+        s.setActiveTool(.ruler)
+        drag(s, CGPoint(x: 10, y: 40), CGPoint(x: 60, y: 30))
+        let steps = s.history.entries.count
+        s.straightenActiveLayer()
+        #expect(s.history.entries.count == steps + (linked ? 1 : 0))
+        guard case .patternFill(let turned)? = s.document.layer(id)?.content else { Issue.record("Expected a live pattern"); return }
+        #expect((turned != fill) == linked)
+        if !linked { #expect(s.statusMessage?.contains("has no pixels to rotate") == true) }
+    }
+
     // MARK: Slice
 
     @Test func sliceDragAddsOneSliceAndSelectsIt() throws {

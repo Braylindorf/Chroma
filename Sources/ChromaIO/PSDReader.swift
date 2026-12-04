@@ -195,7 +195,7 @@ enum PSDReader {
         var usesCachedShape = false
         var vectorMask: VectorMask?
 
-        init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?) throws {
+        init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?, patterns: PSDPatterns.Reader) throws {
             bounds = try PSDStructure.rect(&source)
             let count = try source.u16()
             guard count <= 56 else { throw IOError.corrupt("invalid PSD layer channel count") }
@@ -228,6 +228,7 @@ enum PSDReader {
 
             var effectBlocks: [String: ByteReader] = [:]
             var vectorMaskBlock: ByteReader?
+            var hasPatternDescriptor = false
             while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
                 var block = block
                 if nativeInks, !["luni", "iOpa", "lsct", "lsdk", "lspf", "lyid", "lclr", "fxrp", "lyvr",
@@ -242,6 +243,9 @@ enum PSDReader {
                     let unicode = try block.unicode()
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX": effectBlocks[key] = block
+                case "PtFl":
+                    hasPatternDescriptor = true
+                    if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
                 case "vmsk", "vsms": vectorMaskBlock = block
                 case "iOpa": fillOpacity = Float(try block.u8()) / 255
                 case "lsct", "lsdk":
@@ -278,7 +282,7 @@ enum PSDReader {
             }
             // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
             if var block = vectorMaskBlock {
-                if case .gradientFill = content {
+                if hasPatternDescriptor || content.isGradientFill {
                     vectorMask = try? PSDPathResources.vectorMask(&block, size: size)
                     if vectorMask == nil { usesCachedShape = true; content = nil }
                 } else if case .solidColor = content {
@@ -331,6 +335,7 @@ enum PSDReader {
         var alternate: ByteReader?
         var unicodePathNames: [String?] = []
         var markedTransparency = false
+        var patterns = PSDPatterns.Reader()
         // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
         if section.remaining > 0, header.mode != .bitmap || !settings.savedPaths.isEmpty {
             let layerInfo = try section.section(header.length(&section))
@@ -346,6 +351,10 @@ enum PSDReader {
                     unicodePathNames = (try? PSDPathResources.unicodeNames(&body)) ?? unicodePathNames
                 }
                 guard header.mode != .bitmap else { continue }
+                if PSDPatterns.tags.contains(key), header.mode != .cmyk {
+                    var body = block
+                    patterns.read(&body)
+                }
                 if key == PSDStructure.transparencyKey(depth: header.depth), block.remaining == 0 {
                     markedTransparency = true
                 }
@@ -392,7 +401,7 @@ enum PSDReader {
                 explicitEmptyTree = try countField.i16() == 0
             }
             (layers, mergedAlpha) = try readLayers(&layerData, header: header, lab: lab, gray: profile.graySpace,
-                                                   effectsVisible: settings.effectsVisible)
+                                                   effectsVisible: settings.effectsVisible, patterns: patterns)
         }
         mergedAlpha = mergedAlpha || markedTransparency
         if header.mode == .cmyk, header.channels > 4 + (mergedAlpha ? 1 : 0) {
@@ -484,12 +493,12 @@ enum PSDReader {
     }
 
     private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
-                                   gray: GrayWorkingSpace?, effectsVisible: Bool) throws -> ([Layer], Bool) {
+                                   gray: GrayWorkingSpace?, effectsVisible: Bool, patterns: PSDPatterns.Reader) throws -> ([Layer], Bool) {
         let signedCount = try source.i16()
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
         let records = try (0..<count).map { _ in
-            try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk, gray: gray)
+            try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk, gray: gray, patterns: patterns)
         }
         // PSD uses bottom-to-top records with a group terminator before its children.
         // Earlier Chroma exports used the reverse order, detectable in files with groups.
@@ -885,4 +894,11 @@ enum PSDReader {
         return UInt8((max(0, Int(sample) + a - 255) * 255 + a / 2) / a)
     }
 
+}
+
+private extension LayerContent? {
+    var isGradientFill: Bool {
+        if case .gradientFill = self { return true }
+        return false
+    }
 }

@@ -28,6 +28,7 @@ package struct CPUComposite: Sendable {
             case raster(RasterContent, IntRect)
             case solid(SIMD4<Float>)
             case gradient(GradientFillSampler, IntRect)
+            case pattern(PatternFillSampler, IntRect)
             case adjustment(AdjustmentMath.Transform, identity: Bool)
             case group([Chain])
             case artboard(Artboard, [Chain])
@@ -50,6 +51,9 @@ package struct CPUComposite: Sendable {
                 content = .raster(raster, bounds.offset(by: raster.offset))
             case .solidColor(let color): content = .solid(color.premultiplied)
             case .gradientFill(let fill): content = .gradient(fill.sampler(in: bounds, for: layer), bounds)
+            case .patternFill(let fill):
+                guard fill.isValid else { return nil }
+                content = .pattern(fill.sampler(), bounds)
             case .adjustment(let adjustment):
                 let resolved = adjustment.resolved(for: profile)
                 content = .adjustment(AdjustmentMath.prepare(resolved, range: range),
@@ -73,6 +77,7 @@ package struct CPUComposite: Sendable {
             case .raster(let raster, let bounds): bounds.contains(point) ? raster.pixel(atDocument: point) : .zero
             case .solid(let color): color
             case .gradient(let fill, let bounds): bounds.contains(point) ? fill.color(at: point).premultiplied : .zero
+            case .pattern(let fill, let bounds): bounds.contains(point) ? fill.pixel(at: point) : .zero
             case .group(let children): CPUComposite.composite(children, at: point, over: .zero)
             case .artboard(let board, let children):
                 board.rect.contains(point)

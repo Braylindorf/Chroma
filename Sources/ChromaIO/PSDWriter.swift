@@ -12,6 +12,7 @@ enum PSDWriter {
         let raster: RasterContent?
         let solid: RGBA?
         let gradient: GradientFillSampler?
+        let pattern: PatternFillSampler?
         let inks: CMYKRaster?
         let mask: LayerMask?
 
@@ -27,12 +28,15 @@ enum PSDWriter {
                 fieldOffset += lengthBytes
             }
             let bounds = self.bounds
+            let gradient = self.gradient, pattern = self.pattern
             let labLayer: PSDMergedChannels?
-            if layout.lab != nil, !bounds.isEmpty, raster != nil || solid != nil || gradient != nil {
-                let raster = self.raster, solid = self.solid, gradient = self.gradient
+            if layout.lab != nil, !bounds.isEmpty, raster != nil || solid != nil || gradient != nil || pattern != nil {
+                let raster = self.raster, solid = self.solid
                 labLayer = try PSDMergedChannels(labLayer: bounds, layout: layout, large: large) { x, y in
                     if let raster { return LabFileSamples.straightPixel(raster, x: x, y: y) }
-                    return gradient?.color(at: IntPoint(x: x, y: y)) ?? solid?.withAlpha(1) ?? .clear
+                    let point = IntPoint(x: x, y: y)
+                    if let pattern { return RGBA(premultiplied: pattern.pixel(at: point)) }
+                    return gradient?.color(at: point) ?? solid?.withAlpha(1) ?? .clear
                 }
             } else {
                 labLayer = nil
@@ -62,11 +66,12 @@ enum PSDWriter {
                             }
                         }
                     }
-                } else if let gradient {
+                } else if gradient != nil || pattern != nil {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, row, output in
                         layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
-                            gradient.color(at: IntPoint(x: bounds.x + $0, y: bounds.y + row)).premultiplied
+                            let point = IntPoint(x: bounds.x + $0, y: bounds.y + row)
+                            return pattern?.pixel(at: point) ?? gradient?.color(at: point).premultiplied ?? .zero
                         }
                     }
                 } else if let solid {
@@ -212,8 +217,9 @@ enum PSDWriter {
             try NativeDocument.validateExactStorage(document)
         }
         var records: [Record] = []
+        var patternWriter = PSDPatterns.Writer()
         if layout.storesAlpha {
-            try appendRecords(document.layers, canvas: document.bounds, layout: layout, large: large, into: &records)
+            try appendRecords(document.layers, canvas: document.bounds, layout: layout, large: large, patterns: &patternWriter, into: &records)
         }
         guard let count = Int16(exactly: records.count) else {
             throw IOError.writeFailed("PSD layer data exceeds the format limits")
@@ -221,6 +227,7 @@ enum PSDWriter {
         let resources = try makeResources(document, layout: layout, embedProfile: options.embedColorProfile,
                                           xmpPacket: PhotoMetadataIO.export(document.photoMetadata, options: options)?.xmpPacket)
         let unicodePathNames = try PSDPathResources.writeUnicodeNames(document.paths, large: large)
+        let patternBlock = try patternWriter.block()
         let (hasAlpha, writeComposite) = try composite(layout, large, !records.isEmpty)
         let channelCount = layout.colorCount + (hasAlpha ? 1 : 0)
 
@@ -281,6 +288,7 @@ enum PSDWriter {
                 let trailer = length % 2 + (tagged ? (4 - padded % 4) % 4 : 4)
                 try file.write(contentsOf: Data(count: trailer))
                 if !unicodePathNames.isEmpty { try file.write(contentsOf: unicodePathNames) }
+                if !patternBlock.isEmpty { try file.write(contentsOf: patternBlock) }
                 let end = try file.offset()
 
                 var patch = Data()
@@ -305,11 +313,17 @@ enum PSDWriter {
     }
 
     private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool, root: Bool = true,
-                                      into records: inout [Record]) throws {
+                                      patterns: inout PSDPatterns.Writer, into records: inout [Record]) throws {
         for original in layers {
             var layer = original
             let vectorBlock: Data?
-            if layer.kind == .gradientFill, let vector = layer.vectorMask {
+            let patternDescriptor: Data?
+            if case .patternFill(let fill) = layer.content {
+                patternDescriptor = try patterns.descriptor(fill, layout: layout)
+            } else {
+                patternDescriptor = nil
+            }
+            if layer.kind == .gradientFill || patternDescriptor != nil, let vector = layer.vectorMask {
                 vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size)
             } else {
                 vectorBlock = nil
@@ -331,6 +345,9 @@ enum PSDWriter {
                 let encoded = layout.gray == nil ? fill : fill.mappingColors(layout.descriptorColor)
                 let gradientBlock = ("GdFl", PSDEffects.writeGradientFill(encoded))
                 blocks = vectorBlock.map { [gradientBlock, ("vmsk", $0)] } ?? [gradientBlock]
+            } else if let patternDescriptor {
+                let block = ("PtFl", patternDescriptor)
+                blocks = vectorBlock.map { [block, ("vmsk", $0)] } ?? [block]
             } else {
                 blocks = []
             }
@@ -338,7 +355,7 @@ enum PSDWriter {
             if case .group(let group) = layer.content {
                 let end = Layer.pixels("</Layer group>")
                 records.append(try record(end, layout: layout, large: large, divider: 3))
-                try appendRecords(group.children, canvas: canvas, layout: layout, large: large, root: false, into: &records)
+                try appendRecords(group.children, canvas: canvas, layout: layout, large: large, root: false, patterns: &patterns, into: &records)
                 let divider: UInt32 = group.isExpanded ? 1 : 2
                 if root, layout.mode != .cmyk, let board = group.artboard, board.isValid {
                     var isolated = layer
@@ -352,6 +369,7 @@ enum PSDWriter {
                 let bounds: IntRect
                 var solid: RGBA?
                 var gradient: GradientFillSampler?
+                var pattern: PatternFillSampler?
                 var fillOpacity = layer.fillOpacity
                 let raster = layer.raster
                 if let inks = layer.inkRaster {
@@ -365,11 +383,14 @@ enum PSDWriter {
                 } else if case .gradientFill(let fill) = layer.content {
                     bounds = canvas
                     gradient = fill.sampler(in: canvas, for: original)
+                } else if case .patternFill(let fill) = layer.content {
+                    bounds = canvas
+                    pattern = fill.sampler()
                 } else {
                     bounds = .zero
                 }
                 if !bounds.isEmpty { try checkRaster(bounds) }
-                records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient,
+                records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
                                           layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks))
             }
         }
@@ -383,7 +404,7 @@ enum PSDWriter {
     }
 
     private static func record(_ layer: Layer, bounds: IntRect = .zero, raster: RasterContent? = nil,
-                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
+                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
                                blocks: [(String, Data)] = []) throws -> Record {
         var channels = layout.layerChannels
         var maskData = Data()
@@ -449,7 +470,7 @@ enum PSDWriter {
         fields.append(flags)
         fields.append(0)
         try fields.appendSized(extra)
-        return Record(fields: fields, bounds: bounds, raster: raster, solid: solid, gradient: gradient, inks: layer.inkRaster,
+        return Record(fields: fields, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern, inks: layer.inkRaster,
                       mask: layer.mask)
     }
 

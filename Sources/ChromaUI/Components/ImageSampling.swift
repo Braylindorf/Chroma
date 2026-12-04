@@ -50,6 +50,28 @@ nonisolated enum ImageSampling {
         return image(out, colorSpace: colorSpace, profile: profile)
     }
 
+    static func thumbnail(of fill: PatternFill, mode: ColorMode, canvas: IntSize, maxSide: Int,
+                          colorSpace: CGColorSpace, profile: WorkingColorProfile?) -> CGImage? {
+        guard fill.isValid, !canvas.isEmpty else { return nil }
+        let size = fitted(canvas, maxSide: maxSide)
+        let step = SIMD2(Double(canvas.width) / Double(size.width), Double(canvas.height) / Double(size.height))
+        let sampler = fill.sampler(footprint: max(1, Int(max(step.x, step.y).rounded())))
+        var output = PixelBuffer(width: size.width, height: size.height)
+        for y in 0..<size.height {
+            if Task.isCancelled { return nil }
+            for x in 0..<size.width {
+                let center = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * step
+                let pixel = sampler.pixel(at: center)
+                if mode == .bitmap || mode == .grayscale {
+                    output.setPixel(x, y, mode.constrained(RGBA(premultiplied: pixel), in: colorSpace).premultiplied)
+                } else {
+                    output.setPixel(x, y, pixel)
+                }
+            }
+        }
+        return image(output, colorSpace: colorSpace, profile: profile)
+    }
+
     /// `pixels` as the canvas presents them.
     private static func image(_ pixels: PixelBuffer, colorSpace: CGColorSpace, profile: WorkingColorProfile?) -> CGImage? {
         if let profile, !profile.usesTaggedPresentation { return try? MetalContext.shared.thumbnailImage(pixels, profile: profile) }
@@ -114,11 +136,19 @@ struct ThumbnailKey: Hashable, Sendable {
     var workingProfile: WorkingColorProfile? = nil
     var isVectorMask = false
     var gradientFill: GradientFill? = nil
+    var patternFill: PatternFill? = nil
     /// The mode a gradient fill is drawn in: a Bitmap shows black and white.
     var colorMode: ColorMode? = nil
 }
 
 extension ThumbnailKey {
+    init?(patternFillOf layer: Layer, in document: ChromaCore.Document) {
+        guard case .patternFill(let fill) = layer.content else { return nil }
+        self.init(layer: layer.id, isMask: false, version: 0, tileCount: 0, offset: .zero, canvas: document.size,
+                  maxSide: LayerThumbnail.pixelSide, workingProfile: document.colorProfile, patternFill: fill,
+                  colorMode: document.colorMode)
+    }
+
     /// A gradient fill has no pixels or version of its own: its settings are the key.
     init?(gradientFillOf layer: Layer, in document: ChromaCore.Document) {
         guard case .gradientFill(let fill) = layer.content else { return nil }

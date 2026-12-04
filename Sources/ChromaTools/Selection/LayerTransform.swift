@@ -185,6 +185,7 @@ extension ImageOps {
                 if let raster = $0.permuting(permutation) { $0 = raster } else { valid = false }
             }
             if let affine = mapping.affine {
+                valid = layer.mapPatternFill(by: affine, linkedOnly: true) && valid
                 VectorGeometry.apply(&layer, affine: affine, colorSpace: doc.colorSpace, format: doc.pixelFormat,
                                      interpolation: .nearestNeighbor, preserveCache: true)
             }

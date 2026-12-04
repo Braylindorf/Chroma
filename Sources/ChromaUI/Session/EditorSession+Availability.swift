@@ -195,7 +195,7 @@ public extension EditorSession {
                 return l.locks.contains(.pixels) || l.locks.contains(.transparency)
                     ? CMYKDocumentError.lockedMaskApplication.errorDescription : nil
             }
-            if l.kind == .gradientFill { return EditorSession.gradientRasterizeReason(l, in: doc) }
+            if [.gradientFill, .patternFill].contains(l.kind) { return EditorSession.fillRasterizeReason(l, in: doc) }
             return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
         }
 
@@ -320,15 +320,16 @@ extension EditorSession {
         }
         switch layer.kind {
         case .text, .shape, .solidColor: return nil
-        case .gradientFill: return gradientRasterizeReason(layer, in: document)
+        case .gradientFill, .patternFill: return fillRasterizeReason(layer, in: document)
         default: return "Only type, shape and fill layers can be rasterized."
         }
     }
 
-    private static func gradientRasterizeReason(_ layer: Layer, in document: Document) -> String? {
-        if document.colorMode == .cmyk { return "Gradient fills are unavailable in native CMYK documents." }
+    private static func fillRasterizeReason(_ layer: Layer, in document: Document) -> String? {
+        let fill = layer.kind == .patternFill ? "pattern fill" : "gradient fill"
+        if document.colorMode == .cmyk { return "The \(fill) is unavailable in native CMYK documents." }
         if layer.locks.contains(.pixels) || layer.locks.contains(.transparency) {
-            return "Unlock pixels and transparency to rasterize the gradient fill."
+            return "Unlock pixels and transparency to rasterize the \(fill)."
         }
         return nil
     }

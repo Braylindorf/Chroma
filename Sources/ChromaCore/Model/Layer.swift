@@ -250,9 +250,10 @@ public enum LayerContent: Sendable {
     /// Solid color fill layer covering the whole canvas.
     case solidColor(RGBA)
     case gradientFill(GradientFill)
+    case patternFill(PatternFill)
 }
 
-public enum LayerKind: String, Sendable, Codable { case pixels, text, shape, group, adjustment, solidColor, gradientFill }
+public enum LayerKind: String, Sendable, Codable { case pixels, text, shape, group, adjustment, solidColor, gradientFill, patternFill }
 
 public struct Layer: Identifiable, Sendable {
     public var id: LayerID
@@ -298,6 +299,7 @@ public struct Layer: Identifiable, Sendable {
         case .adjustment: .adjustment
         case .solidColor: .solidColor
         case .gradientFill: .gradientFill
+        case .patternFill: .patternFill
         }
     }
     public var isGroup: Bool { if case .group = content { true } else { false } }
@@ -373,6 +375,7 @@ extension Layer {
     package mutating func convertRasters(to format: PixelFormat) {
         if format == .rgba16u { mask?.promoteTo16Bit() }
         else if format.bitDepth != .sixteen { mask?.narrowTo8Bit() }
+        if case .patternFill(let fill) = content { content = .patternFill(fill.converted(to: format)) }
         withRaster { raster in
             if format != .rgba16u { raster.declaredExtent = nil }
             raster.surface = raster.surface.converted(to: format)

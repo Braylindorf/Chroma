@@ -126,12 +126,15 @@ must be finite with magnitude at most one billion document pixels. Text override
 split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A layer’s optional `vectorMask`
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
 projective mapping. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
-midpoints, alpha, finite colors, angle, scale and center offset. Operations, even-odd components and
+midpoints, alpha, finite colors, angle, scale and center offset. Pattern Fill layers require `pattern-fills`
+and reference a shared `patterns` table. Each tile stores its RGBA8 plane and any exact UInt16 or associated
+Float32 plane in separately sized chunks. The loader checks dimensions, plane lengths, finite Float32 samples
+and affine placement. Operations, even-odd components and
 initial fill overrides on document paths, cubic shapes and vector masks require `path-operations`.
 Boolean document paths use the same limits as cubic outlines. Shapes created from initially filled paths
 store the local canvas in `initialPathFillBounds`. Documents with no declared features use the corresponding
 base version and omit the feature fields. PSD exports editable text through its rendered layer pixels. Vector
-clipping uses a pixel mask combined with any enabled pixel mask, except for representable Gradient Fill vector masks.
+clipping uses a pixel mask combined with any enabled pixel mask, except for representable vector masks on editable Gradient Fill and Pattern Fill layers.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and
@@ -233,6 +236,7 @@ the decoded planes in a temporary file so it can read the corresponding rows fro
 | Artboards | [`PSDArtboardDescriptor`](../../Sources/ChromaIO/PSDArtboardDescriptor.swift) writes an `artb` descriptor on each valid root board's opening group record. The reader also accepts `artd` and `abdd` there and restores the group as an isolated board with its blend mode. A board is never pass-through. Rectangle edges round to the nearest document pixel and may fall outside the canvas. White, black, transparent and opaque custom RGB backgrounds survive. Custom components are limited to the descriptor's RGB range. Invalid or nested artboards retain their group and children. The merged image includes the board backgrounds. |
 | Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. Hue/Saturation's `hue2` block retains the shifts and boundary angles for all six ranges as signed 16-bit integers. A solid fill gets a SoCo descriptor. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
 | Gradient Fill | `GdFl` stores the editable ramp, style, angle, scale, alignment, offset, reverse and dither. `PSDEffects` shares the descriptor fields with Gradient Overlay. `PSDWriter` streams cached pixel channels. Unsupported descriptors, including noise gradients, use cached channels when present. A supported nonzero-winding vector mask stays editable. Inverted or Boolean vector masks on import can use cached coverage. Projective Chroma vector masks export as pixel coverage. |
+| Pattern Fill | `PtFl` references an 8-bit RGB or Grayscale pattern in a global `Patt`, `Pat2` or `Pat3` block. `PSDPatterns` resolves the pattern before reading the layer. Writers also stream cached pixel channels. Missing or unreadable patterns use those channels. Deeper pattern planes and geometry that needs a finite domain, reflection or nonuniform scale export through cached pixels. |
 | Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. The reader maps recognized descriptor fields into Chroma’s model. |
 | Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. On import, a vector-masked solid shape can use its cached pixels so the fill retains its original coverage. |
 | Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |

@@ -10,6 +10,7 @@ struct TransformContent: Sendable {
     let bounds: IntRect
     let linkedMask: LayerMask?
     let isVector: Bool
+    let movesPattern: Bool
     let projectiveRefusal: TransformRefusal?
     let previewSource: TransformPreview.Source?
 
@@ -20,11 +21,13 @@ struct TransformContent: Sendable {
         self.bounds = bounds
         linkedMask = lifted == nil ? member.linkedMask : nil
         isVector = member.isVector
+        movesPattern = member.movesPattern
         projectiveRefusal = member.projectiveRefusal
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
             let vector = member.isVector && lifted == nil && raster.surface.format != .rgba16u ? member.layer.content : nil
-            var source = TransformPreview.Source(layerID: id, raster: raster, bounds: bounds,
+            var source = TransformPreview.Source(layerID: id, raster: raster,
+                                                    bounds: member.layer.kind == .patternFill ? .zero : bounds,
                                                     remainder: lifted?.remainder, selection: lifted?.selection,
                                                     vectorContent: vector,
                                                     linkedMaskBounds: linkedMask.map { $0.bounds.offset(by: $0.origin) })
@@ -95,7 +98,12 @@ struct TransformCommit: Sendable {
         for member in members {
             var refusal: TransformRefusal?
             document.updateLayer(member.id) { layer in
-                if member.isVector, let affine {
+                if member.movesPattern, let affine {
+                    guard layer.mapPatternFill(by: affine, linkedOnly: true) else {
+                        refusal = .rasterOrMaskLimit
+                        return
+                    }
+                } else if member.isVector, let affine {
                     VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: base.pixelFormat,
                                          interpolation: interpolation)
                 } else if case .shape(let shape, _) = layer.content {

@@ -357,10 +357,10 @@ final class FreeTransform {
             guard let previewSource = member.previewSource else { return nil }
             let destination = member.bounds == source ? bounds : mapping.bounds(of: member.bounds) ?? .zero
             return TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse,
-                                    bounds: member.bounds.isEmpty ? .zero : destination,
+                                    bounds: previewSource.bounds.isEmpty ? .zero : destination,
                                     linkedMaskBounds: member.mappedMaskBounds(mapping), nearest: nearest,
                                     isIdentity: identity,
-                                    vectorAffine: previewSource.vectorContent == nil ? nil : mapping.affine)
+                                    vectorAffine: previewSource.vectorContent != nil || member.movesPattern ? mapping.affine : nil)
                 .includingVectorMaskBounds(previewSource.linkedVectorMaskBounds.flatMap { mapping.bounds(of: $0) })
         }
         if let first = members.first.flatMap(sample) {

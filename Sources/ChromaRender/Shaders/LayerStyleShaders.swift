@@ -310,6 +310,63 @@ extension ShaderSources {
         output.write(float4(color.rgb * color.a, color.a), gid);
     }
 
+    struct PatternArguments {
+        float4x4 clip;
+        float4 canvas;
+        float2 phase;
+        float2 axisX;
+        float2 axisY;
+        float2 period;
+        int2 origin;
+        int2 first;
+        int2 second;
+        uint factor;
+        float levelMix;
+    };
+
+    inline float4 pattern_mix(float4 a, float4 b, float amount) {
+        return a * (1.0f - amount) + b * amount;
+    }
+
+    inline float4 pattern_sample(device const float4 *pixels, float2 coordinate, float2 period, int2 size) {
+        float2 p = coordinate * (float2(size) / period) - 0.5f;
+        float2 low = floor(p);
+        float2 f = p - low;
+        int2 a = (int2(low) % size + size) % size;
+        int2 b = (a + 1) % size;
+        float4 top = pattern_mix(pixels[a.y * size.x + a.x], pixels[a.y * size.x + b.x], f.x);
+        float4 bottom = pattern_mix(pixels[b.y * size.x + a.x], pixels[b.y * size.x + b.x], f.x);
+        return pattern_mix(top, bottom, f.y);
+    }
+
+    kernel void chroma_pattern_fill(texture2d<float, access::write> output [[texture(0)]],
+                                    constant PatternArguments &u [[buffer(0)]],
+                                    device const float4 *first [[buffer(1)]],
+                                    device const float4 *second [[buffer(2)]],
+                                    uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
+        float2 position = style_gradient_position(int2(gid) + u.origin, u.factor, u.canvas);
+        float2 local = position - float2(u.origin) * float(u.factor);
+        if (any(u.clip[0].zw != 0.0f)) {
+            uint signs = 0;
+            for (uint i = 0; i < 4; i++) {
+                float4 edge = u.clip[i];
+                float2 delta = local - edge.xy;
+                float cross = edge.z * delta.y - edge.w * delta.x;
+                signs |= (cross < 0.0f ? 1u : cross > 0.0f ? 2u : 0u);
+            }
+            if (signs == 3) {
+                output.write(float4(0.0f), gid);
+                return;
+            }
+        }
+        float2 phase = u.phase + u.axisX * local.x + u.axisY * local.y;
+        phase -= floor(phase / u.period) * u.period;
+        float4 color = pattern_sample(first, phase, u.period, u.first);
+        if (u.levelMix > 0.0f) color = pattern_mix(color, pattern_sample(second, phase, u.period, u.second), u.levelMix);
+        output.write(color, gid);
+    }
+
     inline float4 style_over(float4 s, float4 d) { return s + d * (1.0 - s.a); }
 
     // Exterior colors use the current visible backdrop for their effect blend mode.

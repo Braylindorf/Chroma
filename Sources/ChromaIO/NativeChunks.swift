@@ -122,6 +122,7 @@ enum NativeChunks {
             case inkTile(CMYKTile)
             case gray(ArraySlice<UInt8>)
             case preview(Data)
+            case patternPlane(Data)
 
             func encode() -> (Codec, PixelFormat?, Int, Data) {
                 switch self {
@@ -146,6 +147,11 @@ enum NativeChunks {
                         return (.lz4, nil, bytes.count, packed)
                     }
                     return (.raw, nil, bytes.count, bytes)
+                case .patternPlane(let bytes):
+                    if let packed = FileIO.compress(bytes, algorithm: COMPRESSION_LZ4) {
+                        return (.lz4, nil, bytes.count, packed)
+                    }
+                    return (.raw, nil, bytes.count, bytes)
                 case .preview(let bytes):
                     return (.raw, nil, bytes.count, bytes)
                 }
@@ -153,6 +159,25 @@ enum NativeChunks {
         }
 
         private var inputs: [Input] = []
+        private var patternIndices: [PatternFillPixels: Int] = [:]
+        private var patternBytes = 0
+        private(set) var patterns: [NativePattern] = []
+
+        func pattern(_ pixels: PatternFillPixels) throws -> Int {
+            if let index = patternIndices[pixels] { return index }
+            let pattern = pixels.pattern
+            let bytesToStore = pattern.rgba8.count + (pattern.rgba16?.count ?? 0) + (pattern.rgba32f?.count ?? 0)
+            guard bytesToStore <= FileIO.maximumRasterBytes - patternBytes else { throw IOError.writeFailed("pattern table is too large") }
+            patternBytes += bytesToStore
+            let index = patterns.count
+            let bytes = try add(.patternPlane(pattern.rgba8))
+            let words = try pattern.rgba16.map { try add(.patternPlane($0)) }
+            let floats = try pattern.rgba32f.map { try add(.patternPlane($0)) }
+            patterns.append(NativePattern(id: pattern.id, name: pattern.name, size: pattern.size,
+                                          bytes: bytes, words: words, floats: floats))
+            patternIndices[pixels] = index
+            return index
+        }
         private var shared: [ObjectIdentifier: Int] = [:]
         var count: Int { inputs.count }
 
@@ -218,6 +243,48 @@ enum NativeChunks {
         private var consumed: Set<Int>
         private var tiles: [Int: Tile] = [:]
         private var inkTiles: [Int: CMYKTile] = [:]
+        private var patterns: [PatternFillPixels] = []
+
+        func loadPatterns(_ records: [NativePattern]) throws {
+            guard records.count <= entries.count else { throw IOError.corrupt("too many pattern records") }
+            // Bound the entire decoded table before inflating any plane.
+            var total = 0
+            for record in records {
+                guard PatternFillPixels.validSize(record.size), record.words == nil || record.floats == nil else {
+                    throw IOError.corrupt("invalid pattern dimensions or planes")
+                }
+                let pixels = record.size.width * record.size.height
+                total += pixels * (4 + (record.words != nil ? 8 : record.floats != nil ? 16 : 0))
+                guard total <= FileIO.maximumRasterBytes else { throw IOError.corrupt("pattern table is too large") }
+            }
+            patterns = try records.map { record in
+                let count = record.size.width * record.size.height
+                let bytes = try patternPlane(record.bytes, size: count * 4)
+                let words = try record.words.map { try patternPlane($0, size: count * 8) }
+                let floats = try record.floats.map { try patternPlane($0, size: count * 16) }
+                let tile = PatternFillPixels(Pattern(id: record.id, name: record.name, size: record.size,
+                                                     bytes: bytes, words: words, floats: floats))
+                guard tile.isValid else { throw IOError.corrupt("invalid pattern samples") }
+                return tile
+            }
+        }
+
+        private func patternPlane(_ id: Int, size: Int) throws -> Data {
+            guard entries.indices.contains(id), consumed.insert(id).inserted,
+                  entries[id].format == nil, entries[id].expanded == size,
+                  [.raw, .lz4].contains(entries[id].codec) else {
+                throw IOError.corrupt("invalid pattern payload")
+            }
+            let entry = entries[id]
+            // A raw slice must be rebased for Pattern's row-major indexing.
+            if entry.codec == .raw { return Data(data[entry.offset..<(entry.offset + size)]) }
+            return try entry.bytes(from: data)
+        }
+
+        func pattern(_ index: Int) throws -> PatternFillPixels {
+            guard patterns.indices.contains(index) else { throw IOError.corrupt("missing pattern payload") }
+            return patterns[index]
+        }
 
         init(directory: inout ByteReader, count: Int, preview: Int, payloads: Range<Int>, version: Int,
              promotesAdditiveSixteen: Bool) throws {
@@ -360,4 +427,13 @@ enum NativeChunks {
             return try entries[id].bytes(from: data)
         }
     }
+}
+
+struct NativePattern: Codable {
+    let id: UUID
+    let name: String
+    let size: IntSize
+    let bytes: Int
+    let words: Int?
+    let floats: Int?
 }

@@ -17,7 +17,7 @@ public struct Pattern: Identifiable, Codable, Hashable, Sendable {
     /// Straight-alpha RGBA16 words in little-endian order, when captured from an exact raster.
     public private(set) var rgba16: Data?
     /// Associated RGBA Float32 in little-endian order, when captured from a 32-bit RGB document.
-    private var rgba32f: Data?
+    package private(set) var rgba32f: Data?
 
     public var size: IntSize { IntSize(width: width, height: height) }
     public var isEmpty: Bool {
@@ -356,5 +356,81 @@ public extension Pattern {
             let v = UInt8(clamp(192 + n, 0, 255))
             return (v, v, v, 255)
         }
+    }
+}
+
+extension Pattern {
+    package init(id: UUID, name: String, size: IntSize, bytes: Data, words: Data?, floats: Data?) {
+        self.init(id: id, name: name, width: size.width, height: size.height, rgba8: bytes)
+        rgba16 = words
+        rgba32f = floats
+    }
+
+    var hasValidFillPlanes: Bool {
+        guard !isEmpty, rgba16 == nil || exactData != nil else { return false }
+        guard let rgba32f else { return true }
+        guard rgba16 == nil, rgba32f.count == rgba8.count * 4 else { return false }
+        return rgba32f.withUnsafeBytes { raw in
+            (0..<(width * height)).allSatisfy {
+                let pixel = raw.loadUnaligned(fromByteOffset: $0 * 16, as: SIMD4<Float>.self)
+                return pixel.x.isFinite && pixel.y.isFinite && pixel.z.isFinite && (0...1).contains(pixel.w)
+            }
+        }
+    }
+
+    func fillTable() -> [SIMD4<Float>] {
+        if let rgba32f {
+            return rgba32f.withUnsafeBytes { raw in
+                (0..<(width * height)).map { raw.loadUnaligned(fromByteOffset: $0 * 16, as: SIMD4<Float>.self) }
+            }
+        }
+        if let rgba16 {
+            return rgba16.withUnsafeBytes { raw in
+                (0..<(width * height)).map {
+                    PixelConversion.unpackRGBA16(raw.loadUnaligned(fromByteOffset: $0 * 8, as: SIMD4<UInt16>.self))
+                }
+            }
+        }
+        return rgba8.withUnsafeBytes { raw in
+            (0..<(width * height)).map {
+                PixelConversion.unpackRGBA8(raw.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self))
+            }
+        }
+    }
+
+    var fillFormat: PixelFormat { rgba32f != nil ? .rgba32f : rgba16 != nil ? .rgba16u : .rgba8 }
+
+    func mappingFillColors(to format: PixelFormat, _ convert: (RGBA) throws -> RGBA) rethrows -> Self {
+        let source = rgba32f ?? rgba16 ?? rgba8
+        let stride = fillFormat.bytesPerPixel
+        let colors = try source.withUnsafeBytes { raw in
+            try (0..<(width * height)).map { i -> RGBA in
+                let offset = i * stride
+                let straight: RGBA
+                switch stride {
+                case 16: straight = RGBA(premultiplied: raw.loadUnaligned(fromByteOffset: offset, as: SIMD4<Float>.self))
+                case 8: straight = RGBA(SIMD4<Float>(raw.loadUnaligned(fromByteOffset: offset, as: SIMD4<UInt16>.self)) / 65535)
+                default: straight = RGBA(SIMD4<Float>(raw.loadUnaligned(fromByteOffset: offset, as: SIMD4<UInt8>.self)) / 255)
+                }
+                return try convert(straight)
+            }
+        }
+        var output: Pattern
+        switch format {
+        case .rgba32f, .rgba16f:
+            output = Pattern(name: name, size: size, floatPixels: colors.map {
+                let pixel = $0.premultiplied
+                return format == .rgba16f ? SIMD4<Float>(SIMD4<Float16>(pixel)) : pixel
+            })
+        case .rgba16u:
+            output = Pattern(name: name, size: size, words: colors.map { color in
+                SIMD4(Exact16.quantize(color.r), Exact16.quantize(color.g), Exact16.quantize(color.b), Exact16.quantize(color.a))
+            })
+        case .rgba8:
+            let bytes = colors.map { SIMD4<UInt8>(clamping: SIMD4<Int32>((simd_clamp($0.simd, .zero, .one) * 255).rounded(.toNearestOrAwayFromZero))) }
+            output = Pattern(name: name, width: width, height: height, rgba8: bytes.withUnsafeBytes { Data($0) })
+        }
+        output.id = id
+        return output
     }
 }

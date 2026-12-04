@@ -898,7 +898,7 @@ use the longer opposite edge. Resolution at zero keeps the document’s value. F
 active document’s dimensions and resolution. Clear resets the frame and dimensions.
 
 `ImageMapping` and `ImageResampler` inverse-sample pixel layers, masks and the selection into the new
-canvas. Text, shapes and Gradient Fill layers become pixels with a status notice. Solid fills, adjustments and layer effects
+canvas. Text, shapes, Gradient Fill and Pattern Fill layers become pixels with a status notice. Solid fills, adjustments and layer effects
 continue to render on the rectified stack. Samplers and slice bounds follow the homography. Guides that
 cannot remain aligned to a canvas axis and paths that require a non-affine transform are cleared with a
 notice. Perspective Crop supports Float32 rasters. Native CMYK is gated because the resampler cannot

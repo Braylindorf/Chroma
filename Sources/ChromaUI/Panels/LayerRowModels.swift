@@ -121,6 +121,7 @@ struct PropertiesState: Equatable {
         case shape(ShapeContent)
         case solidColor(RGBA)
         case gradientFill(GradientFill)
+        case patternFill
         case group(childCount: Int)
         case artboard(Artboard)
     }
@@ -356,6 +357,7 @@ public final class LayerRowsModel {
         case .shape(let sh, _): .shape(sh)
         case .solidColor(let c): .solidColor(c)
         case .gradientFill(let f): .gradientFill(f)
+        case .patternFill: .patternFill
         case .group(let g): g.artboard.map(PropertiesState.Content.artboard) ?? .group(childCount: g.children.count)
         }
         return PropertiesState(layerID: l.id, name: l.name, kind: l.kind, blendMode: l.blendMode, locks: l.locks,
@@ -464,6 +466,7 @@ public final class LayerRowsModel {
                          canvas: canvas, maxSide: LayerThumbnail.pixelSide, inkProfile: doc.cmykProfile)
         }
         ?? ThumbnailKey(gradientFillOf: l, in: doc)
+        ?? ThumbnailKey(patternFillOf: l, in: doc)
         let mask = l.mask.map { LayerRowState.MaskState(isEnabled: $0.isEnabled, isLinked: $0.isLinked) }
         let maskThumb = maskThumbnail(for: l, canvas: canvas)
         let vectorThumb = l.vectorMask.map {

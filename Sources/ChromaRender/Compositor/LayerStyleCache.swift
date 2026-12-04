@@ -32,6 +32,19 @@ final class LayerStyleCache {
         let table: [SIMD4<Float>]
     }
 
+    struct PatternKey: Hashable {
+        let pixels: PatternFillPixels
+        let level: Int
+    }
+
+    struct PatternBuffers {
+        let first: any MTLBuffer
+        let second: any MTLBuffer
+    }
+
+    // Pixel stages survive viewport and layer-placement changes. Only composited tiles depend on placement.
+    var patternBuffers = RenderTextureLRU<PatternKey, PatternBuffers>(budget: 96 * 1024 * 1024)
+
     private struct Entry {
         let dependencies: [Dependency]
         let geometry: Geometry
@@ -44,9 +57,14 @@ final class LayerStyleCache {
     }
 
     private var entries: [TileKey: Entry] = [:]
+    var cachedFillTexels: Int {
+        entries.keys.reduce(0) { $0 + ($1.isFill ? $1.rect.area : 0) }
+    }
+
     private var boundsCache: [LayerID: [TileCoord: TileBounds]] = [:]
     private(set) var parameters: [LayerID: LayerStyleParameters] = [:]
     private(set) var fills: [LayerID: Fill] = [:]
+    private(set) var patterns: [LayerID: PatternFill] = [:]
     private(set) var alignments: [LayerID: IntRect] = [:]
     private(set) var dirtyPadding = 0
     private(set) var canvas: IntRect = .zero
@@ -61,10 +79,12 @@ final class LayerStyleCache {
 
     init(budget: Int = 192 * 1024 * 1024) { self.budget = budget }
 
-    func removeAll() {
+    func removeAll(keepingPatternBuffers: Bool = false) {
         entries.removeAll()
+        if !keepingPatternBuffers { patternBuffers.removeAll() }
         parameters.removeAll()
         fills.removeAll()
+        patterns.removeAll()
         boundsCache.removeAll()
         alignments.removeAll()
         bytes = 0
@@ -79,7 +99,7 @@ final class LayerStyleCache {
                  grid: DisplayGrid = .full, effectDomain: IntRect? = nil) -> Bool {
         frame &+= 1
         if self.documentBounds != documentBounds || self.grid != grid || effectBounds != effectDomain || scopeChanged {
-            removeAll()
+            removeAll(keepingPatternBuffers: true)
         }
         self.documentBounds = documentBounds
         effectBounds = effectDomain
@@ -98,6 +118,7 @@ final class LayerStyleCache {
                 var padding = 0
                 if node.includesLayer, case .gradientFill(let fill) = layer.content {
                     let id = layer.id
+                    patterns[id] = nil
                     var source = layer
                     if let mask = node.transformedVectorMask { source.vectorMask = mask }
                     let bounds = fill.bounds(in: documentBounds, for: source, movedMask: node.transform?.linkedMaskBounds)
@@ -111,6 +132,21 @@ final class LayerStyleCache {
                         for key in entries.keys where key.layer == id { remove(key) }
                     }
                     activeFills.insert(id)
+                }
+                if node.includesLayer, case .patternFill(var fill) = layer.content, fill.isValid {
+                    let id = layer.id
+                    fills[id] = nil
+                    if fill.linkWithLayer, let transform = node.transform?.vectorAffine {
+                        fill = fill.applying(transform)
+                    }
+                    if fill.isValid {
+                        if patterns[id] != fill {
+                            if patterns[id] != nil { fillAlignmentChanged = true }
+                            patterns[id] = fill
+                            for key in entries.keys where key.layer == id { remove(key) }
+                        }
+                        activeFills.insert(id)
+                    }
                 }
                 if node.includesLayer, layer.kind != .adjustment, let style = layer.style, style.hasVisibleEffects {
                     let id = layer.id
@@ -130,6 +166,7 @@ final class LayerStyleCache {
         domain = (effectDomain.map(grid.covering) ?? canvas).insetBy(dx: -compositionPadding, dy: -compositionPadding)
         for id in parameters.keys where !active.contains(id) { parameters[id] = nil }
         for id in fills.keys where !activeFills.contains(id) { fills[id] = nil }
+        for id in patterns.keys where !activeFills.contains(id) { patterns[id] = nil }
         for key in entries.keys where !(key.isFill ? activeFills : active).contains(key.layer) { remove(key) }
 
         let previous = alignments
@@ -190,6 +227,7 @@ final class LayerStyleCache {
         if case .gradientFill(let fill) = layer.content, fill.gradient.stops.contains(where: { $0.color.a > 0 }) {
             return documentBounds
         }
+        if patterns[layer.id] != nil { return documentBounds }
         if let board = layer.artboard, board.background.color.a > 0 { return board.rect.intersection(documentBounds) }
         var bounds: IntRect?
         var base: IntRect?

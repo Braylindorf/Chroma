@@ -285,9 +285,10 @@ final class CompositePass {
                 try apply(styled ? .blend : .replace, to: target, region: fill,
                           color: color.premultiplied, layer: styled ? layer : nil)
             }
-        case .gradientFill:
+        case .gradientFill, .patternFill:
             if !styled && !styles.canvas.contains(region) { try apply(.replace, to: target, region: region) }
-            guard let fill = styles.fills[layer.id] else { return }
+            let gradient = styles.fills[layer.id], pattern = styles.patterns[layer.id]
+            guard gradient != nil || pattern != nil else { return }
             let visible = region.intersection(styles.canvas)
             guard !visible.isEmpty else { return }
             // Tiles are independent of siblings, masks, and partial composite regions.
@@ -300,8 +301,13 @@ final class CompositePass {
                     source = cached.source
                 } else {
                     let compute = try computeEncoder()
-                    source = try stylePass.gradientTile(fill, id: layer.id, region: tile, canvas: styles.documentBounds,
-                                                        grid: cache.grid, compute: compute)
+                    if let gradient {
+                        source = try stylePass.gradientTile(gradient, id: layer.id, region: tile, canvas: styles.documentBounds,
+                                                            grid: cache.grid, compute: compute)
+                    } else if let pattern {
+                        source = try stylePass.patternTile(pattern, region: tile, canvas: styles.documentBounds,
+                                                           grid: cache.grid, cache: styles, compute: compute)
+                    } else { return }
                     compute.setComputePipelineState(pipeline)
                     styles.store(.init(source: source, masks: nil), for: key, dependencies: [])
                 }
