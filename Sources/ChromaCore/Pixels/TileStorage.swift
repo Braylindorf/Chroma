@@ -6,7 +6,7 @@ import Synchronization
 /// How a document stores layer pixels.
 /// Working buffers (`PixelBuffer`) are always premultiplied Float16; tiles convert at the edges.
 public enum PixelFormat: String, Codable, Sendable, CaseIterable, Identifiable {
-    /// 8 bits per channel, **straight** (non-premultiplied) alpha, gamma-encoded.
+    /// 8 bits per channel, **straight** (non-premultiplied) alpha: the working profile's own codes.
     /// Alpha that rounds to zero clears all channels. Near zero alpha, half-float working
     /// buffers have less precision for premultiplied colors, and 8-bit alpha steps are more visible.
     /// 4 bytes per pixel. Metal: `.rgba8Unorm` (shaders premultiply after sampling).

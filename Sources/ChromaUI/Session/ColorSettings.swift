@@ -1,6 +1,6 @@
 // Edit ▸ Color Settings: the app-wide default profile for each color mode and the default conversion options.
 // New Document starts from these profiles, mode changes that need a destination use them, and a file that
-// carries no profile is read with them. Values are catalog entry and included press IDs, never ICC descriptions, so they keep
+// carries no profile gets them where `assumingColorSettings` can use them. Values are catalog entry and included press IDs, never ICC descriptions, so they keep
 // meaning the same profile across macOS versions and locales.
 import ChromaCore
 import Foundation

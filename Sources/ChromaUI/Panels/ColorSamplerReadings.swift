@@ -300,7 +300,7 @@ final class PointerReading {
     }
 }
 
-/// The readings for one session, refreshed when the composite, the samplers or the Sample Size change.
+/// The readings for one session, refreshed when the composite, the samplers, the Sample Size or Sample All Layers change.
 @MainActor
 @Observable
 final class ColorSamplerReadings {

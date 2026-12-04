@@ -147,7 +147,9 @@ extension AppModel {
         return profile
     }
 
-    /// Reads a file that carried no profile with the Color Settings default for its mode. The numbers are kept; only the assumed characterization changes.
+    /// Gives a file that carried no profile the Color Settings default for its mode. Only when the reader assumed its
+    /// own default (sRGB, Generic Gray Gamma 2.2, Generic CMYK) and this Mac has the chosen profile and can open a
+    /// document with it. The numbers are kept.
     func assumingColorSettings(_ input: Document) -> Document {
         var doc = input
         let settings = colorSettings
