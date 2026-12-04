@@ -52,6 +52,20 @@ import Testing
         #expect(layer.colorspace == defaultDocument.colorSpace)
     }
 
+    /// A frame already prepared for the old press profile isn't shown after another one is assigned.
+    @Test func assigningAPressProfileReplacesTheFrame() throws {
+        let size = IntSize(width: 8, height: 8)
+        let document = Document(size: size, inkFormat: .cmyk8, profile: try .generic(), background: .paper(.cmyk8))
+        var assigned = document
+        assigned.cmykProfile = try CMYKProfile(bytes: ProfileFixtures.cmyk(description: "Another press"), origin: .assigned)
+        #expect(CanvasRenderer.changesDisplayEncoding(from: document, to: assigned))
+        var painted = document
+        painted.layers.append(Layer(name: "Ink", content: .inks(CMYKRaster(format: .cmyk8))))
+        #expect(!CanvasRenderer.changesDisplayEncoding(from: document, to: painted))
+        #expect(CanvasRenderer.changesDisplayEncoding(from: document, to: Document(size: size)))
+        #expect(CanvasRenderer.changesDisplayEncoding(from: nil, to: document))
+    }
+
     @Test func extendedRangeFollowsDocumentDepthAndVisibility() throws {
         _ = NSApplication.shared
         let view = MTKView()

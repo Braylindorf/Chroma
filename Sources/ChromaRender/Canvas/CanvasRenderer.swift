@@ -211,8 +211,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         requestsExtendedRange = extended
         needsPreparation = true
         if previous?.bounds != document?.bounds { updateTarget(drawableSize: view?.drawableSize) }
-        if rangeChanged || ((previous?.colorMode == .cmyk) != (document?.colorMode == .cmyk))
-            || previous?.colorProfile.digest != document?.colorProfile.digest {
+        if rangeChanged || Self.changesDisplayEncoding(from: previous, to: document) {
             // A queued frame belongs to the previous display encoding.
             preparationVisible.withLock { $0.generation &+= 1 }
             frame = nil
@@ -227,6 +226,14 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             ants?.setColorSpace(standard)
         }
         if rangeChanged { updateExtendedRangeRequest() }
+    }
+
+    /// Whether a frame made for `previous` would show the same samples in the wrong colors. An ink document's frames
+    /// are proofed through its press profile.
+    static func changesDisplayEncoding(from previous: Document?, to document: Document?) -> Bool {
+        (previous?.colorMode == .cmyk) != (document?.colorMode == .cmyk)
+            || previous?.colorProfile.digest != document?.colorProfile.digest
+            || previous?.cmykProfile?.digest != document?.cmykProfile?.digest
     }
 
     private func updateExtendedRangeRequest() {
