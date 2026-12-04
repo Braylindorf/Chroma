@@ -80,10 +80,8 @@ final class PathRowCell: LayerListRowBase, NSTextFieldDelegate {
     // MARK: Rename
 
     private func beginRename(_ text: String) {
-        let box = RenameFieldBox()
+        let box = RenameFieldBox(label: "Path name")
         box.field.stringValue = text
-        box.field.placeholderString = "Path name"
-        box.field.setAccessibilityLabel("Path name")
         box.field.delegate = self
         addSubview(box)
         renameBox = box

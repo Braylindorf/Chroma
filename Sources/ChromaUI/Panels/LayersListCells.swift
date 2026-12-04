@@ -346,7 +346,7 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
     // MARK: Rename
 
     private func beginRename(_ name: String) {
-        let box = RenameFieldBox()
+        let box = RenameFieldBox(label: "Layer name")
         box.field.stringValue = name
         box.field.delegate = self
         addSubview(box)
@@ -380,8 +380,8 @@ final class LayerRowCell: LayerListRowBase, NSTextFieldDelegate {
 final class RenameFieldBox: NSView {
     let field = NSTextField(string: "")
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    init(label: String) {
+        super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = Theme.radiusSmall
@@ -394,8 +394,9 @@ final class RenameFieldBox: NSView {
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.placeholderString = "Layer name"
-        field.setAccessibilityLabel("Layer name")
+        field.placeholderString = label
+        // Assistive apps read a text field through its cell.
+        field.cell?.setAccessibilityLabel(label)
         addSubview(field)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

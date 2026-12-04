@@ -24,7 +24,7 @@ struct ArtboardControls: View {
                 }), range: 1...max(1, document.size.height), unit: "px", help: "Artboard height", commitsOnDragEnd: true)
             }
             .id(layer?.id)
-            OptionMenu(label: "", selection: session.artboardOrientation(of: size, on: layer?.id),
+            OptionMenu(label: "Orientation", showsLabel: false, selection: session.artboardOrientation(of: size, on: layer?.id),
                        options: ArtboardOrientation.allCases, title: \.rawValue, help: ArtboardHelp.orientation, width: 110)
         }
         .disabled(because: layer.flatMap(EditorSession.artboardLockReason))
@@ -32,7 +32,7 @@ struct ArtboardControls: View {
         ArtboardBackgroundEditor(board: layer?.id, background: background,
                                  chipSize: CGSize(width: OptionMetrics.height - 4, height: OptionMetrics.height - 4)) { well, fill in
             well
-            OptionMenu(label: "", selection: fill, options: ArtboardFill.allCases, title: \.rawValue,
+            OptionMenu(label: "Background", showsLabel: false, selection: fill, options: ArtboardFill.allCases, title: \.rawValue,
                        help: ArtboardHelp.background, width: 110)
         }
         .id(layer?.id)

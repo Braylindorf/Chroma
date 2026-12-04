@@ -510,6 +510,9 @@ Aurora is Chroma's design system. These are its rules.
   90% (`ChromaIconButtonStyle`); rows and tiles tint and keep their size. Reduced motion keeps the state
   change and drops the scale and travel. A disabled control is flat and says why in its help tag. Controls
   keep their footprint in every state. Everything draggable is also reachable by keyboard or menu.
+- **Names for VoiceOver.** AppKit reads a text field through its cell, so the cell has the label. A ⋯ menu's label goes on
+  its image, because the menu's own doesn't replace the symbol's. `OptionMenu` always has a label; `showsLabel: false`
+  keeps it off the bar. `ChromaSegmented` gives each segment its help or the reason it is disabled (`disabledReason`).
 - **For a working tool.** Calm neutral chrome so it does not tint color judgment; the canvas leads; rarely used
   controls live in menus.
 - **Canvas chrome** (overlay lines, handles, rulers) sits on arbitrary image content, so it uses a light line
@@ -544,6 +547,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `ColorRangeDialogTests.swift`, `ColorRangePreviewTests.swift` | Color Range's eyedroppers and picture in every mode it allows; messages for clicks with nothing to pick; one history step; the canvas preview out of place, changing the document, or staying after the dialog |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
 | `MenuBarTests.swift` | The real menu bar in a child process: enabled items with and without a document, a dialog, a focused text field or the inline type editor, its context menu, titles, shortcuts, what doesn't rebuild it, and Help ▸ Keyboard Shortcuts listing exactly its shortcuts |
+| `ControlAccessibilityTests.swift`, `ControlHelpTests.swift` | A rename field, ⋯ menu or options bar control without a name; a segment, dial or tool without help or the reason it is disabled |
 | `BrushTipControlsTests.swift` | The brush button and popover changing another tool's brush, a disabled control that doesn't say why, the pointer's outline |
 | `GeneralPreferencesTests.swift`, `SettingsPaneTests.swift` | Stored preferences that can't be read or are out of range; appearance precedence; a history limit that misses an open document, loses a redo step or counts as an edit; unlabelled Settings controls; a half-typed number that applies |
 | `SettingsWindowTests.swift` | The real scenes in a child process: ⌘, with no document and over a dialog, one instance, Escape and ⌘W, each pane's size; documents opening in tabs or separate windows; Help ▸ Keyboard Shortcuts with every scene's menu items |

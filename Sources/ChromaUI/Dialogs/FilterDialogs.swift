@@ -143,6 +143,7 @@ struct FilterEditor: View {
                 row("Vertical", Float(dy), Double(-canvas.height)...Double(canvas.height), unit: "px") { .offset(dx: dx, dy: Int($0.rounded()), wrap: wrap) }
                 ChromaSegmented("Undefined areas", selection: Binding(get: { wrap }, set: { filter = .offset(dx: dx, dy: dy, wrap: $0) }),
                                 options: [(true, "Wrap around"), (false, "Transparent")])
+                    .help("Choose what fills the areas the image moves away from")
             case .sharpen, .findEdges, .solarize, .clouds:
                 EmptyNote(text: "This filter has no settings.")
             }

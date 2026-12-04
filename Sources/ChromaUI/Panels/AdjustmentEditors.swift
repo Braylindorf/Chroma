@@ -215,6 +215,7 @@ private struct ColorBalanceEditor: View {
         case .highlights: \.highlights
         }
         ChromaSegmented("Tone", selection: $tone, options: [(.shadows, "Shadows"), (.midtones, "Midtones"), (.highlights, "Highlights")])
+            .help("Choose the tones the sliders change")
         NumericSliderRow(label: "Cyan – Red", float: $p[dynamicMember: kp.appending(path: \.x)], range: -100...100,
                          track: [RGBA(r: 0, g: 0.8, b: 0.8).opaqueColor, RGBA(r: 0.9, g: 0.2, b: 0.2).opaqueColor], onCommit: onCommit)
         NumericSliderRow(label: "Magenta – Green", float: $p[dynamicMember: kp.appending(path: \.y)], range: -100...100,
@@ -292,6 +293,7 @@ private struct ChannelMixerEditor: View {
         let kp = p.monochrome ? \ChannelMixerParams.red : chosen
         if !p.monochrome {
             ChromaSegmented("Output channel", selection: $output, options: [(.red, "Red"), (.green, "Green"), (.blue, "Blue")])
+                .help("Choose the channel the sliders mix")
         } else {
             Text("Output: Gray").font(Theme.textLabel).foregroundStyle(Theme.muted)
         }
@@ -327,6 +329,7 @@ private struct SelectiveColorEditor: View {
         NumericSliderRow(label: "Black", float: v.w, range: -100...100, unit: "%", onCommit: onCommit)
         ChromaSegmented("Method", selection: Binding(get: { p.absolute }, set: { p.absolute = $0; onCommit() }),
                         options: [(false, "Relative"), (true, "Absolute")])
+            .help("Relative changes the ink that is there. Absolute adds the amount itself.")
         ResetRow(isDefault: p == SelectiveColorParams()) { p = SelectiveColorParams(); onCommit() }
     }
 }

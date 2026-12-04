@@ -82,7 +82,6 @@ struct LightDial: View {
             }
             return .handled
         }
-        .help(altitude == nil ? "Drag to aim. ⇧ snaps to 15°." : "Drag to aim the light; nearer the center is higher. ⇧ snaps to 15°.")
         .accessibilityElement()
         .accessibilityLabel(accessibilityName)
         .accessibilityValue("\(Int(angle)) degrees" + (altitude.map { ", altitude \(Int($0.wrappedValue)) degrees" } ?? ""))
@@ -93,6 +92,8 @@ struct LightDial: View {
             @unknown default: break
             }
         }
+        // Help set before `accessibilityElement()` stays with the parts it replaces.
+        .help(altitude == nil ? "Drag to aim. ⇧ snaps to 15°." : "Drag to aim the light; nearer the center is higher. ⇧ snaps to 15°.")
     }
 }
 

@@ -94,18 +94,24 @@ final class HostedPanel {
         var found: [Element] = []
         func visit(_ item: Any, _ level: Int) {
             guard level < 40, let node = item as? NSObject else { return }
-            if let role = Self.text(node, "accessibilityRole") {
-                let label = ["accessibilityLabel", "accessibilityTitle"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? ""
-                found.append(Element(node: node, role: NSAccessibility.Role(rawValue: role), label: label,
-                                     value: ["accessibilityValue", "accessibilityValueDescription"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? "", help: Self.text(node, "accessibilityHelp") ?? "",
-                                     isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
-                                     frame: (node as AnyObject).accessibilityFrame?() ?? .zero))
-            }
+            if let element = Self.element(node) { found.append(element) }
             (Self.attribute(node, "accessibilityChildren") as? [Any])?.forEach { visit($0, level + 1) }
         }
         visit(host, 0)
         return found
     }
+
+    private static func element(_ node: NSObject) -> Element? {
+        guard let role = text(node, "accessibilityRole") else { return nil }
+        let label = ["accessibilityLabel", "accessibilityTitle"].compactMap { text(node, $0) }.first { !$0.isEmpty } ?? ""
+        return Element(node: node, role: NSAccessibility.Role(rawValue: role), label: label,
+                       value: ["accessibilityValue", "accessibilityValueDescription"].compactMap { text(node, $0) }.first { !$0.isEmpty } ?? "",
+                       help: text(node, "accessibilityHelp") ?? "", isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
+                       frame: (node as AnyObject).accessibilityFrame?() ?? .zero)
+    }
+
+    /// What an assistive app finds the keyboard in. `elements` has no rows of an AppKit table, so it misses a field there.
+    var focused: Element? { (window.accessibilityFocusedUIElement as? NSObject).flatMap(Self.element) }
 
     func field(_ label: String) -> Element? { elements.first { $0.role == .textField && $0.label == label } }
     func button(_ label: String) -> Element? { elements.first { $0.role == .button && $0.label == label } }

@@ -193,7 +193,7 @@ private struct SnapshotNameField: NSViewRepresentable {
 }
 
 private final class SnapshotNameBox: NSView, NSTextFieldDelegate {
-    private let box = RenameFieldBox()
+    private let box = RenameFieldBox(label: "Snapshot name")
     private var end: ((String?) -> Void)?
     private weak var responderBefore: NSResponder?
 
@@ -201,9 +201,6 @@ private final class SnapshotNameBox: NSView, NSTextFieldDelegate {
         self.end = end
         super.init(frame: .zero)
         box.field.stringValue = name
-        box.field.placeholderString = "Snapshot name"
-        // Assistive apps read a text field through its cell.
-        box.field.cell?.setAccessibilityLabel("Snapshot name")
         box.field.toolTip = "Return keeps the name. Escape cancels."
         box.field.delegate = self
         addSubview(box)

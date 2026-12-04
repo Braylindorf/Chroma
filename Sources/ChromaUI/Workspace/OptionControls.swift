@@ -195,9 +195,11 @@ struct OptionIconToggle: View {
     }
 }
 
-/// A labelled pop-up menu.
+/// A pop-up menu with its label beside it. Every menu has a label for assistive apps; `showsLabel` false leaves it off
+/// the bar where the choice says enough. Without a label the help tag is the menu's name.
 struct OptionMenu<Value: Hashable>: View {
     let label: String
+    var showsLabel = true
     @Binding var selection: Value
     let options: [Value]
     let title: (Value) -> String
@@ -208,8 +210,8 @@ struct OptionMenu<Value: Hashable>: View {
 
     var body: some View {
         HStack(spacing: Theme.space1) {
-            if !label.isEmpty { Text(label).font(Theme.textLabel).foregroundStyle(Theme.muted) }
-            Picker(label, selection: $selection) {
+            if showsLabel, !label.isEmpty { Text(label).font(Theme.textLabel).foregroundStyle(Theme.muted) }
+            Picker(label.isEmpty ? help : label, selection: $selection) {
                 if let sections {
                     ForEach(Array(sections.enumerated()), id: \.offset) { i, section in
                         if i > 0 { Divider() }

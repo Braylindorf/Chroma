@@ -243,6 +243,7 @@ struct ColorRangeDialog: View {
                 HStack {
                     ChromaSegmented("Color", selection: $model.source,
                                     options: [(.foreground, "Foreground"), (.custom, "Custom"), (.sampled, "Sampled")])
+                        .help("Choose where the colors to select come from")
                     switch model.source {
                     case .foreground:
                         ColorChip(app.foregroundColor, colors: colors).frame(width: 40, height: 22).accessibilityLabel("Foreground color")

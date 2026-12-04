@@ -267,7 +267,7 @@ private struct GradientControls: View {
             .environment(\.documentColors, session.layerRows.document.profile.interface)
             .frame(width: 48, height: OptionMetrics.height - 6)
             .help("Active gradient: \(activeGradient.name)")
-        OptionMenu(label: "", selection: bind(\.paint.gradientPreset), options: GradientPreset.allCases,
+        OptionMenu(label: "Gradient colors", showsLabel: false, selection: bind(\.paint.gradientPreset), options: GradientPreset.allCases,
                    title: { p in
                        switch p {
                        case .foregroundToBackground: "Foreground to Background"
@@ -463,7 +463,7 @@ struct ShapePaintControls: View {
             ScrubField(label: strokeWidthLabel, value: bind(\.vector.strokeWidth), range: 0...1000, unit: "px", precision: 1,
                        help: strokeOn ? "Stroke width" : "Turn on Stroke to set its width")
                 .disabled(!strokeOn)
-            OptionMenu(label: "", selection: bind(\.vector.strokeAlignment), options: StrokeAlignment.allCases,
+            OptionMenu(label: "Stroke alignment", showsLabel: false, selection: bind(\.vector.strokeAlignment), options: StrokeAlignment.allCases,
                        title: { $0.rawValue.capitalized }, help: strokeOn ? "Where the stroke sits on the outline" : "Turn on Stroke to align it", width: 80)
                 .disabled(!strokeOn)
         }

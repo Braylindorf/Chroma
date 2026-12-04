@@ -155,15 +155,16 @@ public struct PatternsPanel: View {
                     .disabledMenuItem(because: defineProblem)
                 Button("Restore Default Patterns") { store.restoreDefaults() }
             } label: {
+                // The label goes on the image: the menu's own doesn't replace the symbol's.
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.fg)
+                    .accessibilityLabel("Pattern actions")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .frame(width: 22, height: 22)
             .help("Pattern actions")
-            .accessibilityLabel("Pattern actions")
         }
         .padding(.horizontal, Theme.space2)
         .frame(height: Theme.rowHeight)

@@ -37,7 +37,14 @@ extension View {
         self.disabled(reason != nil)
             .overlay { if let reason { Color.clear.contentShape(Rectangle()).help(reason).accessibilityHidden(true) } }
             .accessibilityHint(Text(reason ?? ""), isEnabled: reason != nil)
+            .transformEnvironment(\.disabledReason) { $0 = $0 ?? reason }
     }
+}
+
+extension EnvironmentValues {
+    /// Why the controls here are disabled, from the outermost `disabled(because:)` that has a reason: the one whose help
+    /// tag shows. A control that is several accessibility elements gives it to each of them.
+    @Entry var disabledReason: String?
 }
 
 // MARK: - Current modifier keys
@@ -117,20 +124,31 @@ struct InlineError: View {
 
 // MARK: - Segmented control
 
-/// Segmented control whose highlight slides to the chosen option (200ms; jumps under reduced motion).
+/// Segmented control whose highlight slides to the chosen option (200ms; jumps under reduced motion). Each segment
+/// exposes the control's help, or the reason it is disabled.
 struct ChromaSegmented<Value: Hashable>: View {
     var options: [(value: Value, label: String)]
     @Binding var selection: Value
     var accessibilityName: String
+    private var helpText: String
     @Namespace private var ns
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.disabledReason) private var disabledReason
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ accessibilityName: String, selection: Binding<Value>, options: [(Value, String)]) {
         self.accessibilityName = accessibilityName
+        helpText = "Choose the \(accessibilityName.lowercased())"
         self._selection = selection
         self.options = options.map { (value: $0.0, label: $0.1) }
+    }
+
+    /// Takes the place of SwiftUI's `help`, which would stop at the control and leave its segments without any.
+    func help(_ text: String) -> Self {
+        var control = self
+        control.helpText = text
+        return control
     }
 
     var body: some View {
@@ -157,6 +175,7 @@ struct ChromaSegmented<Value: Hashable>: View {
                     .accessibilityLabel(opt.label)
                     .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { choose(opt.value) }
+                    .accessibilityHint(disabledReason ?? helpText)
             }
         }
         .padding(3)
@@ -171,6 +190,7 @@ struct ChromaSegmented<Value: Hashable>: View {
         .onKeyPress(.rightArrow) { step(1); return .handled }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityName)
+        .help(helpText)
     }
 
     private func choose(_ v: Value) {

@@ -14,14 +14,13 @@ struct MoveTargetControls: View {
             set: { session.options.selection.autoSelectLayer = $0 }
         ), help: "Click selects what is under the pointer: the topmost layer, or the outermost group that holds it")
         .disabled(because: cmykReason)
-        OptionMenu(label: "", selection: Binding(
+        OptionMenu(label: "Auto-Select Target", showsLabel: false, selection: Binding(
             get: { session.options.selection.autoSelectTarget },
             set: { session.options.selection.autoSelectTarget = $0 }
         ), options: AutoSelectTarget.allCases, title: Self.title,
         help: "Layer selects the topmost layer under the pointer; Group selects the outermost group that holds it",
         width: 76)
         .disabled(because: cmykReason)
-        .accessibilityLabel("Auto-Select Target")
     }
 
     static func title(_ target: AutoSelectTarget) -> String {

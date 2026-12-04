@@ -143,15 +143,16 @@ public struct GradientsPanel: View {
                 }
                 Button("Restore Default Gradients") { store.restoreDefaults() }
             } label: {
+                // The label goes on the image: the menu's own doesn't replace the symbol's.
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.fg)
+                    .accessibilityLabel("Gradient preset actions")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .frame(width: 22, height: 22)
             .help("Gradient preset actions")
-            .accessibilityLabel("Gradient preset actions")
         }
         .padding(.horizontal, Theme.space2)
         .frame(height: Theme.rowHeight)
