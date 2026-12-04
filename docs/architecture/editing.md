@@ -931,6 +931,8 @@ an older result never reaches the canvas. OK edits with the final value itself w
 Filter and Image ▸ Adjustments use the selected layer thumbnail or mask thumbnail as their target.
 Masks accept the grayscale adjustments Brightness/Contrast, Levels, Curves, Exposure, Invert, Posterize
 and Threshold, including in CMYK documents. Color Halftone and the color adjustments require color pixels.
+Oversized distortion previews also use a worker. Cancellation stops between source uploads
+and output regions. The worker publishes its result only while the matching preview is current.
 Last Filter applies the remembered parameters to the target selected when invoked.
 
 ## Adding a tool: checklist

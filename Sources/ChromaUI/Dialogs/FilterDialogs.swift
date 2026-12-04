@@ -48,7 +48,8 @@ struct FilterDialog: View {
         let format = session.document.pixelFormat
         return LayerPreview.Edit(
             pixels: { try engine.applyDocumentFilter(f, to: &$0, canvas: $1, selection: $2, mode: mode, pixelFormat: format) },
-            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) }
+            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) },
+            filter: f
         )
     }
 

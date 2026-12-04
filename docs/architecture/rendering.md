@@ -389,9 +389,17 @@ within 0…1. Bounded document formats use their bounded filter math.
 two-dimensional output rectangles. Each reads its halo from the immutable original and
 clamps at the same outer source edges as a single texture. Gaussian reduction shares the
 full-image grid, Box Blur shares its 64-pixel run boundaries, and Mosaic uses document
-coordinates. Ripple and Wave normally read a displacement halo. Radial Blur, Twirl, Pinch,
-Spherize, Offset and very wide displacements can gather source taps directly for each output
-tile. Clouds can render independently in each output tile from document coordinates and a seed.
+coordinates. Ripple and Wave normally read a displacement halo. Clouds render independently in
+each output tile from document coordinates and a seed.
+
+For oversized Radial Blur, Twirl, Pinch, Spherize, Offset and wide displacements,
+[SplitFilterSource](../../Sources/ChromaRender/Filters/SplitFilterSource.swift) packs populated
+256-pixel source pages into a Metal texture array. Each page carries the next column and row
+so a bilinear tap can use one page across a seam. A table maps source coordinates to array
+locations. Missing pages read as transparent raster pixels or the mask's outside default.
+Source pages use the same associated half- or full-float representation as whole-texture filters.
+UInt16 raster and mask results blend against the original words and quantize once at writeback.
+Exact UInt16 Offset uses packed GPU bands.
 
 A source whose sides fit Metal’s 16,384-pixel limit uses the single-texture path when the
 filter has a whole-texture implementation. Its staging and texture memory scale with the
@@ -399,9 +407,12 @@ source area. The area budget sizes subdivided passes for oversized sources. Thei
 normally stays within 2,048 pixels per side, and a broad kernel can expand it by its validated
 halo. A subdivided Gaussian tile stays under 7,000 pixels per side including alignment and
 both halos. At maximum radius, one Float32 tile uses up to about 2.4 GiB of staging and active
-texture storage. Byte and Float32 gathers work on at most 512 × 512 output pixels at a time.
-Parallel row workers cache source tile reads, and the operation checks cancellation between
-tiles. The input raster, copy-on-write output, and undo storage scale with the affected document.
+texture storage. Split distortions render output regions of at most 512 × 512 pixels and
+check cancellation before each upload or output region and before publishing. The atlas uses
+at most 2 GiB or a third of Metal's recommended working set, whichever is smaller. If its page
+table or array exceeds the supported budget, or Metal cannot allocate it, the engine uses its
+existing bounded gather or halo path. The input raster, copy-on-write output, and undo storage
+scale with the affected document.
 [Exact16Filter](../../Sources/ChromaRender/Filters/Exact16Filter.swift) stages packed UInt16
 words in shared buffers and converts to and from Float32 in Metal. Local filters use bands
 that subdivide in both axes as needed. Word output is quantized once after selection blending.

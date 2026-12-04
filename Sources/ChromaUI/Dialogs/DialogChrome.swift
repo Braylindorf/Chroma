@@ -83,15 +83,16 @@ struct InfoDialogFrame<Content: View>: View {
 
 /// Live preview of a destructive edit on the active layer or mask. Debounces parameter changes,
 /// re-derives the canvas from the state before the dialog opened, and commits or discards on close.
-/// CMYK plates are worked out off the main thread, and only the newest result reaches the canvas.
+/// CMYK plates and oversized distortions run on a worker. Only the newest result reaches the canvas.
 @Observable
 @MainActor
 final class LayerPreview {
     struct Edit {
-        var pixels: (inout RasterContent, IntSize, Selection?) throws -> Void
-        var mask: ((inout LayerMask, IntSize, Selection?) throws -> Bool)? = nil
+        var pixels: @Sendable (inout RasterContent, IntSize, Selection?) throws -> Void
+        var mask: (@Sendable (inout LayerMask, IntSize, Selection?) throws -> Bool)? = nil
         /// The edit of a native CMYK layer.
         var inks: (@Sendable (inout CMYKRaster, IntSize, Selection?) throws -> Void)? = nil
+        var filter: Filter? = nil
     }
 
     private(set) var error: String?
@@ -130,24 +131,49 @@ final class LayerPreview {
         task = Task { [weak self, weak session] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, let session else { return }
-            guard let work = self.inkWork(session, edit) else { return self.apply(session, edit, version: v) }
+            guard let work = self.backgroundWork(session, edit) else { return self.apply(session, edit, version: v) }
             let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
             // A newer value, Cancel or OK came while this one was being worked out.
             guard !Task.isCancelled else { return }
-            self.install(session, version: v) { layer, _, _ in try layer.withInks { $0 = try result.get() } }
+            self.install(session, version: v) { layer, _, _ in
+                let next = try result.get()
+                if self.editsMask { self.maskChanged = next.mask?.revision != layer.mask?.revision }
+                layer = next
+            }
         }
     }
 
-    /// The plates' edit from the state before the dialog, on a worker. Nil when the target isn't plates.
-    private func inkWork(_ session: EditorSession, _ edit: Edit) -> Task<CMYKRaster, any Error>? {
+    private func backgroundWork(_ session: EditorSession, _ edit: Edit) -> Task<Layer, any Error>? {
         let base = session.committedDocument
-        guard !editsMask, let inks = edit.inks, let id = layerID, let original = base.layer(id)?.inkRaster else { return nil }
+        guard let id = layerID, let original = base.layer(id) else { return nil }
         let size = base.size, selection = base.selection
-        return Task.detached(priority: .userInitiated) {
-            var raster = original
-            try inks(&raster, size, selection)
-            return raster
+        if !editsMask, let inks = edit.inks, original.inkRaster != nil {
+            return Task.detached(priority: .userInitiated) {
+                var layer = original
+                try layer.withInks { try inks(&$0, size, selection) }
+                return layer
+            }
         }
+        guard let filter = edit.filter else { return nil }
+        if editsMask, let mask = original.mask, let apply = edit.mask,
+           session.filterEngine.prefersBackgroundPreview(filter, canvas: size, stored: mask.bounds.offset(by: mask.origin)) {
+            return Task.detached(priority: .userInitiated) {
+                var mask = mask
+                var layer = original
+                if try apply(&mask, size, selection) { layer.mask = mask }
+                return layer
+            }
+        }
+        if !editsMask, let raster = original.raster, let bounds = raster.surface.allocatedBounds,
+           session.filterEngine.prefersBackgroundPreview(filter, canvas: size, stored: bounds.offset(by: raster.offset)) {
+            let apply = edit.pixels
+            return Task.detached(priority: .userInitiated) {
+                var layer = original
+                try layer.withPixels { try apply(&$0, size, selection) }
+                return layer
+            }
+        }
+        return nil
     }
 
     func setEnabled(_ on: Bool, _ session: EditorSession, _ edit: Edit) {

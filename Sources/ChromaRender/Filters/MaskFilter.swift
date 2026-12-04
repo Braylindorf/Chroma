@@ -37,6 +37,17 @@ extension FilterEngine {
         let tiled = !filterTiles.fits(source.size)
         let gathers = tiled && filter.needsGather(in: source)
         var result = mask
+        let defaultCode = Float(mask.defaultValue) / 255
+        let outside = mask.is16Bit ? defaultCode : Float(Float16(defaultCode))
+        let wordOffset = mask.is16Bit && filter.kind == .offset
+        if !wordOffset, let sampling = splitSampling(filter, source: source, canvas: canvas,
+                                                     exact: mask.is16Bit, outside: SIMD4(outside, outside, outside, 1)),
+           try withSplitOperation({
+               try splitMask(sampling, mask: mask, result: &result, source: source, area: area,
+                             selection: selection, fallback: filter.kind == .offset ? defaultCode : nil)
+           }) {
+            return mask.acceptFiltered(result)
+        }
         if mask.is16Bit {
             if let effect = GatheredFilter(filter, canvas: canvas),
                gathers || [.radialBlur, .twirl, .pinch, .spherize].contains(filter.kind) {
@@ -179,19 +190,7 @@ extension FilterEngine {
                                 selection: Selection?, fallback: Float? = nil, candidate: PixelBuffer? = nil,
                                 render: (FilterFrame, any MTLTexture) throws -> any MTLTexture) throws {
         try withFilterFrame(format: .rgba16Float) { frame in
-            let stored = mask.bounds.offset(by: mask.origin)
-            let coverage: GrayBuffer
-            if source == stored { coverage = mask.buffer }
-            else {
-                var region = GrayBuffer(size: source.size, value: mask.defaultValue)
-                region.paste(mask.buffer, at: mask.origin - source.origin)
-                coverage = region
-            }
-
-            let original = try frame.textures.maskBytes(for: source, context: context)
-            coverage.data.withUnsafeBytes { bytes in
-                original.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
-            }
+            let original = try byteMaskBaseline(mask, source: source, frame: frame)
             let input = try frame.texture(source.size, slot: .input)
             let filtered: any MTLTexture
             if let candidate {
@@ -205,32 +204,101 @@ extension FilterEngine {
                 filtered = try render(frame, input)
                 guard filtered !== input else { return }
             }
-            let output = try frame.textures.maskBytes(for: area, context: context, result: true)
-            let weights = try frame.exactSelectionBuffer(selection, in: area)
-            let local = area.origin - source.origin
-            var layout = SIMD4(UInt32(local.x), UInt32(local.y), UInt32(area.width), weights == nil ? 0 : 1)
-            var outside = fallback ?? -1
-            try context.encodeFilterGrid("chroma_encode_filter_mask8", on: frame.command, width: area.width, height: area.height) {
-                $0.setTexture(filtered, index: 0)
-                $0.setBuffer(original, offset: 0, index: 0)
-                $0.setBuffer(output, offset: 0, index: 1)
-                $0.setBuffer(weights ?? original, offset: 0, index: 2)
-                $0.setBytes(&layout, length: MemoryLayout.size(ofValue: layout), index: 3)
-                $0.setBytes(&outside, length: MemoryLayout.size(ofValue: outside), index: 4)
-            }
-            try frame.complete()
-            let bytes = output.contents().assumingMemoryBound(to: UInt8.self)
-            if area == stored {
-                let same = result.buffer.data.withUnsafeBytes { memcmp($0.baseAddress!, bytes, area.area) == 0 }
-                if !same {
-                    result.buffer = GrayBuffer(width: area.width, height: area.height,
-                                               data: Array(UnsafeBufferPointer(start: bytes, count: area.area)))
-                    result.touch()
-                }
-            } else {
-                result.writeFilterCodes(in: area, baseline: mask) { UInt16(bytes[$0]) * 257 }
-            }
+            try finishByteMask(mask, into: &result, original: original, filtered: filtered,
+                               source: source, area: area, selection: selection, fallback: fallback, frame: frame)
         }
+    }
+
+    private func byteMaskBaseline(_ mask: LayerMask, source: IntRect, frame: FilterFrame) throws -> any MTLBuffer {
+        let stored = mask.bounds.offset(by: mask.origin)
+        let coverage: GrayBuffer
+        if source == stored { coverage = mask.buffer }
+        else {
+            var region = GrayBuffer(size: source.size, value: mask.defaultValue)
+            region.paste(mask.buffer, at: mask.origin - source.origin)
+            coverage = region
+        }
+
+        let original = try frame.textures.maskBytes(for: source, context: context)
+        coverage.data.withUnsafeBytes { bytes in
+            original.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+        }
+        return original
+    }
+
+    private func finishByteMask(_ mask: LayerMask, into result: inout LayerMask, original: any MTLBuffer,
+                                filtered: any MTLTexture, source: IntRect, area: IntRect, selection: Selection?,
+                                fallback: Float?, frame: FilterFrame) throws {
+        let stored = mask.bounds.offset(by: mask.origin)
+        let output = try frame.textures.maskBytes(for: area, context: context, result: true)
+        let weights = try frame.exactSelectionBuffer(selection, in: area)
+        let local = area.origin - source.origin
+        var layout = SIMD4(UInt32(local.x), UInt32(local.y), UInt32(area.width), weights == nil ? 0 : 1)
+        var outside = fallback ?? -1
+        try context.encodeFilterGrid("chroma_encode_filter_mask8", on: frame.command, width: area.width, height: area.height) {
+            $0.setTexture(filtered, index: 0)
+            $0.setBuffer(original, offset: 0, index: 0)
+            $0.setBuffer(output, offset: 0, index: 1)
+            $0.setBuffer(weights ?? original, offset: 0, index: 2)
+            $0.setBytes(&layout, length: MemoryLayout.size(ofValue: layout), index: 3)
+            $0.setBytes(&outside, length: MemoryLayout.size(ofValue: outside), index: 4)
+        }
+        try frame.complete()
+        let bytes = output.contents().assumingMemoryBound(to: UInt8.self)
+        if area == stored {
+            let same = result.buffer.data.withUnsafeBytes { memcmp($0.baseAddress!, bytes, area.area) == 0 }
+            if !same {
+                result.buffer = GrayBuffer(width: area.width, height: area.height,
+                                           data: Array(UnsafeBufferPointer(start: bytes, count: area.area)))
+                result.touch()
+            }
+        } else {
+            result.writeFilterCodes(in: area, baseline: mask) { UInt16(bytes[$0]) * 257 }
+        }
+    }
+
+    private func splitMask(_ sampling: SplitFilterSampling, mask: LayerMask, result: inout LayerMask,
+                           source: IntRect, area: IntRect, selection: Selection?, fallback: Float?) throws -> Bool {
+        let format: MTLPixelFormat = mask.is16Bit ? .rgba32Float : .rgba16Float
+        let stored = mask.bounds.offset(by: mask.origin)
+        guard let atlas = try SplitFilterSource(context: context, rect: source, storage: [stored],
+                                                pageLimit: filterTiles.limit, format: format, upload: { rect, texture, region, slice in
+            func pixels<T: BinaryFloatingPoint>(_: T.Type) -> [SIMD4<T>] where T: SIMDScalar {
+                (0..<rect.area).map { i in
+                    let point = IntPoint(x: rect.x + i % rect.width, y: rect.y + i / rect.width)
+                    let gray = mask.is16Bit ? Float(mask.code(atDocument: point)) / 65535
+                        : Float(mask.value(atDocument: point)) / 255
+                    return SIMD4(T(gray), T(gray), T(gray), 1)
+                }
+            }
+            if mask.is16Bit {
+                SplitFilterSource.upload(pixels(Float.self), to: texture, region: region, slice: slice, pixelStride: 16)
+            } else {
+                SplitFilterSource.upload(pixels(Float16.self), to: texture, region: region, slice: slice, pixelStride: 8)
+            }
+        }) else { return false }
+
+        try filterTiles.gathered.forEach(in: area, source: area) { _, output in
+            try withFilterFrame(format: format) { frame in
+                let filtered = try sampling.render(atlas, output: output, frame: frame)
+                if mask.is16Bit {
+                    let original = try frame.textures.exactWords(for: output, context: context)
+                    mask.copyFilterWords(in: output, to: original.contents(), stride: output.width)
+                    let words = try frame.encodeExact16(filtered, baseline: original, in: output,
+                                                        relativeTo: output.origin, selection: selection, gray: true)
+                    try frame.complete()
+                    let codes = words.contents().assumingMemoryBound(to: SIMD4<UInt16>.self)
+                    result.writeFilterCodes(in: output, baseline: mask) { codes[$0].x }
+                } else {
+                    let original = try byteMaskBaseline(mask, source: output, frame: frame)
+                    try finishByteMask(mask, into: &result, original: original, filtered: filtered,
+                                       source: output, area: output, selection: selection, fallback: fallback, frame: frame)
+                }
+            }
+            splitRegionRendered?()
+        }
+        try Task.checkCancellation()
+        return true
     }
 }
 

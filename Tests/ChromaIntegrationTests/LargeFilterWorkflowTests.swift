@@ -1,5 +1,6 @@
 import ChromaCore
 import ChromaRender
+import Foundation
 import Testing
 @testable import ChromaUI
 
@@ -49,4 +50,57 @@ import Testing
         session.redo()
         #expect(maskCode() == UInt16(30840))
     }
+
+    @Test(arguments: [false, true])
+    func oversizedPreviewUsesWorkerAndCancelRestoresBase(_ editsMask: Bool) async throws {
+        let size = IntSize(width: 16_401, height: 3)
+        let right = IntPoint(x: size.width - 1, y: 1)
+        let left = IntPoint(x: 0, y: 1)
+        var raster = RasterContent(format: .rgba8)
+        raster.write(PixelBuffer(width: 1, height: 1, fill: .white), atDocument: right)
+        var layer = Layer(name: "Paint", content: .pixels(raster))
+        var mask = LayerMask(size: size, fill: 0)
+        mask.buffer[right.x, right.y] = 255
+        layer.mask = mask
+        let defaults = TestDefaults.make("large-filter-preview")
+        let app = AppModel(swatchDefaults: defaults)
+        let document = Document(size: size, pixelFormat: .rgba8, layers: [layer], background: nil)
+        let session = EditorSession(document: document, name: "Large Filter Preview", app: app, viewDefaults: defaults)
+        if editsMask { session.paintTarget = .mask }
+        let engine = session.filterEngine
+        let filter = Filter.offset(dx: 1, dy: 0, wrap: true)
+        let edit = LayerPreview.Edit(pixels: {
+            #expect(!Thread.isMainThread)
+            try engine.apply(filter, to: &$0, canvas: $1, selection: $2)
+        }, mask: {
+            #expect(!Thread.isMainThread)
+            return try engine.apply(filter, to: &$0, canvas: $1, selection: $2)
+        }, filter: filter)
+        func revealsLeft() -> Bool {
+            let active = session.document.activeLayer
+            if editsMask { return active?.mask?.value(atDocument: left) == 255 }
+            return active?.raster?.pixel(atDocument: left).w == 1
+        }
+
+        let preview = LayerPreview()
+        let index = session.history.currentIndex
+        #expect(preview.begin(session) == nil)
+        preview.update(session, delay: .zero, edit)
+        #expect(await eventually { revealsLeft() })
+        #expect(session.history.currentIndex == index)
+        preview.cancel(session)
+        #expect(!revealsLeft())
+        #expect(session.history.currentIndex == index)
+
+        // OK keeps the pixels already shown as one step.
+        let accepted = LayerPreview()
+        #expect(accepted.begin(session) == nil)
+        accepted.update(session, delay: .zero, edit)
+        #expect(await eventually { revealsLeft() })
+        #expect(accepted.commit(session, name: "Offset", edit))
+        #expect(revealsLeft() && session.history.currentIndex == index + 1)
+        session.undo()
+        #expect(!revealsLeft())
+    }
+
 }

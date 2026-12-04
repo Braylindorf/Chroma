@@ -61,7 +61,7 @@ final class FilterTextures {
 }
 
 // Mirrors FilterArguments in Metal. Coordinate vectors are in document pixels.
-private struct FilterArguments {
+struct FilterArguments {
     var values: SIMD4<Float> = .zero
     var foreground: SIMD4<Float> = .zero
     var background: SIMD4<Float> = .zero
@@ -69,7 +69,7 @@ private struct FilterArguments {
     var options: SIMD4<Int32> = .zero // operation, integer x/y, seed or wrap flag
 }
 
-private enum FilterOperation: Int32 {
+enum FilterOperation: Int32 {
     case motion, radial, surface, sharpen, noise, median, reduceNoise, halftone
     case emboss, edges, solarize, oil, twirl, pinch, spherize, ripple, wave, clouds, vignette, offset
 }
@@ -259,16 +259,8 @@ struct FilterFrame {
         guard wavelength.isFinite, amplitude.isFinite else { throw FilterError.notEditable("Invalid distortion settings.") }
         let size = IntSize(width: input.width, height: input.height)
         let output = try texture(size, slot: .output)
-        // Compute phase in document coordinates at Double precision, then store the integer
-        // and fractional displacement separately. More distant coordinates don't lose subpixels.
-        func offset(_ coordinate: Int, limit: Int) -> SIMD2<Float> {
-            let phase = (Double(coordinate) + 0.5).truncatingRemainder(dividingBy: wavelength) * (2 * .pi / wavelength)
-            let shift = clamp(sin(phase) * amplitude, -Double(limit), Double(limit))
-            let whole = floor(shift)
-            return SIMD2(Float(whole), Float(shift - whole))
-        }
-        var offsets = (0..<size.width).map { offset(origin.x + $0, limit: size.height) }
-        if inBothAxes { offsets.append(contentsOf: (0..<size.height).map { offset(origin.y + $0, limit: size.width) }) }
+        let offsets = filterDisplacementOffsets(output: IntRect(origin: origin, size: size), sourceSize: size,
+                                                wavelength: wavelength, amplitude: amplitude, inBothAxes: inBothAxes)
         let buffer = offsets.withUnsafeBytes { bytes in
             bytes.baseAddress.flatMap { context.device.makeBuffer(bytes: $0, length: bytes.count, options: .storageModeShared) }
         }
@@ -465,4 +457,105 @@ func readHistogram(_ bins: any MTLBuffer) -> Histogram {
     let luminosity = Array(counts[768..<1024])
     return Histogram(red: Array(counts[0..<256]), green: Array(counts[256..<512]), blue: Array(counts[512..<768]),
                      luminosity: luminosity, pixelCount: luminosity.reduce(0) { $0 + Int($1) })
+}
+
+
+private func filterDisplacementOffsets(output: IntRect, sourceSize: IntSize, wavelength: Double,
+                                       amplitude: Double, inBothAxes: Bool) -> [SIMD2<Float>] {
+    // Compute phase in document coordinates at Double precision, then store the integer
+    // and fractional displacement separately. More distant coordinates don't lose subpixels.
+    func offset(_ coordinate: Int, limit: Int) -> SIMD2<Float> {
+        let phase = (Double(coordinate) + 0.5).truncatingRemainder(dividingBy: wavelength) * (2 * .pi / wavelength)
+        let shift = clamp(sin(phase) * amplitude, -Double(limit), Double(limit))
+        let whole = floor(shift)
+        return SIMD2(Float(whole), Float(shift - whole))
+    }
+    var offsets = (output.minX..<output.maxX).map { offset($0, limit: sourceSize.height) }
+    if inBothAxes { offsets.append(contentsOf: (output.minY..<output.maxY).map { offset($0, limit: sourceSize.width) }) }
+    return offsets
+}
+
+struct SplitFilterSampling {
+    private let arguments: FilterArguments
+    private let kernel: String
+    private let displacement: (wavelength: Double, amplitude: Double, bothAxes: Bool)?
+
+    init?(_ filter: Filter, source: IntRect, canvas: IntSize, exact: Bool, extended: Bool, outside: SIMD4<Float>) {
+        var args = FilterArguments()
+        args.geometry = SIMD4(Int32(clamping: source.x), Int32(clamping: source.y),
+                              Int32(clamping: canvas.width), Int32(clamping: canvas.height))
+        args.background = outside
+        var displacement: (Double, Double, Bool)?
+        let operation: FilterOperation
+        switch filter {
+        case .radialBlur(let amount, let zoom, let center):
+            guard amount.isFinite, amount != 0,
+                  (Float(center.x) * Float(canvas.width)).isFinite,
+                  (Float(center.y) * Float(canvas.height)).isFinite else { return nil }
+            operation = .radial
+            args.values = SIMD4(clamp(amount, -100, 100) / 100, zoom ? 1 : 0, Float(center.x), Float(center.y))
+        case .twirl(let angle):
+            guard angle.isFinite, angle != 0 else { return nil }
+            operation = .twirl
+            args.values.x = angle * (.pi / 180)
+        case .pinch(let amount), .spherize(let amount):
+            guard amount.isFinite, amount != 0 else { return nil }
+            operation = filter.kind == .pinch ? .pinch : .spherize
+            args.values.x = clamp(amount, -100, 100) / 100
+        case .ripple(let amount, let size):
+            guard amount.isFinite, amount != 0, size.isFinite else { return nil }
+            operation = .ripple
+            args.values = SIMD4(amount / 100, clamp(size, 1, 3), 0, 0)
+            if exact || extended { displacement = (Double(args.values.y) * 8, Double(amount) * 0.03, true) }
+        case .wave(let wavelength, let amplitude):
+            guard wavelength.isFinite, amplitude.isFinite, amplitude != 0 else { return nil }
+            operation = .wave
+            args.values = SIMD4(max(wavelength, 1), amplitude, 0, 0)
+            if exact || extended { displacement = (Double(args.values.x), Double(amplitude), false) }
+        case .offset(let dx, let dy, let wrap):
+            let shift = FilterEngine.filterOffset(dx: dx, dy: dy, wrap: wrap, canvas: IntRect(size: canvas))
+            guard shift != .zero else { return nil }
+            operation = .offset
+            args.options.y = Int32(shift.x)
+            args.options.z = Int32(shift.y)
+            args.options.w = wrap ? 1 : 0
+        default:
+            return nil
+        }
+        args.options.x = operation.rawValue
+        self.arguments = args
+        kernel = exact ? "chroma_filter_split_exact16" : (extended ? "chroma_filter_split_float32" : "chroma_filter_split")
+        self.displacement = displacement
+    }
+
+    func render(_ source: SplitFilterSource, output: IntRect, frame: FilterFrame) throws -> any MTLTexture {
+        let target = try frame.texture(output.size, slot: .output)
+        var args = arguments
+        var layout = source.layout
+        let local = output.origin - source.rect.origin
+        var region = SIMD4(Int32(local.x), Int32(local.y), Int32(source.rect.width), Int32(source.rect.height))
+        let offsets: any MTLBuffer
+        if let displacement {
+            let values = filterDisplacementOffsets(output: output, sourceSize: source.rect.size, wavelength: displacement.wavelength,
+                                                   amplitude: displacement.amplitude, inBothAxes: displacement.bothAxes)
+            guard let buffer = values.withUnsafeBytes({ bytes in
+                frame.context.device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+            }) else { throw FilterError.gpu("Couldn’t allocate distortion offsets.") }
+            offsets = buffer
+            args.options.w = Int32(output.width)
+        } else {
+            offsets = source.table
+        }
+
+        try frame.context.encodeFilterGrid(kernel, on: frame.command, width: output.width, height: output.height) {
+            $0.setTexture(source.texture, index: 0)
+            $0.setTexture(target, index: 1)
+            $0.setBytes(&args, length: MemoryLayout<FilterArguments>.stride, index: 0)
+            $0.setBytes(&region, length: MemoryLayout.size(ofValue: region), index: 1)
+            $0.setBytes(&layout, length: MemoryLayout.size(ofValue: layout), index: 2)
+            $0.setBuffer(source.table, offset: 0, index: 3)
+            $0.setBuffer(offsets, offset: 0, index: 4)
+        }
+        return target
+    }
 }

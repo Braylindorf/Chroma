@@ -306,13 +306,24 @@ extension ShaderSources {
         return total / count;
     }
 
+    float2 filter_radial_location(float2 delta, float4 args, float t) {
+        return args.y ? delta * (1 - args.x * t * 0.75f)
+                      : filter_rotate(delta, args.x * (t - 0.5f) * effects_pi);
+    }
+
+    float2 filter_distortion_location(int operation, float amount, float2 n, float r) {
+        if (operation == 12) return filter_rotate(n, -amount * (1 - r) * (1 - r));
+        if (operation == 13) return n * powr(r, -0.65f * amount);
+        float mapped = amount > 0 ? asin(r) * (2 / effects_pi) : sin(r * effects_pi / 2);
+        return n * (mix(r, mapped, abs(amount)) / r);
+    }
+
     float4 filter_radial(texture2d<float, access::sample> input, float2 center, float2 delta, float4 args, bool extended) {
         uint count = uint(ceil(abs(args.x) * 48)) + 8;
         float4 total = 0;
         for (uint i = 0; i < count; ++i) {
             float t = (float(i) + 0.5f) / float(count);
-            float2 sample = args.y ? delta * (1 - args.x * t * 0.75f)
-                                   : filter_rotate(delta, args.x * (t - 0.5f) * effects_pi);
+            float2 sample = filter_radial_location(delta, args, t);
             total += extended ? filter_sample32(input, center + sample) : filter_sample(input, center + sample);
         }
         return total / count;
@@ -605,14 +616,7 @@ extension ShaderSources {
             float2 n = (p - center) / halfSize;
             float r = length(n);
             if (r >= 1 || r <= 0) return original;
-            if (params.options.x == 12) {
-                n = filter_rotate(n, -args.x * (1 - r) * (1 - r));
-            } else if (params.options.x == 13) {
-                n *= powr(r, -0.65f * args.x);
-            } else {
-                float mapped = args.x > 0 ? asin(r) * (2 / effects_pi) : sin(r * effects_pi / 2);
-                n *= mix(r, mapped, abs(args.x)) / r;
-            }
+            n = filter_distortion_location(params.options.x, args.x, n, r);
             return extended ? filter_sample32(input, center + n * halfSize) : filter_sample(input, center + n * halfSize);
         }
         case 15: {
@@ -685,6 +689,149 @@ extension ShaderSources {
         float2 dy = offsets[xy.x];
         float2 dx = rowOffsets ? offsets[rowOffsets + xy.y] : float2(0);
         output.write(filter_sample_offset(input, int2(xy) + int2(dx.x, dy.x), float2(dx.y, dy.y)), xy);
+    }
+
+    struct FilterPage {
+        uint2 pixel;
+        uint slice;
+        bool present;
+    };
+
+    FilterPage filter_page(int2 pixel, constant uint4 &layout, device const ushort *table) {
+        int2 page = pixel >> layout.x;
+        uint entry = table[uint(page.y) * layout.y + uint(page.x)];
+        uint index = entry ? entry - 1 : 0;
+        uint slot = index % layout.w;
+        uint edge = 1u << layout.x;
+        uint2 atlas = uint2(slot % layout.z, slot / layout.z) * (edge + 1);
+        return { atlas + (uint2(pixel) & (edge - 1)), index / layout.w, entry != 0 };
+    }
+
+    float4 filter_split_read(texture2d_array<float, access::sample> input, int2 pixel, constant uint4 &layout,
+                             device const ushort *table, float4 outside) {
+        FilterPage page = filter_page(pixel, layout, table);
+        return page.present ? input.read(page.pixel, page.slice) : outside;
+    }
+
+    template <bool manual>
+    float4 filter_split_sample(texture2d_array<float, access::sample> input, int2 pixel, float2 fraction,
+                               int2 size, constant uint4 &layout, device const ushort *table, float4 outside) {
+        int2 lo = clamp(pixel, int2(0), size - 1);
+        FilterPage page = filter_page(lo, layout, table);
+        if (!page.present) return outside;
+        float2 f = select(fraction, float2(0), (pixel < 0) | (pixel >= size - 1));
+        if (!manual) {
+            // Keep Metal's subpixel step independent of the page's position in the atlas.
+            // Adding the atlas origin first can round a fraction across a sampler weight boundary.
+            float2 weight = floor(f * 256.0f + 0.5f) * (1.0f / 256.0f);
+            return input.sample(effects_linear, float2(page.pixel) + (0.5f + weight), page.slice);
+        }
+        uint2 step = uint2(lo + 1 < size);
+        float4 a = mix(input.read(page.pixel, page.slice), input.read(page.pixel + uint2(step.x, 0), page.slice), f.x);
+        float4 b = mix(input.read(page.pixel + uint2(0, step.y), page.slice), input.read(page.pixel + step, page.slice), f.x);
+        return mix(a, b, f.y);
+    }
+
+    template <bool manual, bool exactWords>
+    float4 filter_split_apply(texture2d_array<float, access::sample> input, int2 xy,
+                              constant FilterArguments &params, constant int4 &region, constant uint4 &layout,
+                              device const ushort *table, device const float2 *offsets, uint2 outPixel) {
+        int2 size = region.zw;
+        int2 origin = params.geometry.xy;
+        int2 canvas = params.geometry.zw;
+        float2 p = float2(xy) + 0.5f;
+        float4 args = params.values;
+        float4 outside = params.background;
+        int operation = params.options.x;
+        if (operation == 19) {
+            int2 doc = xy + origin;
+            int2 location = doc - params.options.yz;
+            if (params.options.w) location = (any(doc < 0) || any(doc >= canvas)) ? doc : filter_wrap(location, canvas);
+            int2 sample = location - origin;
+            if (any(sample < 0) || any(sample >= size)) return float4(0);
+            return filter_split_read(input, sample, layout, table, outside);
+        }
+        if ((operation == 15 || operation == 16) && params.options.w) {
+            float2 dy = offsets[outPixel.x];
+            float2 dx = operation == 15 ? offsets[params.options.w + outPixel.y] : float2(0);
+            return filter_split_sample<true>(input, xy + int2(dx.x, dy.x), float2(dx.y, dy.y), size, layout, table, outside);
+        }
+        if (operation == 1) {
+            float2 center = args.zw * float2(canvas) - float2(origin);
+            float2 delta = p - center;
+            uint count = uint(ceil(abs(args.x) * 48)) + 8;
+            float4 total = 0;
+            for (uint i = 0; i < count; ++i) {
+                float t = (float(i) + 0.5f) / float(count);
+                float2 tap = center + filter_radial_location(delta, args, t);
+                float2 q = clamp(tap - 0.5f, float2(-1), float2(size));
+                total += filter_split_sample<manual>(input, int2(floor(q)), fract(q), size, layout, table, outside);
+            }
+            return total / count;
+        }
+        float2 location;
+        if (operation == 15) {
+            float2 absolute = p + float2(origin);
+            float wavelength = args.y * 8;
+            float2 delta = sin(absolute.yx * (2 * effects_pi / wavelength)) * (args.x * 3);
+            location = p + delta;
+        } else if (operation == 16) {
+            float wave = sin((p.x + origin.x) * (2 * effects_pi / args.x)) * args.y;
+            location = p + float2(0, wave);
+        } else {
+            float2 halfSize = float2(canvas) * 0.5f;
+            float2 center = halfSize - float2(origin);
+            float2 delta = p - center;
+            if (exactWords && operation == 14) {
+                float2 n = precise::divide(delta, halfSize);
+                float r = precise::sqrt(dot(n, n));
+                if (r >= 1 || r <= 0) return filter_split_read(input, xy, layout, table, outside);
+                float mapped = args.x > 0 ? precise::asin(r) * (2 / effects_pi) : precise::sin(r * effects_pi / 2);
+                // Apply the change from the original pixel so adding a large origin does not round the tap fraction.
+                float2 shift = delta * precise::divide((mapped - r) * abs(args.x), r);
+                return filter_split_sample<true>(input, xy + int2(floor(shift)), fract(shift), size, layout, table, outside);
+            }
+            float2 n = delta / halfSize;
+            float r = length(n);
+            if (r >= 1 || r <= 0) return filter_split_read(input, xy, layout, table, outside);
+            n = filter_distortion_location(operation, args.x, n, r);
+            location = center + n * halfSize;
+        }
+        float2 q = clamp(location - 0.5f, float2(-1), float2(size));
+        return filter_split_sample<manual>(input, int2(floor(q)), fract(q), size, layout, table, outside);
+    }
+
+    kernel void chroma_filter_split(texture2d_array<float, access::sample> input [[texture(0)]],
+                                     texture2d<float, access::write> output [[texture(1)]],
+                                     constant FilterArguments &params [[buffer(0)]],
+                                     constant int4 &region [[buffer(1)]],
+                                     constant uint4 &layout [[buffer(2)]],
+                                     device const ushort *table [[buffer(3)]],
+                                     device const float2 *offsets [[buffer(4)]],
+                                     uint2 xy [[thread_position_in_grid]]) {
+        output.write(filter_split_apply<false, false>(input, int2(xy) + region.xy, params, region, layout, table, offsets, xy), xy);
+    }
+
+    kernel void chroma_filter_split_float32(texture2d_array<float, access::sample> input [[texture(0)]],
+                                     texture2d<float, access::write> output [[texture(1)]],
+                                     constant FilterArguments &params [[buffer(0)]],
+                                     constant int4 &region [[buffer(1)]],
+                                     constant uint4 &layout [[buffer(2)]],
+                                     device const ushort *table [[buffer(3)]],
+                                     device const float2 *offsets [[buffer(4)]],
+                                     uint2 xy [[thread_position_in_grid]]) {
+        output.write(filter_split_apply<true, false>(input, int2(xy) + region.xy, params, region, layout, table, offsets, xy), xy);
+    }
+
+    kernel void chroma_filter_split_exact16(texture2d_array<float, access::sample> input [[texture(0)]],
+                                     texture2d<float, access::write> output [[texture(1)]],
+                                     constant FilterArguments &params [[buffer(0)]],
+                                     constant int4 &region [[buffer(1)]],
+                                     constant uint4 &layout [[buffer(2)]],
+                                     device const ushort *table [[buffer(3)]],
+                                     device const float2 *offsets [[buffer(4)]],
+                                     uint2 xy [[thread_position_in_grid]]) {
+        output.write(filter_split_apply<true, true>(input, int2(xy) + region.xy, params, region, layout, table, offsets, xy), xy);
     }
 
     kernel void chroma_histogram(texture2d<float, access::read> input [[texture(0)]],

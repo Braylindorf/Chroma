@@ -28,6 +28,14 @@ completed compositor frame time after the initial preview frame.
 scripts/bench-lock.sh env CHROMA_TRANSFORM_DRAG_LAYERS=20 swift test -c release --jobs 2 -Xswiftc -enable-testing --filter sizedTransformDrag
 ```
 
+## Oversized distortion filters
+
+`LargeDistortionBenchmark` times an RGB8 raster edit after Metal warmup. Select `twirl`,
+`pinch`, `spherize` or `radial` with `CHROMA_DISTORTION` and set `CHROMA_DISTORTION_WIDTH`
+to 17000 or 16384 for a 6000-pixel-high raster, or to 30000 for a sparse square with 100 tiles.
+Use the same fixture on both revisions and alternate their order under the measurement lock.
+`/usr/bin/time -l` reports peak process footprint.
+
 ## Running it
 
 ```sh

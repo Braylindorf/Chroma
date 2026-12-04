@@ -41,20 +41,24 @@ public final class FilterEngine: @unchecked Sendable {
     let adjustments: AdjustmentGPU
     // Synchronous calls share textures. The lock covers upload through readback.
     private let lock = NSLock()
-    private let textures = FilterTextures()
+    private var textures = FilterTextures()
+    private let splitLock = NSLock()
     let filterTiles: FilterTiles
+    let splitRegionRendered: (@Sendable () -> Void)?
 
     public init(context: MetalContext = .shared) {
         self.context = context
         adjustments = AdjustmentGPU(context: context)
         filterTiles = FilterTiles(limit: FilterTiles.textureLimit)
+        splitRegionRendered = nil
     }
 
     // Force the large-source path on small fixtures without changing global engine state.
-    init(context: MetalContext = .shared, tileLimit: Int) {
+    init(context: MetalContext = .shared, tileLimit: Int, splitRegionRendered: (@Sendable () -> Void)? = nil) {
         self.context = context
         adjustments = AdjustmentGPU(context: context)
         filterTiles = FilterTiles(limit: clamp(tileLimit, 1, FilterTiles.textureLimit))
+        self.splitRegionRendered = splitRegionRendered
     }
 
     /// Filters a whole buffer (no selection masking). Convolutions clamp edge pixels.
@@ -65,6 +69,8 @@ public final class FilterEngine: @unchecked Sendable {
             return try render(filter, source: buffer, origin: .zero, canvas: buffer.size,
                               domain: buffer.size, outputRect: buffer.bounds)
         }
+        if let sampling = splitSampling(filter, source: buffer.bounds, canvas: buffer.size),
+           let split = try withSplitOperation({ try splitBuffer(sampling, buffer) }) { return split }
         var result = PixelBuffer(size: buffer.size)
         if filter.needsGather(in: buffer.bounds) {
             guard let gather = FilterGather(filter, canvas: buffer.size, domain: buffer.bounds) else { return buffer }
@@ -131,6 +137,13 @@ public final class FilterEngine: @unchecked Sendable {
         if exact, case .offset(let dx, let dy, let wrap) = filter {
             try applyExact16Offset(to: &raster, dx: dx, dy: dy, wrap: wrap, canvas: bounds,
                                    affected: affected, selection: selection, gray: mode == .grayscale)
+            return
+        }
+        if let sampling = splitSampling(filter, source: sourceRect, canvas: canvas, exact: exact, extended: range == .unbounded),
+           try withSplitOperation({
+               try splitRaster(sampling, raster: &raster, source: sourceRect, affected: affected,
+                               selection: selection, gray: mode == .grayscale, range: range)
+           }) {
             return
         }
         if exact {
@@ -255,7 +268,7 @@ public final class FilterEngine: @unchecked Sendable {
         return pixels
     }
 
-    private static func sanitizeFilterPixels(_ pixels: inout [SIMD4<Float>], size: IntSize) {
+    static func sanitizeFilterPixels(_ pixels: inout [SIMD4<Float>], size: IntSize) {
         pixels.withUnsafeMutableBufferPointer { buffer in
             nonisolated(unsafe) let address = buffer.baseAddress!
             forFilterRows(in: IntRect(size: size)) { rows in
@@ -270,7 +283,7 @@ public final class FilterEngine: @unchecked Sendable {
         }
     }
 
-    private static func writeFloatFilter(_ pixels: [SIMD4<Float>], in output: IntRect, selection: Selection?,
+    static func writeFloatFilter(_ pixels: [SIMD4<Float>], in output: IntRect, selection: Selection?,
                                          range: AdjustmentMath.Range, to raster: inout RasterContent) {
         if selection == nil, range == .unbounded {
             pixels.withUnsafeBufferPointer { raster.writeFloatPixels($0, stride: output.width, in: output) }
@@ -391,6 +404,16 @@ public final class FilterEngine: @unchecked Sendable {
         }
     }
 
+    func withSplitOperation<T>(_ render: () throws -> T) throws -> T {
+        try splitLock.withLock {
+            try Task.checkCancellation()
+            // Drop whole-texture scratch before reserving atlas memory. One split operation
+            // owns the atlas at a time, including a preview that is still cancelling.
+            lock.withLock { textures = FilterTextures() }
+            return try render()
+        }
+    }
+
     func withFilterFrame<T>(format: MTLPixelFormat, _ body: (FilterFrame) throws -> T) throws -> T {
         lock.lock()
         defer { lock.unlock() }
@@ -422,7 +445,7 @@ public final class FilterEngine: @unchecked Sendable {
         return out
     }
 
-    private static func writeChanges(original: PixelBuffer, result: PixelBuffer, at origin: IntPoint, to raster: inout RasterContent) {
+    static func writeChanges(original: PixelBuffer, result: PixelBuffer, at origin: IntPoint, to raster: inout RasterContent) {
         raster.surface.writeChanges(result, comparedTo: original, at: origin - raster.offset)
     }
 

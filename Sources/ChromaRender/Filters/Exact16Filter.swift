@@ -164,7 +164,7 @@ extension FilterFrame {
         }
     }
 
-    fileprivate func encodeExact16(_ filtered: any MTLTexture, baseline: any MTLBuffer, in output: IntRect,
+    func encodeExact16(_ filtered: any MTLTexture, baseline: any MTLBuffer, in output: IntRect,
                        relativeTo origin: IntPoint, selection: Selection?, gray: Bool) throws -> any MTLBuffer {
         let result = try textures.exactWords(for: output, context: context, result: true)
         let mask = try exactSelectionBuffer(selection, in: output)

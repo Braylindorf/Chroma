@@ -111,13 +111,13 @@ extension Filter {
 
     /// These effects can read from distant parts of the raster. Displacement usually
     /// fits a halo and only needs gathers when its amplitude is too large for a tile.
-    func needsGather(in source: IntRect) -> Bool {
+    func needsGather(in source: IntRect, windowLimit: Int = 4096) -> Bool {
         switch self {
         case .radialBlur, .twirl, .pinch, .spherize, .offset:
             return true
         case .wave, .ripple:
             let halo = tileHalo
-            return min(source.width, 2 * halo.x + 1) > 4096 || min(source.height, 2 * halo.y + 1) > 4096
+            return min(source.width, 2 * halo.x + 1) > windowLimit || min(source.height, 2 * halo.y + 1) > windowLimit
         default:
             return false
         }
