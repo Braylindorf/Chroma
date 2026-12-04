@@ -153,7 +153,11 @@ public final class EditorSession: Identifiable, ToolContext {
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {
                 pickerInk = paintInk(format: format, background: target == .background)
             } else { pickerInk = nil }
-            if newValue?.id != presentedDialog?.id { selectionPreview = nil }
+            if newValue?.id != presentedDialog?.id {
+                // SwiftUI may not call `onDisappear` for the content of a closed sheet, and never before its closing animation ends.
+                selectionPreview = nil
+                endPreviewIfNeeded()
+            }
             presentedDialog = newValue
         }
     }
@@ -292,6 +296,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var previewBase: Document?
     @ObservationIgnored private var previewMaskLayer: LayerID?
     public var isPreviewing: Bool { previewBase != nil }
+    /// Counts the previews begun, so a dialog can tell its own from the next one's.
+    @ObservationIgnored private(set) var previewCount = 0
 
     public convenience init(document: Document, name: String, app: AppModel = .shared) {
         self.init(document: document, name: name, app: app, viewDefaults: nil)
@@ -780,7 +786,10 @@ public final class EditorSession: Identifiable, ToolContext {
 
     /// Starts a preview: subsequent `updatePreview` calls re-derive the document from the state at this moment.
     public func beginPreview() {
-        if previewBase == nil { endPendingToolEdits(); previewBase = committedDocument }
+        guard previewBase == nil else { return }
+        endPendingToolEdits()
+        previewBase = committedDocument
+        previewCount += 1
     }
     func beginMaskPreview(for id: LayerID) {
         beginPreview()

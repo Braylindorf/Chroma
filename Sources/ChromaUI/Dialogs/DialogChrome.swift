@@ -100,7 +100,9 @@ final class LayerPreview {
     @ObservationIgnored private var appliedVersion = -1
     @ObservationIgnored private var version = 0
     @ObservationIgnored private var layerID: LayerID?
-    @ObservationIgnored private var started = false
+    /// Which of the session's previews is this one, from `begin` until it ends. The session ends it when the dialog closes
+    /// or another replaces it, and what is still on its way here must not reach that one's preview.
+    @ObservationIgnored private var number: Int?
     @ObservationIgnored private var editsMask = false
     @ObservationIgnored private var maskChanged = false
 
@@ -112,13 +114,15 @@ final class LayerPreview {
         layerID = session.document.activeLayerID
         if editsMask, let id = layerID { session.beginMaskPreview(for: id) }
         else { session.beginPreview() }
-        started = true
+        number = session.previewCount
         return nil
     }
 
+    private func isCurrent(in session: EditorSession) -> Bool { session.isPreviewing && number == session.previewCount }
+
     /// Schedules a preview with new parameters.
     func update(_ session: EditorSession, delay: Duration = .milliseconds(120), _ edit: Edit) {
-        guard started else { return }
+        guard isCurrent(in: session) else { return }
         version += 1
         task?.cancel()
         guard isEnabled else { clear(session); return }
@@ -152,7 +156,7 @@ final class LayerPreview {
     }
 
     private func clear(_ session: EditorSession) {
-        session.updatePreview { _ in }
+        if isCurrent(in: session) { session.updatePreview { _ in } }
         appliedVersion = -1
         maskChanged = false
     }
@@ -177,7 +181,7 @@ final class LayerPreview {
 
     /// Shows the state before the dialog with `change` made to the target layer.
     private func install(_ session: EditorSession, version v: Int, _ change: (inout Layer, IntSize, Selection?) throws -> Void) {
-        guard let id = layerID, session.isPreviewing else { return }
+        guard let id = layerID, isCurrent(in: session) else { return }
         maskChanged = false
         do {
             try session.updatePreview { d in
@@ -194,22 +198,21 @@ final class LayerPreview {
 
     /// Applies the final parameters (if the preview is stale) and records one history step.
     func commit(_ session: EditorSession, name: String, _ edit: Edit) -> Bool {
-        guard started, session.isPreviewing else { return false }
+        guard isCurrent(in: session) else { return false }
         task?.cancel()
         if appliedVersion != version || !isEnabled {
             isEnabled = true
             apply(session, edit, version: version)
         }
         guard error == nil else { return false }
-        started = false
+        number = nil
         session.endPreview(commit: editsMask && !maskChanged ? nil : name)
         return true
     }
 
     func cancel(_ session: EditorSession) {
         task?.cancel()
-        guard started else { return }
-        started = false
-        session.endPreview(commit: nil)
+        if isCurrent(in: session) { session.endPreview(commit: nil) }
+        number = nil
     }
 }

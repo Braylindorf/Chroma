@@ -145,7 +145,8 @@ commit writes.
   system's Minimize share ⌘M, the one clash it allows.
 - A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
-  live-preview plumbing is in `DialogChrome.swift`.
+  live-preview plumbing is in `DialogChrome.swift`. What a dialog shows on the canvas ends when `activeDialog` changes,
+  not in `onDisappear`: SwiftUI may not call that for a closed sheet, and calls it only after the closing animation.
 - File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
   the main thread on a value copy of the document; see [Files](files.md).
 - Status messages have one place: `session.showMessage(_:)`, shown in the status bar. Failures that need a
@@ -438,7 +439,8 @@ store, so nothing done to a document redraws it. One drop target covers the pane
 swatches a drag is between, so its sizes must match `SwatchGrid`. The context menu moves a swatch without dragging.
 
 The History panel (`Panels/HistoryPanel.swift`) lists the document's snapshots above its steps, in at most half the
-space. A click on a snapshot restores it and leaves the keyboard with the canvas; a double-click renames it. Tab reaches
+space. A click on a snapshot restores it; a double-click renames it. A click on a snapshot or in the steps leaves the keyboard
+with the canvas (`CanvasFocus.restore(in:)`), or its arrows and Delete would go to the list. Tab reaches
 the snapshots and the steps separately. In the snapshots ↑ and ↓ select, Space restores, Return renames and Delete
 deletes; in the steps ↑ and ↓ go to the step above or below. [Editing](editing.md#history) describes the commands.
 
@@ -540,7 +542,8 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |
 | `SwatchStoreTests.swift`, `SwatchesPanelTests.swift`, `SwatchDragTests.swift` | Swatches lost between launches or to damaged data; `AppModel.swatches` losing names or groups; the panel's clicks, menus, popover and drops; swatch conversion in each mode |
-| `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys |
+| `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys; a click in it keeping the keyboard from the canvas |
+| `AdjustmentPreviewTests.swift` | An adjustment's or filter's preview staying on the canvas after its sheet, coming back late, or ending the next dialog's |
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
 | `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
 | `CanvasPickerTests.swift`, `TonePointPickerTests.swift` | Canvas clicks with and without a sheet reaching the tool; a picker outliving what it was started for; picked colors off by more than one code in any depth or mode; history steps; Auto, Reset and their disabled reasons |

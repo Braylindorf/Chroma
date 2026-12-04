@@ -133,7 +133,7 @@ import Testing
 
     /// Clicks, as the window gets them: one restores, two rename without restoring.
     @Test func aClickRestoresAndADoubleClickRenames() throws {
-        let s = try session(), panel = host(s)
+        let s = try session(), (panel, _) = try hostBesideCanvas(s)
         defer { panel.close() }
         s.takeSnapshot()
         s.newLayer()
@@ -184,5 +184,100 @@ import Testing
         // The keyboard is back in the list.
         panel.key(.delete)
         #expect(panel.wait { s.snapshots.isEmpty })
+    }
+
+    // MARK: Beside the canvas
+
+    private func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        view as? T ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+    }
+
+    private func hostBesideCanvas(_ s: EditorSession) throws -> (HostedPanel, CanvasNSView) {
+        let view = HStack(spacing: 0) {
+            CanvasView(session: s)
+            HistoryPanel().frame(width: 300)
+        }
+        let panel = HostedPanel(view.environment(s).environment(s.app), size: CGSize(width: 800, height: 400), hasKeyboard: true)
+        _ = panel.wait { find(CanvasNSView.self, in: panel.host)?.window != nil }
+        return (panel, try #require(find(CanvasNSView.self, in: panel.host)))
+    }
+
+    /// A painted layer, so the Move tool's arrows have something to move, and a step before it to go back to.
+    private func paintedSession() throws -> (EditorSession, () -> Int?) {
+        let s = try session()
+        s.newLayer()
+        var buffer = PixelBuffer(width: 8, height: 8)
+        buffer.fill(RGBA(r: 1, g: 0, b: 0))
+        let id = try #require(s.document.activeLayerID)
+        s.perform("Paint") { $0.updateLayer(id) { $0.content = .pixels(RasterContent(buffer: buffer, format: .rgba8)) } }
+        s.perform("Later") { $0.layers[0].opacity = 0.5 }
+        s.selectTool(.move)
+        return (s, { s.document.activeLayer?.raster?.contentBounds()?.minY })
+    }
+
+    /// A click on a step leaves the keyboard with the canvas, where the arrows move the layer.
+    @Test func aClickOnAStepLeavesTheKeyboardWithTheCanvas() throws {
+        let (s, top) = try paintedSession()
+        let (panel, canvas) = try hostBesideCanvas(s)
+        defer { panel.close() }
+        #expect(panel.wait { panel.window.firstResponder === canvas })
+        #expect(panel.wait { panel.button("Paint") != nil })
+        panel.click("Paint", count: 1)
+        #expect(panel.wait { s.history.current.name == "Paint" })
+        #expect(panel.wait { panel.window.firstResponder === canvas }, "\(String(describing: panel.window.firstResponder))")
+        let before = try #require(top())
+        panel.key(.downArrow, throughApp: true)
+        #expect(panel.wait { top() == before + 1 }, "the arrow moved the layer: \(String(describing: top()))")
+        #expect(s.history.entries.map(\.name).prefix(3) == ["Open", "New Layer", "Paint"])
+    }
+
+    /// Tab still gives the list its keys, and a press in the list below its steps takes nothing either.
+    @Test func tabReachesTheStepsAndAnyClickInThemGivesTheKeyboardBack() throws {
+        let (s, _) = try paintedSession()
+        let (panel, canvas) = try hostBesideCanvas(s)
+        defer { panel.close() }
+        #expect(panel.wait { panel.window.firstResponder === canvas && panel.button("Paint") != nil })
+        panel.window.makeFirstResponder(nil)
+        #expect(panel.focusList(of: "Paint"))
+        panel.key(.upArrow)
+        #expect(panel.wait { s.history.current.name == "Paint" })
+        panel.key(.upArrow)
+        #expect(panel.wait { s.history.current.name == "New Layer" })
+        panel.key(.downArrow)
+        #expect(panel.wait { s.history.current.name == "Paint" }, "the list keeps the keyboard while its own keys are used")
+        #expect(panel.window.firstResponder !== canvas)
+        panel.click("Later", count: 1)
+        #expect(panel.wait { s.history.current.name == "Later" && panel.window.firstResponder === canvas })
+
+        let last = try #require(panel.button("Later")).frame
+        panel.click(at: CGPoint(x: last.midX, y: last.minY - 60))
+        #expect(panel.wait { panel.window.firstResponder === canvas }, "\(String(describing: panel.window.firstResponder))")
+        #expect(s.history.current.name == "Later")
+    }
+
+    /// The same for a snapshot. Its name field keeps the keyboard while it is open, and gives it back to the canvas.
+    @Test func snapshotClicksAndRenamingGiveTheKeyboardBack() throws {
+        let (s, top) = try paintedSession()
+        s.takeSnapshot()
+        let (panel, canvas) = try hostBesideCanvas(s)
+        defer { panel.close() }
+        #expect(panel.wait { panel.window.firstResponder === canvas && panel.button("Snapshot 1") != nil })
+        panel.click("Snapshot 1", count: 1)
+        // A single click waits for a second one before it restores.
+        for _ in 0..<40 { panel.settle() }
+        let before = try #require(top())
+        panel.key(.downArrow, throughApp: true)
+        #expect(panel.wait { top() == before + 1 })
+
+        panel.click("Snapshot 1", count: 2)
+        #expect(panel.wait { panel.focused?.label == "Snapshot name" })
+        for _ in 0..<20 { panel.settle() }
+        #expect(panel.focused?.label == "Snapshot name", "the field keeps the keyboard")
+        let editor = try #require(panel.window.firstResponder as? NSTextView)
+        editor.insertText("Sketch", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(panel.wait { panel.button("Sketch") != nil })
+        panel.key(.downArrow, throughApp: true)
+        #expect(panel.wait { top() == before + 2 })
     }
 }

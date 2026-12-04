@@ -49,7 +49,7 @@ private struct SnapshotsSection: View {
                     VStack(spacing: 0) {
                         ForEach(rows) { row in
                             SnapshotRow(snapshot: row, isSelected: row.id == selected, isRenaming: row.id == renaming, session: session,
-                                        selected: $selected, renaming: $renaming, listFocused: $focused)
+                                        selected: $selected, renaming: $renaming)
                                 .equatable()
                                 .id(row.id)
                         }
@@ -98,7 +98,6 @@ private struct SnapshotRow: View, Equatable {
     let session: EditorSession
     @Binding var selected: HistorySnapshot.ID?
     @Binding var renaming: HistorySnapshot.ID?
-    var listFocused: FocusState<Bool>.Binding
     @State private var hovering = false
 
     static func == (a: Self, b: Self) -> Bool {
@@ -134,7 +133,7 @@ private struct SnapshotRow: View, Equatable {
 
     /// A click gives the list the keyboard. Delete would then delete the snapshot instead of acting on the canvas.
     private func select() {
-        listFocused.wrappedValue = false
+        CanvasFocus.restore(in: session)
         selected = snapshot.id
     }
     private func restore() {
@@ -267,6 +266,8 @@ private struct HistorySteps: View {
                 }
                 .padding(.vertical, Theme.space1)
             }
+            // A click gives the list the keyboard. The arrows would then change the step instead of acting on the canvas.
+            .simultaneousGesture(TapGesture().onEnded { CanvasFocus.restore(in: session) })
             .onChange(of: current) { _, i in
                 if let e = history.entries[safe: i] { proxy.scrollTo(e.id) }
             }

@@ -15,6 +15,8 @@ public struct DialogHost: View {
         let session = self.session
         let dismiss = self.dismiss
         content
+            // Another request in the same sheet is a new dialog, also when the same view shows it.
+            .id(request.id)
             .environment(app ?? AppModel.shared)
             .environment(\.closeDialog, CloseDialogAction {
                 MainActor.assumeIsolated {

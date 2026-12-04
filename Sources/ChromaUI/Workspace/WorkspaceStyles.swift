@@ -52,7 +52,15 @@ enum OptionMetrics {
 enum CanvasFocus {
     static func restore() {
         guard let w = NSApp.keyWindow, let content = w.contentView, let canvas = find(in: content) else { return }
-        w.makeFirstResponder(canvas.textEditor?.view ?? canvas)
+        restore(to: canvas)
+    }
+    /// For a list that a click gave the keyboard. Clearing its `FocusState` can leave SwiftUI's stand-in for the list as the
+    /// window's first responder, and the canvas's keys then go nowhere.
+    static func restore(in session: EditorSession) {
+        if let canvas = session.canvasHost as? CanvasNSView { restore(to: canvas) }
+    }
+    private static func restore(to canvas: CanvasNSView) {
+        canvas.window?.makeFirstResponder(canvas.textEditor?.view ?? canvas)
     }
     private static func find(in v: NSView) -> CanvasNSView? {
         if let c = v as? CanvasNSView { return c }

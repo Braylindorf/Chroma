@@ -149,7 +149,10 @@ final class HostedPanel {
     }
 
     private func mouse(_ type: NSEvent.EventType, _ element: Element, count: Int) -> NSEvent? {
-        let point = window.convertPoint(fromScreen: NSPoint(x: element.frame.midX, y: element.frame.midY))
+        mouse(type, at: NSPoint(x: element.frame.midX, y: element.frame.midY), count: count)
+    }
+    private func mouse(_ type: NSEvent.EventType, at screen: NSPoint, count: Int) -> NSEvent? {
+        let point = window.convertPoint(fromScreen: screen)
         return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)
     }
@@ -160,6 +163,12 @@ final class HostedPanel {
         for n in 1...count {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { mouse(type, element, count: n).map(window.sendEvent) }
         }
+        settle()
+    }
+
+    /// A click at a point on the screen, where a panel has nothing to name.
+    func click(at screen: NSPoint) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { mouse(type, at: screen, count: 1).map(window.sendEvent) }
         settle()
     }
 
@@ -195,7 +204,8 @@ final class HostedPanel {
     }
 
     enum Key { case upArrow, downArrow, space, `return`, delete, escape }
-    func key(_ key: Key) {
+    /// `throughApp` lets the app's event monitors see the key first. The canvas takes its keys there.
+    func key(_ key: Key, throughApp: Bool = false) {
         let (code, characters): (UInt16, String) = switch key {
         case .upArrow: (126, "\u{F700}")
         case .downArrow: (125, "\u{F701}")
@@ -206,7 +216,7 @@ final class HostedPanel {
         }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code).map(window.sendEvent)
+                             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code).map(throughApp ? NSApp.sendEvent : window.sendEvent)
         }
         settle()
     }
