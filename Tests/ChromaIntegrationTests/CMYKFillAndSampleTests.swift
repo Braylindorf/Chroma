@@ -137,6 +137,7 @@ import Testing
         #expect(s.history.current.id == before)
     }
 
+    #if DEBUG
     /// Holding Option samples with the Eyedropper while the Brush stays the active tool.
     @Test func escapeOnTheCanvasTakesBackASampleMadeWithOption() async throws {
         let size = IntSize(width: 40, height: 30), red = CMYKSample(ink: SIMD4(1, 111, 90, 0), alpha: 255)
@@ -159,6 +160,7 @@ import Testing
         #expect(s.document.foregroundInk == before && s.activeToolID == .brush)
         #expect(s.document.activeLayer?.inkRaster?.sample(at: IntPoint(x: 10, y: 10)) == red)
     }
+    #endif
 
     /// Clear and paper hold the same zero ink, so only coverage tells them apart.
     @Test(arguments: CMYKFormat.allCases, [false, true])
