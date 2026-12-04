@@ -52,6 +52,7 @@ final class PathEditingTool: Tool {
     private var modifiers: ToolModifiers = []
     private var hover: PathHit?
     private let shapes = ShapeOutlineEditor()
+    let merge = ContourMerge()
     /// The shape layer being drawn. It outlives closing and undo, which can leave the contour open again.
     private var contourLayer: LayerID?
     /// The same for a contour drawn on a path. Undo can take the whole contour away, and Redo bring it back.
@@ -81,9 +82,18 @@ final class PathEditingTool: Tool {
         trackedLayer = path != nil && ctx.document.activePath == nil ? ctx.document.activeLayerID : nil
     }
 
+    /// Whether the tool's selection means the contours of `path`, however they combine.
+    private func tracks(_ path: VectorPath) -> Bool {
+        guard let trackedPath else { return false }
+        return trackedPath == path || trackedPath.hasSameContours(as: path)
+    }
+
     private func sync(_ ctx: any ToolContext) {
         let path = target(ctx)
-        if trackedPath != path {
+        if trackedPath != path, let path, tracks(path) {
+            // Undo and Redo of an operation leave the contours, and so what is selected, as they are.
+            track(path, ctx)
+        } else if trackedPath != path {
             track(path, ctx)
             drawing = nil
             selected = []
@@ -628,7 +638,7 @@ final class PathEditingTool: Tool {
             return items
         }
         guard let path = target(ctx) else { return [] }
-        let matches = path == trackedPath
+        let matches = tracks(path)
         var marks = matches ? selected : []
         if matches, effectiveID == .convertPoint, let anchor = hover?.anchor { marks.insert(anchor) }
         var items: [OverlayItem] = [.pathGeometry(path, selected: marks)]
@@ -704,6 +714,53 @@ final class PathEditingTool: Tool {
         ctx.commit("Delete Path Components")
         ctx.invalidateOverlay()
         return true
+    }
+
+    // MARK: Contours
+
+    /// The contours selected with the pointer up. A drag changes them once, on release.
+    func selectedContours(_ ctx: any ToolContext) -> Set<Int> {
+        guard !selectedSubpaths.isEmpty, let path = target(ctx), tracks(path) else { return [] }
+        return selectedSubpaths
+    }
+
+    func setOperation(_ operation: PathOperation, _ ctx: any ToolContext) {
+        sync(ctx)
+        if let reason = PathTools.operationReason(in: ctx.document, selected: selectedSubpaths) { ctx.showMessage(reason); return }
+        guard var path = trackedPath else { return }
+        path.subpaths = path.subpaths.setting(operation, for: selectedSubpaths)
+        guard path != trackedPath, write(path, ctx) else { return }
+        ctx.commit("\(operation.title) Contours")
+        ctx.invalidateOverlay()
+    }
+
+    /// Replaces the contours with the outline of the area they fill and selects it.
+    func mergeContours(_ ctx: any ToolContext) {
+        sync(ctx)
+        if let reason = PathTools.contourReason(in: ctx.document) { ctx.showMessage(reason); return }
+        guard var path = trackedPath, let contours = PathContours(in: ctx.document) else { return }
+        let merged = merge.result(of: contours)
+        guard case .contours(let outline) = merged else {
+            if let reason = merged.reason { ctx.showMessage(reason) }
+            return
+        }
+        if let layer = trackedLayer {
+            guard let shape = shapes.outline(in: ctx.document), shape.layer == layer else { return }
+            shapes.begin(shape, ctx)
+            guard shapes.replaceOutline(with: outline, ctx) else { return }
+        } else {
+            path.subpaths = outline
+            path.initialFill = nil
+            ctx.document.editPath(path)
+        }
+        track(target(ctx), ctx)
+        selectedSubpaths = Set(outline.indices)
+        selected = Set(outline.indices.flatMap { s in
+            outline[s].anchors.indices.map { PathAnchorIndex(subpath: s, anchor: $0) }
+        })
+        hover = nil
+        ctx.commit("Merge Contours")
+        ctx.invalidateOverlay()
     }
 
     /// Writes a key's edit to the tracked path or shape. Returns false after saying why it can't.

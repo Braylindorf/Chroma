@@ -244,14 +244,18 @@ struct OptionSegments<Value: Hashable>: View {
     let options: [Value]
     let symbol: (Value) -> String
     let title: (Value) -> String
+    /// A choice's help tag, when its title doesn't say enough.
+    var choiceHelp: ((Value) -> String)?
     var help: String
+    @Environment(\.disabledReason) private var disabledReason
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.self) { v in
                 Button { selection = v } label: { Image(systemName: symbol(v)).font(.system(size: 12)) }
                     .buttonStyle(ChromaIconButtonStyle(isSelected: selection == v, size: OptionMetrics.height))
-                    .help(title(v))
+                    .help(choiceHelp?(v) ?? title(v))
+                    .accessibilityHint(Text(disabledReason ?? ""), isEnabled: disabledReason != nil)
                     .accessibilityLabel(title(v))
                     .accessibilityAddTraits(selection == v ? .isSelected : [])
             }

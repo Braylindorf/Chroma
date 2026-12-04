@@ -753,7 +753,7 @@ maps anchors and handles through the same affine geometry changes as guides, pre
 | Add Anchor Point | Adds a corner with retracted handles on a straight segment. Splits curved segments using de Casteljau subdivision. |
 | Delete Anchor Point | Removes an anchor and refits the neighboring handles when two segments join. |
 | Convert Point | Retracts handles on click, pulls symmetric handles when dragging an anchor, and moves individual handles independently. |
-| Path Selection | Selects and moves whole subpaths. Shift adds to the selection, Option-drag duplicates it and Delete removes it. |
+| Path Selection | Selects and moves whole subpaths. Shift adds to the selection, Option-drag duplicates it and Delete removes it. Its options bar sets how the selected contours combine with those before them and merges all contours. |
 | Direct Selection | Moves anchors, handles or a segment's endpoints. Drag a marquee to pick anchors and hold Shift to add to the selection. |
 
 `PathEditingTool` keeps provisional geometry in the AppKit overlay during a gesture and writes it on release.
@@ -762,7 +762,7 @@ Return or Escape with the pointer up ends the open subpath and hides the active 
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
 Undo and Redo between a contour’s anchors go on drawing it from the state they show, until it is ended.
-Free Transform Path and controls for changing Boolean operations are unavailable.
+Free Transform Path is unavailable.
 
 With Magnetic on, click to start, then move or drag along an edge. Click to fasten a point, Delete
 to step back, or hold Option to click a straight segment or drag freehand. Return fits an open
@@ -796,6 +796,18 @@ from full coverage unless the file supplies an initial fill. Fill Path, Make Sel
 bound an initially filled path by the canvas. Make Shape carries that canvas boundary in shape space,
 so moving the shape moves the boundary with it. Stroke Path, the editing overlay and contour selection
 use the original Béziers.
+
+Path Selection changes operations through `[Subpath].setting(_:for:)`. Each selected contour starts a component with
+the chosen operation and the fill rule of the component it leaves. A contour that followed it there and isn't selected
+restarts that component with its operation and rule, so it keeps its part. Contours that already combine as chosen
+keep their stored values, and choosing what they have is no step. A first contour has nothing before it: Subtract on it
+fills the canvas outside it in a document path, and nothing in a shape that has no canvas boundary. Merge replaces all
+contours with `MergedContours`, the resolved boundary as closed cubic contours without operations, and clears the
+initial fill, so an initially filled path ends at the canvas. It refuses contours that already are that outline and an
+empty area. A shape merges in its own space and keeps its transform, paint, effects and masks. An operation moves a
+shape's stroke to the edge of the whole area, so strokes along contours inside it disappear, and so does Merge.
+`PathTools` in `ContourOperations.swift` gives the options bar, the session and the tool the same reasons.
+A layer's locks and visibility matter only while its own outline is the target, not for a document path.
 
 `PathOps` converts resolved area with feathering and ordinary selection modes, or traces the selection's
 50% coverage edge while keeping the opposite winding of holes. Make Work Path replaces the pixel selection
@@ -960,6 +972,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
+| `Tests/ChromaIntegrationTests/PathSelectionContourTests.swift`, `ContourCommandTests.swift`, `Tests/ChromaCoreTests/ContourEditingTests.swift` | Path Selection's operations and Merge from the options bar on paths and shapes: coverage, component splits, refusals, Undo, files, commands during a drag |
 | `Tests/ChromaIntegrationTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |
 | `Tests/ChromaToolsTests/SelectionEdgeStrokesTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskBrushTests.swift` | Painted and erased parts of the detection band, agreement between scales and between the zoomed preview and the output, every output and mode, the dialog's brush, keys and undo with real events |
 | `Tests/ChromaToolsTests/SelectionRefineTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskWorkflowTests.swift` | Select and Mask's refinement curve and order, each output as one undoable step, and the Free Transform checkbox state |

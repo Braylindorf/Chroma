@@ -94,6 +94,35 @@ extension EditorSession {
         PathOps.makeShape(in: self)
     }
 
+    // MARK: Path Selection's contours
+
+    /// How the selected contours combine with those before them. Nil when they differ or none is selected.
+    var contourOperation: PathOperation? { PathTools.operation(in: snapshot, selected: selectedContours) }
+    var contourOperationReason: String? { PathTools.operationReason(in: snapshot, selected: selectedContours) }
+    func contourOperationHelp(_ operation: PathOperation) -> String {
+        PathTools.help(for: operation, in: snapshot, selected: selectedContours)
+    }
+
+    func setContourOperation(_ operation: PathOperation) {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        if let reason = contourOperationReason { showMessage(reason); return }
+        PathTools.setOperation(operation, in: self)
+    }
+
+    /// Why Merge can't run (nil: it can). The answer is kept until the contours change.
+    var mergeContoursReason: String? {
+        _ = structureRevision
+        return PathTools.mergeReason(in: self)
+    }
+
+    func mergeContours() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        if let reason = mergeContoursReason { showMessage(reason); return }
+        PathTools.mergeContours(in: self)
+    }
+
     /// Footer: Fill path with foreground color.
     func fillActivePathWithForeground() {
         runPathCommand(\.fill) { fillPath(color: document.grayCodeFromInterface(app.foregroundColor), opacity: 1, blendMode: .normal) }

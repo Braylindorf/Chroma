@@ -271,6 +271,8 @@ public final class EditorSession: Identifiable, ToolContext {
     /// Whether a Free Transform is pending (the Move options bar's checkbox). Written only when it changes.
     public private(set) var isFreeTransforming = false
     public private(set) var freeTransformMode: TransformMode?
+    /// The contours Path Selection has selected (its options bar). Written only when they change, so never during a drag.
+    private(set) var selectedContours: Set<Int> = []
     @ObservationIgnored var lastLayerTransform: TransformRepeat?
     @ObservationIgnored private var transformSelectionCoverage: (revision: UInt64, isHard: Bool)?
 
@@ -455,7 +457,16 @@ public final class EditorSession: Identifiable, ToolContext {
     public func invalidateOverlay() {
         overlayRevision += 1
         refreshFreeTransformState()
+        refreshSelectedContours()
         onOverlayInvalidate?()
+    }
+
+    private func refreshSelectedContours() {
+        // A tool made for the other kind of document is about to be replaced.
+        let tool = usingInkTools == (document.colorMode == .cmyk) ? toolCache[.pathSelection] : nil
+        guard tool?.hasPendingState != true else { return }
+        let contours = tool.map { PathTools.selectedContours(with: $0, in: self) } ?? []
+        if contours != selectedContours { selectedContours = contours }
     }
 
     func refreshFreeTransformState() {
@@ -722,6 +733,7 @@ public final class EditorSession: Identifiable, ToolContext {
             pathRows.update(from: document)
             refreshMenuFacts()
             refreshPathPaintAvailability()
+            refreshSelectedContours()
         }
         if pixels {
             pixelRevision += 1

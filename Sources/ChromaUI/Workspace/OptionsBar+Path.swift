@@ -43,7 +43,11 @@ struct PathFamilyControls: View {
                                             frequency: bind(\.path.magneticFrequency))
                 }
             }
-        case .addAnchorPoint, .deleteAnchorPoint, .convertPoint, .pathSelection, .directSelection:
+        case .pathSelection:
+            ContourOperationControls()
+            OptionDivider()
+            makeControls
+        case .addAnchorPoint, .deleteAnchorPoint, .convertPoint, .directSelection:
             makeControls
         default:
             EmptyView()
@@ -84,6 +88,40 @@ struct PathFamilyControls: View {
     private func bind<T>(_ kp: WritableKeyPath<ToolOptions, T>) -> Binding<T> {
         let session = session
         return Binding(get: { session.options[keyPath: kp] }, set: { session.options[keyPath: kp] = $0 })
+    }
+}
+
+/// How Path Selection's contours combine with the ones before them, and Merge.
+private struct ContourOperationControls: View {
+    @Environment(EditorSession.self) private var session
+
+    var body: some View {
+        let session = session
+        OptionSegments(selection: Binding<PathOperation?>(get: { session.contourOperation }, set: { operation in
+            if let operation { session.setContourOperation(operation) }
+            CanvasFocus.restore()
+        }), options: PathOperation.choices, symbol: { $0?.symbol ?? "" }, title: { $0?.title ?? "" },
+                       choiceHelp: { $0.map(session.contourOperationHelp) ?? "" }, help: "Selected contours")
+            .disabled(because: session.contourOperationReason)
+        Button("Merge") {
+            session.mergeContours()
+            CanvasFocus.restore()
+        }
+        .buttonStyle(OptionButtonStyle())
+        .accessibilityLabel("Merge contours")
+        .help("Replace all contours with the outline of the area they fill")
+        .disabled(because: session.mergeContoursReason)
+    }
+}
+
+private extension PathOperation {
+    var symbol: String {
+        switch self {
+        case .combine: "plus.square"
+        case .subtract: "minus.square"
+        case .intersect: "square.on.square.intersection.dashed"
+        case .exclude: "xmark.square"
+        }
     }
 }
 

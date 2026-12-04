@@ -51,6 +51,12 @@ extension VectorPath {
     /// Whether any contour has a segment to fill or stroke.
     var hasSegments: Bool { subpaths.contains { $0.anchors.count > 1 } }
 
+    /// Whether both are one path with the same anchors, whatever its contours' operations.
+    func hasSameContours(as other: VectorPath) -> Bool {
+        id == other.id && subpaths.count == other.subpaths.count
+            && zip(subpaths, other.subpaths).allSatisfy { $0.isClosed == $1.isClosed && $0.anchors == $1.anchors }
+    }
+
     /// The whole-pixel move that turns this path into `other`.
     func wholePixelMove(to other: VectorPath) -> IntPoint? {
         guard let from = subpaths.first?.anchors.first?.point, let to = other.subpaths.first?.anchors.first?.point else { return nil }
@@ -79,7 +85,7 @@ final class ShapeOutlineEditor {
         var dirty: IntRect?
     }
 
-    private static let unsupported = "The path is too complex or contains coordinates outside the supported range."
+    nonisolated static let unsupported = "The path is too complex or contains coordinates outside the supported range."
     private let preview = ShapePreviewRenderer()
     private var cached: ShapeOutline?
     private var edit: Edit?
@@ -146,16 +152,30 @@ final class ShapeOutlineEditor {
         preview.cancel()
         guard let edit, holdsEdit(edit, ctx) else { cancel(ctx); return false }
         guard let shape = edit.outline.shape(drawing: draft) else { return refuse(ctx) }
+        return finish(shape, edit, ctx) {
+            guard shape.initialPathFillBounds == nil, let delta = edit.outline.path.wholePixelMove(to: draft),
+                  case .shape(_, var drawn) = edit.original else { return nil }
+            drawn.offset = drawn.offset + delta
+            return drawn
+        }
+    }
+
+    /// Writes contours in the shape's own space that draw without operations or an initial fill, as `write` does.
+    func replaceOutline(with contours: [Subpath], _ ctx: any ToolContext) -> Bool {
+        preview.cancel()
+        guard let edit, holdsEdit(edit, ctx) else { cancel(ctx); return false }
+        guard let outline = CubicOutline(subpaths: contours) else { return refuse(ctx) }
+        var shape = edit.outline.shape
+        shape.kind = .cubicPath(outline)
+        shape.initialPathFillBounds = nil
+        return finish(shape, edit, ctx)
+    }
+
+    /// `drawn` is the shape's pixels when they are already at hand.
+    private func finish(_ shape: ShapeContent, _ edit: Edit, _ ctx: any ToolContext, drawn: () -> RasterContent? = { nil }) -> Bool {
         if shape != edit.shown {
-            let raster: RasterContent
-            if shape.initialPathFillBounds == nil, let delta = edit.outline.path.wholePixelMove(to: draft),
-               case .shape(_, var drawn) = edit.original {
-                drawn.offset = drawn.offset + delta
-                raster = drawn
-            } else {
-                raster = Self.render(shape, format: ctx.document.vectorRasterFormat(edit.outline.layer),
-                                     retaining: edit.original, ctx)
-            }
+            let raster = drawn() ?? Self.render(shape, format: ctx.document.vectorRasterFormat(edit.outline.layer),
+                                                retaining: edit.original, ctx)
             put(shape, raster, edit, ctx)
             if raster.surface.tiles.isEmpty, Self.isTooLarge(shape) { return refuse(ctx) }
         }
