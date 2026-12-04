@@ -17,6 +17,11 @@ struct TextRunTests {
         #expect(replaced.settingCharacterStyle(.init(fontSize: base.fontSize)).runs.isEmpty)
     }
 
+    @Test func aRangeEndingInsideAPairStylesTheWholeEmoji() {
+        let text = TextContent(string: "A😀BC").applyingCharacterStyle(.init(fontSize: 72), to: NSRange(location: 0, length: 2))
+        #expect(text.runs == [TextRun(range: NSRange(location: 0, length: 3), style: .init(fontSize: 72))])
+    }
+
     @Test func overlappingEditsPreserveOtherAttributesAndMergeNeighbors() {
         let base = TextContent(string: "abcd")
         let underlined = base.applyingCharacterStyle(.init(isUnderlined: true), to: NSRange(location: 0, length: 4))
@@ -77,6 +82,30 @@ extension TextRunTests {
         let visible = try #require(TextRenderer.render(transparent, colorSpace: ColorProfile.sRGB.cgColorSpace,
                                                        format: format).contentBounds())
         #expect(Double(visible.minX) >= boundary - 1)
+    }
+
+    @Test func baselineShiftRaisesOnlyItsRun() throws {
+        let base = TextContent(string: "HH", fontSize: 48)
+        let shifted = base.applyingCharacterStyle(.init(baselineShift: 10), to: NSRange(location: 1, length: 1))
+        // Ink extents measured from the line's baseline, which moves down to make room for the shift.
+        func ink(_ text: TextContent, after boundary: Bool) throws -> (top: Double, bottom: Double) {
+            let layout = TextLayout(text), middle = layout.caretX(1, inLine: 0)
+            let raster = TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba8)
+            let bounds = try #require(raster.contentBounds())
+            let rows = (bounds.minY..<bounds.maxY).filter { y in
+                (bounds.minX..<bounds.maxX).contains { x in
+                    (CGFloat(x) + 0.5 > middle) == boundary && raster.pixel(atDocument: IntPoint(x: x, y: y)).w > 0.5
+                }
+            }
+            let baseline = layout.lines[0].baseline
+            return (Double(try #require(rows.first)) - baseline, Double(try #require(rows.last)) - baseline)
+        }
+        for after in [false, true] {
+            let before = try ink(base, after: after), now = try ink(shifted, after: after)
+            let rise = after ? 10.0 : 0
+            #expect(abs(before.top - now.top - rise) <= 1)
+            #expect(abs(before.bottom - now.bottom - rise) <= 1)
+        }
     }
 
     @Test func wrappedUnicodeAndBidirectionalSelectionFollowGlyphs() throws {

@@ -196,6 +196,27 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test func enlargedEdgeOnWhiteKeepsTheOpaqueColor() throws {
+        let source = Rows(width: 8, height: 4) { x, _ in
+            x < 4 ? .zero : SIMD4(0.72, 0.25, 0.06, 1)
+        }
+        var options = ExportOptions()
+        options.scale = 4
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("edge.bmp")
+            try DocumentIO.export(source, workingProfile: .sRGB, resolution: 72, format: .bmp, options: options, to: url)
+            let raster = try #require(DocumentIO.read(from: url).layers.first?.raster)
+            // Cubic interpolation overshoots full coverage just inside the opaque side.
+            for x in 18..<32 {
+                let inside = raster.pixel(atDocument: IntPoint(x: x, y: 15)) * 255
+                #expect(abs(inside.x - 184) <= 1)
+                #expect(abs(inside.y - 64) <= 1)
+                #expect(abs(inside.z - 15) <= 1)
+                #expect(inside.w == 255)
+            }
+        }
+    }
+
     @Test func thinCanvasWritesBeforeReadingWholeSource() throws {
         try withIOTestDirectory { directory in
             let url = directory.appendingPathComponent("thin.tiff")
