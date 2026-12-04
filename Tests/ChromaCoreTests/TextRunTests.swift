@@ -1,4 +1,5 @@
 import ChromaCore
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -82,6 +83,24 @@ extension TextRunTests {
         let visible = try #require(TextRenderer.render(transparent, colorSpace: ColorProfile.sRGB.cgColorSpace,
                                                        format: format).contentBounds())
         #expect(Double(visible.minX) >= boundary - 1)
+    }
+
+    /// An emoji fades with the text color, whether or not any letters have a style of their own.
+    @Test(arguments: PixelFormat.allCases) func emojiFollowTheColorsOpacity(format: PixelFormat) throws {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        func strongest(_ text: TextContent) throws -> Float {
+            let raster = TextRenderer.render(text, colorSpace: space, format: format)
+            let pixels = raster.read(documentRect: try #require(raster.contentBounds()))
+            return stride(from: 3, to: pixels.data.count, by: 4).reduce(0) { max($0, Float(pixels.data[$1])) }
+        }
+        for alpha in [Float(0.25), 0.5, 1] {
+            let uniform = TextContent(string: "👍", fontSize: 48, color: RGBA(r: 1, g: 0, b: 0, a: alpha))
+            #expect(abs(try strongest(uniform) - alpha) < 0.01, "\(alpha)")
+            var pair = uniform
+            pair.string = "👍 I"
+            let mixed = pair.applyingCharacterStyle(.init(fontSize: 60), to: NSRange(location: 3, length: 1))
+            #expect(abs(try strongest(mixed) - alpha) < 0.01, "\(alpha)")
+        }
     }
 
     @Test func baselineShiftRaisesOnlyItsRun() throws {

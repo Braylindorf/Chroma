@@ -43,7 +43,7 @@ public enum TextRenderer {
         guard let ink = layout.inkBounds else { return nil }
         let docRect = ink.applying(layout.localToDocument)
         guard docRect.minX.isFinite, docRect.minY.isFinite, docRect.maxX.isFinite, docRect.maxY.isFinite else { return nil }
-        let colors = layout.hasRuns ? layout.mixedColors(in: colorSpace) : nil
+        let colors = layout.mixedColors(in: colorSpace)
         return VectorDrawing(bounds: docRect) { ctx in
             configure(ctx, antialiased: text.antialiased)
             ctx.concatenate(layout.localToDocument)

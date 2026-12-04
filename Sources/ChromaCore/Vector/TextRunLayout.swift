@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 
 extension TextLayout {
-    private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+    static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
     private static let kernKey = NSAttributedString.Key(kCTKernAttributeName as String)
     private static let baselineKey = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
     private static let styleKey = NSAttributedString.Key("ChromaTextRun")

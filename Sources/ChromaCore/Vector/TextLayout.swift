@@ -357,10 +357,21 @@ public struct TextLayout {
                 ctx.translateBy(x: line.x, y: line.baseline)
                 ctx.scaleBy(x: 1, y: -1)
                 ctx.textPosition = .zero
-                CTLineDraw(ct, ctx)
+                if let opacity = runColors?.first?.alpha, opacity < 1 { draw(ct, opacity: opacity, in: ctx) } else { CTLineDraw(ct, ctx) }
                 ctx.restoreGState()
             }
             for d in decorationRects(line) { ctx.fill(d) }
+        }
+    }
+
+    /// Color glyphs, such as emoji, bring their own paint, which the fill color's opacity doesn't reach.
+    private func draw(_ line: CTLine, opacity: CGFloat, in ctx: CGContext) {
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            let face = (CTRunGetAttributes(run) as NSDictionary)[Self.fontKey] as! CTFont
+            ctx.saveGState()
+            if CTFontGetSymbolicTraits(face).contains(.traitColorGlyphs) { ctx.setAlpha(opacity) }
+            CTRunDraw(run, ctx, CFRange(location: 0, length: 0))
+            ctx.restoreGState()
         }
     }
 }
