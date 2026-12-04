@@ -404,7 +404,7 @@ import Testing
         var document = ChromaCore.Document(size: size, inkFormat: .cmyk16, profile: try CMYKProfile.generic())
         document.selection = Selection.all(size)
         let s = makeSession(document)
-        let reason = "Clipboard image editing is unavailable for native CMYK plates."
+        let reason = "New Layer output from Select and Mask is unavailable for native CMYK plates."
         #expect(s.selectAndMaskReason(.newLayer, in: s.document) == reason)
         s.applySelectAndMask(refinement, output: .newLayer)
         #expect(s.statusMessage == reason)

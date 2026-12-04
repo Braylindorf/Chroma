@@ -1,3 +1,4 @@
+import AppKit
 import ChromaCore
 import ChromaIO
 import ChromaRender
@@ -76,6 +77,7 @@ import Foundation
 extension NativeCMYKWorkflowTests {
     @Test(arguments: CMYKFormat.allCases)
     func commandSafetyAndProcessAdjustments(format: CMYKFormat) throws {
+        _ = NSApplication.shared
         let app = AppModel()
         let profile = try CMYKProfile.generic()
         let s = try app.createInkDocument(NewDocumentSpec(size: IntSize(width: 3,height: 1), background: .transparent,
@@ -89,8 +91,12 @@ extension NativeCMYKWorkflowTests {
         s.applyAdjustment(.invert)
         #expect(s.document.activeLayer?.inkRaster?.sample(at: .zero).ink == SIMD4(repeating: format.maximum) &- input.ink)
         s.undo()
+        let layer = try #require(s.document.activeLayerID)
+        s.setLocks(layer, .pixels)
         let revision = s.structureRevision
-        s.cut()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        s.cut(to: board)
         s.setActiveTool(.cloneStamp)
         s.applyAdjustment(.vibrance(VibranceParams()))
         #expect(s.structureRevision == revision)

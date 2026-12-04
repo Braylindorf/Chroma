@@ -33,7 +33,7 @@ extension EditorSession {
         case .newLayerWithMask:
             return a.needsLayer
         case .newLayer:
-            return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? a.copy
+            return InkOperation.selectAndMaskLayer.reason(mode: doc.colorMode, depth: doc.bitDepth) ?? a.copy
         }
     }
 
@@ -163,7 +163,7 @@ nonisolated enum SelectAndMaskWork {
         let colors = amount.isFinite && amount > 0
         if let reason = (detectsEdge ? edgeReason(output, in: document) : nil)
             ?? (colors ? colorReason(output, in: document) : nil)
-            ?? (output == .newLayer ? InkOperation.clipboard.reason(mode: document.colorMode, depth: document.bitDepth) : nil) {
+            ?? (output == .newLayer ? InkOperation.selectAndMaskLayer.reason(mode: document.colorMode, depth: document.bitDepth) : nil) {
             throw Unavailable(message: reason)
         }
         let refined: Selection

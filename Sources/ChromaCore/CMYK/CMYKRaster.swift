@@ -125,18 +125,11 @@ public extension Document {
 public extension CMYKRaster {
     /// PSD layer extents include hidden inks. Skip only pixels with all five samples zero.
     func losslessBounds() -> IntRect? {
-        var bounds: IntRect?
-        for (coord,tile) in tiles {
-            let rect = TiledSurface.tileRect(coord).offset(by: offset)
-            var x0 = Tile.size, x1 = -1, y0 = Tile.size, y1 = -1
-            for y in 0..<Tile.size {
-                for x in 0..<Tile.size where tile.sample(at: y*Tile.size+x) != .clear {
-                    x0 = min(x0,x); x1 = max(x1,x); y0 = min(y0,y); y1 = max(y1,y)
-                }
-            }
-            if x0 <= x1 { bounds = bounds.union(IntRect(x: rect.x+x0,y: rect.y+y0,width: x1-x0+1,height: y1-y0+1)) }
+        tiles.reduce(nil as IntRect?) { bounds, entry in
+            let (coord, tile) = entry
+            guard let local = tile.losslessBounds() else { return bounds }
+            return bounds.union(local.offset(by: TiledSurface.tileRect(coord).origin + offset))
         }
-        return bounds
     }
 }
 

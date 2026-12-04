@@ -56,9 +56,9 @@ import Testing
         destination.redo()
         #expect(destination.document.activeLayer?.raster?.exact16Pixel(at: .zero) == actual)
 
-        let history = opened.history.current.id
-        opened.placeImages(at: [jpeg], centeredAt: .zero)
-        #expect(opened.history.current.id == history)
-        #expect(opened.statusMessage == InkOperation.paste.reason(mode: .cmyk, depth: .eight))
+        // Between documents with one profile the inks arrive as they are.
+        opened.placeImages(at: [jpeg], centeredAt: CGPoint(x: 8, y: 8))
+        try #require(await eventually { opened.document.layers.count == 2 })
+        #expect(opened.document.activeLayer?.inkRaster?.sample(at: .zero) == imported.activeLayer?.inkRaster?.sample(at: .zero))
     }
 }

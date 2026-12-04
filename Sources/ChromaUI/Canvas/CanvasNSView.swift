@@ -1102,7 +1102,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
                     if input.target == .mask {
                         self.session.clearSelectedMask(destination: input)
                     } else {
-                        self.session.fillInks(.clear, destination: input, opacity: 1, preserveTransparency: false, erase: true)
+                        self.session.clearInks(destination: input)
                     }
                 }
             } else { session.deleteLayers(layers.isEmpty ? Set([input.layer].compactMap { $0 }) : layers) }

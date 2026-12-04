@@ -9,19 +9,28 @@ extension EditorSession {
     var clipboardPasteReason: String? {
         _ = app.imageClipboardRevision
         if isConvertingMode { return "A conversion is running." }
-        return inkReason(.paste)
+        return Self.inkPasteTargetReason(mode: menuFacts.colorMode, maskTarget: paintTarget == .mask) ?? inkReason(.paste)
+    }
+
+    private nonisolated static func inkPasteTargetReason(mode: ColorMode, maskTarget: Bool) -> String? {
+        mode == .cmyk && maskTarget ? "Select the layer’s pixels to paste into this CMYK document." : nil
     }
 
     public func paste() { paste(from: .general) }
 
     @discardableResult
     public func paste(from pasteboard: NSPasteboard) -> Task<Void, Never>? {
-        guard allows(.paste), !isConvertingMode else { return nil }
+        if let reason = clipboardPasteReason { showMessage(reason); return nil }
+        guard allows(.paste) else { return nil }
         let revision = pasteboard.changeCount
         let name = pasteboard.name
         let center = viewport.center
+        let maskTarget = paintTarget == .mask
         let settings = app.colorSettings.conversion
         return runImageTransfer("Paste", prepare: { destination in
+            if let reason = Self.inkPasteTargetReason(mode: destination.colorMode, maskTarget: maskTarget) {
+                throw IOError.unsupportedFormat(reason)
+            }
             try Task.checkCancellation()
             let clipboard = NSPasteboard(name: name)
             guard clipboard.changeCount == revision else {
@@ -29,7 +38,9 @@ extension EditorSession {
             }
             let types = clipboard.types ?? []
             let type: NSPasteboard.PasteboardType
-            if types.contains(Self.float32ClipboardType) {
+            if types.contains(Self.inkClipboardType) {
+                type = Self.inkClipboardType
+            } else if types.contains(Self.float32ClipboardType) {
                 type = Self.float32ClipboardType
             } else if types.contains(.png) {
                 type = .png
@@ -42,7 +53,9 @@ extension EditorSession {
                 throw IOError.corrupt("the clipboard image changed or was unavailable")
             }
             let source: Document
-            if type == Self.float32ClipboardType {
+            if type == Self.inkClipboardType {
+                source = try DocumentIO.decodeInkClipboard(data)
+            } else if type == Self.float32ClipboardType {
                 source = try DocumentIO.decodeFloat32Clipboard(data)
             } else if types.contains(Self.exact16ClipboardType) {
                 guard let decoded = try DocumentIO.decodeExact16Clipboard(data) else {
@@ -69,7 +82,7 @@ extension EditorSession {
     /// Places an opened image through the same worker as Paste.
     @discardableResult
     func placeImage(_ source: Document, named name: String, centeredAt point: CGPoint) -> Task<Void, Never>? {
-        guard allows(.paste) else { return nil }
+        if let reason = availability.placeImages { showMessage(reason); return nil }
         let settings = app.colorSettings.conversion
         return runImageTransfer("Place", prepare: { destination in
             var result = destination
@@ -81,7 +94,8 @@ extension EditorSession {
 
     /// Reads files and converts all placed layers before publishing the drop.
     func placeImages(at urls: [URL], centeredAt point: CGPoint) {
-        guard allows(.paste), !urls.isEmpty else { return }
+        guard !urls.isEmpty else { return }
+        if let reason = availability.placeImages { showMessage(reason); return }
         let settings = app.colorSettings.conversion
         runImageTransfer("Place", prepare: { destination in
             var result = destination
@@ -103,6 +117,9 @@ extension EditorSession {
 
     private nonisolated static func transfer(_ input: Document, into destination: inout Document, origin: IntPoint,
                                              name: String, settings: InkConversionSettings) throws -> String? {
+        if destination.colorMode == .cmyk {
+            return try transferInks(input, into: &destination, origin: origin, name: name, settings: settings)
+        }
         let source: Document
         if input.colorMode == .cmyk {
             let mode: ColorMode = destination.colorProfile.graySpace == nil ? .rgb : .grayscale
@@ -129,6 +146,51 @@ extension EditorSession {
         let layer = destination.constrainedLayer(Layer(name: name, content: .pixels(raster)))
         Self.insertNewLayer(layer, into: &destination)
         return transferPrecisionMessage(from: originalFormat, to: format)
+    }
+
+    private nonisolated static func transferInks(_ input: Document, into destination: inout Document, origin: IntPoint,
+                                                 name: String, settings: InkConversionSettings) throws -> String? {
+        try destination.validateInkStack()
+        guard let profile = destination.cmykProfile, let format = destination.inkFormat else {
+            throw CMYKDocumentError.mixedStorage
+        }
+        var source = input
+        if input.colorMode == .cmyk {
+            try input.validateInkStack()
+            guard let ink = input.cmykProfile, let depth = input.inkFormat else { throw CMYKDocumentError.mixedStorage }
+            let raster: CMYKRaster
+            if input.layers.count == 1, let layer = input.layers.first, layer.isVisible,
+               layer.opacity == 1, layer.fillOpacity == 1, layer.mask?.isEnabled != true,
+               layer.vectorMask?.affectsCoverage != true, let direct = layer.inkRaster {
+                raster = direct
+            } else {
+                raster = try input.rasterizingInks(in: input.bounds)
+            }
+            source = Document(size: input.size, inkFormat: depth, profile: ink)
+            if let id = source.activeLayerID { source.updateLayer(id) { $0.content = .inks(raster) } }
+        } else {
+            // Lab pixel layers store RGB carrier samples.
+            if source.colorMode == .lab { source.colorMode = .rgb }
+            let raster: RasterContent
+            if let direct = DocumentIO.directWorkingRaster(source) {
+                raster = direct
+            } else {
+                let composite = try Compositor.placementSource(for: source)
+                raster = try composite.rasterizingTransfer(from: source.colorProfile, to: source.colorProfile,
+                                                            format: .rgba32f, settings: settings)
+            }
+            source = Document(size: input.size, workingProfile: input.colorProfile, pixelFormat: raster.surface.format,
+                              layers: [Layer(name: name, content: .pixels(raster))])
+            if input.colorProfile.graySpace != nil { source.colorMode = .grayscale }
+        }
+        let converted = try source.convertedInks(profile: profile, format: format, settings: settings)
+        guard var raster = converted.activeLayer?.inkRaster else { throw CMYKDocumentError.mixedStorage }
+        let convertedProfile = input.cmykProfile.flatMap { $0.bytes == profile.bytes ? nil : $0 }
+        if convertedProfile != nil { raster.clip(to: input.bounds) }
+        raster.offset = raster.offset + origin
+        try Task.checkCancellation()
+        insertNewLayer(Layer(name: name, content: .inks(raster)), into: &destination)
+        return convertedProfile.map { "Inks converted from \($0.name) to this document’s CMYK profile." }
     }
 
     private nonisolated static func transferPrecisionMessage(from: PixelFormat, to: PixelFormat) -> String? {

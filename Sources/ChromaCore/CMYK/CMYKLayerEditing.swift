@@ -4,6 +4,15 @@ public extension Document {
     /// Composites the visible ink stack, or selected siblings, into native straight plates.
     /// A sibling merge leaves ancestor groups live. A paper matte covers exactly the canvas.
     func rasterizingInks(only ids: Set<LayerID>? = nil, paperMatte: Bool = false) throws -> CMYKRaster {
+        try rasterizingInks(only: ids, paperMatte: paperMatte, region: nil)
+    }
+
+    /// Composites only the visible samples in an image region, clearing hidden ink in the result.
+    package func rasterizingInks(in region: IntRect) throws -> CMYKRaster {
+        try rasterizingInks(only: nil, paperMatte: false, region: region.intersection(bounds))
+    }
+
+    private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
         try validateInkStack()
         guard let format = inkFormat else { throw CMYKDocumentError.mixedStorage }
         let selected: [Layer]
@@ -18,14 +27,14 @@ public extension Document {
         }
 
         var occupied = Set<TileCoord>()
-        let canvas = bounds
+        let canvas = region ?? bounds
         let sources = Self.inkMergeSources(selected) { raster in
             for coord in raster.tiles.keys {
                 let rect = TiledSurface.tileRect(coord).offset(by: raster.offset)
-                occupied.formUnion(TiledSurface.tileCoords(covering: paperMatte ? rect.intersection(canvas) : rect))
+                occupied.formUnion(TiledSurface.tileCoords(covering: paperMatte || region != nil ? rect.intersection(canvas) : rect))
             }
         }
-        if !paperMatte, sources.count == 1, let source = sources.first,
+        if region == nil, !paperMatte, sources.count == 1, let source = sources.first,
            source.opacity == 1, source.fillOpacity == 1, source.mask?.isEnabled != true,
            source.vectorMask?.affectsCoverage != true, let raster = source.inkRaster {
             return raster
@@ -36,7 +45,7 @@ public extension Document {
         let paper = paperMatte ? CMYKTile(format: format, filledWith: .paper(format)) : nil
         var output = CMYKRaster(format: format)
         output.editIndependentTiles(at: coords) { coord, tileRect, tile in
-            let area = paperMatte ? tileRect.intersection(canvas) : tileRect
+            let area = paperMatte || region != nil ? tileRect.intersection(canvas) : tileRect
             if let paper, area == tileRect, !used.contains(coord) {
                 tile = paper
             } else {

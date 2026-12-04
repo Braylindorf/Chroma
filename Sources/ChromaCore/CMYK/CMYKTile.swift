@@ -104,6 +104,12 @@ public struct CMYKTile: Sendable {
         return try body(ink, alpha)
     }
 
+    /// Hidden ink counts as a stored sample.
+    package var hasSamples: Bool {
+        let clear = format == .cmyk8 ? Self.clear8 : Self.clear16
+        return storage !== clear && memcmp(storage.address, clear.address, format.byteCount) != 0
+    }
+
     /// Tests the alpha plane alone; hidden ink does not contribute to placement bounds.
     package var hasCoverage: Bool {
         let clear = format == .cmyk8 ? Self.clear8 : Self.clear16
@@ -139,6 +145,29 @@ public struct CMYKTile: Sendable {
             if left == 0 && right == side - 1 { break }
         }
         return IntRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
+    }
+
+    /// Tight tile-local bounds including the recipes under zero coverage.
+    func losslessBounds() -> IntRect? {
+        guard hasSamples else { return nil }
+        func find<T: FixedWidthInteger & UnsignedInteger & SIMDScalar>(_: T.Type) -> IntRect? {
+            let inks = storage.address.assumingMemoryBound(to: SIMD4<T>.self)
+            let alpha = (storage.address + format.alphaOffset).assumingMemoryBound(to: T.self)
+            let side = Tile.size
+            func present(_ i: Int) -> Bool { alpha[i] != 0 || inks[i] != .zero }
+            guard let first = (0..<(side * side)).first(where: present),
+                  let last = (first..<(side * side)).last(where: present) else { return nil }
+            let top = first / side, bottom = last / side
+            var left = first % side, right = last % side
+            for y in top...bottom {
+                if left == 0 && right == side - 1 { break }
+                let row = y * side
+                if let x = (0..<left).first(where: { present(row + $0) }) { left = x }
+                if let x = ((right + 1)..<side).last(where: { present(row + $0) }) { right = x }
+            }
+            return IntRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
+        }
+        return format == .cmyk16 ? find(UInt16.self) : find(UInt8.self)
     }
 
     public func sample(at index: Int) -> CMYKSample {

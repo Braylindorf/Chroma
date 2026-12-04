@@ -238,7 +238,7 @@ struct EditCommands: Commands {
             DocumentItems(session: s) {
                 Button("Copy Merged") { s?.copy(merged: true) }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabledMenuItem(because: s?.inkReason(.copyMerged))
+                    .disabledMenuItem(because: a?.copyMergedPixels)
             }
             Button("Paste") { if !TextResponder.send(#selector(NSText.paste(_:))) { s?.paste() } }
                 .keyboardShortcut("v")

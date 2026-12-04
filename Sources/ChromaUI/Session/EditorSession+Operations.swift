@@ -770,8 +770,8 @@ public extension EditorSession {
             clearSelectedMask()
             return
         }
-        if let reason = availability.clearPixelRaster { showMessage(reason); return }
-        if document.colorMode == .cmyk { fillInks(.clear, erase: true); return }
+        if let reason = availability.clearPixels { showMessage(reason); return }
+        if document.colorMode == .cmyk { clearInks(); return }
         clearActivePixelRaster()
     }
 
@@ -871,6 +871,7 @@ public extension EditorSession {
 
     func copy(merged: Bool = false, to pasteboard: NSPasteboard) {
         endPendingToolEdits()
+        if document.colorMode == .cmyk { copyInks(merged: merged, cut: false, to: pasteboard); return }
         if !merged, document.activeLayer?.raster?.surface.format == .rgba16u {
             copyExact16(cut: false, to: pasteboard)
             return
@@ -898,6 +899,7 @@ public extension EditorSession {
 
     func cut(to pasteboard: NSPasteboard) {
         endPendingToolEdits()
+        if document.colorMode == .cmyk { copyInks(merged: false, cut: true, to: pasteboard); return }
         guard allows(.clipboard) else { return }
         if let reason = Self.pixelCutReason(document) { showMessage(reason); return }
         if document.activeLayer?.raster?.surface.format == .rgba16u {
@@ -916,6 +918,7 @@ public extension EditorSession {
     /// Layer via Copy (⌘J) / Layer via Cut (⇧⌘J).
     func layerVia(cut: Bool) {
         endPendingToolEdits()
+        if document.colorMode == .cmyk { layerViaInks(cut: cut); return }
         guard allows(.clipboard) else { return }
         if cut, let reason = Self.pixelCutReason(document) { showMessage(reason); return }
         guard let source = document.activeLayer, let raster = source.raster else { return }

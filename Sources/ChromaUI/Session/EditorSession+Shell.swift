@@ -422,7 +422,12 @@ public extension EditorSession {
 
     /// Places pixels already in the document’s working space.
     func placeImage(_ buffer: PixelBuffer, named name: String, centeredAt documentPoint: CGPoint) {
-        guard allows(.clipboard) else { return }
+        if document.colorMode == .cmyk {
+            let source = Document(size: buffer.size, workingProfile: document.colorProfile,
+                                  layers: [Layer.pixels(name, buffer: buffer)])
+            placeImage(source, named: name, centeredAt: documentPoint)
+            return
+        }
         let origin = IntPoint(x: Int(documentPoint.x) - buffer.width / 2, y: Int(documentPoint.y) - buffer.height / 2)
         let l = Layer.pixels(name, buffer: buffer, at: origin, format: document.pixelFormat)
         addLayer(document.constrainedLayer(l), name: "Place")

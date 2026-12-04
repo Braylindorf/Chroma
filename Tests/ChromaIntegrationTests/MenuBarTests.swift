@@ -730,6 +730,47 @@ import Testing
         }
     }
 
+    @Test func nativeClipboardMenusShareLayerAndMaskReasons() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                guard let profile = try? CMYKProfile.generic() else {
+                    Issue.record("Missing the generic ink profile")
+                    return
+                }
+                let doc = Document(size: IntSize(width: 8, height: 8), inkFormat: .cmyk16,
+                                   profile: profile, background: .black(.cmyk16))
+                let s = AppModel.shared.adopt(doc, name: "Ink clipboard menus")
+                AppModel.shared.activeSession = s
+                await bar.expect("native clipboard commands are enabled on a position-locked layer") {
+                    ["Copy", "Cut", "Copy Merged", "Paste", "Clear"].allSatisfy { bar.isEnabled("Edit", $0) }
+                        && bar.isEnabled("Layer", "New", "Layer via Copy")
+                        && bar.isEnabled("Layer", "New", "Layer via Cut")
+                }
+                guard let layer = doc.activeLayerID else { return }
+                s.setLocks(layer, [.transparency])
+                await bar.expect("removing ink obeys the transparency lock") {
+                    bar.item("Edit", "Cut")?.toolTip == "Transparency is locked."
+                        && bar.item("Edit", "Clear")?.toolTip == "Transparency is locked."
+                        && bar.item("Layer", "New", "Layer via Cut")?.toolTip == "Transparency is locked."
+                        && bar.isEnabled("Edit", "Copy")
+                }
+                s.setLocks(layer, [])
+                s.setVisibility(layer, false)
+                await bar.expect("hidden plates can only be read through the visible composite") {
+                    bar.item("Edit", "Copy")?.toolTip == "The layer is hidden."
+                        && bar.isEnabled("Edit", "Copy Merged")
+                }
+                s.setVisibility(layer, true)
+                s.addMask(layer, .revealAll)
+                s.paintTarget = .mask
+                await bar.expect("mask-target clipboard refusal") {
+                    bar.item("Edit", "Copy")?.toolTip == "Select the layer’s pixels to edit its CMYK plates."
+                        && bar.item("Edit", "Paste")?.toolTip == "Select the layer’s pixels to paste into this CMYK document."
+                }
+            }
+        }
+    }
+
     /// The menu hands over `session.foregroundColor` and the Layers panel's button a gray-encoded interface color.
     @Test func nativeInkLayerCommandsReachTheActiveDocument() async {
         await #expect(processExitsWith: .success) {

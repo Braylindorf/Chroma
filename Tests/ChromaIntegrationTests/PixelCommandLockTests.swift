@@ -61,9 +61,9 @@ import Testing
     }
 
     @Test(arguments: [CMYKFormat.cmyk8, .cmyk16], Command.allCases)
-    func nativeCMYK(format: CMYKFormat, command: Command) throws {
+    func nativeCMYK(format: CMYKFormat, command: Command) async throws {
         _ = NSApplication.shared
-        for locks: LayerLocks in [[], .transparency, .pixels] {
+        for locks: LayerLocks in [[], .position, .transparency, .pixels] {
             var document = Document(size: size, inkFormat: format, profile: try .generic())
             let layer = try #require(document.activeLayerID)
             document.updateLayer(layer) {
@@ -76,23 +76,33 @@ import Testing
             defer { pasteboard.releaseGlobally() }
             pasteboard.setString("Before Cut", forType: .string)
 
-            let canErase = locks.isEmpty && (command == .clear || command == .deleteKey)
+            let canErase = locks.isEmpty || locks == .position
             #expect((command.reason(in: session) == nil) == canErase, "Locks: \(locks)")
             command.run(in: session, pasteboard: pasteboard)
+            if command == .cut || command == .layerViaCut {
+                try #require(await eventually { !session.isConvertingMode })
+            }
             let raster = try #require(session.document.layer(layer)?.inkRaster)
             #expect(raster.sample(at: point).alpha == (canErase ? 0 : format.maximum))
             #expect(raster.sample(at: outside) == .black(format))
             #expect(session.history.entries.count == (canErase ? 2 : 1))
             #expect((session.statusMessage == nil) == canErase)
-            #expect(pasteboard.string(forType: .string) == "Before Cut")
+            #expect(session.document.layers.count == (command == .layerViaCut && canErase ? 2 : 1))
+            if command == .cut, canErase {
+                #expect(pasteboard.types?.contains(EditorSession.inkClipboardType) == true)
+                #expect(pasteboard.types?.contains(.png) == true)
+            } else {
+                #expect(pasteboard.string(forType: .string) == "Before Cut")
+            }
         }
     }
 
     private var documentBounds: IntRect { IntRect(size: size) }
 
     private func makeSession(_ document: Document) -> EditorSession {
-        let app = AppModel()
-        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("pixel-command-locks")), files: [])
-        return EditorSession(document: document, name: "Pixel Command Locks", app: app)
+        let defaults = TestDefaults.make("pixel-command-locks")
+        let app = AppModel(swatchDefaults: defaults)
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: defaults), files: [])
+        return EditorSession(document: document, name: "Pixel Command Locks", app: app, viewDefaults: defaults)
     }
 }

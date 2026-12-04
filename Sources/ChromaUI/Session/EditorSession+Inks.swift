@@ -6,36 +6,35 @@ import CryptoKit
 import PrismColorCore
 
 extension EditorSession {
-    func fillInks(_ sample: CMYKSample, opacity: Float = 1, preserveTransparency: Bool = false, erase: Bool = false) {
+    func fillInks(_ sample: CMYKSample, opacity: Float = 1, preserveTransparency: Bool = false) {
         guard let format = document.inkFormat else { return }
         let destination = CanvasGestureInput(tool: .paintBucket, format: format, context: self)
         afterPendingToolEdits {
-            self.fillInks(sample, destination: destination, opacity: opacity, preserveTransparency: preserveTransparency, erase: erase)
+            self.fillInks(sample, destination: destination, opacity: opacity, preserveTransparency: preserveTransparency)
         }
     }
 
-    func fillInks(_ sample: CMYKSample, destination: CanvasGestureInput, opacity: Float, preserveTransparency: Bool, erase: Bool = false) {
+    func fillInks(_ sample: CMYKSample, destination: CanvasGestureInput, opacity: Float, preserveTransparency: Bool) {
         guard destination.isValid(in: document), let id = destination.layer,
               let format = document.inkFormat, let layer = document.layer(id), layer.canPaint, document.isEffectivelyVisible(id),
               layer.inkRaster != nil, destination.target == .pixels else { showMessage("Choose an unlocked CMYK pixel layer."); return }
         let locked = preserveTransparency || layer.locks.contains(.transparency)
-        guard !erase || !locked else { showMessage("Transparency is locked."); return }
         let selection = destination.selection
         let rect = (selection?.bounds ?? document.bounds).intersection(document.bounds)
         func fill() {
-            perform(erase ? "Clear" : "Fill") { d in
+            perform("Fill") { d in
                 d.updateLayer(layer.id) {
                     $0.withInks { raster in
-                        if selection == nil, !locked, opacity == 1, erase || sample.alpha == format.maximum {
-                            raster.fill(rect, with: erase ? .clear : sample)
+                        if selection == nil, !locked, opacity == 1, sample.alpha == format.maximum {
+                            raster.fill(rect, with: sample)
                         } else {
-                            raster.paintFill(rect, sample: sample, opacity: opacity, selection: selection, locked: locked, erase: erase)
+                            raster.paintFill(rect, sample: sample, opacity: opacity, selection: selection, locked: locked, erase: false)
                         }
                     }
                 }
             }
         }
-        if erase { fill() } else { recordingPaint(.ink(sample), fill) }
+        recordingPaint(.ink(sample), fill)
     }
 }
 
@@ -100,6 +99,28 @@ extension EditorSession {
             catch { showMessage(error.localizedDescription) }
             return nil
         }
+        return prepareConversion(imageTransfer: imageTransfer, prepare: prepare, publish: { session, output in
+            let (converted, message) = output
+            if flattenedCopy { session.app.adopt(converted, name: session.displayName + " CMYK").markNeverSaved() }
+            else {
+                // The image transfer already projected its inserted layers on the worker.
+                session.performImmediately(action, constrainingEdits: !imageTransfer) { $0 = converted }
+                if let message { session.showMessage(message) }
+            }
+        }, onUnsupportedLayer: onUnsupportedLayer)
+    }
+
+    /// Uses the transfer command boundary when publishing has a clipboard side effect or can be a no-op.
+    @discardableResult
+    func prepareImageEdit<Output: Sendable>(prepare: @escaping @Sendable (Document) throws -> Output,
+                                             publish: @escaping (EditorSession, Output) throws -> Void) -> Task<Void, Never>? {
+        prepareConversion(imageTransfer: true, prepare: prepare, publish: publish)
+    }
+
+    private func prepareConversion<Output: Sendable>(imageTransfer: Bool, prepare: @escaping @Sendable (Document) throws -> Output,
+                                                       publish: @escaping (EditorSession, Output) throws -> Void,
+                                                       onUnsupportedLayer: ((String) -> Void)? = nil) -> Task<Void, Never>? {
+        guard !isConvertingMode else { return nil }
         isConvertingMode = true
         isTransferringImage = imageTransfer
         (canvasHost as? CanvasNSView)?.endTextEditing(commit: true)
@@ -108,7 +129,7 @@ extension EditorSession {
         let original = document
         let revision = documentRevision
         let worker = Task.detached(priority: .userInitiated) { try prepare(original) }
-        inkConversion = worker
+        inkConversion = { worker.cancel() }
         return Task { [weak self] in
             let result = await worker.result
             guard let self else { return }
@@ -122,13 +143,7 @@ extension EditorSession {
                     return
                 }
                 do {
-                    let (converted, message) = try result.get()
-                    if flattenedCopy { app.adopt(converted, name: displayName + " CMYK").markNeverSaved() }
-                    else {
-                        // The image transfer already projected its inserted layers on the worker.
-                        performImmediately(action, constrainingEdits: !imageTransfer) { $0 = converted }
-                        if let message { showMessage(message) }
-                    }
+                    try publish(self, result.get())
                 } catch CMYKDocumentError.unsupportedLayer(let name) where original.colorMode != .cmyk && onUnsupportedLayer != nil {
                     onUnsupportedLayer?(name)
                 } catch { showMessage(error.localizedDescription) }
@@ -137,7 +152,7 @@ extension EditorSession {
     }
 
     func cancelInkConversion() {
-        if let inkConversion { inkConversion.cancel() } else { isConvertingMode = false }
+        if let inkConversion { inkConversion() } else { isConvertingMode = false }
     }
 }
 

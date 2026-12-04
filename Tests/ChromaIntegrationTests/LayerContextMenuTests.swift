@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaIO
 import ChromaTools
 @testable import ChromaUI
 import Testing
@@ -513,26 +514,36 @@ import Testing
     // MARK: Dropping a file on the canvas
 
     @Test(arguments: Mode.allCases)
-    func theCanvasOffersToTakeAFileOnlyWhenItWill(_ mode: Mode) throws {
+    func theCanvasOffersToTakeAFileOnlyWhenItWill(_ mode: Mode) async throws {
         _ = NSApplication.shared
         let s = try session(mode, [pixels("Only", mode)])
         let canvas = CanvasNSView(session: s)
-        let drag = FileDrag(URL(fileURLWithPath: "/tmp/chroma-no-such-picture.png"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        let png = try #require(DocumentIO.encodePNG(PixelBuffer(width: 2, height: 2, fill: .white), workingProfile: .sRGB))
+        try png.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let drag = FileDrag(url)
         defer { drag.draggingPasteboard.releaseGlobally() }
-        let operation = canvas.draggingEntered(drag)
-        guard mode.ink != nil else {
-            #expect(operation == .copy)
-            // While another conversion runs, the placement would be dropped.
-            s.isConvertingMode = true
-            #expect(canvas.draggingEntered(drag) == [])
-            #expect(!canvas.performDragOperation(drag))
-            s.isConvertingMode = false
-            return
+
+        #expect(canvas.draggingEntered(drag) == .copy)
+        #expect(canvas.performDragOperation(drag))
+        try #require(await eventually { !s.isConvertingMode })
+        #expect(s.history.current.name == "Place")
+        #expect(s.document.layers.count == 2)
+        if let format = mode.ink {
+            let placed = try #require(s.document.activeLayer?.inkRaster)
+            #expect(placed.format == format && placed.sample(at: placed.offset) == .paper(format))
+        } else {
+            #expect(s.document.activeLayer?.raster?.surface.format == mode.pixel)
         }
-        #expect(operation == [])
-        #expect(s.statusMessage?.contains("CMYK") == true, "the person is told why")
+
+        s.isConvertingMode = true
+        let history = s.history.current.id
+        #expect(canvas.draggingEntered(drag) == [])
         #expect(!canvas.performDragOperation(drag))
-        #expect(s.document.layers.count == 1)
+        #expect(s.statusMessage == "Wait for the running conversion to finish.")
+        #expect(s.history.current.id == history)
+        s.isConvertingMode = false
     }
 
     // MARK: A document keeps a layer

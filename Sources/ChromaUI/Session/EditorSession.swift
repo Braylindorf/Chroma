@@ -40,7 +40,7 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored var printOptions: PrintOptions?
     var inkSwatches: InkSwatches?
     private var inkOptions: ToolOptions?
-    @ObservationIgnored var inkConversion: Task<(Document, String?), any Error>?
+    @ObservationIgnored var inkConversion: (() -> Void)?
     var isConvertingMode = false
     @ObservationIgnored var isTransferringImage = false
     @ObservationIgnored private var savedPixelAspectRatio: PixelAspectRatio = .square

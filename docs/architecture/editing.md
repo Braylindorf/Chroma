@@ -662,7 +662,11 @@ The original tile grid is preserved, and equal output words keep the original st
 
 Clear and the canvas Delete key with a selection require unlocked pixel and transparency coverage on pixel
 targets at every depth, including native CMYK. Cut and Layer via Cut use the same locks on the source
-raster. Native CMYK plates do not support image clipboard editing or Layer via Cut.
+raster. On native CMYK layers, Copy and Layer via Copy read the active visible raster. Layer via Copy
+and Layer via Cut insert above it at the original placement. The source layer’s mask, opacity and fill
+affect Copy Merged, while the active-layer commands use the raw plates and the pixel selection.
+Position locks permit these edits because the source raster does not move. The native clipboard does
+not target layer masks. See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision).
 
 With a layer mask selected, Fill, Fill with Pattern and Stroke convert paint colors to coverage using
 the brush's luma calculation. The edits respect pixel locks, visibility, selection or stroke coverage,

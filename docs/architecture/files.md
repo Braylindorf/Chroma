@@ -37,14 +37,22 @@ to linear RGB Float32 store the unbounded pre-shaper result. Integer storage cla
 Straight samples can retain hidden color, which association clears.
 
 Paste and Place use the [reader's assumed profile](#flat-formats-and-memory-use) for untagged input.
-Native CMYK input, including JPEG, uses the source ink ICC for the proof into the destination. Native CMYK destinations gate both actions.
+Native CMYK input, including JPEG, uses the ink ICC for a proof into RGB, Grayscale or Lab. Paste and Place in CMYK
+separate additive images using the same ICC conversion as Open followed by Convert Mode. Between CMYK
+profiles the transfer uses the Color Settings intent and black point compensation and reports profile
+conversion once. Matching ICC bytes keep the plate codes, rescaling only when the channel depth differs.
 `DocumentIO.readForPlacement` and `RasterIO.readTransferImage` use
 [`LabImageTransfer`](../../Sources/ChromaIO/LabImageTransfer.swift) for Lab placement and external Lab TIFF Paste.
 It converts D50 samples from merged PSD/PSB planes or an ImageIO Lab TIFF provider directly to the destination
 profile in associated Float32 and reverses ImageIO's CIELab chroma bias for photometric 8.
 [Lab TIFF Open](#lab-interchange) stores integer carrier codes.
 
-Copy publishes a tagged PNG. Paste prefers the private Float32 image, then PNG, then TIFF.
+Copy publishes a tagged PNG. Paste prefers the private CMYK image, then the private Float32 image, PNG
+and TIFF. [The CMYK clipboard codec](../../Sources/ChromaIO/DocumentIO+InkClipboard.swift) stores a versioned
+header, the original ICC bytes and sparse native tiles with separate coverage at source depth. It validates
+dimensions, section lengths and tile coordinates before allocating the tiles. The accompanying PNG is a
+tagged sRGB proof. CMYK Copy and Cut encode on the transfer worker. Cut commits only after the clipboard
+write succeeds.
 `DocumentIO.encodeExact16Clipboard` writes a marked UInt16 PNG for RGB or managed Gray. The PNG retains straight
 words and compresses bounded row bands in parallel when large enough. `decodeExact16Clipboard` uses `Exact16PNG`.
 Unmarked RGB or Gray input can keep associated provider samples in Float32 through `RasterIO.readTransferImage`

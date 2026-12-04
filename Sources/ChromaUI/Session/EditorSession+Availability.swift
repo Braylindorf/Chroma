@@ -71,6 +71,9 @@ public extension EditorSession {
 
         var clearPixels: String? {
             if session.paintTarget == .mask, doc.selection != nil { return fill }
+            if doc.colorMode == .cmyk {
+                return inkClipboardBusy ?? doc.inkClipboardReason(removing: true, maskTarget: session.paintTarget == .mask)
+            }
             return clearPixelRaster
         }
 
@@ -88,11 +91,24 @@ public extension EditorSession {
         public var needsSelectionAndPixels: String? { needsSelection ?? needsPixelLayer }
 
         var copyPixels: String? {
+            if doc.colorMode == .cmyk {
+                return inkClipboardBusy ?? doc.inkClipboardReason(removing: false, maskTarget: session.paintTarget == .mask)
+            }
             if activeLayer?.raster?.surface.format == .rgba16u { return nil }
             return InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
         }
 
+        var copyMergedPixels: String? {
+            let reason = EditorSession.reason(.copyMerged, exact16: exact16Reason, mode: doc.colorMode, depth: doc.bitDepth)
+            return doc.colorMode == .cmyk ? inkClipboardBusy ?? reason : reason
+        }
+
+        private var inkClipboardBusy: String? { session.isConvertingMode ? "A conversion is running." : nil }
+
         var cutPixels: String? {
+            if doc.colorMode == .cmyk {
+                return inkClipboardBusy ?? doc.inkClipboardReason(removing: true, maskTarget: session.paintTarget == .mask)
+            }
             if let reason = InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
                 ?? EditorSession.pixelCutReason(doc) { return reason }
             return activeLayer?.raster?.surface.format == .rgba16u ? nil : needsSelection
@@ -100,7 +116,7 @@ public extension EditorSession {
 
         public var copy: String? {
             guard let l = activeLayer else { return "Select a layer first." }
-            return l.raster == nil ? "“\(l.name)” has no pixels to copy." : nil
+            return l.raster == nil && l.inkRaster == nil ? "“\(l.name)” has no pixels to copy." : nil
         }
 
         /// Select Pixels, ⌘-click on a thumbnail and Select ▸ Load Selection from Layer.
