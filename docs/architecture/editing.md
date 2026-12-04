@@ -449,7 +449,7 @@ one worker's rules onto another kind of work.
 | Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
 | Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. A finished result shows even when a newer request has overtaken it, so the pixels follow a pointer that never rests. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
-| Edge tracing | `Selection/MagneticTrace.swift` | The worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The tool discards traces from an obsolete anchor or document state. |
+| Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
 | Foreground analysis | `Selection/ObjectSelectionTool.swift`, `ForegroundMask.swift` | Object Selection and Select ▸ Subject share a cancellable Vision worker and status-bar progress. The analysis image is bounded to 1024 px on the longest side. The returned mask maps back to the drawn rectangle or lasso, or the full canvas for Subject. |
 
@@ -699,7 +699,7 @@ maps anchors and handles through the same affine geometry changes as guides, pre
 | Tool | Path edit |
 | --- | --- |
 | Pen | Click to add a corner, or drag to pull symmetric handles. Shift constrains to 45°. Click the first anchor to close. Command uses Direct Selection. Option exposes point conversion and dragging a smooth anchor with Option breaks its outgoing handle. Auto Add/Delete switches the cursor over an existing segment or anchor when starting an edit. |
-| Freeform Pen | Fits cubic Béziers to the trace using Curve Fit tolerance. Bringing the end near the start closes the trace. |
+| Freeform Pen | Fits cubic Béziers to the trace using Curve Fit tolerance. Bringing the end near the start closes a freehand trace. Magnetic mode follows edges between fastening points. |
 | Curvature Pen | Creates curves through the clicked points and recalculates the tangents when a point moves. Double-click or Option-click toggles an anchor between smooth and corner. |
 | Add Anchor Point | Adds a corner with retracted handles on a straight segment. Splits curved segments using de Casteljau subdivision. |
 | Delete Anchor Point | Removes an anchor and refits the neighboring handles when two segments join. |
@@ -708,11 +708,26 @@ maps anchors and handles through the same affine geometry changes as guides, pre
 | Direct Selection | Moves anchors, handles or a segment's endpoints. Drag a marquee to pick anchors and hold Shift to add to the selection. |
 
 `PathEditingTool` keeps provisional geometry in the AppKit overlay during a gesture and writes it on release.
-Commands, tool switches and Undo discard a path drag while the pointer is down. Return or Escape with the
-pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
+Commands, tool switches and Undo discard a path drag while the pointer is down. For the Pen and Curvature Pen,
+Return or Escape with the pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
-Vector masks, per-subpath Boolean operations, Magnetic and Free Transform Path are unavailable.
+Vector masks, per-subpath Boolean operations and Free Transform Path are unavailable.
+
+With Magnetic on, click to start, then move or drag along an edge. Click to fasten a point, Delete
+to step back, or hold Option to click a straight segment or drag freehand. Return fits an open
+contour. Double-click or click the starting point to close it. Escape, Undo, commands, tool changes,
+save and close discard an unfinished trace. Curve Fit applies to the whole trace on completion and
+the tool records one history step. Path appends to the selected path or Work Path, and Shape
+creates a new Shape layer. The pen's Width, Contrast and Frequency are independent of the lasso's.
+
+Both tools request bounded regions of the visible layer composite on a worker. The compositor can
+measure whole-layer alpha bounds for aligned layer effects when preparing a region. In exact 16-bit RGB
+and Grayscale, the worker reads straight UInt16 composite samples and averages alpha-weighted
+luma. In 32-bit RGB or Grayscale, it renders the composite in Float32 and converts it to the
+8-bit display analysis image before deriving luma. Lab uses the display image of its RGB working
+representation. Native CMYK uses the ICC display proof of the composite inks. Tracing leaves the
+source pixels, masks and ink plates as they are. Native CMYK supports Path output.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 `PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's

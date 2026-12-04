@@ -26,12 +26,8 @@ struct SelectionFamilyControls: View {
             ScrubField(label: "Feather", value: bind(\.selection.feather), range: 0...1000, unit: "px", precision: 1,
                        help: "Soften the new selection’s edge")
             OptionToggle(title: "Anti-alias", isOn: bind(\.selection.antiAlias), help: "Smooth the selection boundary")
-            ScrubField(label: "Width", value: bind(\.selection.magneticWidth), range: 1...256, unit: "px",
-                       help: "How far from the pointer to look for an edge")
-            ScrubField(label: "Contrast", value: bind(\.selection.magneticContrast), range: 0...1, scale: 100, unit: "%",
-                       help: "Minimum strength of an edge the lasso can follow")
-            ScrubField(label: "Frequency", value: bind(\.selection.magneticFrequency), range: 0...100,
-                       help: "How often the lasso adds fastening points")
+            MagneticTracingControls(width: bind(\.selection.magneticWidth), contrast: bind(\.selection.magneticContrast),
+                                    frequency: bind(\.selection.magneticFrequency))
             SelectAndMaskButton()
         case .perspectiveCrop:
             perspectiveControls
@@ -81,5 +77,21 @@ struct SelectionFamilyControls: View {
     private func percentage(_ kp: WritableKeyPath<ToolOptions, Double>) -> Binding<Double> {
         let value = bind(kp)
         return Binding(get: { value.wrappedValue * 100 }, set: { value.wrappedValue = $0 / 100 })
+    }
+}
+
+/// Edge-tracing controls use the same units and ranges for the Lasso and the Freeform Pen.
+struct MagneticTracingControls: View {
+    @Binding var width: Double
+    @Binding var contrast: Double
+    @Binding var frequency: Double
+
+    var body: some View {
+        ScrubField(label: "Width", value: $width, range: 1...256, unit: "px",
+                   help: "How far from the pointer to look for an edge")
+        ScrubField(label: "Contrast", value: $contrast, range: 0...1, scale: 100, unit: "%",
+                   help: "Minimum strength of an edge to follow")
+        ScrubField(label: "Frequency", value: $frequency, range: 0...100,
+                   help: "How often to add fastening points")
     }
 }

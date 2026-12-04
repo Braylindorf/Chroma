@@ -429,6 +429,7 @@ private struct ShapeControls: View {
 /// Fill, stroke, stroke width and alignment for new shapes (the shape tools, and the Pen tools drawing shapes).
 struct ShapePaintControls: View {
     var isLine = false
+    var strokeWidthLabel = "Width"
     @Environment(EditorSession.self) private var session
     @Environment(AppModel.self) private var app
 
@@ -459,7 +460,7 @@ struct ShapePaintControls: View {
             .environment(\.documentColors, colors)
             .disabled(because: strokeOn ? nil : "Turn on Stroke to choose its color")
         if !isLine {
-            ScrubField(label: "Width", value: bind(\.vector.strokeWidth), range: 0...1000, unit: "px", precision: 1,
+            ScrubField(label: strokeWidthLabel, value: bind(\.vector.strokeWidth), range: 0...1000, unit: "px", precision: 1,
                        help: strokeOn ? "Stroke width" : "Turn on Stroke to set its width")
                 .disabled(!strokeOn)
             OptionMenu(label: "", selection: bind(\.vector.strokeAlignment), options: StrokeAlignment.allCases,

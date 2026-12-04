@@ -40,6 +40,8 @@ final class PathEditingTool: Tool {
 
     let id: ToolID
     private var gesture: Gesture?
+    private lazy var magneticTrace = MagneticTraceGesture()
+    private var magneticGesture: Gesture?
     private var trackedPath: VectorPath?
     /// The shape layer `trackedPath` belongs to (nil: the document).
     private var trackedLayer: LayerID?
@@ -56,7 +58,7 @@ final class PathEditingTool: Tool {
     private var begun: Set<LayerID> = []
 
     init(_ id: ToolID) { self.id = id }
-    var hasPendingState: Bool { gesture != nil }
+    var hasPendingState: Bool { gesture != nil || magneticGesture != nil }
 
     private var effectiveID: ToolID {
         guard id == .pen else { return id }
@@ -140,6 +142,10 @@ final class PathEditingTool: Tool {
     }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        if id == .freeformPen, magneticGesture != nil || (e.input?.options ?? ctx.options).path.magnetic {
+            magneticDown(e, ctx)
+            return
+        }
         cancelPending(ctx)
         ctx.finishReleasedPaint()
         sync(ctx)
@@ -257,6 +263,50 @@ final class PathEditingTool: Tool {
         ctx.invalidateOverlay()
     }
 
+    private func magneticDown(_ event: ToolEvent, _ ctx: any ToolContext) {
+        if magneticGesture != nil {
+            if magneticTrace.matches(ctx) {
+                if magneticTrace.click(event, ctx) { finishMagnetic(closed: true, ctx) }
+                return
+            }
+            cancelPending(ctx)
+        }
+        guard ctx.document.bounds.contains(event.pixel) else { return }
+        cancelPending(ctx)
+        ctx.finishReleasedPaint()
+        let output = ctx.options.vector.penOutput
+        let path: VectorPath
+        let destination: Destination
+        if output == .shape {
+            if let reason = ShapeOutlineEditor.reasonToDraw(ctx) { ctx.showMessage(reason); return }
+            path = VectorPath(name: "Shape")
+            destination = .newShape
+        } else {
+            path = ctx.document.activePath ?? ctx.document.workPath ?? VectorPath(name: "Work Path")
+            destination = .path
+        }
+        let options = (event.input?.options ?? ctx.options).path
+        guard magneticTrace.begin(event, width: options.magneticWidth, contrast: options.magneticContrast,
+                                  frequency: options.magneticFrequency, ctx) else { return }
+        magneticGesture = Gesture(revision: ctx.structureRevision, destination: destination, original: path,
+                                  start: event.location, edit: .freeform, draft: path, selected: [],
+                                  selectedSubpaths: [])
+        ctx.invalidateOverlay()
+    }
+
+    private func finishMagnetic(closed: Bool, _ ctx: any ToolContext) {
+        guard var g = magneticGesture else { return }
+        magneticGesture = nil
+        g.trace = magneticTrace.takePoints(ctx)
+        defer { ctx.invalidateOverlay() }
+        guard g.trace.count >= (closed ? 3 : 2) else { return }
+        if case .newShape = g.destination, let reason = ShapeOutlineEditor.reasonToDraw(ctx) {
+            ctx.showMessage(reason)
+            return
+        }
+        finish(g, closesTrace: closed, ctx)
+    }
+
     private func startsContour(_ edit: Edit) -> Bool {
         switch edit {
         case .append(_, let closing, _): !closing
@@ -266,6 +316,11 @@ final class PathEditingTool: Tool {
     }
 
     func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
+        if magneticGesture != nil {
+            guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
+            magneticTrace.mouseDragged(e, ctx)
+            return
+        }
         update(e, ctx)
         ctx.invalidateOverlay()
     }
@@ -394,6 +449,11 @@ final class PathEditingTool: Tool {
     }
 
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {
+        if magneticGesture != nil {
+            guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
+            magneticTrace.mouseUp(event, ctx)
+            return
+        }
         update(event, ctx)
         if let last = gesture?.trace.last, last != event.location {
             gesture?.trace.append(event.location)
@@ -402,8 +462,14 @@ final class PathEditingTool: Tool {
     }
 
     func commitPending(_ ctx: any ToolContext) {
-        guard var g = gesture else { return }
+        if magneticGesture != nil { finishMagnetic(closed: false, ctx); return }
+        guard let g = gesture else { return }
         gesture = nil
+        finish(g, ctx)
+    }
+
+    private func finish(_ gesture: Gesture, closesTrace: Bool? = nil, _ ctx: any ToolContext) {
+        var g = gesture
         guard g.revision == ctx.structureRevision else { shapes.cancel(ctx); ctx.invalidateOverlay(); return }
         if case .freeform = g.edit {
             guard g.trace.count > 1, let first = g.trace.first, let last = g.trace.last else {
@@ -411,11 +477,12 @@ final class PathEditingTool: Tool {
                 return
             }
             let map = transform(ctx)
-            let close = g.trace.count >= 4 && pathLength(first.applying(map) - last.applying(map)) < 6
+            let close = closesTrace ?? (g.trace.count >= 4 && pathLength(first.applying(map) - last.applying(map)) < 6)
             if close, first != last { g.trace.append(first) }
             let option = ctx.options.path.curveFit
             let tolerance = option.isFinite ? clamp(option, 0.2, 10) : 2
             var anchors = PathFit.fit(g.trace, tolerance: tolerance)
+            if closesTrace != nil, anchors.count < 2 { return }
             let closed = close && anchors.count > 2
             if closed, let last = anchors.popLast() { anchors[0].inHandle = last.inHandle }
             g.draft.subpaths.append(Subpath(anchors: anchors, isClosed: closed))
@@ -465,7 +532,11 @@ final class PathEditingTool: Tool {
     }
 
     func cancelPending(_ ctx: any ToolContext) {
-        guard gesture != nil else { return }
+        guard hasPendingState else { return }
+        if magneticGesture != nil {
+            magneticTrace.reset()
+            magneticGesture = nil
+        }
         gesture = nil
         shapes.cancel(ctx)
         ctx.invalidateOverlay()
@@ -484,6 +555,12 @@ final class PathEditingTool: Tool {
     func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) { cancelPending(ctx) }
 
     func mouseMoved(_ event: ToolEvent, _ ctx: any ToolContext) {
+        if magneticGesture != nil {
+            guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
+            magneticTrace.mouseMoved(event, ctx)
+            return
+        }
+        if id == .freeformPen, ctx.options.path.magnetic { return }
         sync(ctx)
         pointer = event.location
         modifiers = event.modifiers
@@ -497,6 +574,11 @@ final class PathEditingTool: Tool {
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        if magneticGesture != nil {
+            guard magneticTrace.matches(ctx) else { cancelPending(ctx); return }
+            magneticTrace.modifiersChanged(modifiers, ctx)
+            return
+        }
         self.modifiers = modifiers
         hover = pointer.flatMap { point in trackedPath.flatMap { hit($0, at: point, ctx) } }
     }
@@ -519,6 +601,9 @@ final class PathEditingTool: Tool {
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
+        if let g = magneticGesture, magneticTrace.matches(ctx) {
+            return [.pathGeometry(g.original, selected: [])] + magneticTrace.overlay()
+        }
         if let g = gesture, g.revision == ctx.structureRevision {
             var items: [OverlayItem] = [.pathGeometry(g.draft, selected: g.selected)]
             if g.trace.count > 1 {
@@ -549,6 +634,21 @@ final class PathEditingTool: Tool {
     }
 
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+        if magneticGesture != nil {
+            switch key {
+            case .return: finishMagnetic(closed: false, ctx)
+            case .escape: cancelPending(ctx)
+            case .delete:
+                if magneticTrace.matches(ctx) {
+                    magneticTrace.deleteAnchor(ctx)
+                    if !magneticTrace.isActive { magneticGesture = nil }
+                } else {
+                    cancelPending(ctx)
+                }
+            default: return false
+            }
+            return true
+        }
         sync(ctx)
         if key == .return || key == .escape {
             if hasPendingState { cancelPending(ctx); return true }

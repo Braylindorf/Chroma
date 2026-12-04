@@ -344,6 +344,35 @@ import Testing
         #expect(!session.isDirty)
     }
 
+    @Test(arguments: [ColorScheme.light, .dark])
+    func freeformPenMagneticControlsMatchTheLasso(_ scheme: ColorScheme) throws {
+        let (_, session) = Self.session(.freeformPen)
+        let bar = Bar(session, scheme: scheme)
+        defer { bar.close() }
+        let fields = ["Width", "Contrast", "Frequency"]
+        #expect(Set(bar.labels).isDisjoint(with: fields))
+        #expect(bar.help("Magnetic")?.isEmpty == false)
+        try #require(bar.isEnabled("Magnetic") == true)
+        try #require(bar.press("Magnetic"))
+        #expect(bar.isEnabled("Curve Fit") == true)
+        let lassoOptions = session.options.selection
+        for (label, value, expected) in [("Width", "12", "12px"), ("Contrast", "22", "22%"), ("Frequency", "89", "89")] {
+            #expect(bar.help(label)?.isEmpty == false)
+            try #require(bar.type(value, into: label))
+            #expect(bar.value(label, settlingOn: expected) == expected)
+        }
+        #expect(session.options.selection == lassoOptions)
+        session.options.vector.strokeEnabled = true
+        session.setPenOutput(.shape)
+        #expect(bar.isEnabled("Stroke width", settlingOn: true) == true)
+        #expect(bar.isEnabled("Width") == true)
+        try #require(bar.press("Magnetic"))
+        #expect(Set(bar.labels).isDisjoint(with: ["Contrast", "Frequency", "Stroke width"]))
+        #expect(bar.isEnabled("Width") == true)
+        try #require(bar.press("Path"))
+        #expect(Set(bar.labels).isDisjoint(with: fields))
+    }
+
     // MARK: Support
 
     private static func session(_ tool: ToolID) -> (AppModel, EditorSession) {

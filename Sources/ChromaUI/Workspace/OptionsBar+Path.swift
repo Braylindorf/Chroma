@@ -13,6 +13,7 @@ struct PathFamilyControls: View {
         case .pen, .freeformPen, .curvaturePen:
             let session = session
             let output = session.options.vector.penOutput
+            let magnetic = tool == .freeformPen && session.options.path.magnetic
             OptionTextSegments(selection: Binding(get: { session.options.vector.penOutput }, set: { session.setPenOutput($0) }),
                                options: PenOutput.allCases,
                                title: { $0 == .path ? "Path" : "Shape" },
@@ -21,7 +22,11 @@ struct PathFamilyControls: View {
                                reason: { $0 == .shape ? session.penShapeReason : nil },
                                help: "What the Pen draws")
             OptionDivider()
-            if output == .path { makeControls } else { ShapePaintControls() }
+            if output == .path {
+                makeControls
+            } else {
+                ShapePaintControls(strokeWidthLabel: magnetic ? "Stroke width" : "Width")
+            }
             if tool == .pen {
                 OptionToggle(title: "Auto Add/Delete", isOn: bind(\.path.autoAddDelete),
                              help: "Click an existing segment to add an anchor or an existing anchor to delete it")
@@ -29,8 +34,14 @@ struct PathFamilyControls: View {
             if tool == .freeformPen {
                 ScrubField(label: "Curve Fit", value: bind(\.path.curveFit), range: 0.2...10, unit: "px", precision: 1,
                            help: "Maximum deviation between the trace and the fitted curve")
-                OptionToggle(title: "Magnetic", isOn: .constant(false), help: "Magnetic edge tracing is unavailable.")
-                    .disabled(true)
+                OptionToggle(title: "Magnetic", isOn: Binding(get: { session.options.path.magnetic }, set: { enabled in
+                    session.endPendingToolEdits()
+                    session.options.path.magnetic = enabled
+                }), help: "Follow edges in the visible image")
+                if magnetic {
+                    MagneticTracingControls(width: bind(\.path.magneticWidth), contrast: bind(\.path.magneticContrast),
+                                            frequency: bind(\.path.magneticFrequency))
+                }
             }
         case .addAnchorPoint, .deleteAnchorPoint, .convertPoint, .pathSelection, .directSelection:
             makeControls

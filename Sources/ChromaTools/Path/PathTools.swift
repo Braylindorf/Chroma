@@ -30,6 +30,11 @@ public struct PathOptions: Sendable, Equatable {
     public var autoAddDelete = true
     /// Maximum fitting error for the Freeform Pen in document pixels.
     public var curveFit: Double = 2
+    /// Follow visible composite edges with the Freeform Pen.
+    public var magnetic = false
+    public var magneticWidth: Double = 10
+    public var magneticContrast: Double = 0.1
+    public var magneticFrequency: Double = 57
 
     public init() {}
 }
