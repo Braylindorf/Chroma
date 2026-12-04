@@ -116,4 +116,123 @@ struct NativeTextRunTests {
             #expect(try Data(contentsOf: url)[11] == base)
         }
     }
+
+    // MARK: Caps, scale and paragraph spacing
+
+    private static let newFeature = "text-caps-scale-spacing"
+    private static let range = NSRange(location: 1, length: 2)
+
+    private func saved(_ document: Document, _ body: (URL) throws -> Void) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("text.chroma")
+            try DocumentIO.writeNative(document, to: url)
+            try body(url)
+        }
+    }
+
+    private func document(_ text: TextContent, mode: ColorMode = .rgb, depth: BitDepth = .eight) -> Document {
+        var document = Document(size: .init(width: 180, height: 100), background: .clear)
+        document.convertColorMode(to: mode, depth: depth)
+        let text = text.mappingColors(document.constrainColor)
+        let layer = Layer(name: "Text", content: .text(text, rendered: TextRenderer.render(text, colorSpace: document.colorSpace, format: document.pixelFormat)))
+        document.layers = [layer]
+        document.setActiveLayer(layer.id)
+        return document
+    }
+
+    /// Each setting alone asks for the feature, so a version without it refuses the file. Other text asks for nothing new.
+    @Test func eachNewSettingDeclaresTheFeature() throws {
+        let plain = TextContent(string: "Straße", fontSize: 30)
+        var before = plain, after = plain
+        before.spaceBefore = 8.5
+        after.spaceAfter = 3
+        func styled(_ style: TextRunStyle) -> TextContent { plain.applyingCharacterStyle(style, to: Self.range) }
+        for (text, features) in [(plain, nil), (styled(.init(baselineShift: 3)), ["text-runs"]), (before, [Self.newFeature]), (after, [Self.newFeature]),
+                                 (styled(.init(caps: .all)), ["text-runs", Self.newFeature]), (styled(.init(caps: .small)), ["text-runs", Self.newFeature]),
+                                 (styled(.init(horizontalScale: 10)), ["text-runs", Self.newFeature]),
+                                 (styled(.init(verticalScale: 0.01)), ["text-runs", Self.newFeature])] as [(TextContent, [String]?)] {
+            try saved(document(text)) { url in
+                #expect(try NativeAnnotationsTests.manifest(url)["features"] as? [String] == features)
+                guard case .text(let restored, _)? = try DocumentIO.read(from: url).activeLayer?.content else { Issue.record("no text"); return }
+                #expect(restored == text)
+            }
+        }
+    }
+
+    @Test(arguments: configurations) func theNewSettingsRoundTrip(mode: ColorMode, depth: BitDepth) throws {
+        var text = TextContent(string: "Straße\nﬁn", fontSize: 30).applyingCharacterStyle(
+            .init(fontName: "Georgia", caps: .small, horizontalScale: 1.37, verticalScale: 0.6), to: Self.range)
+        text.spaceBefore = 4.25
+        text.spaceAfter = 11
+        text.boxSize = CGSize(width: 130, height: 90)
+        let original = document(text, mode: mode, depth: depth)
+        try saved(original) { url in
+            let loaded = try DocumentIO.read(from: url)
+            guard case .text(let restored, let raster)? = loaded.activeLayer?.content, case .text(let saved, let drawn)? = original.activeLayer?.content else {
+                Issue.record("no text")
+                return
+            }
+            #expect(restored == saved && restored.runs.first?.style.caps == .small && restored.spaceAfter == 11)
+            #expect(raster.contentBounds() == drawn.contentBounds())
+            // What it draws when edited again is what was saved.
+            let again = TextRenderer.render(restored, colorSpace: loaded.colorSpace, format: loaded.pixelFormat)
+            #expect(again.contentBounds() == drawn.contentBounds())
+        }
+    }
+
+    @Test func hostileSettingsAndAMissingFeatureAreRefused() throws {
+        var text = TextContent(string: "Straße", fontSize: 30).applyingCharacterStyle(.init(caps: .all, horizontalScale: 2, verticalScale: 3), to: Self.range)
+        text.spaceBefore = 5
+        text.spaceAfter = 6
+        try saved(document(text)) { url in
+            let data = try Data(contentsOf: url), manifest = try NativeAnnotationsTests.manifest(url)
+            var reader = ByteReader(data)
+            try reader.skip(12)
+            let offset = try reader.u64(), size = try reader.u64()
+            func read(_ manifest: [String: Any]) throws -> Document {
+                let json = try JSONSerialization.data(withJSONObject: manifest)
+                var result = Data(data.prefix(20))
+                result.appendBE(UInt64(json.count))
+                result.append(data[28..<offset])
+                result.append(json)
+                result.append(data[(offset + size)...])
+                return try NativeDocument.read(result)
+            }
+            func edited(_ change: (inout [String: Any]) -> Void) throws -> [String: Any] {
+                var manifest = manifest
+                var layers = try #require(manifest["layers"] as? [[String: Any]])
+                var content = try #require(layers[0]["content"] as? [String: Any])
+                var fields = try #require(content["text"] as? [String: Any])
+                var model = try #require(fields["_0"] as? [String: Any])
+                change(&model)
+                fields["_0"] = model
+                content["text"] = fields
+                layers[0]["content"] = content
+                manifest["layers"] = layers
+                return manifest
+            }
+            #expect(throws: Never.self) { try read(edited { _ in }) }
+            for (key, value) in [("caps", "loud"), ("caps", 1), ("caps", "normal"), ("horizontalScale", 0), ("horizontalScale", -1), ("horizontalScale", 10.5),
+                                 ("horizontalScale", 1), ("horizontalScale", "NaN"), ("verticalScale", 1e300), ("verticalScale", "+Inf"),
+                                 ("verticalScale", 0.001)] as [(String, Any)] {
+                let hostile = try edited { $0["runs"] = [["range": [1, 2], "style": [key: value]]] }
+                #expect(throws: IOError.self, "\(key) \(value)") { try read(hostile) }
+            }
+            for key in ["spaceBefore", "spaceAfter"] {
+                for value in [0, -3, 1e9, "NaN", "+Inf", "wide"] as [Any] {
+                    let hostile = try edited { $0[key] = value }
+                    #expect(throws: IOError.self, "\(key) \(value)") { try read(hostile) }
+                }
+            }
+            // A file that has the settings and doesn't declare them isn't one this app wrote.
+            var undeclared = manifest
+            undeclared["features"] = ["text-runs"]
+            #expect(throws: IOError.self) { try read(undeclared) }
+            let spacingAlone = try edited { $0["runs"] = nil }
+            var spacing = spacingAlone
+            spacing["features"] = ["text-runs"]
+            #expect(throws: IOError.self) { try read(spacing) }
+            #expect(throws: Never.self) { try read(spacingAlone) }
+        }
+    }
 }

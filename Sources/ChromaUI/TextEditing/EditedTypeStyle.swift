@@ -12,12 +12,12 @@ struct CharacterSettings: Equatable {
 }
 
 extension TextContent {
-    /// The paragraph settings and the base character settings alone, without the words or where they are.
+    /// The paragraph settings with the box's size and the base character settings alone, without the words or where
+    /// they are.
     var style: TextContent {
         var result = withRuns([])
         result.string = ""
         result.origin = .zero
-        result.boxSize = nil
         result.transform = .identity
         return result
     }

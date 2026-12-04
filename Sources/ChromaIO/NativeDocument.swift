@@ -17,6 +17,7 @@ enum NativeDocument {
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
+    fileprivate static let textCapsScaleSpacingFeature = "text-caps-scale-spacing"
 
     fileprivate static func requirePathOperations(_ used: Bool, in features: Set<String>) throws {
         if used, !features.contains(pathOperationsFeature) {
@@ -33,7 +34,8 @@ enum NativeDocument {
         func validate() throws {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
                              NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
-                             NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature]
+                             NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
+                             NativeDocument.textCapsScaleSpacingFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -86,6 +88,10 @@ enum NativeDocument {
         var features: [String] = []
         if hasCubicShapes { features.append(cubicShapesFeature) }
         if hasTextRuns { features.append(textRunsFeature) }
+        if layers.contains(where: {
+            if case .text(let text, _) = $0.content { return text.hasCapsScaleOrSpacing }
+            return false
+        }) { features.append(textCapsScaleSpacingFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
@@ -391,7 +397,7 @@ private struct StoredLayer: Codable {
             case .inks(let raster): self = .inks(try StoredInks(raster, write: write))
             case .pixels(let raster): self = .pixels(try StoredRaster(raster, write: write))
             case .text(let text, let raster):
-                try Self.validateTextRuns(text)
+                try Self.validateText(text)
                 self = .text(text, try StoredRaster(raster, write: write))
             case .shape(let shape, let raster):
                 try Self.validateCubicShape(shape)
@@ -405,8 +411,9 @@ private struct StoredLayer: Codable {
             }
         }
 
-        private static func validateTextRuns(_ text: TextContent) throws {
+        private static func validateText(_ text: TextContent) throws {
             guard text.hasValidStoredTextRuns else { throw IOError.corrupt("invalid text runs") }
+            guard text.hasValidStoredSpacing else { throw IOError.corrupt("invalid paragraph spacing") }
         }
 
         private static func validateCubicShape(_ shape: ShapeContent) throws {
@@ -434,7 +441,10 @@ private struct StoredLayer: Codable {
                 guard features.contains(NativeDocument.textRunsFeature) || !text.hasStoredTextRuns else {
                     throw IOError.corrupt("character style overrides require the text-runs feature")
                 }
-                try Self.validateTextRuns(text)
+                guard features.contains(NativeDocument.textCapsScaleSpacingFeature) || !text.hasCapsScaleOrSpacing else {
+                    throw IOError.corrupt("caps, letter scale and paragraph spacing require the text-caps-scale-spacing feature")
+                }
+                try Self.validateText(text)
                 return .text(text, rendered: try raster.raster(read: read))
             case .shape(let shape, let raster):
                 guard features.contains(NativeDocument.cubicShapesFeature) || !shape.kind.isCubicPath else {

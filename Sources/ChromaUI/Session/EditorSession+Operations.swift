@@ -291,6 +291,8 @@ public extension EditorSession {
     /// Text/shape edits: re-renders the layer's raster cache.
     func updateText(_ id: LayerID, _ text: TextContent, commit name: String?) {
         if let reason = toolUnavailableReason(.text) ?? document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
+        if case .text(let old, _)? = committedDocument.layer(id)?.content, text.boxSize != old.boxSize,
+           let reason = document.layer(id).flatMap(Self.shapeLockReason) { showMessage(reason); return }
         // The open editor follows its layer, so editing that layer's text keeps the edit going.
         endPendingToolEdits(sparing: id == textEditingLayerID ? .text : nil)
         let text = text.mappingColors(document.constrainColor)
@@ -339,7 +341,7 @@ public extension EditorSession {
         }
     }
 
-    /// Why a shape can't be moved or resized (nil: it can).
+    /// Why a shape or a paragraph's box can't be moved or resized (nil: it can).
     static func shapeLockReason(_ layer: Layer) -> String? {
         layer.shapeLockReason
     }

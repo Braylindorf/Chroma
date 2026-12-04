@@ -22,7 +22,7 @@ enum PropertiesEditors {
         case .adjustment(let a):
             AdjustmentLayerProperties(layer: layer, adjustment: a).id(layer.id)
         case .text(let t, _):
-            TextProperties(layerID: layer.id, text: t).disabled(because: EditorSession.contentLockReason(layer))
+            TextProperties(layerID: layer.id, text: t, boxLockReason: EditorSession.shapeLockReason(layer)).disabled(because: EditorSession.contentLockReason(layer))
         case .shape(let s, _):
             ShapeProperties(layerID: layer.id, shape: s, lockReason: EditorSession.shapeLockReason(layer))
                 .disabled(because: EditorSession.contentLockReason(layer))
@@ -103,6 +103,8 @@ private struct AdjustmentClipButton: View {
 private struct TextProperties: View {
     var layerID: LayerID
     var text: TextContent
+    /// Why a paragraph's box can't be resized (nil: it can).
+    var boxLockReason: String?
     @Environment(EditorSession.self) private var session
 
     var body: some View {
@@ -111,7 +113,7 @@ private struct TextProperties: View {
                 // Being edited on the canvas: the changes belong to that edit, character settings to its selection or caret.
                 TextEditorFields(text: Binding(get: { EditedTypeStyle.shared.style(of: layerID, in: session)?.text ?? edited.text },
                                                set: { session.restyleEditedText($0) }),
-                                 characters: edited.characters,
+                                 characters: edited.characters, boxLockReason: boxLockReason,
                                  target: { session.editedTypeTarget },
                                  setCharacters: { session.restyleEditedCharacter($0, of: $1) },
                                  onCommit: { session.finishRestylingEditedText() })
@@ -123,7 +125,7 @@ private struct TextProperties: View {
                 }) { v, commit in
                     session.updateText(layerID, v, commit: commit ? "Edit Type" : nil)
                 } content: { b, commit in
-                    TextEditorFields(text: b, characters: b.wrappedValue.characterSettings,
+                    TextEditorFields(text: b, characters: b.wrappedValue.characterSettings, boxLockReason: boxLockReason,
                                      setCharacters: { change, _ in b.wrappedValue = b.wrappedValue.settingCharacterStyle(change) },
                                      onCommit: commit)
                 }
@@ -137,6 +139,7 @@ private struct TextProperties: View {
 private struct TextEditorFields: View {
     @Binding var text: TextContent
     var characters: CharacterSettings
+    var boxLockReason: String?
     /// The letters `characters` are of, while type is edited on the canvas.
     var target: () -> EditedTypeTarget? = { nil }
     /// Changes the letters, or with a target only while it is the current one.
@@ -156,6 +159,19 @@ private struct TextEditorFields: View {
                            range: range, precision: precision, unit: unit,
                            perPoint: slider == nil ? 1 : (range.upperBound - range.lowerBound) / 300, slider: slider, help: help,
                            set: { set(attribute, $0) }, onCommit: onCommit)
+    }
+
+    private func percent(_ label: String, _ attribute: WritableKeyPath<TextRunStyle, Double?>, help: String) -> CharacterNumberRow {
+        let range = TextRunStyle.scaleRange
+        return CharacterNumberRow(label: label, value: characters.shared[keyPath: attribute].map { $0 * 100 },
+                                  first: (characters.first[keyPath: attribute] ?? 1) * 100, range: range.lowerBound * 100...range.upperBound * 100,
+                                  precision: 1, unit: "%", perPoint: 1, help: help, set: { set(attribute, $0 / 100) }, onCommit: onCommit)
+    }
+
+    /// A number of the paragraph's, which is never mixed.
+    private func length(_ label: String, _ value: Double, _ range: ClosedRange<Double>, help: String, set: @escaping (Double) -> Void) -> CharacterNumberRow {
+        CharacterNumberRow(label: label, value: value, first: value, range: range, precision: 1, unit: "px", perPoint: 1, help: help,
+                           set: set, onCommit: onCommit)
     }
 
     private func toggle(_ label: String, _ attribute: WritableKeyPath<TextRunStyle, Bool?>, help: String) -> CharacterToggle {
@@ -190,11 +206,29 @@ private struct TextEditorFields: View {
                               set: { set(\.color, $0, of: $1) }, onCommit: onCommit)
             number("Tracking", \.tracking, -1000...10000, unit: "‰", slider: .linear, help: "Space between letters, in thousandths of the size")
             number("Baseline", \.baselineShift, -1296...1296, precision: 1, unit: "px", help: "How far letters sit above the line. Below zero lowers them.")
+            percent("Horizontal scale", \.horizontalScale, help: "Width of the letters. 100% is the font's own.")
+            percent("Vertical scale", \.verticalScale, help: "Height of the letters. 100% is the font's own.")
+            ChromaMenuPicker(label: "Caps", selection: Binding(get: { characters.shared.caps }, set: { if let caps = $0 { set(\.caps, caps, commit: true) } })) {
+                Text("None").tag(TextCaps?.some(.normal))
+                Text("All caps").tag(TextCaps?.some(.all))
+                Text("Small caps").tag(TextCaps?.some(.small))
+                if characters.shared.caps == nil { Text("Mixed").tag(TextCaps?.none) }
+            }
+            .help(characters.shared.caps == nil ? "Mixed. Choose how to show them all." : "Show letters as capitals. The text keeps what you typed.")
             NumericSliderRow(label: "Line spacing", value: $text.lineSpacing, range: 0.5...4, precision: 2, unit: "×", onCommit: onCommit)
         }
         PanelSection(title: "Paragraph") {
             ChromaSegmented("Alignment", selection: Binding(get: { text.alignment }, set: { text.alignment = $0; onCommit() }),
                             options: [(TextAlign.left, "Left"), (.center, "Center"), (.right, "Right"), (.justified, "Justify")])
+            length("Space before", text.spaceBefore, 0...1296, help: "Space above each paragraph, except the first") { text.spaceBefore = $0 }
+            length("Space after", text.spaceAfter, 0...1296, help: "Space below each paragraph, except the last") { text.spaceAfter = $0 }
+            if let box = text.boxSize {
+                Group {
+                    length("Box width", box.width, 1...maxDocumentSide, help: boxLockReason ?? "Width of the text box. Lines wrap to it.") { text.boxSize?.width = $0 }
+                    length("Box height", box.height, 1...maxDocumentSide, help: boxLockReason ?? "Height of the text box. Lines below it are hidden.") { text.boxSize?.height = $0 }
+                }
+                .disabled(because: boxLockReason)
+            }
             HStack(spacing: Theme.space4) {
                 toggle("Underline", \.isUnderlined, help: "Draw a line under the letters")
                 toggle("Strikethrough", \.isStrikethrough, help: "Draw a line through the letters")
@@ -220,15 +254,21 @@ private extension TextContent {
                !runs.contains(where: { $0.style[keyPath: attribute] != nil }) { return value }
             return nil
         }
-        let shift = characterSettings.shared.baselineShift
+        let edited = characterSettings.shared, old = before.characterSettings.shared
+        /// For the attributes the layer has no stored value for.
+        func shared<V: Equatable>(_ attribute: KeyPath<TextRunStyle, V?>) -> V? {
+            edited[keyPath: attribute] != old[keyPath: attribute] ? edited[keyPath: attribute] : nil
+        }
         result = result.settingCharacterStyle(TextRunStyle(
             fontName: changed(\.fontName, \.fontName), fontSize: changed(\.fontSize, \.fontSize),
             color: changed(\.color, \.color), tracking: changed(\.tracking, \.tracking),
             isUnderlined: changed(\.isUnderlined, \.isUnderlined),
             isStrikethrough: changed(\.isStrikethrough, \.isStrikethrough),
-            baselineShift: shift != before.characterSettings.shared.baselineShift ? shift : nil
+            baselineShift: shared(\.baselineShift), caps: shared(\.caps),
+            horizontalScale: shared(\.horizontalScale), verticalScale: shared(\.verticalScale)
         ))
         carry(\.alignment); carry(\.lineSpacing); carry(\.antialiased)
+        carry(\.spaceBefore); carry(\.spaceAfter)
         carry(\.origin); carry(\.boxSize); carry(\.transform)
         return result
     }

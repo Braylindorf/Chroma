@@ -297,10 +297,13 @@ remain multiples of 1/255.
    to the text. The options bar passes on only settings that change, so Undo and Redo in the editor put the bar's back
    with the text.
 
-   **Character settings go to the selection**, from either place: font, size, color, tracking, baseline shift, underline
-   and strikethrough (the options bar has the first three). The selection is widened to whole characters, and with every
-   letter selected the layer's own settings change. At a caret they style what is typed next (`caretStyle`) until the
-   caret moves away. Typing over letters takes the style of the first one. Paragraph settings are always the layer's.
+   **Character settings go to the selection**, from either place: font, size, color, tracking, baseline shift, caps,
+   horizontal and vertical scale, underline and strikethrough (the options bar has the first three). The selection is
+   widened to whole characters, and with every letter selected the layer's own settings change. At a caret they style
+   what is typed next (`caretStyle`) until the caret moves away. Typing over letters takes the style of the first one.
+   Paragraph settings are always the layer's:
+   alignment, line spacing, the space before and after paragraphs, and the size of a paragraph's box. A position lock
+   refuses a new box size. While a box handle is dragged the canvas shows the size, and Properties gets it at the end.
    A click in the text can move the selection before the control it leaves has finished, so a control that stays open
    must not write its last value then: the number fields write only as a number is typed, and the color picker passes
    the `EditedTypeTarget` it opened with. Copy and paste carry plain text.
@@ -460,9 +463,10 @@ for native CMYK plates.
 `TextContent` holds base character settings and optional UTF-16 runs. Range edits preserve unrelated
 attributes. Replacement inherits the character style before the insertion, or the first character's
 style at the start. Whole-layer character commands clear the corresponding override from every run.
-A baseline shift has no base value, so a whole-layer shift is a run over all the text. `characterStyle(in:)` leaves a mixed
-attribute nil, which the controls in `CharacterControls.swift` show as mixed.
-Image resizing scales run sizes and baseline shifts with the base font; affine transforms apply to the
+Baseline shift, caps and the letter scales have no stored base value, so setting one for the whole layer makes a run over
+all the text. `characterStyle(in:)` leaves a mixed attribute nil, which the controls in `CharacterControls.swift` show as
+mixed.
+Image resizing scales run sizes, baseline shifts and paragraph spacing with the base font; affine transforms apply to the
 laid-out glyphs. Profile and mode edits convert base and run colors together.
 
 ### Type to a path or a shape

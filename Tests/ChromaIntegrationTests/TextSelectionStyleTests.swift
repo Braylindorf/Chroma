@@ -414,7 +414,7 @@ import Testing
     // MARK: Support
 
     /// One text layer in a session, with the inline editor open on it.
-    @MainActor private final class Edit {
+    @MainActor final class Edit {
         static let origin = CGPoint(x: 20, y: 60)
         let session: EditorSession
         let id: LayerID
@@ -424,7 +424,7 @@ import Testing
         var editor: InlineTextEditorController { opened! }
         private var panel: HostedPanel?
 
-        init(_ string: String, mode: Mode = .rgb8, editing: Bool = true) throws {
+        init(_ string: String, mode: Mode = .rgb8, box: CGSize? = nil, locks: LayerLocks = [], editing: Bool = true) throws {
             _ = NSApplication.shared
             let defaults = TestDefaults.make("text-selection-style")
             let app = AppModel(swatchDefaults: defaults)
@@ -436,8 +436,10 @@ import Testing
             case .rgb32: .rgba32f
             }
             var document = Document(size: IntSize(width: 500, height: 200), pixelFormat: pixels)
-            let text = TextContent(string: string, fontSize: 30, origin: Self.origin)
-            let layer = Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: document.colorSpace, format: pixels)))
+            var text = TextContent(string: string, fontSize: 30, origin: Self.origin)
+            text.boxSize = box
+            var layer = Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: document.colorSpace, format: pixels)))
+            layer.locks = locks
             document.layers = [layer]
             document.setActiveLayer(layer.id)
             if mode == .grayscale { document.convertColorMode(to: .grayscale, depth: .eight) }
@@ -452,7 +454,7 @@ import Testing
         }
 
         func close() {
-            session.endTextEditing(commit: false)
+            if opened != nil { session.endTextEditing(commit: false) }
             panel?.close()
         }
 
@@ -476,6 +478,23 @@ import Testing
             panel = hosted
             try #require(hosted.wait { hosted.field("Size") != nil }, "Properties shows no type settings")
             return hosted
+        }
+
+        /// Chooses an item of a menu in the panel. The menu is built from the same views without showing it.
+        func choose(_ title: String, from name: String, in panel: HostedPanel) -> Bool {
+            guard let layer = session.document.layer(id), panel.elements.contains(where: { $0.label == name && $0.isEnabled }) else { return false }
+            let prefs = CanvasPreferences(defaults: TestDefaults.make("text-selection-style-menu"))
+            let root = NSHostingMenu(rootView: PropertiesEditors.content(for: layer).environment(session).environment(session.app).environment(prefs))
+            root.update()
+            for menu in root.items.compactMap(\.submenu) {
+                menu.update()
+                let index = menu.indexOfItem(withTitle: title)
+                guard index >= 0, menu.items[index].isEnabled else { continue }
+                menu.performActionForItem(at: index)
+                for _ in 0..<3 { panel.settle() }
+                return true
+            }
+            return false
         }
 
         func press(_ label: String, in panel: HostedPanel) -> Bool {

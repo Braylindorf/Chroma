@@ -310,6 +310,20 @@ runs supply Core Text with font, tracking and baseline attributes. The renderer 
 their decoration bars in the destination drawing space, including the associated Float32 intermediate for
 exact UInt16. Uniform text uses the single-color line drawing path.
 
+Caps change the letters Core Text gets, never the stored string. `DrawnText` builds them and, where a capital is longer
+than its letter (ß, ﬁ), the map between the two. Core Text's indices count drawn letters and every public `TextLayout`
+index counts typed ones, so convert with `drawn(_:)` and `typed(_:)`. Small caps use the font's own small capitals for the
+letters it has them for. Other letters are capitals at `SmallCapitals.reduction` of the size, which keep the line height,
+tracking and decoration bars of the full size.
+
+A run's horizontal and vertical scale is its font's matrix. Advances, metrics, glyph outlines and fallback fonts include
+it, but `CTRunGetPositions` doesn't and `CTRunDraw` ignores it. Code that places glyphs multiplies the positions by
+`CTRunGetTextMatrix`, and stretched runs draw through a stretched context.
+
+The space between two paragraphs is the first one's space after plus the second one's space before. It lies between their
+lines, outside both, and isn't multiplied by the line spacing. A line separator (U+2028) starts a line of the same
+paragraph, so it has none.
+
 `TextOutline` turns what the renderer draws into closed cubic contours in document pixels: the glyphs of the same runs at
 the same positions, and the bars as rectangles. Every contour winds the same way around what it fills, whatever its font
 does, because a nonzero fill would otherwise have a hole where letters or bars cross. A glyph drawn from a picture, an

@@ -175,6 +175,20 @@ public struct TextContent: Codable, Sendable, Equatable {
     /// Extra transform applied about `origin` (from Free Transform).
     public var transform: CGAffineTransform
 
+    /// Space above each paragraph but the first and below each but the last, in document pixels, from 0 to `maxSpace`.
+    /// The optional storage omits the keys for text without any.
+    public var spaceBefore: Double {
+        get { storedSpaceBefore ?? 0 }
+        set { storedSpaceBefore = newValue > 0 ? min(newValue, Self.maxSpace) : nil }
+    }
+    public var spaceAfter: Double {
+        get { storedSpaceAfter ?? 0 }
+        set { storedSpaceAfter = newValue > 0 ? min(newValue, Self.maxSpace) : nil }
+    }
+    static let maxSpace = 1e6
+    private(set) var storedSpaceBefore: Double?
+    private(set) var storedSpaceAfter: Double?
+
     /// Sorted, nonoverlapping UTF-16 overrides. The optional storage omits the key for uniform text.
     public var runs: [TextRun] { storedRuns ?? [] }
     var storedRuns: [TextRun]?
@@ -182,6 +196,7 @@ public struct TextContent: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case string, fontName, fontSize, color, alignment, lineSpacing, tracking, isUnderlined, isStrikethrough
         case antialiased, origin, boxSize, transform
+        case storedSpaceBefore = "spaceBefore", storedSpaceAfter = "spaceAfter"
         case storedRuns = "runs"
     }
 

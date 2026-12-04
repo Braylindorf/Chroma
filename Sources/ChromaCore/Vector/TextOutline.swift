@@ -68,6 +68,8 @@ package struct TextOutline: Equatable, Sendable {
                 var positions = [CGPoint](repeating: .zero, count: count)
                 CTRunGetGlyphs(run, CFRange(), &glyphs)
                 CTRunGetPositions(run, CFRange(), &positions)
+                // A stretched font's glyphs are already stretched, and their positions aren't.
+                let scale = CTRunGetTextMatrix(run)
                 let font = attributes[kCTFontAttributeName] as! CTFont
                 let face = faces[ObjectIdentifier(font)] ?? GlyphOutlines(font)
                 faces[ObjectIdentifier(font)] = face
@@ -80,8 +82,8 @@ package struct TextOutline: Equatable, Sendable {
                     }
                     guard !glyph.isEmpty else { continue }
                     // Glyphs are y-up from their position on the baseline.
-                    let place = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: line.x + positions[i].x,
-                                                  ty: line.baseline - positions[i].y)
+                    let place = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: line.x + positions[i].x * scale.a,
+                                                  ty: line.baseline - positions[i].y * scale.d)
                     try add(glyph, through: place, color)
                 }
             }
@@ -107,6 +109,7 @@ package struct TextOutline: Equatable, Sendable {
             var index = 0
             CTRunGetStringIndices(run, CFRange(location: glyph, length: 1), &index)
             let string = layout.text.string as NSString
+            index = layout.typed(index)
             guard (0..<string.length).contains(index) else { return "A character" }
             return string.substring(with: string.rangeOfComposedCharacterSequence(at: index))
         }

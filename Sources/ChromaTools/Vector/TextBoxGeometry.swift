@@ -63,12 +63,14 @@ public enum TextBoxGeometry {
     }
 
     /// Paragraph text → point text. Each soft wrap becomes a line break so the lines read as they did.
-    /// Text that overflowed the box is kept and shows below it.
+    /// Text that overflowed the box is kept and shows below it. With paragraph spacing the breaks are line separators,
+    /// which start no paragraph.
     public static func toPoint(_ text: TextContent) -> TextContent {
         guard let box = text.boxSize else { return text }
         let layout = TextLayout(text)
         let ns = text.string as NSString
         var out = text
+        let lineBreak = text.spaceBefore + text.spaceAfter > 0 ? "\u{2028}" : "\n"
         if text.runs.isEmpty {
             var string = ""
             for line in layout.lines where line.range.length > 0 {
@@ -77,7 +79,7 @@ public enum TextBoxGeometry {
                     while let last = piece.unicodeScalars.last, last == " " || last == "\t" {
                         piece.unicodeScalars.removeLast()
                     }
-                    piece += "\n"
+                    piece += lineBreak
                 }
                 string += piece
             }
@@ -87,7 +89,7 @@ public enum TextBoxGeometry {
             for line in layout.lines.reversed() where !line.endsParagraph {
                 let end = NSMaxRange(line.range)
                 let trimmed = trailingSpaces(in: line.range, string: ns)
-                out = out.replacingCharacters(in: NSRange(location: end - trimmed, length: trimmed), with: "\n")
+                out = out.replacingCharacters(in: NSRange(location: end - trimmed, length: trimmed), with: lineBreak)
             }
         }
         out.boxSize = nil

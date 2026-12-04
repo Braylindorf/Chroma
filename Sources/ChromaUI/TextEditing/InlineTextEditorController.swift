@@ -291,6 +291,10 @@ public final class InlineTextEditorController {
         result.lineSpacing = style.lineSpacing
         result.alignment = style.alignment
         result.antialiased = style.antialiased
+        result.spaceBefore = style.spaceBefore
+        result.spaceAfter = style.spaceAfter
+        if text.boxSize != nil, let box = style.boxSize,
+           session?.document.layer(layerID).flatMap(EditorSession.shapeLockReason) == nil { result.boxSize = box }
         guard result != text else { return }
         recordStep(.panelSetting)
         restyled(result, caretStyle: caretStyle)
@@ -332,9 +336,10 @@ public final class InlineTextEditorController {
         }
     }
 
-    /// Shows the panel the settings at the selection or caret.
+    /// Shows the panel the settings at the selection or caret. While a box handle is dragged the canvas shows the size,
+    /// and the panel gets it at the end.
     private func publishStyle() {
-        guard !isEnded, let session else { return }
+        guard !isEnded, boxResize == nil, let session else { return }
         let characters = caretStyle.map { CharacterSettings(shared: $0, first: $0) } ?? text.characterSettings(in: styledRange)
         EditedTypeStyle.shared.publish(text, characters, of: layerID, in: session)
     }
@@ -478,6 +483,7 @@ public final class InlineTextEditorController {
 
     func endBoxResize() {
         boxResize = nil
+        publishStyle()
         snapFeedback = nil
         openStep = nil
         session?.invalidateOverlay()

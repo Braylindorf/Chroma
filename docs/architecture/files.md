@@ -91,7 +91,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 
 | Version emitted | First matching condition in [`NativeDocument.write`](../../Sources/ChromaIO/NativeDocument.swift) |
 | --- | --- |
-| 1.9 | Cubic shape layers declare `cubic-shapes`. Text layers with character overrides declare `text-runs`. |
+| 1.9 | Cubic shape layers declare `cubic-shapes`. Text layers with character overrides declare `text-runs`, and those with caps, letter scale or paragraph spacing `text-caps-scale-spacing`. |
 | 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
 | 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents, including the retained plane of a destructively cropped vector cache. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
@@ -124,7 +124,9 @@ ICC, tile and mask checks. Cubic shapes use the `cubicPath` kind and require `cu
 groups. Each outline is limited to 65,536 subpaths and 65,536 total anchors. Its coordinates and handles
 must be finite with magnitude at most one billion document pixels. Text overrides use the optional
 `runs` key. The reader requires `text-runs` for that key and rejects ranges outside the string, ranges that
-split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A layer’s optional `vectorMask`
+split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A run's `caps`, `horizontalScale`
+and `verticalScale` and a text's `spaceBefore` and `spaceAfter` require `text-caps-scale-spacing`. The scales are 0.01 to
+10, and the spaces are omitted when zero. A layer’s optional `vectorMask`
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
 projective mapping. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. Pattern Fill layers require `pattern-fills`

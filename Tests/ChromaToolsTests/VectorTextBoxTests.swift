@@ -79,6 +79,26 @@ private func ink(_ t: TextContent) -> IntRect? { TextRenderer.render(t, colorSpa
         }
     }
 
+    /// A wrap isn't a new paragraph, so the line it becomes gets no paragraph space.
+    @Test func paragraphToPointKeepsTheSpacingWhereItWas() throws {
+        for styled in [false, true] {
+            var t = paragraph(sentence + "\nAnd a second paragraph that wraps", height: 600)
+            t.spaceBefore = 9
+            t.spaceAfter = 14
+            if styled { t = t.applyingCharacterStyle(.init(caps: .all, horizontalScale: 0.8), to: NSRange(location: 4, length: 11)) }
+            let point = TextBoxGeometry.toPoint(t)
+            let a = TextLayout(t), b = TextLayout(point)
+            #expect(a.lines.count == b.lines.count && a.lines.count > 3)
+            let same = zip(a.lines, b.lines).allSatisfy { abs($0.baseline - $1.baseline) < 0.01 }
+            #expect(same)
+            let x = try #require(ink(t)), y = try #require(ink(point))
+            #expect(abs(x.y - y.y) <= 1 && abs(x.maxY - y.maxY) <= 1)
+            let second = a.lines[1].range.location
+            let caret = TextBoxGeometry.pointCaretIndex(second, in: t)
+            #expect((point.string as NSString).substring(from: caret).hasPrefix((t.string as NSString).substring(with: NSRange(location: second, length: 3))))
+        }
+    }
+
     @Test func roundTripKeepsTheText() {
         let t = paragraph("Short")
         let point = TextBoxGeometry.toPoint(t)

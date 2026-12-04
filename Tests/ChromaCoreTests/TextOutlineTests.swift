@@ -24,6 +24,7 @@ import Testing
     enum Case: String, CaseIterable {
         case point, pointCentered, pointRight, boxLeft, boxCentered, boxRight, boxJustified, justifiedRuns, overflow
         case tracked, tight, baselineShift, mixedFonts, boldItalic, fallbackFonts, underline, strikethrough, mixedBars
+        case allCaps, smallCaps, ownSmallCaps, wideLetters, tallLetters, spacedParagraphs
         case rightToLeft, bidirectional, combining, ligatures, curls, rotated, skewed, stretched, flipped, flippedRuns, tiny
 
         var content: TextContent {
@@ -53,6 +54,16 @@ import Testing
             case .mixedBars:
                 t = text("漢gy字 jogs", "HelveticaNeue", size: 40); t.isUnderlined = true; t.isStrikethrough = true; t.tracking = -60
                 return styled(t, 2..<6, .init(fontName: "TimesNewRomanPSMT", baselineShift: -6))
+            case .allCaps: t = text("straße ﬁn"); t.isUnderlined = true; return styled(t, 0..<9, .init(caps: .all))
+            case .smallCaps: t = text("Small Caps", "Georgia"); t.isUnderlined = true; return styled(t, 0..<10, .init(caps: .small))
+            case .ownSmallCaps: return styled(text("Small Caps", "HoeflerText-Regular"), 0..<10, .init(caps: .small))
+            case .wideLetters: t = text("wide 漢字"); t.isStrikethrough = true; return styled(t, 0..<7, .init(horizontalScale: 2.3))
+            case .tallLetters: t = text("tall and low"); t.isUnderlined = true
+                return styled(styled(t, 0..<4, .init(verticalScale: 2)), 9..<12, .init(horizontalScale: 1.4, verticalScale: 0.4))
+            case .spacedParagraphs:
+                t = text("The quick brown fox\njumps over the dog", size: 18, box: CGSize(width: 120, height: 200), .justified)
+                t.spaceBefore = 7; t.spaceAfter = 12.5
+                return t
             case .rightToLeft: return text("שלום עולם\nمرحبا بالعالم", box: nil, .right)
             case .bidirectional: t = text("abc שלום 12 مرحبا xyz", size: 24); t.isUnderlined = true
                 return styled(t, 5..<12, .init(fontSize: 31))

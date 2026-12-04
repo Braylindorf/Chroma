@@ -1,5 +1,14 @@
 import Foundation
 
+/// How letters are drawn, whatever was typed. The stored text keeps its own letters.
+public enum TextCaps: String, Codable, Sendable, CaseIterable {
+    case normal
+    /// Every letter as a capital.
+    case all
+    /// Lowercase letters as small capitals: the font's own, or its capitals made smaller.
+    case small
+}
+
 /// Optional character attributes. In a run, nil inherits the layer value. In a change, nil leaves the
 /// attribute alone. A range query returns nil for any attribute whose effective value is mixed.
 public struct TextRunStyle: Codable, Equatable, Sendable {
@@ -11,10 +20,18 @@ public struct TextRunStyle: Codable, Equatable, Sendable {
     public var isStrikethrough: Bool?
     /// Vertical distance above the unshifted baseline, in document pixels. The base value is zero.
     public var baselineShift: Double?
+    /// The base value is `normal`.
+    public var caps: TextCaps?
+    /// How far the letters are stretched from their size, in `scaleRange`. The base value is 1.
+    public var horizontalScale: Double?
+    public var verticalScale: Double?
+
+    public static let scaleRange = 0.01...10.0
 
     public init(fontName: String? = nil, fontSize: Double? = nil, color: RGBA? = nil,
                 tracking: Double? = nil, isUnderlined: Bool? = nil, isStrikethrough: Bool? = nil,
-                baselineShift: Double? = nil) {
+                baselineShift: Double? = nil, caps: TextCaps? = nil,
+                horizontalScale: Double? = nil, verticalScale: Double? = nil) {
         self.fontName = fontName
         self.fontSize = fontSize
         self.color = color
@@ -22,13 +39,18 @@ public struct TextRunStyle: Codable, Equatable, Sendable {
         self.isUnderlined = isUnderlined
         self.isStrikethrough = isStrikethrough
         self.baselineShift = baselineShift
+        self.caps = caps
+        self.horizontalScale = horizontalScale
+        self.verticalScale = verticalScale
     }
 
     /// These attributes, with `base` for the ones left nil.
     package func over(_ base: Self) -> Self {
         Self(fontName: fontName ?? base.fontName, fontSize: fontSize ?? base.fontSize, color: color ?? base.color,
              tracking: tracking ?? base.tracking, isUnderlined: isUnderlined ?? base.isUnderlined,
-             isStrikethrough: isStrikethrough ?? base.isStrikethrough, baselineShift: baselineShift ?? base.baselineShift)
+             isStrikethrough: isStrikethrough ?? base.isStrikethrough, baselineShift: baselineShift ?? base.baselineShift,
+             caps: caps ?? base.caps, horizontalScale: horizontalScale ?? base.horizontalScale,
+             verticalScale: verticalScale ?? base.verticalScale)
     }
 
     func subtracting(_ base: Self) -> Self {
@@ -37,7 +59,10 @@ public struct TextRunStyle: Codable, Equatable, Sendable {
              tracking: tracking == base.tracking ? nil : tracking,
              isUnderlined: isUnderlined == base.isUnderlined ? nil : isUnderlined,
              isStrikethrough: isStrikethrough == base.isStrikethrough ? nil : isStrikethrough,
-             baselineShift: baselineShift == base.baselineShift ? nil : baselineShift)
+             baselineShift: baselineShift == base.baselineShift ? nil : baselineShift,
+             caps: caps == base.caps ? nil : caps,
+             horizontalScale: horizontalScale == base.horizontalScale ? nil : horizontalScale,
+             verticalScale: verticalScale == base.verticalScale ? nil : verticalScale)
     }
 
     func shared(with other: Self) -> Self {
@@ -46,10 +71,20 @@ public struct TextRunStyle: Codable, Equatable, Sendable {
              tracking: tracking == other.tracking ? tracking : nil,
              isUnderlined: isUnderlined == other.isUnderlined ? isUnderlined : nil,
              isStrikethrough: isStrikethrough == other.isStrikethrough ? isStrikethrough : nil,
-             baselineShift: baselineShift == other.baselineShift ? baselineShift : nil)
+             baselineShift: baselineShift == other.baselineShift ? baselineShift : nil,
+             caps: caps == other.caps ? caps : nil,
+             horizontalScale: horizontalScale == other.horizontalScale ? horizontalScale : nil,
+             verticalScale: verticalScale == other.verticalScale ? verticalScale : nil)
     }
 
     var isEmpty: Bool { self == Self() }
+
+    /// The attributes the layer has no stored value for. Over all the letters they are a run.
+    var withoutStoredBase: Self {
+        Self(baselineShift: baselineShift, caps: caps, horizontalScale: horizontalScale, verticalScale: verticalScale)
+    }
+
+    var hasCapsOrScale: Bool { caps != nil || horizontalScale != nil || verticalScale != nil }
 
     var isValidForStorage: Bool {
         let limit = 1e6
@@ -57,6 +92,7 @@ public struct TextRunStyle: Codable, Equatable, Sendable {
         if let fontSize, !(0...limit).contains(fontSize) || fontSize == 0 { return false }
         if let tracking, !(abs(tracking) <= limit) { return false }
         if let baselineShift, !(abs(baselineShift) <= limit) { return false }
+        for scale in [horizontalScale, verticalScale].compactMap({ $0 }) where !Self.scaleRange.contains(scale) { return false }
         if let color, ![color.r, color.g, color.b].allSatisfy({ abs($0) <= Float(limit) })
             || !(0...1).contains(color.a) { return false }
         return true
@@ -78,7 +114,8 @@ extension TextContent {
     /// The layer's inherited character attributes.
     public var baseCharacterStyle: TextRunStyle {
         TextRunStyle(fontName: fontName, fontSize: fontSize, color: color, tracking: tracking,
-                     isUnderlined: isUnderlined, isStrikethrough: isStrikethrough, baselineShift: 0)
+                     isUnderlined: isUnderlined, isStrikethrough: isStrikethrough, baselineShift: 0,
+                     caps: .normal, horizontalScale: 1, verticalScale: 1)
     }
 
     /// The layer with normalized overrides. Earlier starts take precedence when ranges overlap,
@@ -207,8 +244,8 @@ extension TextContent {
         return result.withRuns(left)
     }
 
-    /// Sets layer-wide attributes and removes those overrides throughout the text. Baseline shift has
-    /// no stored base value, so a supplied shift is applied uniformly through a run.
+    /// Sets layer-wide attributes and removes those overrides throughout the text. Baseline shift, caps and
+    /// the letter scales have no stored base value, so they are applied uniformly through a run.
     public func settingCharacterStyle(_ changes: TextRunStyle) -> Self {
         guard !changes.isEmpty else { return self }
         var result = self
@@ -229,11 +266,7 @@ extension TextContent {
             if changes.isStrikethrough != nil { updated.style.isStrikethrough = nil }
             return updated
         })
-        if let shift = changes.baselineShift {
-            return result.applyingCharacterStyle(.init(baselineShift: shift),
-                                                 to: NSRange(location: 0, length: string.utf16.count))
-        }
-        return result
+        return result.applyingCharacterStyle(changes.withoutStoredBase, to: NSRange(location: 0, length: string.utf16.count))
     }
 
     /// Transforms the base and explicit colors together, retaining each run's other attributes.
@@ -248,11 +281,13 @@ extension TextContent {
         })
     }
 
-    /// Scales the point sizes and baseline shifts in document pixels.
+    /// Scales the point sizes, baseline shifts and paragraph spacing in document pixels.
     public func scalingCharacterSizes(by factor: Double) -> Self {
         var result = self
         result.storedRuns = nil
         result.fontSize *= factor
+        result.spaceBefore *= factor
+        result.spaceAfter *= factor
         return result.withRuns(runs.map { run in
             var updated = run
             updated.style.fontSize = run.style.fontSize.map { $0 * factor }
@@ -267,6 +302,16 @@ extension TextContent {
     }
 
     package var hasStoredTextRuns: Bool { storedRuns != nil }
+
+    /// Whether the text has caps, letter scale or paragraph spacing.
+    package var hasCapsScaleOrSpacing: Bool {
+        storedSpaceBefore != nil || storedSpaceAfter != nil || runs.contains { $0.style.hasCapsOrScale }
+    }
+
+    /// Native files store spacing only where there is some.
+    package var hasValidStoredSpacing: Bool {
+        [storedSpaceBefore, storedSpaceAfter].compactMap { $0 }.allSatisfy { $0 > 0 && $0 <= Self.maxSpace }
+    }
 
     /// Native files must carry canonical ranges and bounded values. Decoding preserves the original
     /// data until this check can reject corrupt input.
