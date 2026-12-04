@@ -1,4 +1,4 @@
-// File ▸ Export ▸ Export Slices…: writes each user slice of the flattened image as its own PNG, JPEG or TIFF in a
+// File ▸ Export ▸ Export Slices…: writes each user slice of the flattened image as its own image in a
 // chosen folder, named `<document>-<slice name or number>`. The files go through the ordinary export path
 // (`DocumentActions.exportDocument`) on a cropped copy, so mode gates and encoders are the same as Export As.
 import AppKit
@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 
 enum SliceExport {
     /// The formats Export Slices writes.
-    nonisolated static let formats: [ExportFormat] = [.png, .jpeg, .tiff]
+    nonisolated static let formats: [ExportFormat] = [.png, .jpeg, .tiff, .avif]
 
     /// Why Export Slices can't run, or nil.
     static func unavailableReason(colorMode: ColorMode, slices: [Slice]) -> String? {
@@ -65,7 +65,7 @@ enum SliceExport {
             ?? ExportFormat.png.unavailableReason(in: document.colorMode) {
             throw IOError.unsupportedFormat(reason)
         }
-        guard formats.contains(format) else { throw IOError.unsupportedFormat("Choose PNG, JPEG or TIFF.") }
+        guard formats.contains(format) else { throw IOError.unsupportedFormat("\(format.displayName) slice export") }
         var written: [URL] = []
         for (slice, url) in destinations(document.slices, baseName: baseName, format: format, in: folder) {
             try Task.checkCancellation()
@@ -91,7 +91,7 @@ enum SliceExport {
     enum Batch: Sendable {
         case slices, artboards
 
-        var formats: [ExportFormat] { self == .slices ? SliceExport.formats : [.png, .jpeg] }
+        var formats: [ExportFormat] { self == .slices ? SliceExport.formats : ArtboardExport.formats }
 
         var singular: String { self == .slices ? "slice" : "artboard" }
         var plural: String { singular + "s" }
@@ -167,9 +167,9 @@ enum SliceExport {
             let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
             Task {
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result { try batch.write(document, baseName: baseName, format: format, options: options, to: folder) }
-                }.value
+                let result = await DocumentActions.runExport(format: format) {
+                    try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
+                }
                 switch result {
                 case .success(let urls):
                     s.showMessage("Exported \(urls.count) \(item) to “\(folder.lastPathComponent)”")

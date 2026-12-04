@@ -8,10 +8,9 @@ import UniformTypeIdentifiers
 
 // MARK: - Export
 
-/// The "16 bits per channel" switch for a format and document: what the exported file holds, and why the switch
-/// is disabled when the format or the document decides that.
+/// The higher-precision switch for a format and document, with the reason when the depth is fixed.
 struct ExportDepth: Equatable {
-    /// Whether the file holds 16 bits per channel.
+    /// Whether the format’s higher-precision option is selected.
     var isSixteenBit: Bool
     /// Why the switch can't change the file. Nil when it can.
     var fixedReason: String?
@@ -29,7 +28,7 @@ struct ExportDepth: Equatable {
         } else if keepsDepth {
             isSixteenBit = depth == .sixteen
             fixedReason = "\(format.displayName) keeps this document's \(depth.rawValue) bit\(depth == .one ? "" : "s") per channel."
-        } else if format == .png || format == .tiff || format == .psd {
+        } else if format == .png || format == .tiff || format == .psd || format == .avif {
             isSixteenBit = requested
             fixedReason = nil
         } else {
@@ -85,6 +84,10 @@ struct ExportDialog: View {
                     Toggle("Half float (16 bits per channel)", isOn: Binding(get: { depth.isSixteenBit }, set: { exrHalf = $0 }))
                         .toggleStyle(.chroma)
                         .help("Turn off to export full float (32 bits per channel).")
+                } else if format == .avif {
+                    Toggle("10 bits per color channel", isOn: $sixteenBit)
+                        .toggleStyle(.chroma)
+                        .help("AVIF uses 8-bit transparency. Turn off to export 8-bit color.")
                 } else {
                     Toggle("16 bits per channel", isOn: Binding(get: { depth.isSixteenBit }, set: { sixteenBit = $0 }))
                         .toggleStyle(.chroma)
@@ -101,7 +104,7 @@ struct ExportDialog: View {
                 Toggle(format.isHDR ? "Include RGB chromaticities" : "Embed color profile",
                        isOn: Binding(get: { profileValue ?? embedProfile }, set: { embedProfile = $0 }))
                     .toggleStyle(.chroma)
-                    .help(profileReason ?? "Include the color profile for the exported pixels.")
+                    .help(profileReason ?? (format == .avif ? "Turn off to use sRGB coding." : "Include the color profile for the exported pixels."))
                     .disabled(because: profileReason)
                 if let profileReason, profileValue == false || format.isHDR {
                     Text(profileReason).font(Theme.textLabel).foregroundStyle(Theme.muted)
@@ -137,7 +140,8 @@ struct ExportDialog: View {
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(session.displayName).\(format.fileExtension)"
-        if let t = format == .chroma ? DocumentIO.chromaType : UTType(filenameExtension: format.fileExtension) {
+        if let t = format == .chroma ? DocumentIO.chromaType
+            : format.imageIODestinationType ?? UTType(filenameExtension: format.fileExtension) {
             panel.allowedContentTypes = [t]
         }
         panel.canCreateDirectories = true
@@ -158,9 +162,9 @@ struct ExportDialog: View {
         session.afterPendingToolEdits {
             let doc = session.document
             Task {
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result { try DocumentActions.exportDocument(doc, format: format, options: options, to: url) }
-                }.value
+                let result = await DocumentActions.runExport(format: format) {
+                    try DocumentActions.exportDocument(doc, format: format, options: options, to: url)
+                }
                 isExporting = false
                 switch result {
                 case .success:

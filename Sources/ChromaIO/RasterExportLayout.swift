@@ -21,7 +21,8 @@ struct RasterExportLayout {
         let grayOutput = documentMode == .grayscale && (format == .jpeg || format == .png)
         let mode = format == .tiff || grayOutput ? documentMode : .rgb
         self.mode = mode
-        let requested = options.sixteenBit && (format == .png || format == .tiff) ? 16 : 8
+        // ImageIO encodes 16-bit AVIF input as 10-bit color with an independent alpha plane.
+        let requested = options.sixteenBit && (format == .png || format == .tiff || format == .avif) ? 16 : 8
         depth = format == .tiff ? (mode == .bitmap ? 1 : max(bitDepth.rawValue, requested)) : requested
         let monochrome = mode == .grayscale || mode == .bitmap
         exportProfile = monochrome ? (gray == nil ? .genericGray() : profile) : profile.rgbRepresentation
@@ -36,7 +37,8 @@ struct RasterExportLayout {
         }
         opaque = format == .jpeg || format == .bmp || mode == .bitmap
         channels = mode == .rgb ? 4 : space.numberOfComponents + (opaque ? 0 : 1)
-        // GIF, HEIC and WebP encoders require premultiplied input for transparency.
+        // GIF, HEIC and WebP encoders require premultiplied input for transparency. AVIF takes straight input,
+        // which keeps the color of faint pixels.
         premultiply = format == .gif || format == .heic || format == .webp
     }
 

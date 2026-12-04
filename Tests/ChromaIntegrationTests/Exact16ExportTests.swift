@@ -125,6 +125,31 @@ import zlib
         for c in 0..<3 { #expect(abs(Double(actual[c]) - Double(p[c]) / 65535) <= tolerance) }
     }
 
+    @Test(.enabled(if: (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains("public.avif") == true,
+                   "ImageIO has no AVIF encoder."))
+    func avifSliceUsesTheCropScaleAndProfile() async throws {
+        let size = IntSize(width: 37, height: 31)
+        let docProfile = WorkingColorProfile.displayP3
+        var document = Document(size: size, workingProfile: docProfile, background: RGBA(r: 0.7, g: 0.25, b: 0.1))
+        document.slices = [Slice(rect: IntRect(x: 3, y: 4, width: 17, height: 13), name: "crop")]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var options = ExportOptions()
+        options.scale = 0.5
+        options.sixteenBit = true
+        let snapshot = document
+        let exportOptions = options
+        let files = try await DocumentActions.runExport(format: .avif) {
+            try SliceExport.write(snapshot, baseName: "Image", format: .avif, options: exportOptions, to: folder)
+        }.get()
+        #expect(files.map(\.lastPathComponent) == ["Image-crop.avif"])
+        let doc = try DocumentIO.read(from: #require(files.first))
+        #expect(doc.size == IntSize(width: 9, height: 7))
+        #expect(doc.bitDepth == .sixteen)
+        #expect(doc.colorProfile.bytes == docProfile.bytes)
+    }
+
     static func image(_ url: URL) throws -> CGImage {
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))

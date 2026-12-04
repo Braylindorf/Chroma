@@ -31,10 +31,13 @@ enum RasterIO {
         }
     }
 
-    static func readTransferImage(_ data: Data, labTransfer: LabImageTransfer? = nil) throws -> Document {
+    static func readTransferImage(_ data: Data, labTransfer: LabImageTransfer? = nil,
+                                  fileExtension: String? = nil) throws -> Document {
         if let hdr = try HDRRaster.read(data) { return hdr }
         if let exact = try exactRows(data) { return exact }
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+              CGImageSourceGetType(source) != nil else {
+            if let fileExtension { throw IOError.unsupportedFormat(fileExtension) }
             throw IOError.corrupt("ImageIO could not read the clipboard image")
         }
         if let labTransfer, RasterICC.Container(CGImageSourceGetType(source).map { $0 as String } ?? "") == .tiff {
@@ -90,8 +93,14 @@ enum RasterIO {
         case (_, .lab): throw IOError.unsupportedFormat("Lab samples without a supported TIFF encoding")
         default: .rgb
         }
-        let depth = max(image.bitsPerComponent, properties[kCGImagePropertyDepth] as? Int ?? 0)
+        let jpeg2000 = container == .jpeg2000 ? try JPEG2000Header(data) : nil
+        let declaredDepth = max(jpeg2000?.depth ?? 0, properties[kCGImagePropertyDepth] as? Int ?? 0)
+        let depth = max(image.bitsPerComponent, declaredDepth)
         let floating = image.bitmapInfo.contains(.floatComponents)
+        if (container == .jpegXL || container == .jpeg2000), image.bitsPerComponent < declaredDepth {
+            let format = container == .jpegXL ? "JPEG XL" : "JPEG 2000"
+            throw IOError.unsupportedFormat("\(format) at this sample precision with the macOS decoder")
+        }
         let sourceDepth: BitDepth = depth > 16 || floating ? .thirtyTwo : (depth > 8 ? .sixteen : .eight)
         let bitDepth: BitDepth = mode == .bitmap ? .one : mode.clampedDepth(sourceDepth)
         let format = mode.pixelFormat(for: bitDepth)
@@ -99,7 +108,8 @@ enum RasterIO {
         let profile: WorkingColorProfile
         if mode == .rgb || (mode == .grayscale && bitDepth != .thirtyTwo) {
             let gray = mode == .grayscale
-            let bytes = hasAlternateColorTags ? try colorTag?.bytes(gray: gray) : try RasterICC.read(data, container: container)
+            let bytes = hasAlternateColorTags ? try colorTag?.bytes(gray: gray)
+                : try profileBytes(in: image, data: data, container: container, jpeg2000: jpeg2000)
             profile = try fileProfile(bytes, gray: gray, container: container, properties: properties, depth: bitDepth)
         } else {
             profile = .system(workingProfile(image.colorSpace, label: properties[kCGImagePropertyProfileName] as? String))
@@ -153,7 +163,7 @@ enum RasterIO {
         }
         var background = Layer(name: "Background", content: .pixels(RasterContent(surface: surface)))
         background.locks = [.position]
-        var document = Document(size: size, resolution: resolution(properties),
+        var document = Document(size: size, resolution: try jpeg2000?.resolution(in: data) ?? resolution(properties),
                                 workingProfile: profile, pixelFormat: surface.format, layers: [background])
         document.colorMode = mode
         document.bitDepth = bitDepth
@@ -183,10 +193,20 @@ enum RasterIO {
             guard image.colorSpace?.model == .rgb || image.colorSpace?.model == .indexed else {
                 return try decode(image, properties: properties, profile: profile)
             }
-            let bytes = try (tag ?? RasterColorTag.read(data, container: container, recognizeHDR: false))?.bytes(gray: false)
+            let bytes = container == .jpegXL ? image.colorSpace?.copyICCData() as Data?
+                : try (tag ?? RasterColorTag.read(data, container: container, recognizeHDR: false))?.bytes(gray: false)
             let original = try fileProfile(bytes, gray: false, container: container, properties: properties)
             return try decode(preservingTag(image, colorSpace: original.cgColorSpace), properties: properties, profile: profile)
         }()
+    }
+
+    private static func profileBytes(in image: CGImage, data: Data, container: RasterICC.Container,
+                                     jpeg2000: JPEG2000Header?) throws -> Data? {
+        // JPEG XL's characterization is coded into the compressed stream. The decoder's
+        // color space characterizes the samples it actually returned, including decoded XYB.
+        if container == .jpegXL { return image.colorSpace?.copyICCData() as Data? }
+        if let jpeg2000 { return try jpeg2000.profile(in: data) }
+        return try RasterICC.read(data, container: container)
     }
 
     private static func fileProfile(_ bytes: Data?, gray: Bool, container: RasterICC.Container,
@@ -390,18 +410,10 @@ enum RasterIO {
     }
 
     private static func destinationType(_ format: ExportFormat) throws -> UTType {
-        let type: UTType = switch format {
-        case .png: .png
-        case .jpeg: .jpeg
-        case .heic: .heic
-        case .tiff: .tiff
-        case .webp: .webP
-        case .gif: .gif
-        case .bmp: .bmp
-        default: throw IOError.writeFailed("layered export requires a document")
+        guard let type = format.imageIODestinationType else {
+            throw IOError.writeFailed("layered export requires a document")
         }
-        let types = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
-        guard types.contains(type.identifier) else {
+        guard ImageIOEncoders.identifiers.contains(type.identifier) else {
             throw IOError.unsupportedFormat("\(format.displayName) export on this version of macOS")
         }
         return type
@@ -415,7 +427,9 @@ enum RasterIO {
             metadata[kCGImagePropertyDPIHeight] = resolution
         }
         if format.supportsQuality {
-            metadata[kCGImageDestinationLossyCompressionQuality] = options.quality.isFinite ? clamp(options.quality, 0, 1) : 0.9
+            let quality = options.quality.isFinite ? clamp(options.quality, 0, 1) : 0.9
+            // ImageIO rejects AVIF at exactly 1.0. Keep the top of the slider in its lossy range.
+            metadata[kCGImageDestinationLossyCompressionQuality] = format == .avif ? min(quality, 0.9999) : quality
         }
         CGImageDestinationAddImage(destination, image, metadata as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
@@ -426,6 +440,32 @@ enum RasterIO {
     static func unit(_ value: Float) -> Float { value.isNaN ? 0 : clamp(value, 0, 1) }
 }
 
+
+private enum ImageIOEncoders {
+    static let identifiers = Set(CGImageDestinationCopyTypeIdentifiers() as? [String] ?? [])
+}
+
+extension ExportFormat {
+    package var imageIODestinationType: UTType? {
+        switch self {
+        case .png: .png
+        case .jpeg: .jpeg
+        case .heic: .heic
+        case .avif: DocumentIO.avifType
+        case .tiff: .tiff
+        case .webp: .webP
+        case .gif: .gif
+        case .bmp: .bmp
+        case .psd, .chroma, .exr, .hdr: nil
+        }
+    }
+
+    /// Formats whose availability varies with the set of installed ImageIO encoders.
+    package var hasPlatformEncoder: Bool {
+        guard self == .avif || self == .webp, let type = imageIODestinationType else { return true }
+        return ImageIOEncoders.identifiers.contains(type.identifier)
+    }
+}
 
 final class BufferCompositeSource: CompositeBandSource {
     private let buffer: PixelBuffer

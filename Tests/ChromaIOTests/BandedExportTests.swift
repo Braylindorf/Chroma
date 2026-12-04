@@ -35,6 +35,7 @@ import UniformTypeIdentifiers
         }
     }
 
+    @MainActor
     @Test(arguments: [ColorProfile.sRGB, .displayP3, .adobeRGB], [false, true])
     func flatExportsPreserveDecodedPixels(profile: ColorProfile, sixteenBit: Bool) throws {
         let pixels = fixture(transparent: true)

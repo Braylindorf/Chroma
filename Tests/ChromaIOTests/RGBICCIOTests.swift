@@ -66,6 +66,23 @@ import Testing
         }
     }
 
+    @MainActor
+    @Test(.enabled(if: (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains("public.avif") == true,
+                   "ImageIO has no AVIF encoder."))
+    func avifEmbedsTheExactCustomICC() throws {
+        let custom = try profile("custom")
+        let pixels = PixelBuffer(width: 19, height: 15, fill: RGBA(r: 0.32, g: 0.46, b: 0.53, a: 0.75))
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("custom.avif")
+            try DocumentIO.export(pixels, workingProfile: custom, resolution: 72, format: .avif, options: .init(), to: url)
+            #expect(try RasterICC.read(Data(contentsOf: url), container: .heif) == custom.bytes)
+            let result = try DocumentIO.read(from: url)
+            #expect(result.colorProfile.bytes == custom.bytes)
+            let raster = try #require(result.activeLayer?.raster)
+            expectPixel(raster.pixel(atDocument: IntPoint(x: 9, y: 7)), pixels.pixel(9, 7), tolerance: 0.025)
+        }
+    }
+
     @Test func legacyRGBKeepsItsNamedSpaceAndCodes() throws {
         let url = try #require(Bundle.module.url(forResource: "LegacyDisplayP3", withExtension: "chroma", subdirectory: "Fixtures"))
         let document = try DocumentIO.read(from: url)

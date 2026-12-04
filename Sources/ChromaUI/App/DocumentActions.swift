@@ -237,27 +237,28 @@ public enum DocumentActions {
 
     /// File ▸ Export ▸ Quick Export as PNG.
     public static func quickExportPNG(_ s: EditorSession) {
-        if let reason = s.quickPNGReason {
+        quickExport(s, format: .png)
+    }
+
+    static func quickExport(_ s: EditorSession, format: ExportFormat) {
+        if let reason = format.unavailableReason(in: s.menuFacts.colorMode) {
             s.showMessage(reason)
             return
         }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = s.displayName + ".png"
+        if let type = format.imageIODestinationType { panel.allowedContentTypes = [type] }
+        panel.nameFieldStringValue = s.displayName + "." + format.fileExtension
         let run: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
             s.endPendingToolEdits()
             let doc = s.committedDocument
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
             Task {
-                let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
-                    do {
-                        var options = ExportOptions()
-                        options.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
-                        try exportDocument(doc, format: .png, options: options, to: url)
-                        return .success(())
-                    } catch { return .failure(error) }
-                }.value
+                let result = await runExport(format: format) {
+                    var options = ExportOptions()
+                    options.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
+                    try exportDocument(doc, format: format, options: options, to: url)
+                }
                 switch result {
                 case .success: s.showMessage("Exported “\(url.lastPathComponent)”")
                 case .failure(let error):
@@ -269,9 +270,24 @@ public enum DocumentActions {
         if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: run) } else { run(panel.runModal()) }
     }
 
+    // The software AV1 encoder waits on dispatch work. Keep its synchronous calls
+    // off Swift's cooperative executor and limit AVIF writes to one at a time.
+    nonisolated private static let avifExportQueue = DispatchQueue(label: "com.bsuite.chroma.avif-export", qos: .userInitiated)
+
+    nonisolated static func runExport<Value: Sendable>(format: ExportFormat, _ write: @escaping @Sendable () throws -> Value) async
+        -> Result<Value, any Error> {
+        if format == .avif {
+            return await withCheckedContinuation { continuation in
+                avifExportQueue.async { continuation.resume(returning: Result(catching: write)) }
+            }
+        }
+        return await Task.detached(priority: .userInitiated) { Result(catching: write) }.value
+    }
+
     /// Runs on the file worker with the snapshot captured by the initiating action.
     nonisolated static func exportDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
                                            to url: URL) throws {
+        if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
         if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
             return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
         }

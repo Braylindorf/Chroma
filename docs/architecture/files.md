@@ -14,7 +14,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
 | Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports and PSB go through Save As. |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
-| Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExportPNG`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
+| Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, other native saves to `writeNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
 | Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG, JPEG or TIFF: a canvas crop of the snapshot through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
 | Print / Page Setup | [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) ends pending edits and prints `committedDocument` through the system print panel. See [Printing](#printing). |
@@ -297,11 +297,15 @@ which can change Lab codes on export.
 On the ImageIO path, [`RasterIO.read`](../../Sources/ChromaIO/RasterIO.swift) decodes the primary image, applies
 orientation and chooses storage from the source model and depth. It recognizes fax-compressed bilevel TIFF even when
 ImageIO expands it to Gray. Non-CMYK flat images become one position-locked Background raster.
-Native CMYK flat import requires [TIFF](#cmyk-interchange).
+Native CMYK flat import requires [TIFF](#cmyk-interchange). Open and Place both accept JPEG XL and
+JPEG 2000. [`JPEG2000Header`](../../Sources/ChromaIO/JPEG2000Header.swift) handles boxed files and raw
+codestreams. It reads display or capture resolution from JP2 when present. JPEG XL and JPEG 2000 are
+rejected if ImageIO exposes samples narrower than the file declares.
 
 [`RasterICC`](../../Sources/ChromaIO/RasterICC.swift) extracts container ICC bytes without calling
 `CGColorSpace.copyICCData()`. It supports PNG iCCP, segmented JPEG APP2, classic and BigTIFF ICC fields,
 a HEIF or AVIF primary item's ICC color property, WebP ICCP, BMP V5, JPEG 2000 color boxes and GIF ICC extensions.
+JPEG XL's compressed color characterization is taken from the color space ImageIO attaches to its decoded samples.
 
 [`RasterColorTag`](../../Sources/ChromaIO/RasterColorTag.swift) resolves PNG color chunks in precedence order
 defined by [PNG Third Edition](https://www.w3.org/TR/png-3/): supported `cICP`, `iCCP`,
@@ -318,7 +322,7 @@ ST 2084 EOTF. HLG uses the BT.2100 inverse OETF and reference OOTF with gamma 1.
 Both use BT.2408 reference white at 203 cd/m² for 1.0 and retain values above 1. If the provider layout or
 transfer does not expose usable codes, import falls through to the remaining color sources.
 
-Supported alternatives to ICC count as embedded color characterizations. PNG and HEIC exports embed the
+Supported alternatives to ICC count as embedded color characterizations. PNG, HEIC and AVIF exports embed the
 matching ICC using the same path as an imported ICC. With no usable characterization, `WorkingColorProfile.fileRGB`
 and `fileGray` assume system sRGB and Generic Gray Gamma 2.2. CMYK readers assume Generic CMYK. Open can
 substitute a [Color Settings default](ui.md#color-profiles) through `AppModel.assumingColorSettings`.
@@ -327,12 +331,12 @@ model produces an open error. `ImageTiles` copies accessible device samples for 
 [16-bit import](#16-bit-flat-files). RGB drawing uses the source profile.
 
 [`RasterICCExport`](../../Sources/ChromaIO/RasterICCExport.swift) inserts or restores exact ICC bytes in ImageIO
-PNG, JPEG, HEIC, WebP, GIF and BMP inside the atomic save. WebP adds or updates its extended header and
+PNG, JPEG, HEIC, AVIF, WebP, GIF and BMP inside the atomic save. WebP adds or updates its extended header and
 ICCP chunk, GIF uses the ICC application extension, and BMP uses an embedded profile in its V5 header.
 WebP, GIF and BMP receive device codes so the encoder cannot convert the RGB samples before the
 profile is attached. `RasterIO.bitmapImage` decodes tagged BMP through an untagged header and the RGB
 import path reattaches the file's exact profile. With embedding off the writer removes encoder-supplied ICC
-data. HEIC can still signal coded color.
+data. HEIC and AVIF use sRGB primaries and transfer when embedding is off.
 [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) chooses a profile for the exported channels:
 RGB exports use the RGB working profile or carrier, and monochrome exports use the document's Gray profile
 or Generic Gray Gamma 2.2. Lab TIFF embeds Generic Lab when requested.
@@ -341,14 +345,17 @@ untagged PSD round trips untagged where the working profile is only an interpret
 
 | Document mode | Flat export available through [`ExportFormat.unavailableReason(in:)`](../../Sources/ChromaIO/DocumentIO.swift) |
 | --- | --- |
-| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, TIFF, WebP, GIF, BMP, OpenEXR and Radiance are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes Grayscale channels in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
-| CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF as the flat choice. It requires actual size and the embedded working profile for TIFF, PSD and Chroma. Quick Export as PNG is gated too. |
+| RGB, Grayscale, Bitmap, Lab | PNG, JPEG, HEIC, AVIF, TIFF, WebP, GIF, BMP, OpenEXR and Radiance are offered. [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) preserves Bitmap and Grayscale in TIFF and writes Grayscale channels in PNG and JPEG. When it expands managed Gray into RGB, it uses the Gray carrier for tagged exports and renders sRGB colors for untagged exports. Lab TIFF uses `TIFFLab`. |
+| CMYK | [`DocumentIO.exportInks`](../../Sources/ChromaIO/DocumentIO.swift) admits TIFF as the flat choice. It requires actual size and the embedded working profile for TIFF, PSD and Chroma. Quick Export is gated too. |
 
 [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) requests 16-bit channels for PNG/TIFF when selected. TIFF
-also honors document depth and packs Bitmap. JPEG and BMP flatten transparency over white. GIF, HEIC
-and WebP receive premultiplied input. Straight RGB PNG and TIFF convert Float32 composite rows
+also honors document depth and packs Bitmap. AVIF normally stores 8-bit color and alpha. Its higher
+precision setting stores 10-bit color and 8-bit alpha. JPEG and BMP flatten transparency over white.
+GIF, HEIC and WebP receive premultiplied input. Straight RGB PNG, AVIF and TIFF convert Float32 composite rows
 directly to the requested integer channel depth. [`RasterIO.destinationType`](../../Sources/ChromaIO/RasterIO.swift) checks encoder availability
-on the host. A format appearing in the menu does not guarantee ImageIO can encode it.
+on the host. Export As, Quick Export, slices and artboards offer AVIF when ImageIO lists its encoder.
+Export As offers WebP on the same basis. App AVIF exports run serially on a dispatch queue so the
+software encoder can schedule its work without occupying the cooperative executor.
 
 [`Compositor.exportSource`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) materializes composites up to three million
 pixels when the document uses neither Float32 storage nor the exact 16-bit path. All other composites use

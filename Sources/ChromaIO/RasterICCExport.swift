@@ -61,6 +61,7 @@ enum RasterICCExport {
         default: return []
         }
 
+        if container == .heif { return try heifEdits(profile, in: data) }
         let previous = try RasterICC.read(data, container: container)
         if previous == profile { return [] }
         switch container {
@@ -106,8 +107,6 @@ enum RasterICCExport {
             payload.append(profile)
             return [Edit(range: entry.field + 4..<entry.field + 4 + 2 * entry.width, bytes: fields),
                     Edit(range: data.count..<data.count, bytes: payload)]
-        case .heif:
-            return try heifEdits(profile, in: data)
         case .webp: return try webPEdits(profile, in: data)
         case .bitmap: return try bitmapEdits(profile, in: data)
         case .gif: return try gifEdits(profile, in: data)
@@ -159,10 +158,22 @@ enum RasterICCExport {
 
     private static func heifEdits(_ profile: Data?, in data: Data) throws -> [Edit] {
         guard let entry = try HEIFProfile.profile(in: data, includeCodedColor: true) else {
-            throw IOError.writeFailed("ImageIO omitted the HEIC primary color property")
+            throw IOError.writeFailed("ImageIO omitted the primary color property")
         }
         if let profile, let range = entry.payload, range.count == profile.count {
-            return [Edit(range: range, bytes: profile)]
+            return data[range].elementsEqual(profile) ? [] : [Edit(range: range, bytes: profile)]
+        }
+
+        let srgb = Data([0, 1, 0, 13])
+        if profile == nil, entry.payload == nil {
+            let start = entry.color.body.lowerBound + 4
+            guard entry.color.body.upperBound - start >= 7 else {
+                throw IOError.writeFailed("incomplete coded color property")
+            }
+            let range = start..<start + srgb.count
+            // Keep ImageIO's matrix and range. Device RGB may be tagged with unspecified
+            // primaries and transfer even though its samples are interpreted as sRGB.
+            return data[range].elementsEqual(srgb) ? [] : [Edit(range: range, bytes: srgb)]
         }
 
         // Move the modified meta box to the end. Existing absolute extents into mdat retain their
@@ -170,7 +181,7 @@ enum RasterICCExport {
         // Device RGB output may still carry an encoder-supplied ICC. Use coded sRGB
         // primaries and transfer with the encoder's BT.601 matrix and full range.
         let inner = profile.map { Data("prof".utf8) + $0 }
-            ?? Data("nclx".utf8) + Data([0, 1, 0, 13, 0, 6, 0x80])
+            ?? Data("nclx".utf8) + srgb + Data([0, 6, 0x80])
         func box(_ old: ICCBoxes.Box, replacing child: Range<Int>? = nil, with replacement: Data) throws -> Data {
             let body: Data
             if let child {
@@ -179,7 +190,7 @@ enum RasterICCExport {
             } else {
                 body = replacement
             }
-            guard let size = UInt32(exactly: body.count + 8) else { throw IOError.writeFailed("HEIC metadata exceeds box limits") }
+            guard let size = UInt32(exactly: body.count + 8) else { throw IOError.writeFailed("Image metadata exceeds box limits") }
             var result = Data()
             result.appendBE(size)
             result.append(contentsOf: old.type.utf8)
@@ -197,7 +208,7 @@ enum RasterICCExport {
         }
         if let final = try ICCBoxes.children(data, in: 0..<data.count).last,
            RasterICC.number(data, final.range.lowerBound, 4) == 0 {
-            guard let size = UInt32(exactly: final.range.count) else { throw IOError.writeFailed("HEIC final box exceeds size limits") }
+            guard let size = UInt32(exactly: final.range.count) else { throw IOError.writeFailed("Final image box exceeds size limits") }
             var bytes = Data()
             bytes.appendBE(size)
             changes.append(Edit(range: final.range.lowerBound..<final.range.lowerBound + 4, bytes: bytes))

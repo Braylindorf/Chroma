@@ -63,6 +63,7 @@
             <key>LSItemContentTypes</key>
             <array>
                 <string>public.png</string><string>public.jpeg</string><string>public.heic</string>
+                <string>public.avif</string><string>public.jpeg-xl</string><string>public.jpeg-2000</string>
                 <string>public.tiff</string><string>com.compuserve.gif</string><string>com.microsoft.bmp</string>
                 <string>org.webmproject.webp</string><string>com.adobe.photoshop-image</string>
                 <string>com.ilm.openexr-image</string><string>public.radiance</string>

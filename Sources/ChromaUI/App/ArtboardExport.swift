@@ -4,6 +4,8 @@ import ChromaRender
 import Foundation
 
 enum ArtboardExport {
+    nonisolated static let formats: [ExportFormat] = [.png, .jpeg, .avif]
+
     nonisolated private static func exportable(_ layer: Layer, in canvas: IntRect) -> Bool {
         layer.isVisible && layer.artboard?.rect.intersects(canvas) == true
     }
@@ -28,7 +30,7 @@ enum ArtboardExport {
 
     nonisolated static func write(_ document: Document, baseName: String, format: ExportFormat,
                                   options: ExportOptions = ExportOptions(), to folder: URL) throws -> [URL] {
-        guard format == .png || format == .jpeg else { throw IOError.unsupportedFormat("Choose PNG or JPEG.") }
+        guard formats.contains(format) else { throw IOError.unsupportedFormat("\(format.displayName) artboard export") }
         if let reason = unavailableReason(in: document) ?? format.unavailableReason(in: document.colorMode) {
             throw IOError.unsupportedFormat(reason)
         }

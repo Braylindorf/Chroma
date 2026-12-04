@@ -101,7 +101,8 @@ Prefer to compile it yourself? See [Build from source](#build-from-source).
 | Chroma (`.chroma`) | ✓ | ✓ | Keeps everything you can edit. |
 | PSD and PSB | ✓ | ✓ | Keeps layers, groups, masks, effects, paths and most adjustments. Text and shapes become pixels. |
 | PNG, JPEG, HEIC, TIFF, GIF, BMP | ✓ | ✓ | One flat image. |
-| WebP | ✓ | If your Mac can write it | One flat image. |
+| AVIF, WebP | ✓ | If your Mac can write it | One flat image. |
+| JPEG XL, JPEG 2000 | ✓ | — | One flat image. |
 
 Save your work as `.chroma`, and export the other formats from it.
 

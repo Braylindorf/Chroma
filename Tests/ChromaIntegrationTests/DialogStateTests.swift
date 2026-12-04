@@ -23,14 +23,13 @@ import Testing
     /// the file. The switch shows what the file holds, and is disabled exactly when it can't change that.
     @Test(arguments: documents) func sixteenBitSwitchMatchesTheExportedFile(mode: ColorMode, depth: BitDepth) throws {
         let document = try Self.document(mode, depth)
-        let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         for format in ExportFormat.allCases where format.unavailableReason(in: mode) == nil {
-            if format == .webp, !encoders.contains("org.webmproject.webp") { continue }
             var written: [Int] = []
             for requested in [false, true] {
                 let choice = ExportDepth(format, depth: depth, requested: requested)
                 let bits = try Self.exportedBits(document, format, sixteenBit: choice.isSixteenBit)
-                #expect(choice.isSixteenBit == (bits == 16),
+                let higherPrecision = format == .avif ? 10 : 16
+                #expect(choice.isSixteenBit == (bits == higherPrecision),
                         "\(format) from \(mode) \(depth), switch \(requested): shows \(choice.isSixteenBit), file holds \(bits) bits")
                 written.append(bits)
             }
@@ -76,9 +75,7 @@ import Testing
     @Test(arguments: documents) func profileAndScaleReasonsMatchTheExportedFile(mode: ColorMode, depth: BitDepth) throws {
         var document = try Self.document(mode, depth)
         if mode == .rgb { document.colorProfile = .displayP3 }
-        let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         for format in ExportFormat.allCases where format.unavailableReason(in: mode) == nil {
-            if format == .webp, !encoders.contains("org.webmproject.webp") { continue }
             let profile = format.profileReason(in: mode), scale = format.scaleReason(in: mode)
             if profile == nil {
                 let files = try [true, false].map { embed in try Self.exported(document, format, embedProfile: embed) { try Data(contentsOf: $0) } }
@@ -117,6 +114,19 @@ import Testing
         let toggle = try await host.element("Embed color profile") { $0.help == help }
         #expect(!toggle.isEnabled && !toggle.isOn)
         #expect(host.elements.contains { $0.label == help })
+    }
+
+    @Test(.enabled(if: (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains("public.avif") == true,
+                   "ImageIO has no AVIF encoder."), arguments: [false, true])
+    func avifDialogDescribesColorAndAlphaDepth(dark: Bool) async throws {
+        _ = NSApplication.shared
+        let session = try Self.session(.rgb, .sixteen)
+        let host = HostedDialog(ExportDialog(initialFormat: .avif)
+            .environment(session).environment(\.colorScheme, dark ? .dark : .light))
+        defer { host.close() }
+        let toggle = try await host.element("10 bits per color channel") { $0.isEnabled }
+        #expect(toggle.help == "AVIF uses 8-bit transparency. Turn off to export 8-bit color.")
+        #expect(host.elements.contains { $0.label == "Embed color profile" && $0.help == "Turn off to use sRGB coding." })
     }
 
     @Test(arguments: [false, true])

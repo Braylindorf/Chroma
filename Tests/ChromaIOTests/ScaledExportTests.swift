@@ -6,6 +6,24 @@ import UniformTypeIdentifiers
 @testable import ChromaIO
 
 @Suite struct ScaledExportTests {
+    @MainActor
+    @Test(.enabled(if: (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains("public.avif") == true,
+                   "ImageIO has no AVIF encoder."))
+    func largeAVIFUsesTheBandSource() throws {
+        let source = Rows(width: 2049, height: 1537) { _, y in
+            y < 768 ? SIMD4(0.25, 0.10, 0.05, 0.5) : SIMD4(0.06, 0.20, 0.40, 0.8)
+        }
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("bands.avif")
+            try DocumentIO.export(source, workingProfile: .sRGB, resolution: 72, format: .avif, options: .init(), to: url)
+            let doc = try DocumentIO.read(from: url)
+            #expect(doc.size == source.size)
+            let raster = try #require(doc.activeLayer?.raster)
+            expectPixel(raster.pixel(atDocument: IntPoint(x: 1024, y: 16)), SIMD4(0.25, 0.10, 0.05, 0.5), tolerance: 0.025)
+            expectPixel(raster.pixel(atDocument: IntPoint(x: 1024, y: 1520)), SIMD4(0.06, 0.20, 0.40, 0.8), tolerance: 0.025)
+        }
+    }
+
     @Test(arguments: [ColorMode.bitmap, .lab])
     func rgbExportsTagCarrier(_ mode: ColorMode) throws {
         let profile = WorkingColorProfile.displayP3

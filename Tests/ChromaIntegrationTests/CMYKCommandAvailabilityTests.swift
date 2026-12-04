@@ -3,6 +3,7 @@ import ChromaIO
 import ChromaTools
 @testable import ChromaUI
 import Foundation
+import ImageIO
 import Testing
 
 @MainActor @Suite(.serialized) struct CMYKCommandAvailabilityTests {
@@ -26,9 +27,15 @@ import Testing
     }
 
     @Test func quickExportAvailabilityMatchesNativeWriter() throws {
+        let encoders = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         for type in ExportFormat.allCases {
             #expect((type.unavailableReason(in: .cmyk) == nil) == [.chroma,.psd,.tiff].contains(type))
-            #expect(type.unavailableReason(in: .rgb) == nil)
+            let expected = switch type {
+            case .avif: encoders.contains("public.avif")
+            case .webp: encoders.contains("org.webmproject.webp")
+            default: true
+            }
+            #expect((type.unavailableReason(in: .rgb) == nil) == expected)
         }
         let s = AppModel().createDocument(.init(size: .init(width: 2, height: 2), colorMode: .cmyk))
         let reason = try #require(ExportFormat.png.unavailableReason(in: .cmyk))

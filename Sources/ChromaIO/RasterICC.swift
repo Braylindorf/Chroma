@@ -7,7 +7,7 @@ enum RasterICC {
     static let maximumSize = 64 * 1024 * 1024
 
     enum Container {
-        case png, jpeg, tiff, heif, webp, bitmap, jpeg2000, gif, other
+        case png, jpeg, tiff, heif, webp, bitmap, jpeg2000, jpegXL, gif, other
 
         init(_ type: String) {
             switch type {
@@ -18,6 +18,7 @@ enum RasterICC {
             case "org.webmproject.webp": self = .webp
             case "com.microsoft.bmp": self = .bitmap
             case "public.jpeg-2000": self = .jpeg2000
+            case "public.jpeg-xl": self = .jpegXL
             case "com.compuserve.gif": self = .gif
             default: self = .other
             }
@@ -57,16 +58,9 @@ enum RasterICC {
             return try webPChunks(in: data).profile.map { try payload(data, $0.payload) }
         case .bitmap:
             return try bitmapProfile(in: data).map { try payload(data, $0) }
-        case .jpeg2000:
-            guard let header = try ICCBoxes.children(data, in: 0..<data.count).first(where: { $0.type == "jp2h" }) else { return nil }
-            for box in try ICCBoxes.children(data, in: header.body) where box.type == "colr" && box.body.count > 3 {
-                if [2, 3].contains(data[box.body.lowerBound]) {
-                    return try payload(data, box.body.lowerBound + 3..<box.body.upperBound)
-                }
-            }
-            return nil
+        case .jpeg2000: return try JPEG2000Header(data).profile(in: data)
         case .gif: return try gifProfile(in: data)?.bytes
-        case .other: return nil
+        case .jpegXL, .other: return nil
         }
     }
 

@@ -20,8 +20,9 @@ public enum IOError: LocalizedError, CustomStringConvertible {
 
 public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable {
     case png, jpeg, heic, tiff, webp, gif, bmp, psd, chroma
-    case exr, hdr
+    case exr, hdr, avif
     public func unavailableReason(in mode: ColorMode, exact16Reason _: String? = nil) -> String? {
+        if !hasPlatformEncoder { return "\(displayName) export requires an encoder on this Mac." }
         guard mode == .cmyk else { return nil }
         switch self {
         case .chroma, .psd, .tiff: return nil
@@ -67,7 +68,7 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         switch self {
         case .png: "PNG"; case .jpeg: "JPEG"; case .heic: "HEIC"; case .tiff: "TIFF"; case .webp: "WebP"
         case .gif: "GIF"; case .bmp: "BMP"; case .psd: "PSD"; case .chroma: "Chroma Document"
-        case .exr: "OpenEXR"; case .hdr: "Radiance"
+        case .exr: "OpenEXR"; case .hdr: "Radiance"; case .avif: "AVIF"
         }
     }
     public var fileExtension: String {
@@ -77,7 +78,7 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
     }
     /// Whether the format keeps layers.
     public var isLayered: Bool { self == .psd || self == .chroma }
-    public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp }
+    public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp || self == .avif }
     public var supportsTransparency: Bool { self != .jpeg && self != .bmp && self != .hdr }
     /// Whether color samples are encoded as scene-linear HDR.
     public var isHDR: Bool { self == .exr || self == .hdr }
@@ -91,7 +92,7 @@ public struct ExportOptions: Sendable, Equatable {
     public var quality: Double = 0.9
     /// Embed the document's ICC profile.
     public var embedColorProfile = true
-    /// Write 16 bits per channel where the format supports it (PNG, TIFF, PSD).
+    /// Request higher precision (16-bit PNG, TIFF and PSD or 10-bit AVIF color).
     public var sixteenBit = false
     /// Defaults to half through 16-bit documents, and full for 32-bit documents.
     public var exrPrecision: OpenEXRPrecision?
@@ -108,9 +109,14 @@ public enum DocumentIO {
     /// The Chroma native document type.
     public static let chromaType = UTType(exportedAs: "com.bsuite.chroma.document", conformingTo: .data)
 
-    /// Types the Open panel accepts.
+    static let avifType = UTType(importedAs: "public.avif", conformingTo: .image)
+    static let jpegXLType = UTType(importedAs: "public.jpeg-xl", conformingTo: .image)
+    static let jpeg2000Type = UTType(importedAs: "public.jpeg-2000", conformingTo: .image)
+
+    /// Types the Open and Place panels accept.
     public static var readableTypes: [UTType] {
-        [chromaType, .png, .jpeg, .heic, .heif, .tiff, .gif, .bmp, .webP, UTType(filenameExtension: "psd") ?? .image,
+        [chromaType, .png, .jpeg, .heic, .heif, avifType, jpegXLType, jpeg2000Type, .tiff, .gif, .bmp, .webP,
+         UTType(filenameExtension: "psd") ?? .image,
          UTType(importedAs: HDRRaster.exrType, conformingTo: .image),
          UTType(importedAs: HDRRaster.radianceType, conformingTo: .image), .image]
     }
@@ -145,7 +151,7 @@ public enum DocumentIO {
         if data.starts(with: NativeDocument.magic) { return try NativeDocument.read(data) }
         let transfer = LabImageTransfer(destination: destination.colorProfile, settings: settings)
         if data.starts(with: "8BPS".utf8) { return try PSDReader.read(data, labTransfer: transfer) }
-        return try RasterIO.readTransferImage(data, labTransfer: transfer)
+        return try RasterIO.readTransferImage(data, labTransfer: transfer, fileExtension: url.pathExtension)
     }
 
     /// Writes the native layered format (round-trips the editable document state).

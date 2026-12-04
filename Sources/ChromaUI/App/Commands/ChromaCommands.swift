@@ -175,6 +175,11 @@ struct FileCommands: Commands {
                         .keyboardShortcut("'", modifiers: [.command, .option, .shift])
                         .disabledMenuItem(because: s == nil ? "Open a document to export." :
                             s?.quickPNGReason)
+                    if ExportFormat.avif.hasPlatformEncoder {
+                        Button("Quick Export as AVIF…") { if let s { DocumentActions.quickExport(s, format: .avif) } }
+                            .disabledMenuItem(because: s == nil ? "Open a document to export." :
+                                s.flatMap { ExportFormat.avif.unavailableReason(in: $0.menuFacts.colorMode) })
+                    }
                     Button("Export As…") { s?.activeDialog = .export }
                         .keyboardShortcut("w", modifiers: [.command, .option, .shift])
                     Button("Artboards to Files…") { if let s { SliceExport.run(s, batch: .artboards) } }
