@@ -1,5 +1,6 @@
 import ChromaCore
 import Foundation
+import PrismColorCore
 
 /// Test-only CMYK profiles: macOS's Generic CMYK with a different ICC description, so a catalog press entry that
 /// is matched by description can be "installed" or "located" without shipping anyone's press profile.
@@ -15,6 +16,22 @@ enum ProfileFixtures {
         let url = folder.appendingPathComponent(name)
         try cmyk(description: description).write(to: url)
         return url
+    }
+
+    /// Scales a profile's media white and clears the ID. Only the absolute intent reads that white, and not for a
+    /// display, so the result is an input profile.
+    static func scalingWhite(_ data: Data, by scale: Double) throws -> Data {
+        var bytes = [UInt8](data)
+        func u32(_ o: Int) -> UInt32 { bytes[o..<o + 4].reduce(0) { $0 << 8 | UInt32($1) } }
+        let tag = (0..<Int(u32(128))).map { 132 + $0 * 12 }.first { Array(bytes[$0..<$0 + 4]) == Array("wtpt".utf8) }
+        guard let tag else { throw ColorError("The profile has no media white.") }
+        for o in stride(from: Int(u32(tag + 4)) + 8, to: Int(u32(tag + 4)) + 20, by: 4) {
+            let value = Int32((Double(Int32(bitPattern: u32(o))) * scale).rounded())
+            for i in 0..<4 { bytes[o + i] = UInt8(truncatingIfNeeded: value >> (24 - 8 * i)) }
+        }
+        bytes.replaceSubrange(12..<16, with: Array("scnr".utf8))
+        for i in 84..<100 { bytes[i] = 0 }
+        return Data(bytes)
     }
 
     /// Replaces a v2 profile's `desc` tag and drops its localized `dscm` tag, then fixes the size and clears the ID.

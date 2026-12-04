@@ -52,11 +52,7 @@ extension EditorSession {
             return
         }
         if document.usesGrayProfile || (mode == .grayscale && depth != .thirtyTwo) {
-            if exact {
-                convertGrayMode(to: mode, depth: depth, intent: settings.intent, compensateBlack: settings.compensateBlack)
-            } else {
-                convertGrayMode(to: mode, depth: depth)
-            }
+            convertGrayMode(to: mode, depth: depth, intent: settings.intent, compensateBlack: settings.compensateBlack)
             return
         }
         if exact {

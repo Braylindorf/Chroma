@@ -322,6 +322,22 @@ import Testing
         app.close(session)
     }
 
+    /// Without a Grayscale default to convert to, the fallback still uses the chosen intent and black point setting.
+    @Test func grayscaleFallbackUsesTheConversionSettings() async throws {
+        let app = app(await library("gray-fallback"))
+        // Absolute colorimetric keeps this profile's dim white. Relative colorimetric maps it to the gray profile's.
+        let dim = try WorkingColorProfile(bytes: ProfileFixtures.scalingWhite(WorkingColorProfile.sRGB.bytes, by: 0.5), origin: .assigned)
+        let doc = Document(size: IntSize(width: 8, height: 8), workingProfile: dim, background: RGBA(r: 0.2, g: 0.35, b: 0.8))
+        let session = EditorSession(document: doc, name: "Fallback", app: app)
+        let settings = InkConversionSettings(intent: .absoluteColorimetric, compensateBlack: false)
+        func code(_ document: Document) -> SIMD4<Float>? { document.layers[0].raster?.pixel(atDocument: .zero) }
+        let expected = code(try doc.convertingGrayMode(to: .grayscale, depth: .eight, intent: settings.intent, compensateBlack: false))
+        #expect(expected != code(try doc.convertingGrayMode(to: .grayscale, depth: .eight)), "the settings matter for this color")
+        session.convertMode(to: .grayscale, depth: .eight, settings: settings)
+        try await finish(session)
+        #expect(session.document.colorMode == .grayscale && code(session.document) == expected)
+    }
+
     // MARK: Color Settings
 
     @Test func colorSettingsPersistAndRememberLocatedFiles() async throws {

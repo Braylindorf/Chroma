@@ -186,8 +186,7 @@ Color Settings destination and its intent and compensation for RGB ↔ managed G
 destination, `Document.grayModeDestination` selects Generic Gray on entry and sRGB on exit to RGB, and
 keeps the assigned Gray ICC for depth changes within managed Grayscale. In this fallback,
 [`EditorSession.convertMode`](../../Sources/ChromaUI/Session/EditorSession+Mode.swift) forwards Color Settings
-intent and compensation for exact storage and uses `convertGrayMode` defaults otherwise (relative colorimetric,
-compensation on). Grayscale at 32 bits uses the extended encoded RGB working representation.
+intent and compensation. Grayscale at 32 bits uses the extended encoded RGB working representation.
 
 ## Native inks and ICC profiles
 
