@@ -183,20 +183,15 @@ final class HostedSwatches {
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
-        if on { assistive(true) }
+        if on { AssistiveClient.begin(self) }
         // A scroll view takes clicks and drops once it joins the window, in a later pass than the one that lays it out.
         func isScrolling(_ v: NSView) -> Bool { v is NSScrollView || v.subviews.contains(where: isScrolling) }
         for _ in 0..<100 where (on && controls.isEmpty) || (scrolls && !isScrolling(host)) { settle() }
     }
 
     func close() {
-        assistive(false)
+        AssistiveClient.end(self)
         window.close()
-    }
-
-    private func assistive(_ on: Bool) {
-        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on),
-                                         with: "AXEnhancedUserInterface")
     }
 
     func settle() {

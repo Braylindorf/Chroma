@@ -207,18 +207,13 @@ private final class Hosted {
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
-        assistive(true)
+        AssistiveClient.begin(self)
         for _ in 0..<50 where tags == nil || controls.isEmpty { settle() }
     }
 
     func close() {
-        assistive(false)
+        AssistiveClient.end(self)
         window.close()
-    }
-
-    private func assistive(_ on: Bool) {
-        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on),
-                                         with: "AXEnhancedUserInterface")
     }
 
     func settle() {

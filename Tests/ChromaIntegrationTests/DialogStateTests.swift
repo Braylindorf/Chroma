@@ -504,25 +504,20 @@ private func bitsPerSample(_ file: Data) -> Int? {
     private let host: NSView
 
     init(_ view: some View) {
-        Self.setClient(true)
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -6000, y: 0), size: host.frame.size), styleMask: [.titled],
                           backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        host.layoutSubtreeIfNeeded()
         self.host = host
+        AssistiveClient.begin(self)
+        host.layoutSubtreeIfNeeded()
     }
 
     func close() {
         window.close()
-        Self.setClient(false)
-    }
-
-    private static func setClient(_ on: Bool) {
-        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on),
-                                         with: "AXEnhancedUserInterface")
+        AssistiveClient.end(self)
     }
 
     var elements: [Element] {

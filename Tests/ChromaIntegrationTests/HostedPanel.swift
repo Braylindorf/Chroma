@@ -18,7 +18,7 @@ final class HostedPanel {
         window.contentView = host
         window.orderFrontRegardless()
         if hasKeyboard { window.becomeKey() }
-        assistive(true)
+        AssistiveClient.begin(self)
         for _ in 0..<50 where elements.isEmpty { settle() }
     }
 
@@ -53,17 +53,11 @@ final class HostedPanel {
     }
 
     func close() {
-        assistive(false)
+        AssistiveClient.end(self)
         window.close()
         // The view goes with its window, so it doesn't answer changes made for the next one.
         window.contentView = nil
         host = NSView()
-    }
-
-    /// SwiftUI builds its accessibility elements only once an assistive app asks for them.
-    private func assistive(_ on: Bool) {
-        _ = NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on),
-                                         with: "AXEnhancedUserInterface")
     }
 
     func settle() {

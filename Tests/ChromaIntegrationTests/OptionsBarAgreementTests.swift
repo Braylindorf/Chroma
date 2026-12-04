@@ -376,7 +376,7 @@ final class Bar {
         if let scheme { window.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua) }
         window.contentView = host
         window.orderFrontRegardless()
-        assistive(true)
+        AssistiveClient.begin(self)
         for _ in 0..<50 where labels.isEmpty { settle() }
     }
 
@@ -399,13 +399,8 @@ final class Bar {
     }
 
     func close() {
-        assistive(false)
+        AssistiveClient.end(self)
         window.close()
-    }
-
-    private func assistive(_ on: Bool) {
-        let selector = NSSelectorFromString("accessibilitySetValue:forAttribute:")
-        _ = NSApplication.shared.perform(selector, with: NSNumber(value: on), with: "AXEnhancedUserInterface")
     }
 
     /// The height the bar asks for when nothing sets it, at the width of a small window.
