@@ -19,7 +19,7 @@ nonisolated enum ProbeDocuments {
         for i in 0..<10 {
             var l = painted(size, coverage: 0.25, seed: UInt64(200 + i), format: format)
             if i % 3 == 1 { l.isClippingMask = true }
-            if i % 4 == 0 { l.blendMode = [.multiply, .screen, .overlay, .softLight][i % 4] }
+            if i.isMultiple(of: 3) { l.blendMode = [.multiply, .screen, .overlay, .softLight][i / 3] }
             kids2.append(l)
         }
         d.layers.append(Layer.group("Collage B", children: kids2))
