@@ -7,7 +7,8 @@ import SwiftUI
 import Testing
 
 /// A session with the real Layers panel and Properties in front of it, used as an assistive app and a mouse do, and the
-/// composite its canvas shows. The settings of the active Gradient Fill layer are read from the document.
+/// composite its canvas shows. The settings of the active Gradient Fill layer are read from the document. `PatternFillPanel.swift`
+/// adds what a Pattern Fill layer needs.
 @MainActor final class GradientFillPanel {
     nonisolated static let modes: [(ColorMode, BitDepth)] = [(.rgb, .eight), (.rgb, .sixteen), (.rgb, .thirtyTwo), (.grayscale, .eight),
                                                              (.grayscale, .sixteen), (.grayscale, .thirtyTwo), (.lab, .eight),
@@ -37,6 +38,7 @@ import Testing
         }
         app = AppModel(swatchDefaults: defaults)
         app.openWindow = nil
+        app.patternStore = PatternPresetStore(defaults: defaults)
         session = EditorSession(document: document, name: "Gradient Fill", app: app, viewDefaults: TestDefaults.make("gradient-fill-view"))
         controller = PropertiesController(session: session, app: app, prefs: prefs)
         let size = CGSize(width: width, height: 1100)
@@ -130,8 +132,11 @@ import Testing
 
     // MARK: Mouse
 
+    /// Suites take turns on the main actor, and SwiftUI follows one mouse: a second drag waits for the first.
+    private static var isDragging = false
+
     /// Drags in the panel's window through `points` (screen coordinates). SwiftUI takes an event in its own time, so each
-    /// move waits for the fill to change, except those `still` names, and then calls `during`.
+    /// move waits for the layer to change, except those `still` names, and then calls `during`.
     func drag(_ points: [NSPoint], still: Set<Int> = [], during: (Int) throws -> Void = { _ in }) async throws {
         func send(_ type: NSEvent.EventType, _ p: NSPoint) async throws {
             let event = NSEvent.mouseEvent(with: type, location: properties.window.convertPoint(fromScreen: p), modifierFlags: [],
@@ -143,13 +148,16 @@ import Testing
                 properties.settle()
             }
         }
+        while Self.isDragging { try await Task.sleep(for: .milliseconds(5)) }
+        Self.isDragging = true
+        defer { Self.isDragging = false }
         let count = steps.count
         try await send(.leftMouseDown, try #require(points.first))
         for (i, p) in points.enumerated().dropFirst() {
-            let before = fill
+            let before = fill, pattern = patternFill
             try await send(.leftMouseDragged, p)
             if !still.contains(i) {
-                let moved = await eventually(within: 10, step: { self.properties.settle() }) { self.fill != before }
+                let moved = await eventually(within: 10, step: { self.properties.settle() }) { self.fill != before || self.patternFill != pattern }
                 #expect(moved, "move \(i) changes the fill")
             }
             try during(i)

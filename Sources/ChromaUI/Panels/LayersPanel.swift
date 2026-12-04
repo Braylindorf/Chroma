@@ -124,6 +124,9 @@ private struct LayersBottomBarContent: View, Equatable {
             Menu {
                 Button("Solid Color") { session.addSolidColorLayer(session.document.grayCodeFromInterface(app.foregroundColor)) }
                 Button("Gradient") { session.addGradientFillLayer() }
+                Button("Pattern") { session.addPatternFillLayer() }
+                    .disabledMenuItem(because: session.newPatternFillReason)
+                    .keepsHelpInMenuWithHelp()
                 Divider()
                 ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
                     if i > 0 { Divider() }

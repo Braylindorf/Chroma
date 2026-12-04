@@ -124,9 +124,11 @@ import Testing
         let (s, id) = session()
         s.addSolidColorLayer(.black)
         let solid = try #require(s.document.activeLayerID)
+        let tiles = Layer(name: "Pattern", content: .patternFill(PatternFill(pattern: GradientFillPanel.cells)))
+        s.perform("Pattern") { $0.layers.append(tiles) }
         let panel = HostedPanel(LayersPanel().environment(s).environment(s.app), size: CGSize(width: 322, height: 420), hasKeyboard: true)
         defer { panel.close() }
-        for layer in [solid, id] {
+        for layer in [solid, id, tiles.id] {
             let box = try #require(await thumbnail(layer, in: panel))
             for n in 1...2 {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

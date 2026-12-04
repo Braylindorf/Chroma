@@ -502,7 +502,8 @@ import Testing
                 #expect(bar.item("File", "Export", "Quick Export as PNG…") != nil, "it asks where to save")
                 let adjustments = AdjustmentKind.allCases.filter(\.supportsLayer).map { "Layer ▸ New Adjustment Layer ▸ \($0.displayName)" }
                 #expect(adjustments.count > 10)
-                let actAtOnce = ["Layer ▸ New ▸ Layer", "Layer ▸ New Fill Layer ▸ Solid Color", "Layer ▸ New Fill Layer ▸ Gradient"] + adjustments
+                let actAtOnce = ["Layer ▸ New ▸ Layer", "Layer ▸ New Fill Layer ▸ Solid Color", "Layer ▸ New Fill Layer ▸ Gradient",
+                                "Layer ▸ New Fill Layer ▸ Pattern"] + adjustments
                 #expect(actAtOnce.filter { bar.item($0) == nil } == [], "these add a layer without asking, so they have no ellipsis")
                 for path in actAtOnce where bar.item(path) != nil {
                     let layers = s.document.allLayers.count
@@ -938,6 +939,41 @@ import Testing
                 app.activeSession = s
                 await bar.expect("native CMYK refuses it and says why") {
                     bar.item("Layer", "New Fill Layer", "Gradient")?.isEnabled == false
+                        && bar.item("Layer", "New Fill Layer")?.toolTip == "Adjustment and fill layers are unavailable for native CMYK plates."
+                }
+            }
+        }
+    }
+
+    @Test func patternIsANewFillLayerInEveryModeButNativeCMYK() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let app = AppModel.shared, store = PatternPresetStore(defaults: TestDefaults.make("menu-patterns")), path = "Layer ▸ New Fill Layer ▸ Pattern"
+                app.patternStore = store
+                await bar.expect("nothing is open") { bar.item(path)?.isEnabled == false }
+                for mode in ColorMode.allCases where mode != .cmyk {
+                    for depth in mode.supportedDepths {
+                        let s = app.createDocument(.init(size: .init(width: 4, height: 4), colorMode: mode, bitDepth: depth))
+                        app.activeSession = s
+                        await bar.expect("\(mode) \(depth)") { bar.item(path)?.isEnabled == true && bar.item("Image", "Mode", mode.displayName)?.state == .on }
+                        let layers = s.document.allLayers.count
+                        bar.choose(path)
+                        #expect(s.document.allLayers.count == layers + 1 && s.document.activeLayer?.kind == .patternFill, "\(mode) \(depth)")
+                        #expect(s.history.current.name == "New Fill Layer")
+                        app.close(s)
+                    }
+                }
+                let s = app.createDocument(.init(size: .init(width: 4, height: 4)))
+                app.activeSession = s
+                for pattern in store.patterns { store.delete(id: pattern.id) }
+                await bar.expect("without a pattern it says why") {
+                    bar.item(path)?.isEnabled == false && bar.item(path)?.toolTip == "Define a pattern first." && bar.isEnabled("Layer", "New Fill Layer", "Gradient")
+                }
+                store.restoreDefaults()
+                await bar.expect("and is back with one") { bar.item(path)?.isEnabled == true }
+                app.activeSession = app.createDocument(.init(size: .init(width: 4, height: 4), colorMode: .cmyk))
+                await bar.expect("native CMYK refuses it and says why") {
+                    bar.item(path)?.isEnabled == false
                         && bar.item("Layer", "New Fill Layer")?.toolTip == "Adjustment and fill layers are unavailable for native CMYK plates."
                 }
             }

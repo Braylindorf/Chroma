@@ -3,6 +3,23 @@ import ChromaCore
 import ChromaTools
 import Foundation
 
+extension EditorSession {
+    var patternStore: PatternPresetStore { app.patternStore ?? .shared }
+
+    /// Why a Pattern Fill layer can't be added (nil: it can).
+    var newPatternFillReason: String? { inkReason(.adjustmentLayer) ?? Self.fillLayerReason(patternStore.selectedPattern) }
+
+    /// Why a pattern can't fill a layer (nil: it can).
+    static func fillLayerReason(_ pattern: ChromaCore.Pattern?) -> String? {
+        guard let pattern, !pattern.isEmpty else { return "Define a pattern first." }
+        return PatternFillPixels.validSize(pattern.size) ? nil : unusableFillPattern(pattern)
+    }
+
+    static func unusableFillPattern(_ pattern: ChromaCore.Pattern) -> String {
+        "“\(pattern.name)” can't fill a layer. Choose a pattern of up to 4 megapixels and 16,384 pixels a side."
+    }
+}
+
 public extension EditorSession {
     /// Tiles the pattern onto the paint target in one undo step, clipped to the selection when present.
     func fillSelection(

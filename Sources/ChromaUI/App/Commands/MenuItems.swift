@@ -20,6 +20,10 @@ extension View {
         disabled(reason != nil).help(reason ?? "")
     }
 
+    /// For an item in a menu that has its own help tag, even an empty one. SwiftUI takes the outermost tag off each item of
+    /// such a menu, so this puts an empty one there to lose and the item keeps the tag that says why it is off.
+    func keepsHelpInMenuWithHelp() -> some View { help("") }
+
     /// An item focused text takes before the document does (Cut, Copy, Paste, Select All). It acts on the text with
     /// or without a document. `reason` is why the document can't take it, and `textReason` why the text can't.
     func textEditingMenuItem(for session: EditorSession?, because reason: String? = nil,

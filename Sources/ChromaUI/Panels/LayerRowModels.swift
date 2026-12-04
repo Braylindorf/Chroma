@@ -121,7 +121,7 @@ struct PropertiesState: Equatable {
         case shape(ShapeContent)
         case solidColor(RGBA)
         case gradientFill(GradientFill)
-        case patternFill
+        case patternFill(PatternFill)
         case group(childCount: Int)
         case artboard(Artboard)
     }
@@ -357,7 +357,7 @@ public final class LayerRowsModel {
         case .shape(let sh, _): .shape(sh)
         case .solidColor(let c): .solidColor(c)
         case .gradientFill(let f): .gradientFill(f)
-        case .patternFill: .patternFill
+        case .patternFill(let f): .patternFill(f)
         case .group(let g): g.artboard.map(PropertiesState.Content.artboard) ?? .group(childCount: g.children.count)
         }
         return PropertiesState(layerID: l.id, name: l.name, kind: l.kind, blendMode: l.blendMode, locks: l.locks,

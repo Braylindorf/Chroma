@@ -158,6 +158,14 @@ extension Document {
         }
         return layer
     }
+
+    /// `fill` with its pattern in this document's colors and depth, as Fill with Pattern paints it.
+    package func constrainPatternFill(_ fill: PatternFill) -> PatternFill {
+        var layer = Layer(name: "", content: .patternFill(fill))
+        layer.convertRasters(to: pixelFormat)
+        guard case .patternFill(let result) = constrainedLayer(layer).content else { return fill }
+        return result
+    }
 }
 
 private struct ModeProjection: @unchecked Sendable {

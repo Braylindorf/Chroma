@@ -172,7 +172,7 @@ extension PatternFill: Codable {
 package final class PatternFillPixels: Hashable, Sendable {
     package let pattern: Pattern
     package let isValid: Bool
-    private let digest: SHA256.Digest?
+    package let digest: SHA256.Digest?
     private let pyramid = Mutex<[PatternFillLevel]?>(nil)
 
     package static func validSize(_ size: IntSize) -> Bool {

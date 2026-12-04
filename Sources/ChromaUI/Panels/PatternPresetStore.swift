@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import CryptoKit
 import Foundation
 import Observation
 
@@ -25,7 +26,7 @@ public final class PatternPresetStore {
         }
     }
 
-    /// Currently active pattern for Edit ▸ Fill with Pattern and the Patterns panel.
+    /// Currently active pattern for Edit ▸ Fill with Pattern, the Pattern Stamp, new Pattern Fill layers and the Patterns panel.
     public var selectedPattern: ChromaCore.Pattern? {
         if let id = selectedPatternID, let match = patterns.first(where: { $0.id == id }) {
             return match
@@ -40,6 +41,8 @@ public final class PatternPresetStore {
 
     private struct ThumbnailKey: Hashable {
         var pattern: UUID
+        /// The pixels of a pattern a document holds, which are its own. Nil for a preset.
+        var pixels: SHA256.Digest?
         var colors: InterfaceColors
     }
 
@@ -110,9 +113,17 @@ public final class PatternPresetStore {
     public func thumbnail(for pattern: ChromaCore.Pattern) -> CGImage? { thumbnail(for: pattern, colors: .sRGB) }
 
     func thumbnail(for pattern: ChromaCore.Pattern, colors: InterfaceColors) -> CGImage? {
-        let key = ThumbnailKey(pattern: pattern.id, colors: colors)
+        thumbnail(for: pattern, key: ThumbnailKey(pattern: pattern.id, colors: colors))
+    }
+
+    /// The pattern of a fill layer. It has the preset's ID, with colors the document gave it.
+    func thumbnail(for fill: PatternFill, colors: InterfaceColors) -> CGImage? {
+        thumbnail(for: fill.pattern, key: ThumbnailKey(pattern: fill.pattern.id, pixels: fill.storage.digest, colors: colors))
+    }
+
+    private func thumbnail(for pattern: ChromaCore.Pattern, key: ThumbnailKey) -> CGImage? {
         if let cached = thumbnailCache[key] { return cached }
-        guard let image = Self.preview(pattern, side: 96, colors: colors) else { return nil }
+        guard let image = Self.preview(pattern, side: 96, colors: key.colors) else { return nil }
         if thumbnailCache.count > 256 { thumbnailCache.removeAll() }
         thumbnailCache[key] = image
         return image

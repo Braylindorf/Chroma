@@ -75,7 +75,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | The Ruler's measurement, Slice Select's selected slice | `RulerTool.readout`, `SliceSelectTool.selection` (through `session.rulerTool`, `session.sliceSelectTool`) | Written when a gesture ends and at most 30 times a second during a ruler drag. |
 | A picture of the document (Navigator, Histogram) | `CompositeRevision(session)` with `CompositeSampler` | Refreshes use `CompositeRevision` (session, pixel and structure revisions). The sampler debounces updates and calls `Compositor.panelPreview` off the main thread, keeping the encoded sample buffer (`preview`) beside the display image. |
 | The histogram in an adjustment's editor | `AdjustmentSource` | Reads the image going into the adjustment, so it doesn't depend on the settings. `refresh` takes a `CompositeRevision` and reads off the main thread with `HistogramReader`. |
-| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). A vector mask's is drawn from its outline at thumbnail size and follows only the mask's revision and the canvas size. A Gradient Fill layer's is drawn from its settings without the masks, and follows only the fill, the canvas size, the mode and the profile. |
+| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). A vector mask's is drawn from its outline at thumbnail size and follows only the mask's revision and the canvas size. A Gradient or Pattern Fill layer's is drawn from its settings without the masks, and follows only the fill, the canvas size, the mode and the profile. |
 | The window's edited dot | `session.isDirty` | Written only when it flips. |
 
 Zoom controls report device pixels per document pixel. `CanvasNSView` updates the session's backing scale
@@ -123,7 +123,8 @@ commit writes.
 - `ChromaCommands` builds the menu bar. Items act on `AppModel.activeSession`. An item
   that cannot apply is disabled; its reason comes from `EditorSession.Availability`
   (`Session/EditorSession+Availability.swift`), which is also where a color-mode gate becomes visible
-  (`InkOperation.reason`), and `disabledMenuItem(because:)` shows it.
+  (`InkOperation.reason`), and `disabledMenuItem(because:)` shows it. Inside a menu that has a help tag itself, also an
+  empty one from `disabledMenuItem(because:)`, an item's reason shows only with `keepsHelpInMenuWithHelp()` after it.
 - Put every item that needs a document inside `DocumentItems`, which disables them all when `commandTarget` finds
   none (no document in front, or a dialog open on it). Items outside it are app-wide, or take text first
   (`textEditingMenuItem`, Undo, Redo). `MenuBarTests` lists the app-wide items and fails for any other item that is
@@ -351,6 +352,19 @@ is one Modify Fill Layer step at its end. No pixels are made, so the work to han
 Presets menu lists the Gradients panel's presets (`AppModel.gradientStore`). Number fields show whole degrees and
 percentages, and leave a finer stored value alone until another is entered.
 
+### Pattern Fill layers
+
+Layer ▸ New Fill Layer ▸ Pattern and the Layers footer's fill menu add a layer the same way
+(`EditorSession.addPatternFillLayer`), with the selected preset of `PatternPresetStore` at 100% from the canvas's corner.
+The Pattern Stamp, the Patterns panel and Fill with Pattern share that choice, and OK in Edit ▸ Fill makes it.
+`Document.constrainPatternFill` gives the pixels the document's colors and depth, as Fill with Pattern does. Without a
+pattern, or with one larger than `PatternFillPixels.validSize` allows, `EditorSession.fillLayerReason` says why.
+
+Properties edits the fill through `EditorSession.updatePatternFill`. A drag writes only the placement and keeps the pixel
+storage the caches know. Choosing another pattern converts its pixels and keeps the placement. The panel names and pictures
+the layer's own pattern, which stays when its preset is renamed or deleted. `PatternPicker` is the menu in Fill's dialog
+too. An edit first ends a transform or drag on the canvas, then changes only its own setting, so the move stays.
+
 ### Adjustment layer clipping
 
 The Layers list toggles the upper sibling when Option is held at a boundary between layer rows
@@ -442,8 +456,8 @@ and Patterns go beside Swatches, and Paths goes beside Layers wherever the user 
 
 The Patterns panel keeps Scale, Opacity and Mode in `PatternPresetStore` for the app run. Fill,
 double-click and the panel menus use those settings. Edit ▸ Fill with Pattern uses the selected
-preset at 100%, full opacity and Normal. Edit ▸ Fill ▸ Pattern initially selects the panel's preset
-and has its own scale, blend and transparency controls. Native CMYK pixel targets disable pattern fills.
+preset at 100%, full opacity and Normal. Edit ▸ Fill ▸ Pattern initially selects the panel's preset,
+selects the one it filled with, and has its own scale, blend and transparency controls. Native CMYK pixel targets disable pattern fills.
 
 A tab drags within its group, into another, or to the line between two groups to start a new one
 (`Workspace/DockTabDrag.swift`). Its context menu and accessibility actions make the same moves. `DockArrangement`
@@ -581,6 +595,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `ShapePropertiesTests.swift` | A shape's fields disagreeing with its drawn outline, in every kind, mode and depth; lines turning around; a locked shape moving; a linked mask left behind |
 | `VectorMaskCommandsTests.swift`, `VectorMaskPanelTests.swift` | Vector mask commands in every menu and button, layer kind and mode: pixels, undo, refusals; the thumbnail's clicks, shape and redraws; narrow rows; Properties; accessible names |
 | `GradientFillLayerTests.swift`, `GradientFillDispatchTests.swift`, `GradientFillRowTests.swift` | Gradient Fill layers from the footer and Properties in every mode: pixels, one step per drag, undo, typed numbers, presets, stop colors, locks, refusals; the row's picture and when it is drawn again; the Layer Style dialog's Gradient Overlay |
+| `PatternFillLayerTests.swift`, `PatternFillDispatchTests.swift`, `PatternFillWorkflowTests.swift` | Pattern Fill layers from the footer and Properties in every mode: the canvas against the engine's sampler and Fill with Pattern, one step per drag, undo, typed numbers, another pattern, a move still open, masks, the row's picture, files, locks, refusals |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `VectorMaskPathEditingTests.swift` | Each path tool and contour operation on a vector mask against an outline drawn from scratch, through transforms, in every mode and kind of layer; interrupted drags, undo, locks, files; its row, names and buttons as VoiceOver reads them |

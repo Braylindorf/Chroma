@@ -109,35 +109,8 @@ struct FillDialog: View {
     private func patternPicker(_ pattern: ChromaCore.Pattern?) -> some View {
         let colors = session.layerRows.document.profile.interface.stored
         return LabeledContent {
-            Menu {
-                ForEach(store.patterns) { preset in
-                    if !preset.isEmpty {
-                        Button {
-                            patternID = preset.id
-                        } label: {
-                            Label {
-                                Text(preset.name)
-                            } icon: {
-                                if let thumbnail = store.thumbnail(for: preset, colors: colors) {
-                                    Image(nsImage: NSImage(cgImage: thumbnail, size: NSSize(width: 18, height: 18)))
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: Theme.space2) {
-                    if let pattern, let thumbnail = store.thumbnail(for: pattern, colors: colors) {
-                        Image(decorative: thumbnail, scale: 1)
-                            .resizable()
-                            .frame(width: 24, height: 24)
-                    }
-                    Text(pattern?.name ?? "No pattern").lineLimit(1)
-                }
-            }
-            .accessibilityLabel("Pattern")
-            .accessibilityValue(pattern?.name ?? "No pattern")
-            .help("Choose a pattern to fill with.")
+            PatternPicker(store: store, name: pattern?.name, thumbnail: pattern.flatMap { store.thumbnail(for: $0, colors: colors) },
+                          colors: colors, help: "Choose a pattern to fill with.") { patternID = $0.id }
         } label: {
             Text("Pattern").font(Theme.textLabel).foregroundStyle(Theme.muted)
         }
@@ -174,6 +147,7 @@ struct FillDialog: View {
             let pattern = chosenPattern
             if let reason = patternProblem(pattern) { session.showMessage(reason); return }
             guard let pattern else { return }
+            store.selectedPatternID = pattern.id
             session.fillSelection(with: pattern, scale: scale, opacity: Float(opacity / 100), blendMode: mode,
                                   preserveTransparency: preserve)
             close()

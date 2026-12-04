@@ -409,11 +409,15 @@ import Testing
 
     /// See docs/testing-and-diagnostics.md.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CHROMA_BENCH_GRADIENT_FILL"] == "1"))
-    func gradientFillSliderDrag() throws {
+    func gradientFillSliderDrag() throws { try sliderDrag("GRADIENT_DRAG", .gradientFill(GradientFill(gradient: Self.redBlue))) }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CHROMA_BENCH_GRADIENT_FILL"] == "1"))
+    func patternFillSliderDrag() throws { try sliderDrag("PATTERN_DRAG", .patternFill(PatternFill(pattern: Panel.cells))) }
+
+    private func sliderDrag(_ name: String, _ content: LayerContent) throws {
         _ = try Bench.warmUpMetal(format: .rgba8)
         for size in [IntSize(width: 1000, height: 1000), IntSize(width: 4000, height: 3000)].flatMap({ [$0, $0] }) {
             var d = Panel.document(size: size)
-            var layer = Layer(name: "Gradient", content: .gradientFill(GradientFill(gradient: Self.redBlue)))
+            var layer = Layer(name: "Fill", content: content)
             layer.mask = LayerMask(size: size)
             d.layers.append(layer)
             d.setActiveLayer(layer.id)
@@ -437,16 +441,16 @@ import Testing
             _ = send(.leftMouseDown, frame.midX)
             var events: [Double] = [], frames: [Double] = []
             for i in 0..<240 {
-                let before = p.fill
+                let before = p.fill, pattern = p.patternFill
                 events.append(send(.leftMouseDragged, frame.midX + 1 + CGFloat(i % 100)))
-                #expect(p.fill != before)
+                #expect(p.fill != before || p.patternFill != pattern)
                 frames.append(try Bench.time { try p.session.compositor.renderViewportFrame(p.session.document, viewport: viewport, viewSize: view, dirty: nil) })
                 RunLoop.main.run(mode: .default, before: Date())
             }
             _ = send(.leftMouseUp, frame.midX + 40)
             events.sort()
             frames.sort()
-            print("GRADIENT_DRAG", size.width, size.height, events[120], events[228], frames[120])
+            print(name, size.width, size.height, events[120], events[228], frames[120])
             #expect(p.steps == ["Modify Fill Layer"])
         }
     }

@@ -34,7 +34,9 @@ enum PropertiesEditors {
             if let board = g.artboard {
                 ArtboardProperties(layerID: layer.id, board: board, lockReason: EditorSession.artboardLockReason(layer))
             }
-        case .pixels, .inks, .patternFill:
+        case .patternFill(let f):
+            PatternFillProperties(layerID: layer.id, fill: f).disabled(because: EditorSession.contentLockReason(layer))
+        case .pixels, .inks:
             EmptyView()
         }
     }
@@ -542,19 +544,19 @@ private struct GradientFillProperties: View {
                     HStack(spacing: Theme.space3) {
                         Text("Style").font(Theme.textLabel).foregroundStyle(Theme.muted)
                             .frame(width: Self.labelWidth, alignment: .leading)
-                        GradientStylePicker("Style", selection: committing(b.style, commit))
+                        GradientStylePicker("Style", selection: b.style.committing(commit))
                             .help("How the colors spread from the center")
                     }
-                    AngleRow(angle: whole(b.angle, shows: normalizedAngle), labelWidth: Self.labelWidth,
+                    AngleRow(angle: b.angle.whole(shows: normalizedAngle), labelWidth: Self.labelWidth,
                              help: "The direction the gradient runs", onCommit: commit)
-                    NumericSliderRow(label: "Scale", value: whole(Binding(get: { b.wrappedValue.scale * 100 }, set: { b.wrappedValue.scale = max($0, 1) / 100 })),
+                    NumericSliderRow(label: "Scale", value: Binding(get: { b.wrappedValue.scale * 100 }, set: { b.wrappedValue.scale = max($0, 1) / 100 }).whole(),
                                      range: scaleRange, unit: "%", scale: .power(3), help: "The gradient's length against the layer", onCommit: commit)
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: Theme.space4) {
-                            Toggle("Reverse", isOn: committing(b.reverse, commit)).help("Run the colors the other way")
-                            Toggle("Dither", isOn: committing(b.dither, commit)).help("Add fine noise that hides banding")
+                            Toggle("Reverse", isOn: b.reverse.committing(commit)).help("Run the colors the other way")
+                            Toggle("Dither", isOn: b.dither.committing(commit)).help("Add fine noise that hides banding")
                         }
-                        Toggle("Align with layer", isOn: committing(b.alignWithLayer, commit))
+                        Toggle("Align with layer", isOn: b.alignWithLayer.committing(commit))
                             .help("Fit the gradient to the layer's mask. Off, it fits the canvas.")
                     }
                     .toggleStyle(.chroma)
@@ -576,14 +578,99 @@ private struct GradientFillProperties: View {
         let shown = (fill.scale * 100).rounded()
         return min(1, shown)...max(1000, shown)
     }
+}
 
-    private func committing<V>(_ b: Binding<V>, _ commit: @escaping () -> Void) -> Binding<V> {
-        Binding(get: { b.wrappedValue }, set: { b.wrappedValue = $0; commit() })
+private extension Binding {
+    func committing(_ commit: @escaping () -> Void) -> Binding {
+        Binding(get: { wrappedValue }, set: { wrappedValue = $0; commit() })
+    }
+}
+
+private extension Binding<Double> {
+    /// A number the controls show whole. Entering the one they show leaves the fraction behind it alone.
+    func whole(shows: @escaping (Double) -> Double = { $0 }) -> Binding<Double> {
+        Binding(get: { shows(wrappedValue.rounded()) }, set: { if $0 != shows(wrappedValue.rounded()) { wrappedValue = $0 } })
+    }
+}
+
+// MARK: - Pattern fill layer
+
+private struct PatternFillProperties: View {
+    var layerID: LayerID
+    var fill: PatternFill
+    @Environment(EditorSession.self) private var session
+
+    private static let labelWidth: CGFloat = 44
+
+    var body: some View {
+        PanelSection(title: "Pattern Fill") {
+            Drafting(source: fill, begin: { before, edited in
+                // A drag on the canvas moves the fill before the panel hears of it.
+                session.endPendingToolEdits()
+                guard case .patternFill(let now)? = session.document.layer(layerID)?.content, now != before else { return nil }
+                return (now, edited.carried(from: before, onto: now))
+            }) { v, commit in
+                session.updatePatternFill(layerID, v, commit: commit)
+            } content: { b, commit in
+                VStack(alignment: .leading, spacing: Theme.space3) {
+                    HStack(spacing: Theme.space3) {
+                        Text("Pattern").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                            .frame(width: Self.labelWidth, alignment: .leading)
+                        picker(b, commit)
+                    }
+                    AngleRow(angle: b.angle.whole(shows: normalizedAngle), labelWidth: Self.labelWidth,
+                             help: "Turn the pattern", onCommit: commit)
+                    NumericSliderRow(label: "Scale", value: Binding(get: { b.wrappedValue.scale * 100 }, set: { b.wrappedValue.scale = $0 / 100 }).whole(),
+                                     range: 1...1000, unit: "%", scale: .power(3), help: "The pattern's size against its original", onCommit: commit)
+                    HStack(spacing: Theme.space4) {
+                        offset("X", b.offset.x, help: "How far the pattern starts from the left edge of the canvas", commit)
+                        offset("Y", b.offset.y, help: "How far the pattern starts from the top edge of the canvas", commit)
+                    }
+                    Toggle("Link with layer", isOn: b.linkWithLayer.committing(commit))
+                        .toggleStyle(.chroma)
+                        .help("Move and transform the pattern with the layer")
+                    Button("Snap to origin") {
+                        b.wrappedValue.offset = .zero
+                        commit()
+                    }
+                    .buttonStyle(ChromaButtonStyle())
+                    .help("Start the pattern at the top left corner of the canvas")
+                    .disabled(because: b.wrappedValue.offset == .zero ? "The pattern starts at the top left corner of the canvas." : nil)
+                }
+            }
+            .id(layerID)
+        }
     }
 
-    /// A number the controls show whole. Entering the one they show leaves the fraction behind it alone.
-    private func whole(_ b: Binding<Double>, shows: @escaping (Double) -> Double = { $0 }) -> Binding<Double> {
-        Binding(get: { shows(b.wrappedValue.rounded()) }, set: { if $0 != shows(b.wrappedValue.rounded()) { b.wrappedValue = $0 } })
+    private func picker(_ b: Binding<PatternFill>, _ commit: @escaping () -> Void) -> some View {
+        let store = session.patternStore, colors = session.layerRows.document.profile.interface.stored
+        return PatternPicker(store: store, name: b.wrappedValue.pattern.name, thumbnail: store.thumbnail(for: b.wrappedValue, colors: colors),
+                             colors: colors, help: "Choose the pattern that fills the layer", problem: EditorSession.fillLayerReason) { preset in
+            // The panel shows the pixels the document keeps, not the preset's.
+            let chosen = session.document.constrainPatternFill(PatternFill(pattern: preset))
+            guard chosen.isValid else { session.showMessage(EditorSession.unusableFillPattern(preset)); return }
+            b.wrappedValue = PatternFill(storage: chosen.storage, placement: b.wrappedValue.placement)
+            commit()
+        }
+    }
+
+    private func offset(_ label: String, _ value: Binding<Double>, help: String, _ commit: @escaping () -> Void) -> some View {
+        // As far as the pattern already goes: moves and resizing can take it past the canvas sizes.
+        let shown = value.wrappedValue.rounded()
+        return FrameField(label: label, name: label, owner: "Pattern", help: help, value: value.whole(),
+                          range: min(-maxDocumentSide, shown)...max(maxDocumentSide, shown), perPoint: 1, precision: 0, unit: .pixels, step: 1, onCommit: commit)
+    }
+}
+
+private extension PatternFill {
+    /// This edit of `before`, made to `now` instead: every setting it left alone has the value in `now`.
+    func carried(from before: PatternFill, onto now: PatternFill) -> PatternFill {
+        var result = storage == before.storage ? now : PatternFill(storage: storage, placement: now.placement)
+        func carry<V: Equatable>(_ setting: WritableKeyPath<PatternFill, V>) {
+            if self[keyPath: setting] != before[keyPath: setting] { result[keyPath: setting] = self[keyPath: setting] }
+        }
+        carry(\.scale); carry(\.angle); carry(\.offset.x); carry(\.offset.y); carry(\.linkWithLayer)
+        return result
     }
 }
 

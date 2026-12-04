@@ -99,6 +99,20 @@ public extension EditorSession {
         addLayer(l, name: "New Fill Layer", generatedName: "Gradient Fill")
     }
 
+    /// Adds the pattern last chosen for the Pattern Stamp or Fill as a live fill, from the corner of the canvas.
+    func addPatternFillLayer() {
+        guard allows(.adjustmentLayer) else { return }
+        let pattern = patternStore.selectedPattern
+        if let reason = Self.fillLayerReason(pattern) { showMessage(reason); return }
+        guard let pattern else { return }
+        endPendingToolEdits()
+        let fill = document.constrainPatternFill(PatternFill(pattern: pattern))
+        guard fill.isValid else { showMessage(Self.unusableFillPattern(pattern)); return }
+        var l = Layer(name: "Pattern Fill 1", content: .patternFill(fill))
+        l.mask = newEffectLayerMask()
+        addLayer(l, name: "New Fill Layer", generatedName: "Pattern Fill")
+    }
+
     private func newEffectLayerMask() -> LayerMask {
         guard document.exact16BitEditingUnavailableReason != nil else { return LayerMask(size: document.size) }
         var mask = LayerMask(size: .zero)
@@ -285,6 +299,23 @@ public extension EditorSession {
         onInvalidate?(nil)
         guard commit else { return }
         if case .gradientFill(fill)? = committedDocument.layer(id)?.content { return }
+        self.commit("Modify Fill Layer")
+    }
+
+    /// Live Pattern Fill edit. A step of a drag writes only the placement: pixels are converted only when
+    /// another pattern is chosen.
+    func updatePatternFill(_ id: LayerID, _ fill: PatternFill, commit: Bool) {
+        if let reason = document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
+        guard allows(.adjustmentLayer) else { return }
+        endPendingToolEdits()
+        guard case .patternFill(let shown)? = document.layer(id)?.content else { return }
+        let fill = fill.storage == shown.storage ? PatternFill(storage: shown.storage, placement: fill.placement)
+            : document.constrainPatternFill(fill)
+        guard fill.isValid else { return }
+        document.updateLayer(id) { $0.content = .patternFill(fill) }
+        onInvalidate?(nil)
+        guard commit else { return }
+        if case .patternFill(fill)? = committedDocument.layer(id)?.content { return }
         self.commit("Modify Fill Layer")
     }
 

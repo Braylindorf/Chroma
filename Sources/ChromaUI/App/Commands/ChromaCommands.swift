@@ -22,6 +22,7 @@ struct MenuState: Equatable {
     var lastFilter: FilterKind?
     var paintTarget = PaintTarget.pixels
     var hasLastSelection = false
+    var newPatternFillReason: String?
     var canZoomIn = false
     var canZoomOut = false
     var rotated = false
@@ -77,6 +78,7 @@ struct MenuState: Equatable {
         paintTarget = s.paintTarget
         pathTransform = s.pathTransform
         hasLastSelection = s.lastSelection != nil
+        newPatternFillReason = s.newPatternFillReason
         canZoomIn = s.viewSummary.canZoomIn
         canZoomOut = s.viewSummary.canZoomOut
         rotated = s.viewSummary.isRotated
@@ -425,6 +427,9 @@ struct LayerCommands: Commands {
                         s.addSolidColorLayer(s.foregroundColor)
                     }
                     Button("Gradient") { s?.addGradientFillLayer() }
+                    Button("Pattern") { s?.addPatternFillLayer() }
+                        .disabledMenuItem(because: s?.newPatternFillReason)
+                        .keepsHelpInMenuWithHelp()
                 }
                 .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
                 Menu("New Adjustment Layer") {
