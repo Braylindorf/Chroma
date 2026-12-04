@@ -452,6 +452,19 @@ attribute nil, which the controls in `CharacterControls.swift` show as mixed.
 Image resizing scales run sizes and baseline shifts with the base font; affine transforms apply to the
 laid-out glyphs. Profile and mode edits convert base and run colors together.
 
+### Type to a path or a shape
+
+`TypeConversion` runs Type ▸ Create Work Path and Type ▸ Convert to Shape on the one selected text layer, each as one
+history step, from its `TextOutline` (see [Rendering](rendering.md)). Create Work Path replaces the Work Path and makes
+it active. It changes no layer, so locks don't matter, and repeating it with the same letters records nothing. Convert to
+Shape replaces the layer's content with an antialiased curved shape and keeps everything else about the layer.
+
+`TypeConversion.unavailableReason` answers for the menu (through `MenuFacts`), the session and the engine. Both commands
+refuse text with no visible letters, a font that isn't installed, a character without an outline and more anchors than a
+`CubicOutline` holds. Convert to Shape also refuses a pixel lock, letters of different colors, since a shape has one
+fill, and native CMYK. The session keeps the answer about the letters until the text changes. Text being edited is
+committed first. The menu doesn't follow each key, so until then it leaves the letters out of its answer.
+
 ## Workers
 
 Tools and contexts are main-actor. The following workers have different input and delivery rules. Do not copy

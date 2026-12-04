@@ -14,6 +14,11 @@ struct TypeCommands: Commands {
                     s?.toggleParagraphText()
                 }
                 .disabled(facts?.convertTextReason != nil)
+                Divider()
+                Button("Create Work Path") { s?.convertType(to: .workPath) }
+                    .disabledMenuItem(because: s == nil ? "Open a document first." : facts?.typeWorkPathReason)
+                Button("Convert to Shape") { s?.convertType(to: .shape) }
+                    .disabledMenuItem(because: s == nil ? "Open a document first." : facts?.typeShapeReason)
             }
         }
     }

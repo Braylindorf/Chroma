@@ -362,6 +362,9 @@ public struct MenuFacts: Equatable, Sendable {
     /// Type ▸ Convert to Paragraph/Point Text (nil: no text layer).
     public var paragraphText: Bool?
     public var convertTextReason: String?
+    /// Type ▸ Create Work Path and Type ▸ Convert to Shape.
+    var typeWorkPathReason: String?
+    var typeShapeReason: String?
     /// Layer ▸ Layer Style and the Copy/Paste/Clear Layer Style items.
     public var style = StyleFacts()
     /// Image ▸ Mode.
@@ -421,6 +424,8 @@ public struct MenuFacts: Equatable, Sendable {
         isClippingMask = active?.isClippingMask ?? false
         paragraphText = session.convertibleTextLayer?.isParagraph
         convertTextReason = session.convertTextUnavailableReason
+        typeWorkPathReason = session.typeConversionReason(.workPath)
+        typeShapeReason = session.typeConversionReason(.shape)
         let doc = session.document
         let hardSelection = session.hardInkTransformSelection()
         layerTransform = SelectionTools.layerTransformReason(in: doc)

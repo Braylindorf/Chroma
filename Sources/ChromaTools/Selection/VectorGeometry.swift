@@ -49,7 +49,7 @@ enum VectorGeometry {
             text.transform = text.transform.concatenating(relative(affine, about: text.origin))
             if renderCache {
                 if let mapped = mappedCache(rendered, by: affine, interpolation: interpolation, area: false,
-                                            preservePermutation: preserveCache, keepSamples: { hasMissingFont(text) }) {
+                                            preservePermutation: preserveCache, keepSamples: { text.missingFontName != nil }) {
                     rendered = mapped
                 } else {
                     rendered = TextRenderer.render(text, colorSpace: colorSpace, format: drawingFormat(for: rendered, in: format))
@@ -88,7 +88,7 @@ enum VectorGeometry {
             text.transform = CGAffineTransform(scaleX: 1 / scalar, y: 1 / scalar)
                 .concatenating(text.transform).concatenating(documentScale)
             let raster = mappedCache(rendered, by: cacheTransform ?? documentScale, interpolation: interpolation,
-                                     area: area, keepSamples: { hasMissingFont(text) })
+                                     area: area, keepSamples: { text.missingFontName != nil })
                 ?? TextRenderer.render(text, colorSpace: colorSpace, format: drawingFormat(for: rendered, in: format))
             layer.content = .text(text, rendered: raster)
         case .shape(var shape, let rendered):
@@ -136,13 +136,6 @@ enum VectorGeometry {
         guard let bounds = raster.planeBounds() else { return raster }
         return ImageResampler.raster(raster, source: bounds, mapping: mapping,
                                      interpolation: interpolation, area: area) ?? raster
-    }
-
-    private static func hasMissingFont(_ text: TextContent) -> Bool {
-        let overrides = text.runs.compactMap { run in run.style.fontName.map { (name: $0, length: run.range.length) } }
-        var names = Set(overrides.map(\.name))
-        if overrides.reduce(0, { $0 + $1.length }) < text.string.utf16.count { names.insert(text.fontName) }
-        return names.contains { !TextLayout.isFontInstalled($0) }
     }
 
     private static func relative(_ affine: CGAffineTransform, about pivot: CGPoint) -> CGAffineTransform {

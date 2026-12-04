@@ -183,6 +183,8 @@ public final class EditorSession: Identifiable, ToolContext {
             refreshMenuFacts()
         }
     }
+    /// The active text layer's text and what its letters allow, so a commit elsewhere doesn't lay it out again.
+    @ObservationIgnored var convertibleLetters: (text: TextContent, letters: TypeConversion.Letters)?
     /// What the menu bar shows about the document (see `MenuFacts`); written only when it changes.
     public private(set) var menuFacts = MenuFacts()
     private(set) var pathPaintAvailability: PathOps.PaintAvailability

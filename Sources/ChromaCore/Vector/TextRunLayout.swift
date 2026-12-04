@@ -100,7 +100,8 @@ extension TextLayout {
         context.restoreGState()
     }
 
-    private func paintIndex(of attributes: NSDictionary) -> Int {
+    /// Where the run's color is in `mixedColors`: 0 for the layer's, else one past its style run.
+    func paintIndex(of attributes: NSDictionary) -> Int {
         if let index = attributes[Self.styleKey] as? Int { return index + 1 }
         return 0
     }

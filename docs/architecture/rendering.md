@@ -292,6 +292,13 @@ runs supply Core Text with font, tracking and baseline attributes. The renderer 
 their decoration bars in the destination drawing space, including the associated Float32 intermediate for
 exact UInt16. Uniform text uses the single-color line drawing path.
 
+`TextOutline` turns what the renderer draws into closed cubic contours in document pixels: the glyphs of the same runs at
+the same positions, and the bars as rectangles. Every contour winds the same way around what it fills, whatever its font
+does, because a nonzero fill would otherwise have a hole where letters or bars cross. A glyph drawn from a picture, an
+emoji or a bitmap font's letter, fails with its character. `TextOutlineTests` compares the filled outlines with the drawn
+type. Core Graphics antialiases the two with different rasterizers, so compare them enlarged and averaged back. Without
+antialiasing a filled path covers every pixel it touches and looks heavier than the same type.
+
 A cubic shape's `CubicOutline` stores subpaths and their handles in untransformed document pixels.
 `ShapeContent.transform` maps that outline to the canvas. Its `rect` does not define the outline.
 `CubicShapeDrawing` fills by nonzero winding, including the implicit closing edge of open contours.

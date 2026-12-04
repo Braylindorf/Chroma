@@ -180,6 +180,47 @@ import Testing
         }
     }
 
+    @Test func typeBecomesAPathOrAShape() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let path = "Type ▸ Create Work Path", shape = "Type ▸ Convert to Shape"
+                @MainActor func refuses(_ item: String, _ reason: String) -> Bool { bar.item(item)?.isEnabled == false && bar.item(item)?.toolTip == reason }
+                await bar.expect("nothing to convert without a document") {
+                    refuses(path, "Open a document first.") && refuses(shape, "Open a document first.")
+                }
+                let s = bar.openDocument()
+                await bar.expect("a pixel layer has no letters") { refuses(path, "Select one text layer.") && refuses(shape, "Select one text layer.") }
+
+                @MainActor func content(_ string: String) -> LayerContent {
+                    let text = TextContent(string: string, fontSize: 20)
+                    return .text(text, rendered: TextRenderer.render(text, colorSpace: s.document.colorSpace, format: .rgba8))
+                }
+                let layer = Layer(name: "Type", content: content("Hi👍"))
+                s.addLayer(layer, name: "Add")
+                let emoji = "“👍” has no outline to convert."
+                await bar.expect("an emoji stands in the way") { refuses(path, emoji) && refuses(shape, emoji) }
+                let letters = content("Hi")
+                s.perform("Edit") { $0.updateLayer(layer.id) { $0.content = letters } }
+                await bar.expect("letters convert") { bar.isEnabled(path) && bar.isEnabled(shape) }
+                bar.choose("Type", "Create Work Path")
+                #expect(s.history.current.name == "Create Work Path" && s.document.activePath?.isEmpty == false)
+                await bar.pass()
+                bar.choose("Type", "Convert to Shape")
+                #expect(s.history.current.name == "Convert to Shape" && s.document.layer(layer.id)?.kind == .shape)
+                await bar.expect("a shape has no letters") { refuses(path, "Select one text layer.") && refuses(shape, "Select one text layer.") }
+
+                // Typing doesn't update the menu, so it offers both for the letters to come.
+                s.options.vector.autoFontSize = false
+                s.options.vector.fontSize = 20
+                let editor = bar.openTypeEditor(s)
+                await bar.expect("type being edited converts") { bar.isEnabled(path) && bar.isEnabled(shape) }
+                editor.insert("A")
+                bar.choose("Type", "Convert to Shape")
+                #expect(s.textEditingLayerID == nil && s.document.activeLayer?.kind == .shape && s.history.current.name == "Convert to Shape")
+            }
+        }
+    }
+
     // MARK: Text editing
 
     @Test(arguments: TextScene.allCases) func textEditingItemsActOnTheFocusedField(_ scene: TextScene) async {
