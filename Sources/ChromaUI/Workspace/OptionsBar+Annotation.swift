@@ -31,13 +31,16 @@ struct AnnotationFamilyControls: View {
 }
 
 struct SampleAllLayersToggle: View {
+    var disabledReason: String?
     @Environment(EditorSession.self) private var session
 
     var body: some View {
+        let sampleAllLayers = Binding(get: { session.options.paint.eyedropperSampleAllLayers },
+                                      set: { session.options.paint.eyedropperSampleAllLayers = $0 })
         OptionToggle(title: "Sample All Layers",
-                     isOn: Binding(get: { session.options.paint.eyedropperSampleAllLayers },
-                                   set: { session.options.paint.eyedropperSampleAllLayers = $0 }),
-                     help: "Sample the merged image instead of the active layer")
+                     isOn: disabledReason == nil ? sampleAllLayers : .constant(false),
+                     help: disabledReason ?? "Sample the merged image instead of the active layer")
+            .disabled(because: disabledReason)
     }
 }
 

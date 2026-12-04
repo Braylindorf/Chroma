@@ -371,7 +371,7 @@ import Testing
         }
         let mode = try #require(panel.elements.first { $0.label == "Mode" && !$0.help.isEmpty })
         #expect(!mode.isEnabled)
-        #expect(mode.help == "Paint Bucket supports only Normal blend mode in CMYK.")
+        #expect(mode.help == "Paint Bucket supports only Normal blend mode on CMYK plates.")
         #expect(mode.value == "Normal")
     }
 

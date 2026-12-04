@@ -6,11 +6,13 @@ struct BrushSample: Equatable, Sendable {
     var pressure: Float
     var tilt: CGPoint
     var timestamp: Double
+    let constrainsLine: Bool
 
-    init(_ event: ToolEvent) {
+    init(_ event: ToolEvent, allowsStraightDrag: Bool = false) {
         position = event.location
         tilt = event.tilt
         timestamp = event.timestamp
+        constrainsLine = allowsStraightDrag && event.modifiers.contains(.shift)
         pressure = event.isTablet ? clamp(event.pressure, 0, 1) : 1
     }
 
@@ -32,10 +34,13 @@ struct BrushSample: Equatable, Sendable {
 /// A pulled-string input stabilizer followed by Catmull–Rom and arc-length dab spacing.
 /// A curved segment is finalized with one sample of lookahead.
 struct BrushPath {
+    private enum Axis { case horizontal, vertical }
+
     private let settings: BrushSettings
     private var previous: BrushSample
     private var start: BrushSample
     private var pending: BrushSample?
+    private var straightAxis: Axis?
     private var distanceSinceDab: CGFloat = 0
     private var distanceToNextDab: CGFloat
     private(set) var latest: BrushSample
@@ -65,8 +70,10 @@ struct BrushPath {
         case .start(let end):
             if let end { line(to: end, into: &dabs) }
         case .drag(let sample):
-            appendStationaryPressure(sample, into: &dabs)
-            append(sample, into: &dabs)
+            if appendStraight(sample, final: false, into: &dabs) == nil {
+                appendStationaryPressure(sample, into: &dabs)
+                append(sample, into: &dabs)
+            }
         case .pathLine(let sample):
             // Vector geometry already defines the centerline. Keep the dab spacing across chords.
             emitLine(from: latest, to: sample, into: &dabs)
@@ -82,14 +89,41 @@ struct BrushPath {
                 // Some pens stop reporting tilt along with pressure as they lift.
                 if sample.tilt == .zero { sample.tilt = latest.tilt }
             }
-            appendStationaryPressure(sample, into: &dabs)
-            finish(at: sample, into: &dabs)
+            if let constrained = appendStraight(sample, final: true, into: &dabs) {
+                sample = constrained
+            } else {
+                appendStationaryPressure(sample, into: &dabs)
+                finish(at: sample, into: &dabs)
+            }
             if shape == .aliased, lastDab.position.intPoint != sample.position.intPoint,
                dabs.last?.hasSamePathPoint(as: sample) != true {
                 dabs.append(sample)
             }
         case .repeatDab: dabs.append(latest)
         }
+    }
+
+    /// Shift locks the dominant axis of the first movement until it is released.
+    /// Finish the preceding freehand curve at the join and space later dabs along the axis.
+    private mutating func appendStraight(_ raw: BrushSample, final: Bool,
+                                         into dabs: inout [BrushSample]) -> BrushSample? {
+        guard raw.constrainsLine else { straightAxis = nil; return nil }
+        if straightAxis == nil {
+            let delta = raw.position - latest.position
+            guard delta != .zero else { return nil }
+            finish(at: latest, into: &dabs)
+            straightAxis = abs(delta.x) >= abs(delta.y) ? .horizontal : .vertical
+        }
+        var sample = raw
+        if straightAxis == .horizontal { sample.position.y = latest.position.y }
+        else { sample.position.x = latest.position.x }
+        appendStationaryPressure(sample, into: &dabs)
+        emitLine(from: latest, to: sample, into: &dabs)
+        if final { stampLineEnd(sample, into: &dabs) }
+        previous = sample
+        start = sample
+        latest = sample
+        return sample
     }
 
     private func appendStationaryPressure(_ sample: BrushSample, into dabs: inout [BrushSample]) {
@@ -120,15 +154,19 @@ struct BrushPath {
 
     mutating func line(to sample: BrushSample, into dabs: inout [BrushSample]) {
         emitLine(from: start, to: sample, into: &dabs)
+        stampLineEnd(sample, into: &dabs)
+        previous = sample
+        start = sample
+        latest = sample
+    }
+
+    private mutating func stampLineEnd(_ sample: BrushSample, into dabs: inout [BrushSample]) {
         if lastDab.position != sample.position {
             dabs.append(sample)
             lastDab = sample
             distanceSinceDab = 0
             distanceToNextDab = Self.spacing(settings, sample)
         }
-        previous = sample
-        start = sample
-        latest = sample
     }
 
     private mutating func appendFiltered(_ sample: BrushSample, into dabs: inout [BrushSample]) {

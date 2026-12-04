@@ -19,36 +19,49 @@ final class CMYKBrushStroke: Sendable {
         let locked: Bool
         let erase: Bool
         var predecessor: CMYKBrushStroke?
+        var previousEndpoint: BrushSample?
         var sampledSource: CMYKSampleJob?
         var changed = false
         var weights: [TileCoord: InkCoverageTile] = [:]
 
-        mutating func apply(_ input: Input, cancelled: () -> Bool) -> IntRect? {
+        mutating func apply(_ input: Input, layer: LayerID, cancelled: () -> Bool) -> IntRect? {
             var dabs: [BrushSample] = []
+            var input = input
             if case .start = input {
                 if let predecessor {
-                    base = predecessor.finalRaster()
-                    raster = base
+                    let result = predecessor.result()
+                    if predecessor.layer == layer {
+                        base = result.raster
+                        raster = base
+                    }
+                    previousEndpoint = result.endpoint
                     self.predecessor = nil
                 }
                 if let sampledSource {
                     source = sampledSource.value()
                     self.sampledSource = nil
                 }
+                let start = path.latest
+                if start.constrainsLine, let anchor = previousEndpoint, !anchor.hasSamePathPoint(as: start) {
+                    path = BrushPath(start: anchor, settings: tips.settings)
+                    input = .start(lineTo: start)
+                }
                 dabs.append(path.latest)
             }
-            path.accept(input, shape: tips.shape, into: &dabs)
-            guard erase || source.alpha > 0 else { return nil }
-            var dirty: IntRect?
             let settings = tips.settings
+            let flow = Float(clamp(settings.flow, 0, 1))
+            let opacity = Float(clamp(settings.opacity, 0, 1))
+            guard flow > 0, opacity > 0, erase || source.alpha > 0 else { return nil }
+            path.accept(input, shape: tips.shape, into: &dabs)
+            var dirty: IntRect?
             let format = base.format
             for dab in dabs {
                 let tip = tips.footprint(dab)
                 let rect = tip.rect.intersection(bounds)
-                let cap = Float(clamp(settings.opacity, 0, 1)) * (settings.pressureControlsOpacity ? dab.pressure : 1)
-                guard !rect.isEmpty, !cancelled() else { continue }
+                let cap = opacity * (settings.pressureControlsOpacity ? dab.pressure : 1)
+                guard !rect.isEmpty, cap > 0, !cancelled() else { continue }
                 let dab = InkDab(tip: tip, source: source, selection: selection, cap: cap,
-                                 flow: Float(clamp(settings.flow, 0, 1)), erase: erase, locked: locked)
+                                 flow: flow, erase: erase, locked: locked)
                 let local = rect.offset(by: .zero - base.offset)
                 for coord in TiledSurface.tileCoords(covering: local) where weights[coord] == nil {
                     weights[coord] = InkCoverageTile()
@@ -71,7 +84,7 @@ final class CMYKBrushStroke: Sendable {
         var raster: CMYKRaster?
         var dirty: IntRect?
         var started = false
-        var finished = false
+        var finishedAt: BrushSample?
     }
 
     let layer: LayerID
@@ -81,18 +94,19 @@ final class CMYKBrushStroke: Sendable {
         if let raster = next.raster { pending.raster = raster }
         if let dirty = next.dirty { pending.dirty = pending.dirty.union(dirty) }
         pending.started = pending.started || next.started
-        pending.finished = pending.finished || next.finished
+        if let endpoint = next.finishedAt { pending.finishedAt = endpoint }
     }
     private static let signpost = OSSignposter(subsystem: "com.bsuite.chroma", category: "input")
 
     init(layer: LayerID, base: CMYKRaster, bounds: IntRect, selection: Selection?, source: CMYKSample,
-         locked: Bool, erase: Bool, settings: BrushSettings, shape: BrushTipShape, start: BrushSample, deferred: Bool,
+         locked: Bool, erase: Bool, settings: BrushSettings, shape: BrushTipShape, start: BrushSample,
+         previousEndpoint: BrushSample?, deferred: Bool,
          predecessor: CMYKBrushStroke?, sampledSource: CMYKSampleJob?) {
         self.layer = layer
         self.deferred = deferred || predecessor != nil || sampledSource != nil
         state = Mutex(State(path: BrushPath(start: start, settings: settings), tips: BrushTipCache(settings: settings, shape: shape),
                             bounds: bounds, base: base, raster: base, selection: selection, source: source, locked: locked, erase: erase,
-                            predecessor: predecessor, sampledSource: sampledSource))
+                            predecessor: predecessor, previousEndpoint: previousEndpoint, sampledSource: sampledSource))
     }
 
     @MainActor func submit(_ input: Input, notify: @escaping @MainActor @Sendable () -> Void) {
@@ -105,18 +119,20 @@ final class CMYKBrushStroke: Sendable {
         let interval = Self.signpost.beginInterval("rasterize CMYK brush")
         defer { Self.signpost.endInterval("rasterize CMYK brush", interval) }
         return state.withLock { state in
-            let dirty = state.apply(input) { worker.isCancelled }
+            let dirty = state.apply(input, layer: layer) { worker.isCancelled }
             var update = Update()
             if case .start = input { update.started = true }
-            if case .finish = input { update.finished = true }
+            if input.isFinal { update.finishedAt = state.path.latest }
             if let dirty { update.raster = state.raster; update.dirty = dirty }
-            return dirty != nil || update.started || update.finished ? update : nil
+            return dirty != nil || update.started || input.isFinal ? update : nil
         }
     }
 
     /// Called on the serial raster queue after this stroke's finish input.
-    private func finalRaster() -> CMYKRaster {
-        state.withLock { $0.changed ? $0.raster : $0.base }
+    private func result() -> (raster: CMYKRaster, endpoint: BrushSample?) {
+        state.withLock { state in
+            (state.raster, state.changed ? state.path.latest : state.previousEndpoint)
+        }
     }
 
     func takeUpdate() -> Update { worker.take() ?? Update() }

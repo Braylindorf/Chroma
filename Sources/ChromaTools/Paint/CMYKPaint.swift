@@ -32,11 +32,11 @@ final class CMYKBrush: Tool {
     private let maskBrush: BrushTool
     init(_ id: ToolID) {
         self.id = id
-        maskBrush = BrushTool(id: id)
+        maskBrush = BrushTool(id: id, queuesMaskStrokes: true)
     }
     private final class Gesture {
         let worker: CMYKBrushStroke
-        /// The recipe the stroke lays down; nil for the eraser.
+        /// The foreground recipe, when the stroke uses it.
         let ink: PaintInk?
         var sample: CMYKSampleJob?
         var finishing = false
@@ -72,45 +72,50 @@ final class CMYKBrush: Tool {
     }
 
     func mouseDown(_ event: ToolEvent, _ ctx: any ToolContext) {
+        guard event.input?.isValid(in: ctx.document) ?? true else { return }
         if let active = strokes.last, !active.finishing { cancelLast(ctx) }
-        maskBrush.resolvePendingPaint(ctx, includeInProgress: false)
-        if maskBrush.hasPendingState { maskBrush.cancelPending(ctx) }
-        let doc = event.inputDocument(ctx.document)
-        let options = (event.input?.options ?? ctx.options).paint
-        let (settings, shape) = options.tip(for: id)
-        guard settings.blendMode == .normal, !settings.airbrush else {
-            ctx.showMessage("CMYK painting requires Normal mode with airbrush off.")
-            return
-        }
         if (event.input?.target ?? ctx.paintTarget) == .mask {
-            guard doc.activeLayer?.mask != nil else { return }
-            commitPending(ctx)
+            guard event.inputDocument(ctx.document).activeLayer?.mask != nil else {
+                ctx.showMessage("Select a layer mask to paint.")
+                return
+            }
+            if !strokes.isEmpty { commitPending(ctx) }
             maskBrush.mouseDown(event, ctx)
             return
         }
+        if maskBrush.hasPendingState { maskBrush.cancelPending(ctx) }
+        let doc = event.inputDocument(ctx.document)
         guard let layer = doc.activeLayer, layer.canPaint, doc.isEffectivelyVisible(layer.id),
               let base = layer.inkRaster else {
             ctx.showMessage("Choose a visible, unlocked CMYK pixel layer.")
             return
         }
         mouseMoved(event, ctx)
-        if id == .eraser, layer.locks.contains(.transparency) { ctx.showMessage("Transparency is locked."); return }
-        let start = BrushSample(event)
-        let selection = doc.selection
-        let bounds = selection.map { ctx.document.bounds.intersection($0.bounds ?? .zero) } ?? ctx.document.bounds
+        let bounds = PaintDestination.paintBounds(in: doc)
         guard !bounds.isEmpty else { return }
-        let ink = event.input?.ink ?? ctx.paintInk(format: base.format)
-        if id != .eraser { ink.pending?.heldForFirstDab = true }
-        let sample = id == .eraser ? nil : ink.pending
-        let source = ink.stored
-        guard id == .eraser || source.alpha > 0 || sample != nil else { return }
-        let previous = strokes.last?.worker.layer == layer.id ? strokes.last?.worker : nil
-        let worker = CMYKBrushStroke(layer: layer.id, base: base, bounds: bounds, selection: selection,
-                                 source: source, locked: layer.locks.contains(.transparency), erase: id == .eraser,
-                                 settings: settings, shape: shape,
-                                 start: start, deferred: ctx.supportsDeferredBrushCommit &&
-                                     (settings.diameter >= 64 || ctx.document.bounds.area >= 1_000_000),
-                                 predecessor: previous, sampledSource: sample)
+        let options = (event.input?.options ?? ctx.options).paint
+        let (settings, shape) = options.inkTip(for: id)
+        let locked = layer.locks.contains(.transparency)
+        let erase = id == .eraser && !locked
+        let ink: PaintInk?
+        if erase {
+            ink = nil
+        } else if id == .eraser {
+            ink = event.input?.eraserInk ?? ctx.paintInk(format: base.format, background: true)
+        } else {
+            ink = event.input?.ink ?? ctx.paintInk(format: base.format)
+        }
+        let source = ink?.stored ?? .clear
+        let sample = ink?.pending
+        guard erase || source.alpha > 0 || sample != nil else { return }
+        sample?.heldForFirstDab = true
+        let start = BrushSample(event, allowsStraightDrag: true)
+        let deferred = ctx.supportsDeferredBrushCommit
+            && (start.constrainsLine || settings.diameter >= 64 || ctx.document.bounds.area >= 1_000_000)
+        let worker = CMYKBrushStroke(layer: layer.id, base: base, bounds: bounds, selection: doc.selection,
+                                     source: source, locked: locked, erase: erase, settings: settings, shape: shape,
+                                     start: start, previousEndpoint: maskBrush.endpoint, deferred: deferred,
+                                     predecessor: strokes.last?.worker, sampledSource: sample)
         strokes.append(Gesture(worker, ink: id == .eraser ? nil : ink, sample: sample, revision: base.revision))
         submit(.start(lineTo: nil), ctx)
     }
@@ -118,7 +123,7 @@ final class CMYKBrush: Tool {
     func mouseDragged(_ event: ToolEvent, _ ctx: any ToolContext) {
         if maskBrush.hasPendingState { maskBrush.mouseDragged(event, ctx); return }
         mouseMoved(event, ctx)
-        if strokes.last?.finishing == false { submit(.drag(BrushSample(event)), ctx) }
+        if strokes.last?.finishing == false { submit(.drag(BrushSample(event, allowsStraightDrag: true)), ctx) }
     }
 
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {
@@ -126,7 +131,7 @@ final class CMYKBrush: Tool {
         mouseMoved(event, ctx)
         guard let active = strokes.last, !active.finishing else { return }
         active.finishing = true
-        let end = BrushSample(event)
+        let end = BrushSample(event, allowsStraightDrag: true)
         submit(.finish(end, usePreviousPressure: event.isTablet && end.pressure == 0), ctx)
     }
 
@@ -162,9 +167,10 @@ final class CMYKBrush: Tool {
                 ctx.invalidate(dirty)
             }
             if update.started { releaseSample(first, ctx) }
-            guard update.finished else { return }
+            guard let endpoint = update.finishedAt else { return }
             strokes.removeFirst()
             if first.changed {
+                maskBrush.endpoint = endpoint
                 // The stroke painted with this recipe, so a pending area sample has its value by now.
                 if let ink = first.ink { ctx.commit("\(id.displayName) Tool", painting: .ink(ink.resolved())) }
                 else { ctx.commit("\(id.displayName) Tool") }

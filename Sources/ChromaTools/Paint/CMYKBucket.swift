@@ -71,7 +71,8 @@ import Dispatch
                 }
                 guard let hit = coverage.nonZeroBounds() else { return nil }
                 var edited = layer
-                let dirty = destination.render(into: &edited, in: hit.offset(by: area.origin), mode: .normal, opacity: opacity) { x, y in
+                let dirty = destination.render(into: &edited, in: hit.offset(by: area.origin),
+                                               mode: options.fillBlendMode, opacity: opacity) { x, y in
                     paint.premultiplied * coverage.value(x - area.x, y - area.y)
                 }
                 guard dirty != nil else { return nil }

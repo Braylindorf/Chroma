@@ -164,7 +164,7 @@ extension NativeCMYKWorkflowTests {
         let p = ToolEvent(location: CGPoint(x: 18.5, y: 7.5))
         session.activeTool.mouseDown(p, session)
         session.activeTool.mouseUp(p, session)
-        #expect(session.document.layer(id)?.inkRaster?.sample(at: p.pixel) == rich)
+        #expect(session.document.layer(id)?.inkRaster?.sample(at: p.pixel) == .paper(format))
         session.setLocks(id, [])
         session.paintTarget = .pixels
         session.options.paint.eraserMode = .pencil

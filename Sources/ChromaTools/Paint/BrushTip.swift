@@ -156,6 +156,14 @@ extension PaintOptions {
         }
     }
 
+    /// Plate strokes use normal ink deposition. Mask strokes use the ordinary tip settings.
+    func inkTip(for tool: ToolID) -> (settings: BrushSettings, shape: BrushTipShape) {
+        var tip = tip(for: tool)
+        tip.settings.blendMode = .normal
+        tip.settings.airbrush = false
+        return tip
+    }
+
     /// Why the angle, the roundness and the pen's tilt do nothing to `tool`'s tip. Nil when they shape it.
     public func tipShapeUnavailableReason(for tool: ToolID) -> String? {
         let (settings, shape) = tip(for: tool)

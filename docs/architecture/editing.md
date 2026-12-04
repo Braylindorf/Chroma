@@ -252,7 +252,8 @@ Mask multiplies the original alpha by coverage and rounds once to the nearest co
 undo retain every stored word. Crop, flips and quarter turns move mask words without resampling.
 Selections stay 8-bit. Making a mask from a selection expands each byte by 257, loading a mask as
 a selection rounds each word to the nearest byte, and the selection weights used in mask painting
-remain multiples of 1/255.
+remain multiples of 1/255. CMYK masks use the same brush engine as RGB masks, including blend
+mode, flow, pressure, tilt, smoothing and airbrush. The mask Eraser lays down the background swatch.
 
 ## From an event to a history step
 
@@ -511,13 +512,17 @@ the finish drain to protect frame delivery. A synchronous drain of a bounded exa
 dirty regions and publishes the changed tiles with the terminal update. Exact pixel dabs that fit
 the resident coverage and pickup windows can finish in parallel across tiles. Spill-backed pickup
 stays serial. `CMYKBrushStroke` can process
-independent tiles within a dab during the drag while preserving sample order.
+independent tiles within a dab during the drag while preserving sample order. A CMYK plate brush
+uses Normal mode and deposits on pointer samples. Eraser removes coverage, or applies the background ink
+with coverage held fixed when transparency is locked. The stroke captures the background recipe at
+pointer-down, including a pending area sample.
 
 [`CMYKBucket`](../../Sources/ChromaTools/Paint/CMYKBucket.swift) uses the RGB bucket's connected
 scanline traversal and anti-alias feather. Wide fills run on the area worker with a byte of
 coverage per pixel and a bounded cache of merged scanline bands. Selection coverage multiplies the
 fill weight. Transparency lock holds ink coverage fixed. A mask target matches the mask's stored
-gray values and uses the same foreground swatch and grayscale mapping as mask brush strokes.
+gray values and uses the same foreground swatch, blend mode and grayscale mapping as mask brush
+strokes. Sample All Layers applies only to plates in CMYK.
 
 [`CMYKEyedropper`](../../Sources/ChromaTools/Paint/CMYKEyedropper.swift) finishes released paint
 before sampling. A paint gesture can capture an unpublished ink sample and resolve it on its
@@ -530,7 +535,10 @@ swatch changed during the drag and discards that drag's queued samples.
 `PaintOptions.tip(for:)` gives the settings and shape a tool paints with. `BrushTool` and `CMYKBrush` both read it, so
 a setting a tip can't use is settled in one place, and `tipShapeUnavailableReason(for:)` says why its control is
 disabled. `BrushPath` places the dabs and `BrushTipCache` turns each one into a kernel. Both native storage layouts
-use both, and so does `BrushPreview`, which draws the options bar's pictures.
+use both, and so does `BrushPreview`, which draws the options bar's pictures. Shift-click joins the
+last completed Brush, Pencil or Eraser stroke to the click. Holding Shift during a drag locks
+the dominant axis of the first shifted movement until Shift is released. CMYK forwards each queued
+stroke's painted endpoint to the next stroke, including when a no-op falls between them.
 
 `BrushTipPose` applies the pen's tilt to a dab. Pen tilt sets angle turns the tip to point where the pen leans. From
 upright to a quarter of full lean it eases there from the set angle, because an upright pen's direction is noise. Pen
@@ -1049,6 +1057,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
+| `Tests/ChromaIntegrationTests/CMYKBrushParityTests.swift` | Mask parity with RGB, constrained and connected strokes, locked Eraser, queue ordering and target-specific options in both ink depths |
 | `Tests/ChromaIntegrationTests/PathSelectionContourTests.swift`, `ContourCommandTests.swift`, `Tests/ChromaCoreTests/ContourEditingTests.swift` | Path Selection's operations and Merge from the options bar on paths and shapes: coverage, component splits, refusals, Undo, files, commands during a drag |
 | `Tests/ChromaIntegrationTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |
 | `Tests/ChromaToolsTests/SelectionEdgeStrokesTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskBrushTests.swift` | Painted and erased parts of the detection band, agreement between scales and between the zoomed preview and the output, every output and mode, the dialog's brush, keys and undo with real events |

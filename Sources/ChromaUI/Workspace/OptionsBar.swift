@@ -73,24 +73,22 @@ struct OptionsBar: View {
                        title: { $0.rawValue.capitalized }, help: "Add or remove saturation", width: 100)
             ScrubField(label: "Flow", value: bind(\.paint.toningExposure), range: 0...1, scale: 100, unit: "%", help: "Strength of each stroke")
         case .paintBucket:
-            // The bucket fills ink plates in Normal, whichever mode other documents use.
-            if session.menuFacts.colorMode == .cmyk {
-                BlendMenu(selection: .constant(.normal), disabledReason: "Paint Bucket supports only Normal blend mode in CMYK.")
-            } else {
-                BlendMenu(selection: bind(\.paint.fillBlendMode))
-            }
+            let reason = session.isPaintingInkPlates ? "Paint Bucket supports only Normal blend mode on CMYK plates." : nil
+            BlendMenu(selection: reason == nil ? bind(\.paint.fillBlendMode) : .constant(.normal), disabledReason: reason)
             ScrubField(label: "Opacity", value: bind(\.paint.fillOpacity), range: 0...1, scale: 100, unit: "%", help: "Fill opacity")
             ScrubField(label: "Tolerance", value: bind(\.paint.fillTolerance), range: 0...255, help: "How different a color can be and still fill (0–255)")
             OptionToggle(title: "Anti-alias", isOn: bind(\.paint.fillAntiAlias), help: "Smooth the fill's edge")
             OptionToggle(title: "Contiguous", isOn: bind(\.paint.fillContiguous), help: "Fill only connected pixels")
-            OptionToggle(title: "All Layers", isOn: bind(\.paint.fillSampleAllLayers), help: "Match colors in the merged image")
-                .disabled(because: cmykMaskSamplingReason)
+            let samplingReason = cmykMaskSamplingReason
+            OptionToggle(title: "All Layers",
+                         isOn: samplingReason == nil ? bind(\.paint.fillSampleAllLayers) : .constant(false),
+                         help: samplingReason ?? "Match colors in the merged image")
+                .disabled(because: samplingReason)
         case .gradient:
             GradientControls()
         case .eyedropper:
             SampleSizeMenu()
-            SampleAllLayersToggle()
-                .disabled(because: cmykMaskSamplingReason)
+            SampleAllLayersToggle(disabledReason: cmykMaskSamplingReason)
         case .rectangularMarquee, .ellipticalMarquee:
             SelectionModeControl()
             ScrubField(label: "Feather", value: bind(\.selection.feather), range: 0...1000, unit: "px", precision: 1, help: "Soften the new selection's edge")
@@ -163,6 +161,10 @@ struct OptionsBar: View {
 
 // MARK: - Families
 
+private extension EditorSession {
+    var isPaintingInkPlates: Bool { menuFacts.colorMode == .cmyk && paintTarget == .pixels }
+}
+
 struct BrushControls: View {
     let kp: WritableKeyPath<ToolOptions, BrushSettings>
     var showsHardness = true
@@ -185,8 +187,8 @@ struct BrushControls: View {
             ScrubField(label: "Hardness", value: b(\.hardness), range: 0...1, scale: 100, unit: "%", help: "Edge softness (⇧[ and ⇧] change it)")
         }
         if showsBlend {
-            BlendMenu(selection: b(\.blendMode))
-                .disabled(because: session.menuFacts.colorMode == .cmyk ? "CMYK brushes support Normal blending." : nil)
+            let reason = session.isPaintingInkPlates ? "Brush strokes support only Normal blend mode on CMYK plates." : nil
+            BlendMenu(selection: reason == nil ? b(\.blendMode) : .constant(.normal), disabledReason: reason)
         }
         if showsOpacity {
             ScrubField(label: "Opacity", value: b(\.opacity), range: 0.01...1, scale: 100, unit: "%", help: "Stroke opacity (number keys set it: 1 = 10%, 0 = 100%)")
@@ -198,8 +200,10 @@ struct BrushControls: View {
                        help: showsOpacity ? "Paint per dab (⇧ + number keys set it)" : "Paint per dab (number keys set it: 1 = 10%, 0 = 100%)")
         }
         if showsAirbrush {
-            OptionIconToggle(symbol: "aqi.low", title: "Airbrush", isOn: b(\.airbrush), help: "Keep painting while the pointer rests")
-                .disabled(because: session.menuFacts.colorMode == .cmyk ? "Airbrush is unavailable in CMYK." : nil)
+            let reason = session.isPaintingInkPlates ? "Airbrush is unavailable on CMYK plates." : nil
+            OptionIconToggle(symbol: "aqi.low", title: "Airbrush", isOn: reason == nil ? b(\.airbrush) : .constant(false),
+                             help: reason ?? "Keep painting while the pointer rests")
+                .disabled(because: reason)
         }
         ScrubField(label: "Smoothing", value: b(\.smoothing), range: 0...1, scale: 100, unit: "%", help: "Steadies the stroke by trailing the pointer")
         OptionIconToggle(symbol: "circle.circle", title: "Pressure for size", isOn: b(\.pressureControlsSize),

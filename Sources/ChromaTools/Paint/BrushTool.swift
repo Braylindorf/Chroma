@@ -21,6 +21,8 @@ final class BrushTool: Tool {
 
     private let rasterization: Rasterization
     private let cancelsBusyStroke: Bool
+    private let queuesMaskStrokes: Bool
+    private let allowsStraightDrag: Bool
     private let usesSourcePoint: Bool
     private let isMixer: Bool
     let mixerLoad: MixerBrushLoad?
@@ -33,7 +35,7 @@ final class BrushTool: Tool {
     private var publishedRevision: PaintDestination.Revision?
     private var dirty: IntRect?
     private var finishing = false
-    private var endpoint: BrushSample?
+    var endpoint: BrushSample?
     private var pointer: BrushSample?
     private var optionHeld = false
     private var cloneSource: IntPoint?
@@ -47,9 +49,11 @@ final class BrushTool: Tool {
     }
     private var queuedStrokes: [QueuedStroke] = []
 
-    init(id: ToolID, rasterization: Rasterization = .automatic) {
+    init(id: ToolID, rasterization: Rasterization = .automatic, queuesMaskStrokes: Bool = false) {
         self.id = id
         self.rasterization = rasterization
+        self.queuesMaskStrokes = queuesMaskStrokes
+        allowsStraightDrag = id == .brush || id == .pencil || id == .eraser
         isMixer = id == .mixerBrush
         mixerLoad = id == .mixerBrush ? MixerBrushLoad() : nil
         usesSourcePoint = id == .cloneStamp || id == .healingBrush
@@ -68,7 +72,7 @@ final class BrushTool: Tool {
     var targetLayer: LayerID? { destination?.id }
 
     func mouseDown(_ event: ToolEvent, _ ctx: any ToolContext) {
-        if (cancelsBusyStroke || isMixer), finishing {
+        if (cancelsBusyStroke || isMixer || queuesMaskStrokes), finishing {
             mouseMoved(event, ctx)
             queuedStrokes.append(QueuedStroke(start: event))
             return
@@ -80,6 +84,7 @@ final class BrushTool: Tool {
     }
 
     private func beginStroke(_ event: ToolEvent, _ ctx: any ToolContext) {
+        guard event.input?.isValid(in: ctx.document) ?? true else { return }
         let exact16Paint = id == .brush || id == .pencil || id == .eraser || id == .backgroundEraser
             || id == .dodge || id == .burn || id == .sponge || id == .colorReplacement || id == .cloneStamp
             || id == .blur || id == .sharpen
@@ -140,7 +145,7 @@ final class BrushTool: Tool {
 
     func mouseDragged(_ event: ToolEvent, _ ctx: any ToolContext) {
         mouseMoved(event, ctx)
-        let sample = BrushSample(event)
+        let sample = BrushSample(event, allowsStraightDrag: allowsStraightDrag)
         if let index = queuedStrokes.indices.last, queuedStrokes[index].end == nil {
             queuedStrokes[index].drags.append(sample)
         } else if !finishing, mixerStroke?.loadOnly != true {
@@ -168,7 +173,7 @@ final class BrushTool: Tool {
     }
 
     private func endStroke(_ event: ToolEvent, _ ctx: any ToolContext) {
-        let sample = BrushSample(event)
+        let sample = BrushSample(event, allowsStraightDrag: allowsStraightDrag)
         finishStroke(.finish(mixerStroke?.loadOnly == true ? nil : sample,
                             usePreviousPressure: event.isTablet && sample.pressure == 0),
                      wait: !ctx.supportsDeferredBrushCommit, ctx)
@@ -254,6 +259,9 @@ final class BrushTool: Tool {
             } else if finishing, case .worker(let worker) = stroke {
                 publish(worker, ctx)
             }
+        } else if queuesMaskStrokes {
+            while finishing { finishStroke(.finish(nil, usePreviousPressure: false), wait: true, ctx) }
+            if includeInProgress { commitPending(ctx) }
         } else if finishing || includeInProgress {
             commitPending(ctx)
         }
@@ -338,12 +346,18 @@ final class BrushTool: Tool {
 
     func cancelPending(_ ctx: any ToolContext) {
         guard hasPendingState else { return }
-        if finishing && !cancelsBusyStroke && !isMixer { commitPending(ctx) }
-        else { discardStroke(ctx) }
+        if queuesMaskStrokes {
+            resolvePendingPaint(ctx, includeInProgress: false)
+            if hasPendingState { discardStroke(ctx) }
+        } else if finishing && !cancelsBusyStroke && !isMixer {
+            commitPending(ctx)
+        } else {
+            discardStroke(ctx)
+        }
     }
 
     private func discardStroke(_ ctx: any ToolContext) {
-        if cancelsBusyStroke || isMixer { queuedStrokes.removeAll() }
+        if cancelsBusyStroke || isMixer || queuesMaskStrokes { queuedStrokes.removeAll() }
         if let destination, let publishedRevision, let dirty {
             destination.restorePreview(ctx, revision: publishedRevision, dirty: dirty)
         }

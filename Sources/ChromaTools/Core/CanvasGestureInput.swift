@@ -9,6 +9,7 @@ public final class CanvasGestureInput: Sendable {
     let options: ToolOptions
     public let selection: Selection?
     let ink: PaintInk
+    let eraserInk: PaintInk?
     let foreground, background: RGBA
     let format: CMYKFormat
     let profile: CMYKProfile?
@@ -24,6 +25,7 @@ public final class CanvasGestureInput: Sendable {
         options = context.options
         selection = doc.selection
         ink = context.paintInk(format: format)
+        eraserInk = tool == .eraser && target == .pixels ? context.paintInk(format: format, background: true) : nil
         foreground = context.foregroundColor
         background = context.backgroundColor
         self.format = format
