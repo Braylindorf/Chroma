@@ -39,6 +39,7 @@ import Testing
     @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [false, true])
     func fillMatchesDirectQuartzWinding(format: PixelFormat, antiAlias: Bool) throws {
         // A same-winding overlap stays filled, an opposite-winding hole clears, and the open curve closes for fill.
+        // Without antialiasing a pixel the outline crosses is all in or all out.
         let overlap = [
             CGPoint(x: 11, y: 14), CGPoint(x: 16, y: 14),
             CGPoint(x: 16, y: 24), CGPoint(x: 11, y: 24)
@@ -59,7 +60,7 @@ import Testing
             context.translateBy(x: 0, y: Double(size))
             context.scaleBy(x: 1, y: -1)
             context.setAllowsAntialiasing(true)
-            context.setShouldAntialias(antiAlias)
+            context.setShouldAntialias(true)
             context.addPath(path.cgPath)
             context.setFillColor(gray: 1, alpha: 1)
             context.fillPath(using: .winding)
@@ -68,14 +69,16 @@ import Testing
         for y in 0..<size {
             for x in 0..<size {
                 let actual = raster.pixel(atDocument: IntPoint(x: x, y: y)).w
-                maxError = max(maxError, abs(actual - Float(coverage[y * size + x]) / 255))
+                let covered = Float(coverage[y * size + x]) / 255
+                let expected = antiAlias || covered == 0 || covered == 1 ? covered : actual.rounded()
+                maxError = max(maxError, abs(actual - expected))
             }
         }
         #expect(maxError <= 2.0 / 255, "Largest alpha error: \(maxError)")
         #expect(raster.pixel(atDocument: IntPoint(x: 13, y: 18)).w == 1)
         #expect(raster.pixel(atDocument: IntPoint(x: 25, y: 25)).w == 0)
         #expect(raster.pixel(atDocument: IntPoint(x: 25, y: 54)).w == 1)
-        #expect(coverage.contains { $0 > 0 && $0 < 255 } == antiAlias)
+        #expect(coverage.contains { $0 > 0 && $0 < 255 })
     }
 
     @Test(arguments: StrokeAlignment.allCases)

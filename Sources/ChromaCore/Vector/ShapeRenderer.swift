@@ -55,6 +55,12 @@ public enum ShapeRenderer {
     }
 
     static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace) -> VectorDrawing? {
+        var shape = shape
+        if !shape.antialiased, shape.strokeWidth > 0 {
+            // Between pixel centers a thinner stroke would leave gaps or disappear.
+            let scale = abs(shape.transform.a * shape.transform.d - shape.transform.b * shape.transform.c).squareRoot()
+            if scale > 0 { shape.strokeWidth = max(shape.strokeWidth, 1 / scale) }
+        }
         let cubic: CubicShapeDrawing?
         let bounds: CGRect?
         if case .cubicPath(let outline) = shape.kind {
@@ -66,9 +72,8 @@ public enum ShapeRenderer {
             bounds = inkBounds(of: shape)
         }
         guard let bounds else { return nil }
-        return VectorDrawing(bounds: bounds) { ctx in
+        return VectorDrawing(bounds: bounds) { [shape] ctx in
             ctx.setAllowsAntialiasing(true)
-            ctx.setShouldAntialias(shape.antialiased)
             ctx.concatenate(shape.transform)
             if let cubic { cubic.draw(shape, in: ctx, colorSpace: colorSpace) }
             else { draw(shape, in: ctx, colorSpace: colorSpace) }
@@ -211,9 +216,8 @@ public enum ShapeRenderer {
     static func draw(_ shape: ShapeContent, in ctx: CGContext, colorSpace: CGColorSpace) {
         if case .line = shape.kind {
             guard let color = shape.stroke ?? shape.fill else { return }
-            ctx.addPath(lineOutline(shape))
             ctx.setFillColor(color.cgColor(in: colorSpace))
-            ctx.fillPath(using: .winding)
+            ctx.fill(lineOutline(shape), using: .winding, antialiased: shape.antialiased)
             return
         }
         let base = basePath(shape)
@@ -227,9 +231,8 @@ public enum ShapeRenderer {
 
         func fill() {
             guard let f = shape.fill, isClosed(shape) || pointsCount(shape) > 2 else { return }
-            ctx.addPath(base)
             ctx.setFillColor(f.cgColor(in: colorSpace))
-            ctx.fillPath(using: .winding)
+            ctx.fill(base, using: .winding, antialiased: shape.antialiased)
         }
         func strokePath(_ lineWidth: CGFloat, color: RGBA) {
             ctx.addPath(base)
@@ -239,6 +242,15 @@ public enum ShapeRenderer {
         }
 
         guard let s = stroke else { fill(); return }
+        if !shape.antialiased {
+            fill()
+            let outline = strokeOutline(base, width: alignment == .center ? width : width * 2, closed: isClosed(shape))
+            ctx.setFillColor(s.cgColor(in: colorSpace))
+            HardEdges.fill([outline, base], in: ctx) {
+                $0[0] != 0 && (alignment == .center || ($0[1] != 0) == (alignment == .inside))
+            }
+            return
+        }
         switch alignment {
         case .center:
             fill()

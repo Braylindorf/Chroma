@@ -81,9 +81,9 @@ package enum TypeConversion: CaseIterable, Sendable {
 
     @MainActor private static func convert(_ layer: Layer, to letters: TextOutline, in ctx: any ToolContext) {
         guard let color = letters.colors.first else { return }
-        // Antialiased also for type that isn't: without it a filled outline covers every pixel it touches, which makes
-        // small letters twice as heavy as the same type.
-        let shape = ShapeContent(kind: .cubicPath(letters.outline), rect: .zero, fill: color)
+        guard case .text(let text, _) = layer.content else { return }
+        var shape = ShapeContent(kind: .cubicPath(letters.outline), rect: .zero, fill: color)
+        shape.antialiased = text.antialiased
         let raster = ShapeRenderer.render(shape, colorSpace: ctx.document.colorSpace,
                                           format: ctx.document.vectorRasterFormat(layer.id), retaining: layer.raster)
         ctx.document.updateLayer(layer.id) { $0.content = .shape(shape, rendered: raster) }

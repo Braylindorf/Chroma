@@ -216,7 +216,6 @@ import Testing
         #expect(s.history.currentIndex == 1)
     }
 
-    /// Without antialiasing a filled outline covers every pixel it touches, so the shape smooths its edges instead.
     @Test func hardEdgedTypeKeepsItsWeight() throws {
         var content = text("Weight of small type")
         content.fontSize = 12
@@ -229,12 +228,10 @@ import Testing
         let s = session(doc)
         let before = area(s.document.layer(layer.id)?.raster)
         s.convertType(to: .shape)
-        guard case .shape(var shape, let raster)? = s.document.layer(layer.id)?.content else { Issue.record("Expected a shape"); return }
+        guard case .shape(let shape, let raster)? = s.document.layer(layer.id)?.content else { Issue.record("Expected a shape"); return }
+        #expect(!shape.antialiased)
         let after = area(raster)
         #expect(abs(after - before) < before * 0.2, "\(before) → \(after)")
-        shape.antialiased = false
-        let hard = area(ShapeRenderer.render(shape, colorSpace: doc.colorSpace, format: .rgba8))
-        #expect(hard > before * 1.5, "\(before) → \(hard)")
     }
 
     // MARK: Refusals

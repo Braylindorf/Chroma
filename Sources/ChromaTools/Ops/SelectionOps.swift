@@ -41,12 +41,10 @@ public enum SelectionOps {
                                           bitsPerComponent: 8, bytesPerRow: rect.width,
                                           space: CGColorSpaceCreateDeviceGray(),
                                           bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
-            context.setShouldAntialias(antiAlias)
             context.translateBy(x: -CGFloat(rect.x), y: CGFloat(rect.maxY))
             context.scaleBy(x: 1, y: -1)
             context.setFillColor(gray: 1, alpha: 1)
-            context.addPath(path)
-            context.fillPath(using: rule)
+            context.fill(path, using: rule, antialiased: antiAlias)
         }
         return coverage
     }

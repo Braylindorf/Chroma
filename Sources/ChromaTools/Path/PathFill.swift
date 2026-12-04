@@ -93,10 +93,8 @@ extension PathOps {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         func draw(_ rect: IntRect) -> [SIMD4<Float>]? {
             Exact16VectorRasterizer.drawBand(rect, colorSpace: colorSpace) { context in
-                context.setShouldAntialias(antiAlias)
-                context.addPath(path)
                 context.setFillColor(gray: 1, alpha: 1)
-                context.fillPath(using: .winding)
+                context.fill(path, using: .winding, antialiased: antiAlias)
             }
         }
         var result = layer

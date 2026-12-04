@@ -463,7 +463,7 @@ laid-out glyphs. Profile and mode edits convert base and run colors together.
 `TypeConversion` runs Type ▸ Create Work Path and Type ▸ Convert to Shape on the one selected text layer, each as one
 history step, from its `TextOutline` (see [Rendering](rendering.md)). Create Work Path replaces the Work Path and makes
 it active. It changes no layer, so locks don't matter, and repeating it with the same letters records nothing. Convert to
-Shape replaces the layer's content with an antialiased curved shape and keeps everything else about the layer.
+Shape replaces the layer's content with a curved shape and keeps the antialiasing setting and everything else about the layer.
 
 `TypeConversion.unavailableReason` answers for the menu (through `MenuFacts`), the session and the engine. Both commands
 refuse text with no visible letters, a font that isn't installed, a character without an outline and more anchors than a

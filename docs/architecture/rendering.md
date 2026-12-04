@@ -301,8 +301,11 @@ exact UInt16. Uniform text uses the single-color line drawing path.
 the same positions, and the bars as rectangles. Every contour winds the same way around what it fills, whatever its font
 does, because a nonzero fill would otherwise have a hole where letters or bars cross. A glyph drawn from a picture, an
 emoji or a bitmap font's letter, fails with its character. `TextOutlineTests` compares the filled outlines with the drawn
-type. Core Graphics antialiases the two with different rasterizers, so compare them enlarged and averaged back. Without
-antialiasing a filled path covers every pixel it touches and looks heavier than the same type.
+type. Core Graphics antialiases the two with different rasterizers, so compare them enlarged and averaged back.
+
+Core Graphics fills every pixel a path touches when its antialiasing is off, which makes a small shape much heavier than
+its outline. `HardEdges` fills the pixels whose centers are inside instead. Shapes, selections and Fill Path draw
+through it when antialiasing is off. A stroke thinner than a pixel is drawn one pixel wide so it has no gaps.
 
 A cubic shape's `CubicOutline` stores subpaths and their handles in untransformed document pixels.
 `ShapeContent.transform` maps that outline to the canvas. Its `rect` does not define the outline.

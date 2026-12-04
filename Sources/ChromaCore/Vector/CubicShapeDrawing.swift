@@ -55,14 +55,12 @@ struct CubicShapeDrawing {
 
     func draw(_ shape: ShapeContent, in ctx: CGContext, colorSpace: CGColorSpace) {
         if let fill, let color = shape.fill {
-            ctx.addPath(fill)
             ctx.setFillColor(color.cgColor(in: colorSpace))
-            ctx.fillPath(using: .winding)
+            ctx.fill(fill, using: .winding, antialiased: shape.antialiased)
         }
         if let stroke, let color = shape.stroke {
-            ctx.addPath(stroke)
             ctx.setFillColor(color.cgColor(in: colorSpace))
-            ctx.fillPath(using: .winding)
+            ctx.fill(stroke, using: .winding, antialiased: shape.antialiased)
         }
     }
 }
