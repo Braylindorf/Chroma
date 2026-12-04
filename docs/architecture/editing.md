@@ -712,7 +712,7 @@ Commands, tool switches and Undo discard a path drag while the pointer is down. 
 Return or Escape with the pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
-Vector masks, per-subpath Boolean operations and Free Transform Path are unavailable.
+Per-subpath Boolean operations and Free Transform Path are unavailable.
 
 With Magnetic on, click to start, then move or drag along an edge. Click to fasten a point, Delete
 to step back, or hold Option to click a straight segment or drag freehand. Return fits an open
@@ -728,6 +728,13 @@ luma. In 32-bit RGB or Grayscale, it renders the composite in Float32 and conver
 8-bit display analysis image before deriving luma. Lab uses the display image of its RGB working
 representation. Native CMYK uses the ICC display proof of the composite inks. Tracing leaves the
 source pixels, masks and ink plates as they are. Native CMYK supports Path output.
+
+The document engine can install, remove, enable, link and rasterize vector masks independently
+of the pixel-mask target. Linked masks travel with whole-layer edits. Canvas-coordinate edits
+such as Image Size and Crop remap both linked and unlinked masks, just as for pixel masks.
+Affine transforms update placement. Perspective transforms retain the original Bézier controls
+and their projective mapping. A group’s vector mask can transfer to its sole child on ungrouping
+when that child has no vector mask. Other masked groups require the group to retain its clip.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 `PathOps` converts with nonzero winding, feathering and ordinary selection modes, or traces the selection's

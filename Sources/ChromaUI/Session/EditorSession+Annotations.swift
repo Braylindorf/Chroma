@@ -54,7 +54,10 @@ extension EditorSession {
         }
         switch layer.content {
         case .adjustment, .solidColor:
-            guard layer.mask != nil else { showMessage("“\(layer.name)” has no pixels to rotate."); return }
+            guard layer.mask != nil || layer.vectorMask != nil else {
+                showMessage("“\(layer.name)” has no pixels to rotate.")
+                return
+            }
         default: break
         }
         let id = layer.id, interpolation = options.selection.interpolation

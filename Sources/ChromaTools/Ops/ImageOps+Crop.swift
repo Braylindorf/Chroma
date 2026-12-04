@@ -94,7 +94,9 @@ extension ImageOps {
             // Vector geometry remains editable. Exact rendered caches are resampled from
             // their original plane, and other caches are rendered at their final geometry.
             let originalMask = layer.mask
+            let originalVectorMask = layer.vectorMask
             layer.mask = nil
+            layer.vectorMask = nil
             if layer.kind == .text || layer.kind == .shape {
                 if plane == rect.cgRect {
                     VectorGeometry.apply(&layer, affine: rotation.transform, colorSpace: colorSpace, format: format, renderCache: false)
@@ -119,6 +121,8 @@ extension ImageOps {
                     if exactFill { raster.surface = raster.surface.converted(to: .rgba16u) }
                 }
             }
+            layer.vectorMask = originalVectorMask
+            guard VectorMaskGeometry.apply(&layer, mapping: mapping) else { success = false; return }
             if var mask = originalMask {
                 let source = mask.bounds.offset(by: mask.origin)
                 // Match the intermediate mask extent, including the crop's clipping rule.

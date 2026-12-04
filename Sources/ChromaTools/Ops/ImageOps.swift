@@ -59,7 +59,8 @@ public enum ImageOps {
                 IntRect(x: oldBounds.maxX, y: oldBounds.minY, width: size.width - oldBounds.maxX, height: oldBounds.height)
             ].filter { !$0.isEmpty }
             if !additions.isEmpty {
-                if let bottom = out.layers.first, bottom.kind == .pixels, bottom.locks.contains(.position) {
+                if let bottom = out.layers.first, bottom.kind == .pixels, bottom.locks.contains(.position),
+                   bottom.vectorMask?.affectsCoverage != true {
                     let format = out.pixelFormat
                     out.updateLayer(bottom.id) { layer in
                         layer.withPixels {
@@ -201,6 +202,9 @@ public enum ImageOps {
                     throw PerspectiveCropError(reason: "Couldn’t resample the crop at the requested size.")
                 }
                 raster = warped
+            }
+            guard VectorMaskGeometry.apply(&layer, mapping: mapping) else {
+                throw PerspectiveCropError(reason: "The perspective crop would send the vector mask outside the supported coordinates.")
             }
             if var mask = layer.mask {
                 let stored = mask.bounds.offset(by: mask.origin)
@@ -514,7 +518,7 @@ public enum ImageOps {
                 raster = result
             }
         }
-        guard mappedRaster else { return false }
+        guard mappedRaster, VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: linkedMasksOnly) else { return false }
         if let scale {
             VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
                                   interpolation: interpolation, area: area)

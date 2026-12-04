@@ -23,7 +23,7 @@ extension DocumentIO {
               (document.colorProfile.graySpace == nil || document.colorMode == .grayscale),
               document.layers.count == 1, let layer = document.layers.first, layer.kind == .pixels,
               layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
-              !layer.isClippingMask, layer.mask == nil, layer.style == nil,
+              !layer.isClippingMask, layer.mask == nil, layer.vectorMask?.affectsCoverage != true, layer.style == nil,
               let raster = layer.raster else { return nil }
         return raster
     }

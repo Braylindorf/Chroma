@@ -404,7 +404,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
         // Nothing to move (only empty layers): no gesture, so no empty "Move" step.
         guard movable.contains(where: { id in
             doc.layer(id).map {
-                $0.mask?.isLinked == true || $0.raster?.declaredExtent != nil
+                $0.mask?.isLinked == true || $0.vectorMask?.isLinked == true || $0.raster?.declaredExtent != nil
                     || ($0.raster?.surface.format == .rgba16u && $0.raster?.surface.isEmpty == false)
                     || SnapBoundsCache.bounds(of: $0, documentBounds: doc.bounds) != nil
             } ?? false
@@ -453,7 +453,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             if layer.locks.contains(.position), applies { return [] }
             if layer.artboard != nil, applies { return [layer.id] }
             var result: [LayerID] = []
-            if applies && (layer.raster != nil || layer.mask?.isLinked == true) { result.append(layer.id) }
+            if applies && (layer.raster != nil || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) { result.append(layer.id) }
             if let children = layer.children { result += movable(in: children, selected: selected, parentSelected: applies) }
             return result
         }

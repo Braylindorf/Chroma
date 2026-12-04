@@ -22,10 +22,12 @@ struct TransformContent: Sendable {
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
             let vector = member.isVector && lifted == nil && raster.surface.format != .rgba16u ? member.layer.content : nil
-            previewSource = TransformPreview.Source(layerID: id, raster: raster, bounds: bounds,
+            var source = TransformPreview.Source(layerID: id, raster: raster, bounds: bounds,
                                                     remainder: lifted?.remainder, selection: lifted?.selection,
                                                     vectorContent: vector,
                                                     linkedMaskBounds: linkedMask.map { $0.bounds.offset(by: $0.origin) })
+            source.linkedVectorMaskBounds = lifted == nil ? member.linkedVectorMask?.bounds : nil
+            previewSource = source
         } else {
             previewSource = nil
         }
@@ -98,6 +100,7 @@ struct TransformCommit: Sendable {
                         raster = mapped
                     }
                 }
+                guard VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: true) else { valid = false; return }
                 if var mask = member.linkedMask {
                     ImageOps.mapMask(&mask, mapping: mapping, interpolation: interpolation)
                     layer.mask = mask

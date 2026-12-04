@@ -332,6 +332,7 @@ public extension EditorSession {
                         layer.content = .pixels(raster)
                         layer.style = nil
                         layer.mask = nil
+                        layer.vectorMask = nil
                         layer.opacity = 1
                         layer.fillOpacity = 1
                     }
@@ -559,7 +560,7 @@ public extension EditorSession {
                 l.content = .pixels(raster)
                 // The flatten baked opacity, mask, clipping and effects into the pixels; reset them so
                 // nothing is applied twice.
-                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.isClippingMask = false
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil; l.isClippingMask = false
                 l.style = nil
             }
             d.setActiveLayer(target)
@@ -595,7 +596,8 @@ public extension EditorSession {
     func ungroup(_ id: LayerID) {
         endPendingToolEdits()
         if let reason = availability.ungroup(for: id) { showMessage(reason); return }
-        guard let g = document.layer(id), let kids = g.children else { return }
+        guard let g = document.layer(id), var kids = g.children else { return }
+        if kids.count == 1, let vectorMask = g.vectorMask { kids[0].vectorMask = vectorMask }
         perform("Ungroup Layers") { d in
             let next = kids.last?.id ?? d.neighbor(of: id, removing: [id])
             var anchor = id

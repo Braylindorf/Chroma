@@ -77,6 +77,14 @@ enum PSDWriter {
                 let width = mask.size.width
                 let length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(width),
                                                         rows: mask.size.height, count: 1, large: large) { _, row, output in
+                    if let words = mask.wordBuffer, depth == 32 {
+                        for i in 0..<width {
+                            let code = words.data[row * width + i]
+                            PSDColorLayout.store(Float(invert ? ~code : code) / 65535, depth: depth, into: output,
+                                                 offset: i * 4)
+                        }
+                        return
+                    }
                     if let words = mask.wordBuffer {
                         let target = output.bindMemory(to: UInt16.self)
                         words.data.withUnsafeBufferPointer { source in
@@ -285,7 +293,11 @@ enum PSDWriter {
 
     private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool,
                                       into records: inout [Record]) throws {
-        for layer in layers {
+        for original in layers {
+            var layer = original
+            if layer.vectorMask?.affectsCoverage == true {
+                layer.mask = try LayerCoverage(layer).rasterized(word: layout.depth >= 16)
+            }
             let blocks: [(String, Data)]
             if case .adjustment(let adjustment) = layer.content {
                 blocks = try PSDAdjustments.write(adjustment)

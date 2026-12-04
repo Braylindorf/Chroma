@@ -1,5 +1,6 @@
 import ChromaCore
 import Metal
+import simd
 import OSLog
 import Synchronization
 
@@ -222,32 +223,44 @@ struct RenderLayer {
     let includesLayer: Bool
 
     var transform: TransformPreview? = nil
+    var transformedVectorMask: VectorMask?
+    var vectorMaskWords = false
     var adjustmentRange: AdjustmentMath.Range = .bounded
 
     /// Adjustments in the plan are resolved for the document's profile, so caches compare what they will draw.
     static func plan(_ document: Document, only: Set<LayerID>? = nil, transform: TransformPreview? = nil) -> [RenderLayer] {
         plan(document.layers, profile: document.colorProfile, only: only, transform: transform,
-             adjustmentRange: .init(pixelFormat: document.pixelFormat))
+             adjustmentRange: .init(pixelFormat: document.pixelFormat),
+             vectorMaskWords: document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo)
     }
 
     static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
-                     transform: TransformPreview? = nil, adjustmentRange: AdjustmentMath.Range = .bounded) -> [RenderLayer] {
+                     transform: TransformPreview? = nil, adjustmentRange: AdjustmentMath.Range = .bounded, vectorMaskWords: Bool = false) -> [RenderLayer] {
         let additional = transform?.additionalLayers ?? []
         let transforms = Dictionary(uniqueKeysWithValues: additional.map { ($0.source.layerID, $0) })
-        return plan(layers, profile: profile, only: only, primary: transform, additional: transforms, adjustmentRange: adjustmentRange)
+        return plan(layers, profile: profile, only: only, primary: transform, additional: transforms, adjustmentRange: adjustmentRange,
+                    vectorMaskWords: vectorMaskWords)
     }
 
     private static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
                              primary: TransformPreview?, additional: [LayerID: TransformPreview],
-                             adjustmentRange: AdjustmentMath.Range) -> [RenderLayer] {
+                             adjustmentRange: AdjustmentMath.Range, vectorMaskWords: Bool) -> [RenderLayer] {
         layers.map { layer in
             let includesLayer = only?.contains(layer.id) ?? true
             let children = layer.isVisible ? plan(layer.children ?? [], profile: profile,
                                                   only: includesLayer ? nil : only, primary: primary, additional: additional,
-                                                  adjustmentRange: adjustmentRange) : []
+                                                  adjustmentRange: adjustmentRange, vectorMaskWords: vectorMaskWords) : []
+            let preview = layer.id == primary?.source.layerID ? primary : additional[layer.id]
+            let transformedVectorMask: VectorMask?
+            if let preview, !preview.isIdentity, preview.source.selection == nil,
+               let mask = layer.vectorMask, mask.affectsCoverage, mask.isLinked {
+                transformedVectorMask = mask.applying(preview.inverse.inverse)
+            } else {
+                transformedVectorMask = nil
+            }
             return RenderLayer(layer: resolved(layer, for: profile), children: children, includesLayer: includesLayer,
-                               transform: layer.id == primary?.source.layerID ? primary : additional[layer.id],
-                               adjustmentRange: adjustmentRange)
+                               transform: preview, transformedVectorMask: transformedVectorMask,
+                               vectorMaskWords: vectorMaskWords, adjustmentRange: adjustmentRange)
         }
     }
 

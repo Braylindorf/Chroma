@@ -106,6 +106,12 @@ state lets two compositors use the same immutable uploads while updating their o
 | [`ThumbnailKey`](../../Sources/ChromaUI/Components/ImageSampling.swift) | Layer thumbnails key on the working profile for RGB-backed rasters or the ink profile for native ink rasters. |
 | [`LayerStyleCache.TileKey`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) | Geometry is indexed by layer and effect rectangle. Reuse checks layer signatures, source tile versions in the effect halo, mask and transform revisions and alignment. The backdrop can change independently. |
 
+Vector masks draw coverage with Core Graphics on the preparation queue, in the current display grid
+or at document resolution for readback. `LayerTextureStore` keys these uploads by the mask revisions,
+pixel-mask placement and default, grid, crop and precision. The composite samples the product through
+its existing mask input, including for clipping bases, adjustment layers, groups and styles. CPU
+sampling uses bounded vector tiles. Native ink rendering uses the same combined coverage.
+
 Word layer masks upload as R16Unorm for direct sampling and use an R32Float box reduction for
 coarse display. `LayerTextureStore` caches whether a word-mask revision is fully revealing. A fully
 revealing plane with a white outside value uses the same constant coverage at every display level.

@@ -272,3 +272,12 @@ when the tool factory cannot edit plates or a command can still invoke an RGB-on
 | [NativeCMYKWorkflowTests.swift](../../Tests/ChromaIntegrationTests/NativeCMYKWorkflowTests.swift) | `maskPaintKeepsEveryInk` verifies plate preservation when painting the layer mask at both depths. `profileConvertIsAtomicAndUndoable` and `commandSafetyAndProcessAdjustments` exercise profile and command boundaries. |
 | [ICCConversionParityTests.swift](../../Tests/ChromaCoreTests/ICCConversionParityTests.swift) | Checks exact paper endpoints, hidden inks, and fixed Generic CMYK patches, neutral ramp and black-ink ramp. |
 | [CMYKCommandAvailabilityTests.swift](../../Tests/ChromaIntegrationTests/CMYKCommandAvailabilityTests.swift) | `quickExportAvailabilityMatchesNativeWriter` checks the shared format gate and Quick Export’s rejection of native CMYK PNG. |
+
+## Vector mask coverage
+
+A layer can carry a pixel mask and a separate editable vector mask. The vector mask
+fills its contours using nonzero winding. Open contours close for filling, a path with
+no anchors reveals everything, and a nonempty path with no filled area reveals nothing.
+`LayerCoverage` multiplies the two enabled masks. Raster crops use byte coverage at 8-bit
+depth and word coverage at 16 and 32 bits. Native CMYK composites apply that coverage
+to alpha while preserving the original plate samples.

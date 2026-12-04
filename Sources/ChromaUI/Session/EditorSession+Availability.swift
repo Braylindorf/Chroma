@@ -143,7 +143,7 @@ public extension EditorSession {
         /// One Background layer with nothing left to bake. A layer that can move may have transparency, which flattening fills.
         private var isFlat: Bool {
             guard doc.layers.count == 1, let l = doc.layers.first else { return false }
-            return l.kind == .pixels && l.locks.contains(.position) && l.isVisible && l.mask == nil && l.style == nil
+            return l.kind == .pixels && l.locks.contains(.position) && l.isVisible && l.mask == nil && l.vectorMask?.affectsCoverage != true && l.style == nil
                 && l.opacity == 1 && l.fillOpacity == 1 && l.blendMode == .normal
         }
 
@@ -170,6 +170,9 @@ public extension EditorSession {
         /// Ungrouping removes the group and keeps its children, so an empty group goes the way of a deleted layer.
         func ungroup(for id: LayerID?) -> String? {
             guard let l = layer(id), let children = l.children else { return "Select a group to ungroup." }
+            if l.vectorMask != nil, children.count != 1 || children.first?.vectorMask != nil {
+                return "Keep the layers grouped to retain the group’s vector mask."
+            }
             return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [l.id]) : nil
         }
 

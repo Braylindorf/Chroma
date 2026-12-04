@@ -8,6 +8,7 @@ final class LayerStyleCache {
         let layer: LayerSignature
         let versions: [TileCoord: UInt64]
         let maskRevision: UInt64?
+        let vectorMaskRevision: UInt64?
         let transformRevision: UInt64?
         let alignment: IntRect?
     }
@@ -195,6 +196,7 @@ final class LayerStyleCache {
             }
             result.append(Dependency(layer: LayerSignature(layer), versions: versions,
                                      maskRevision: root ? nil : layer.mask?.revision,
+                                     vectorMaskRevision: root ? nil : layer.vectorMask?.revision,
                                      transformRevision: node.transform?.revision,
                                      alignment: root ? nil : alignments[layer.id]))
             for child in node.children where child.isDrawn { visit(child, region: sampled, root: false) }

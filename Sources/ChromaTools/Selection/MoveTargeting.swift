@@ -63,7 +63,7 @@ public enum MoveTargeting {
                 clipShows = shows
                 guard shows else { continue }
             }
-            if let mask = layer.mask, mask.isEnabled, mask.code(atDocument: point) == 0 { continue }
+            guard LayerCoverage(layer).revealsPixel(at: point) else { continue }
             if let board = layer.artboard, !board.rect.contains(point) { continue }
             path.append(layer)
             if let children = layer.children, hit(in: children, at: point, path: &path) { return true }

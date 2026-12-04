@@ -23,6 +23,7 @@ final class ViewportComposite {
         let signature: LayerSignature
         let versions: [TileCoord: UInt64]
         let mask: UInt64?
+        let vectorMask: UInt64?
         let alignment: IntRect?
 
         static func stack(_ plan: [RenderLayer], within region: IntRect,
@@ -40,7 +41,8 @@ final class ViewportComposite {
                     $0.isEnabled && $0.bounds.offset(by: $0.origin).intersects(region) ? $0.revision : nil
                 }
                 return [Self(signature: LayerSignature(layer, light: light), versions: versions,
-                             mask: mask, alignment: styles.alignments[layer.id])]
+                             mask: mask, vectorMask: layer.vectorMask.flatMap { $0.affectsCoverage ? $0.revision : nil },
+                             alignment: styles.alignments[layer.id])]
                     + stack(node.children, within: region, styles: styles, light: light)
             }
         }
@@ -501,11 +503,13 @@ struct DisplayLayerState: Equatable {
     var adjustmentRange: AdjustmentMath.Range = .bounded
     let tiles: UInt64?
     let mask: UInt64?
+    let vectorMask: UInt64?
 
     static func sameDamageInputs(_ lhs: [[Self]], _ rhs: [[Self]]) -> Bool {
         lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { a, b in
             a.count == b.count && zip(a, b).allSatisfy { old, new in
                 old.signature.id == new.signature.id && old.tiles == new.tiles && old.mask == new.mask &&
+                    old.vectorMask == new.vectorMask &&
                     old.signature.rasterOffset == new.signature.rasterOffset &&
                     old.signature.maskOrigin == new.signature.maskOrigin &&
                     old.signature.maskSize == new.signature.maskSize &&
@@ -519,7 +523,8 @@ struct DisplayLayerState: Equatable {
             let layer = node.layer
             return [Self(signature: LayerSignature(layer, light: light),
                          adjustmentRange: layer.kind == .adjustment ? node.adjustmentRange : .bounded,
-                         tiles: layer.raster?.surface.storageRevision, mask: layer.mask?.revision)]
+                         tiles: layer.raster?.surface.storageRevision, mask: layer.mask?.revision,
+                         vectorMask: layer.vectorMask.flatMap { $0.affectsCoverage ? $0.revision : nil })]
                 + stack(node.children, light: light).joined()
         }
     }

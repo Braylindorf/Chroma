@@ -97,9 +97,43 @@ final class TransformPreviewRenderer {
                 plane = try warp(cached.mask, using: preview, region: rect, grid: grid, context: context,
                                  command: command, outside: outside, wordMask: linked.is16Bit)
             }
-            cache.setTransformedMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
-                                           defaultValue: outside, is16Bit: linked.is16Bit, residency: plane?.residency), for: layer.id)
+            if layer.vectorMask?.affectsCoverage == true, let vector = cache.masks[layer.id] {
+                if let combined = try multiplyMask(vector, by: plane, outside: outside, context: context, command: command) {
+                    cache.setTransformedMask(combined, for: layer.id)
+                }
+            } else {
+                cache.setTransformedMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
+                                               defaultValue: outside, is16Bit: linked.is16Bit, residency: plane?.residency), for: layer.id)
+            }
         }
+    }
+
+    private func multiplyMask(_ vector: LayerTextureCache.Mask, by pixel: CompositePlane?, outside: Float,
+                              context: MetalContext, command: FrameCommand) throws -> LayerTextureCache.Mask? {
+        guard let vectorTexture = vector.texture else { return nil }
+        let size = vector.rect.size
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: vector.is16Bit ? .r16Unorm : .r8Unorm,
+            width: size.width, height: size.height, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        guard let texture = context.makeDisplayTexture(descriptor, usage: .scratch) else {
+            throw RenderError.textureAllocation(size)
+        }
+        let residency = context.registerDisplayResource(texture)
+        let pipeline = try context.computePipeline("chroma_multiply_preview_masks")
+        let dummy = try context.compositeDummy()
+        guard let encoder = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        defer { encoder.endEncoding() }
+        let offset = vector.rect.origin - (pixel?.origin ?? .zero)
+        var parameters = SIMD4(Float(offset.x), Float(offset.y), outside, pixel == nil ? 0 : 1)
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(vectorTexture, index: 0, residency: vector.residency)
+        encoder.setTexture(pixel?.texture ?? dummy, index: 1, residency: pixel?.residency)
+        encoder.setTexture(texture, index: 2, residency: residency)
+        try encoder.setBytes(&parameters, length: MemoryLayout.size(ofValue: parameters), index: 0)
+        dispatch(encoder, pipeline: pipeline, size: size)
+        return .init(revision: vector.revision, rect: vector.rect, texture: texture,
+                     defaultValue: 0, is16Bit: vector.is16Bit, residency: residency)
     }
 
     private func drawVector(_ preview: TransformPreview, vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?,

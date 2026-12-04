@@ -68,6 +68,7 @@ extension Document {
         layer.opacity = 1
         layer.fillOpacity = 1
         layer.mask = nil
+        layer.vectorMask = nil
         layer.style = nil
         return layer
     }

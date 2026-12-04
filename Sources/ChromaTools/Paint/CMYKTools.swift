@@ -102,6 +102,8 @@ public extension ToolFactory {
         if g.selection == nil {
             ctx.document.updateLayer(g.layer.id) { layer in
                 layer.withInks { $0.offset = g.raster.offset + delta }
+                layer.vectorMask = g.layer.vectorMask
+                VectorMaskGeometry.translate(&layer, by: delta, linkedOnly: true)
                 if let mask = g.layer.mask, mask.isLinked { layer.mask?.origin = mask.origin + delta }
             }
             ctx.invalidate(nil)

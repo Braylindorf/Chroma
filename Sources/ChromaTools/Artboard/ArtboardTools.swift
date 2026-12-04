@@ -79,6 +79,7 @@ public enum ArtboardTools {
     }
 
     private static func overlaps(_ layer: Layer, _ rect: IntRect, canvas: IntRect) -> Bool {
+        if let clip = LayerCoverage(layer).vector, !clip.bounds.intersects(rect) { return false }
         if let raster = layer.raster {
             let local = rect.offset(by: .zero - raster.offset)
             guard raster.surface.allocatedBounds?.intersects(local) == true else { return false }
@@ -117,6 +118,7 @@ public enum ArtboardTools {
     package static func translate(_ layer: inout Layer, by delta: IntPoint) {
         guard delta != .zero else { return }
         // A whole-pixel move reuses raster tiles and vector caches at the shifted origin.
+        VectorMaskGeometry.translate(&layer, by: delta)
         layer.withRaster { $0.offset = $0.offset + delta }
         switch layer.content {
         case .text(var text, let rendered):

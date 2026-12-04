@@ -151,6 +151,10 @@ public extension Layer {
         } else {
             content = .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: colorSpace, format: format, retaining: drawn))
         }
+        if let original = committed?.vectorMask, original.isLinked {
+            vectorMask = original
+            VectorMaskGeometry.apply(&self, mapping: mapping, linkedOnly: true)
+        }
         guard mask?.isLinked == true, var carried = committed?.mask else { return }
         if moves { ImageOps.mapMask(&carried, mapping: mapping, interpolation: .bilinear) }
         mask = carried

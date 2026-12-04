@@ -186,6 +186,7 @@ extension ImageOps {
                 VectorGeometry.apply(&layer, affine: affine, colorSpace: doc.colorSpace, format: doc.pixelFormat,
                                      interpolation: .nearestNeighbor, preserveCache: true)
             }
+            valid = VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: true) && valid
             if let linkedMask { layer.mask = linkedMask }
         }
         if let selection { out.selection = permutation.selection(selection, in: doc.bounds) }

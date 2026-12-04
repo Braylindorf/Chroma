@@ -19,8 +19,11 @@ struct TransformLayers {
         var isVector: Bool { layer.kind == .text || layer.kind == .shape }
         var linkedMask: LayerMask? { layer.mask?.isLinked == true ? layer.mask : nil }
 
+        var linkedVectorMask: VectorMask? { layer.vectorMask?.isLinked == true ? layer.vectorMask : nil }
+        var hasLinkedMask: Bool { linkedMask != nil || linkedVectorMask != nil }
+
         var canHaveBounds: Bool {
-            isShown && (isVector || linkedMask?.bounds.isEmpty == false
+            isShown && (isVector || linkedMask?.bounds.isEmpty == false || linkedVectorMask?.bounds.isEmpty == false
                 || layer.raster.map { !$0.surface.isEmpty || $0.declaredExtent?.isEmpty == false } == true
                 || layer.inkRaster?.tiles.isEmpty == false)
         }
@@ -66,14 +69,14 @@ struct TransformLayers {
                 let member = Member(layer: layer, isShown: shown)
                 // Adjustments and solid fills cover the canvas. Only their masks have a place on it.
                 let hasPlace = layer.kind != .adjustment && layer.kind != .solidColor
-                if applies && (hasPlace || member.linkedMask != nil) {
+                if applies && (hasPlace || member.hasLinkedMask) {
                     if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
                     if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
                     if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
                     if target == .perspective && member.isVector {
                         throw TransformRefusal("Perspective is unavailable for “\(layer.name)”.")
                     }
-                    if !layer.isGroup || member.linkedMask != nil { members.append(member) }
+                    if !layer.isGroup || member.hasLinkedMask { members.append(member) }
                 }
                 if let children = layer.children {
                     try collect(children, insideSelection: applies, visible: shown)
@@ -109,6 +112,9 @@ struct TransformLayers {
     func box(_ regions: [IntRect?]) -> IntRect? {
         let shown = zip(members, regions).filter { $0.0.isShown }
         let content = shown.reduce(nil as IntRect?) { $0.union($1.1) }
-        return content ?? shown.reduce(nil as IntRect?) { $0.union($1.0.linkedMask.map { $0.bounds.offset(by: $0.origin) }) }
+        return content ?? shown.reduce(nil as IntRect?) { box, member in
+            box.union(member.0.linkedMask.map { $0.bounds.offset(by: $0.origin) })
+                .union(member.0.linkedVectorMask?.bounds)
+        }
     }
 }

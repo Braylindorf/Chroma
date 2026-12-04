@@ -74,7 +74,7 @@ public extension Document {
                 case .group(let group): source = composite(group.children)
                 default: continue
                 }
-                let mask = layer.mask.flatMap { $0.isEnabled ? $0.coverage(atDocument: point) : nil } ?? 1
+                let mask = LayerCoverage(layer).value(at: point, word: bitDepth == .sixteen)
                 result.composite(source, opacity: layer.opacity * layer.fillOpacity * mask)
             }
             return result
@@ -92,9 +92,9 @@ public extension Document {
             var output = Array(repeating: AssociatedInks(), count: width)
             for layer in layers where layer.isVisible && layer.opacity > 0 {
                 let opacity = layer.opacity * layer.fillOpacity
-                let mask = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
+                let coverage = LayerCoverage(layer)
                 func weight(_ x: Int) -> Float {
-                    opacity * (mask.map { $0.coverage(atDocument: IntPoint(x: origin.x+x, y: origin.y)) } ?? 1)
+                    opacity * coverage.value(at: IntPoint(x: origin.x+x, y: origin.y), word: bitDepth == .sixteen)
                 }
                 if let group = layer.children {
                     let source = row(group)

@@ -41,6 +41,16 @@ final class LayerTextureCache {
         masks[layer] = mask
     }
 
+    private func vectorBinding(_ coverage: LayerCoverage, in region: IntRect, word: Bool,
+                               context: MetalContext) throws -> Mask? {
+        guard let vector = coverage.vector else { return nil }
+        let rect = grid.covering(vector.bounds).intersection(region)
+        let binding = try context.layerTextures.binding(for: coverage, rect: rect, factor: grid.factor,
+                                                        word: word, context: context)
+        return Mask(revision: vector.revision, rect: rect, texture: binding?.texture,
+                    defaultValue: 0, is16Bit: word, residency: binding?.residency)
+    }
+
     private(set) var rasters: [LayerID: Raster] = [:]
     private(set) var masks: [LayerID: Mask] = [:]
     let grid: DisplayGrid
@@ -75,7 +85,13 @@ final class LayerTextureCache {
                     }
                     rasters[layer.id] = items
                 }
-                if let mask = layer.mask, mask.isEnabled, node.transform?.linkedMaskBounds == nil {
+                if layer.vectorMask?.affectsCoverage == true {
+                    var maskedLayer = layer
+                    if let transformed = node.transformedVectorMask { maskedLayer.vectorMask = transformed }
+                    if node.transform?.linkedMaskBounds != nil { maskedLayer.mask = nil }
+                    let coverage = LayerCoverage(maskedLayer)
+                    masks[layer.id] = try vectorBinding(coverage, in: region, word: node.vectorMaskWords, context: context)
+                } else if let mask = layer.mask, mask.isEnabled, node.transform?.linkedMaskBounds == nil {
                     let rect = grid.covering(mask.bounds.offset(by: mask.origin)).intersection(region)
                     let binding: LayerTextureStore.Binding?
                     if let pyramid {
@@ -113,6 +129,7 @@ final class LayerTextureStore: @unchecked Sendable {
         case tile(PixelFormat, UInt64)
         case uniform(PixelFormat, UInt64, UInt64)
         case mask(UInt64, IntRect)
+        case vectorMask(UInt64, UInt64?, IntPoint?, UInt8?, IntRect, Int, Bool)
     }
 
     private final class CacheKey: NSObject {
@@ -197,6 +214,17 @@ final class LayerTextureStore: @unchecked Sendable {
         return try lookup(.mask(mask.revision, crop), context: context) {
             // Crop has already been intersected with the mask.
             try context.makeMaskTexture(mask, rect: crop)
+        }
+    }
+
+    func binding(for coverage: LayerCoverage, rect: IntRect, factor: Int, word: Bool,
+                 context: MetalContext) throws -> Binding? {
+        guard let vector = coverage.vector, !rect.isEmpty else { return nil }
+        let key = Key.vectorMask(vector.revision, coverage.pixel?.revision, coverage.pixel?.origin,
+                                 coverage.pixel?.defaultValue, rect, factor, word)
+        return try lookup(key, context: context) {
+            let mask = try coverage.rasterizedVector(in: rect, factor: factor, word: word)
+            return try context.makeMaskTexture(mask, rect: IntRect(size: rect.size))
         }
     }
 

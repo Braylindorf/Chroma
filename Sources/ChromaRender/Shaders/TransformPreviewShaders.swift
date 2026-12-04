@@ -114,5 +114,17 @@ extension ShaderSources {
                                            uint2 tid [[thread_position_in_grid]]) {
         chroma_sample_transform(moving, stationary, output, u, tid);
     }
+    kernel void chroma_multiply_preview_masks(
+        texture2d<float, access::read> vectorMask [[texture(0)]],
+        texture2d<float, access::read> pixelMask [[texture(1)]],
+        texture2d<float, access::write> output [[texture(2)]],
+        constant float4 &params [[buffer(0)]], uint2 tid [[thread_position_in_grid]]) {
+        if (any(tid >= uint2(output.get_width(), output.get_height()))) return;
+        int2 p = int2(tid) + int2(params.xy);
+        bool inside = params.w != 0 && all(p >= 0)
+            && all(p < int2(pixelMask.get_width(), pixelMask.get_height()));
+        float weight = inside ? pixelMask.read(uint2(p)).r : params.z;
+        output.write(float4(vectorMask.read(tid).r * weight), tid);
+    }
     """
 }

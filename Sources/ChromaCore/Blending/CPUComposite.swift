@@ -6,7 +6,7 @@ package struct CPUComposite: Sendable {
 
     package init(_ document: Document) {
         stack = Self.prepare(document.layers, profile: document.colorProfile,
-                             range: .init(pixelFormat: document.pixelFormat))
+                             range: .init(pixelFormat: document.pixelFormat), depth: document.bitDepth)
         mode = document.colorMode
     }
 
@@ -34,12 +34,13 @@ package struct CPUComposite: Sendable {
 
         let content: Content
         let opacity: Float
-        let mask: LayerMask?
+        let coverage: LayerCoverage
+        let wordMask: Bool
         let mode: BlendMode
         let seed: UInt32
         let range: AdjustmentMath.Range
 
-        init?(_ layer: Layer, profile: WorkingColorProfile, range: AdjustmentMath.Range) {
+        init?(_ layer: Layer, profile: WorkingColorProfile, range: AdjustmentMath.Range, depth: BitDepth) {
             let opacity = clamp(layer.opacity * layer.fillOpacity, 0, 1)
             guard layer.isVisible, opacity > 0 else { return nil }
             switch layer.content {
@@ -52,14 +53,15 @@ package struct CPUComposite: Sendable {
                 content = .adjustment(AdjustmentMath.prepare(resolved, range: range),
                                       identity: range == .unbounded && AdjustmentMath.isUnboundedIdentity(resolved))
             case .group(let group):
-                let children = CPUComposite.prepare(group.children, profile: profile, range: range)
+                let children = CPUComposite.prepare(group.children, profile: profile, range: range, depth: depth)
                 if let artboard = group.artboard { content = .artboard(artboard, children) }
                 else { content = .group(children) }
             case .inks: return nil
             }
             self.opacity = opacity
             self.range = range
-            mask = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
+            coverage = LayerCoverage(layer)
+            wordMask = range == .unbounded || depth == .sixteen
             mode = layer.blendMode
             seed = mode == .dissolve ? BlendMath.dissolveSeed(layer.id) : 0
         }
@@ -77,7 +79,8 @@ package struct CPUComposite: Sendable {
         }
 
         func weight(at point: IntPoint) -> Float {
-            guard let mask else { return opacity }
+            if coverage.vector != nil { return opacity * coverage.value(at: point, word: wordMask) }
+            guard let mask = coverage.pixel else { return opacity }
             if mask.is16Bit { return opacity * mask.coverage(atDocument: point) }
             return opacity * Float(mask.value(atDocument: point)) / 255
         }
@@ -113,7 +116,7 @@ package struct CPUComposite: Sendable {
     }
 
     private static func prepare(_ layers: [Layer], profile: WorkingColorProfile,
-                                range: AdjustmentMath.Range) -> [Chain] {
+                                range: AdjustmentMath.Range, depth: BitDepth) -> [Chain] {
         var chains: [Chain] = []
         var index = 0
         while index < layers.count {
@@ -121,8 +124,8 @@ package struct CPUComposite: Sendable {
             index += 1
             let firstClip = index
             while index < layers.count && layers[index].isClippingMask { index += 1 }
-            guard let node = Node(base, profile: profile, range: range) else { continue }
-            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, profile: profile, range: range) }
+            guard let node = Node(base, profile: profile, range: range, depth: depth) else { continue }
+            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, profile: profile, range: range, depth: depth) }
             chains.append(Chain(base: node, clips: clips))
         }
         return chains

@@ -263,6 +263,8 @@ public struct Layer: Identifiable, Sendable {
     public var blendMode: BlendMode
     public var locks: LayerLocks
     public var mask: LayerMask?
+    /// A document-space path that clips this layer independently of its pixel mask.
+    public var vectorMask: VectorMask?
     /// Joins the clipping chain of the sibling below. The bottom sibling renders as a base.
     public var isClippingMask: Bool
     /// Layer effects (drop shadow, stroke, …). nil = none. Not applied to adjustment layers.

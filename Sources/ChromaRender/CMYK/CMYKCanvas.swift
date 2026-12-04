@@ -11,6 +11,8 @@ final class CMYKCanvas {
         let opacity, fill: Float
         let offset: IntPoint
         let maskVersion: UInt64?
+        let vectorMaskVersion: UInt64?
+        let vectorCropOrigin: IntPoint?
         let maskOrigin: IntPoint?
         let outside: UInt8?
         let versions: [UInt64]
@@ -134,7 +136,7 @@ final class CMYKCanvas {
                     if let transform {
                         let scratch = try CMYKComposite(size: side, context: context)
                         try scratch.clear(context: context, command: cmd)
-                        try draw(doc.layers, into: scratch, region: clipped, context: context, command: cmd)
+                        try draw(doc.layers, into: scratch, region: clipped, context: context, command: cmd, word: doc.bitDepth == .sixteen)
                         try transform.encode(ink: scratch.ink, alpha: scratch.alpha, into: full, command: cmd)
                     } else if let fallback {
                         try cpuTile(doc, rect: clipped, into: full, conversion: fallback)
@@ -203,7 +205,8 @@ final class CMYKCanvas {
             let mask = l.mask.flatMap { $0.isEnabled ? $0 : nil }
             let phase = layoutOnly ? offset : IntPoint(x: offset.x & (Tile.size-1), y: offset.y & (Tile.size-1))
             result.append(Dependency(layer: l.id, depth: depth, opacity: l.opacity, fill: l.fillOpacity, offset: phase,
-                                     maskVersion: mask?.revision, maskOrigin: mask.map { $0.origin - rect.origin },
+                                     maskVersion: mask?.revision, vectorMaskVersion: l.vectorMask?.revision,
+                                     vectorCropOrigin: l.vectorMask?.affectsCoverage == true ? rect.origin : nil, maskOrigin: mask.map { $0.origin - rect.origin },
                                      outside: mask?.defaultValue, versions: versions))
             if let children { result += children }
         }
@@ -211,20 +214,32 @@ final class CMYKCanvas {
     }
 
     private func draw(_ layers: [Layer], into target: CMYKComposite, region: IntRect, context: MetalContext,
-                      command: FrameCommand) throws {
+                      command: FrameCommand, word: Bool) throws {
         for layer in layers where layer.isVisible && layer.opacity > 0 {
-            let mask = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
-            let maskRect = mask.map { $0.bounds.offset(by: $0.origin).intersection(region) }
+            let coverage = LayerCoverage(layer)
+            let mask = coverage.pixel
+            let maskRect: IntRect?
             let maskTex: (any MTLTexture)?
-            if let mask, let maskRect, !maskRect.isEmpty {
-                maskTex = try context.makeMaskTexture(mask, rect: maskRect.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y))
-            } else { maskTex = nil }
-            let outside = Float(mask?.defaultValue ?? 255) / 255
+            let outside: Float
+            if let vector = coverage.vector {
+                let crop = vector.bounds.intersection(region)
+                maskRect = crop
+                let binding = try context.layerTextures.binding(for: coverage, rect: crop, factor: 1,
+                                                                word: word, context: context)
+                maskTex = binding?.texture
+                outside = 0
+            } else {
+                maskRect = mask.map { $0.bounds.offset(by: $0.origin).intersection(region) }
+                if let mask, let maskRect, !maskRect.isEmpty {
+                    maskTex = try context.makeMaskTexture(mask, rect: maskRect.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y))
+                } else { maskTex = nil }
+                outside = Float(mask?.defaultValue ?? 255) / 255
+            }
             let opacity = layer.opacity*layer.fillOpacity*(maskTex == nil ? outside : 1)
             if let group = layer.children {
                 let scratch = try CMYKComposite(size: IntSize(width: target.ink.width, height: target.ink.height), context: context)
                 try scratch.clear(context: context, command: command)
-                try draw(group, into: scratch, region: region, context: context, command: command)
+                try draw(group, into: scratch, region: region, context: context, command: command, word: word)
                 try target.draw(ink: scratch.ink, alpha: scratch.alpha, source: .zero, destination: .zero,
                                 size: region.size, opacity: opacity, associated: true, mask: maskTex,
                                 maskOrigin: region.origin - (maskRect?.origin ?? .zero), outside: outside, command: command)

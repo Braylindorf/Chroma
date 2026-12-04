@@ -13,6 +13,7 @@ enum NativeDocument {
 
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
+    fileprivate static let vectorMasksFeature = "vector-masks"
 
     /// Version 1.9 wraps the existing storage layout in a feature declaration. The base version
     /// keeps ICC, tile and mask checks independent of the list of document features.
@@ -21,7 +22,8 @@ enum NativeDocument {
         let baseVersion: Int
 
         func validate() throws {
-            if let unknown = features.first(where: { $0 != NativeDocument.cubicShapesFeature && $0 != NativeDocument.textRunsFeature }) {
+            let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature, NativeDocument.vectorMasksFeature]
+            if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
             guard !features.isEmpty, Set(features).count == features.count, (2...8).contains(baseVersion) else {
@@ -63,6 +65,7 @@ enum NativeDocument {
         var features: [String] = []
         if hasCubicShapes { features.append(cubicShapesFeature) }
         if hasTextRuns { features.append(textRunsFeature) }
+        if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
@@ -397,6 +400,7 @@ private struct StoredLayer: Codable {
     let blendMode: BlendMode
     let locks: LayerLocks
     let mask: StoredMask?
+    let vectorMask: VectorMask?
     let isClippingMask: Bool
     let style: LayerStyle?
     let artboard: Artboard?
@@ -411,6 +415,7 @@ private struct StoredLayer: Codable {
         blendMode = layer.blendMode
         locks = layer.locks
         mask = try layer.mask.map { try StoredMask($0, write: write) }
+        vectorMask = layer.vectorMask
         isClippingMask = layer.isClippingMask
         style = layer.style
         artboard = layer.artboard
@@ -424,6 +429,10 @@ private struct StoredLayer: Codable {
         layer.blendMode = blendMode
         layer.locks = locks
         layer.mask = try mask?.mask(read: read)
+        guard vectorMask == nil || features.contains(NativeDocument.vectorMasksFeature) else {
+            throw IOError.corrupt("vector masks require the vector-masks feature")
+        }
+        layer.vectorMask = vectorMask
         layer.isClippingMask = isClippingMask
         layer.style = style
         if let artboard {

@@ -98,9 +98,11 @@ ICC, tile and mask checks. Cubic shapes use the `cubicPath` kind and require `cu
 groups. Each outline is limited to 65,536 subpaths and 65,536 total anchors. Its coordinates and handles
 must be finite with magnitude at most one billion document pixels. Text overrides use the optional
 `runs` key. The reader requires `text-runs` for that key and rejects ranges outside the string, ranges that
-split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A document can
-declare both features. Documents without either feature use the corresponding base version and omit both
-feature fields. PSD exports editable text through its rendered layer pixels.
+split surrogate pairs, noncanonical lists, and invalid or unbounded attribute values. A layer’s optional `vectorMask`
+requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
+projective mapping. Documents with no declared features use the corresponding base version and omit
+the feature fields. PSD exports editable text through its rendered layer pixels and exports vector
+clipping as a pixel mask combined with any enabled pixel mask.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and

@@ -1,0 +1,242 @@
+import CoreGraphics
+import Foundation
+
+/// Resolves the two independent layer masks into coverage. The pixel-only path keeps
+/// its existing storage. A vector path is rasterized only in the requested crop.
+package struct LayerCoverage: Sendable {
+    package let pixel: LayerMask?
+    package let vector: VectorMask?
+
+    package init(_ layer: Layer) {
+        pixel = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
+        vector = layer.vectorMask.flatMap { $0.affectsCoverage ? $0 : nil }
+    }
+
+    package func value(at point: IntPoint, word: Bool) -> Float {
+        let base = pixel?.coverage(atDocument: point) ?? 1
+        guard base > 0, let vector else { return base }
+        let mask = vector.sample(at: point, word: word)
+        guard base != 1 else { return mask }
+        let maximum: Float = word ? 65535 : 255
+        return (base * mask * maximum).rounded() / maximum
+    }
+
+    /// Pointer hit testing uses geometry directly and does not populate the raster cache.
+    package func revealsPixel(at point: IntPoint) -> Bool {
+        guard pixel?.code(atDocument: point) != 0 else { return false }
+        guard let vector else { return true }
+        guard vector.bounds.contains(point) else { return false }
+        let rect = CGRect(x: point.x, y: point.y, width: 1, height: 1)
+        var inverse = vector.transform.inverted()
+        let center = CGPoint(x: rect.midX, y: rect.midY).applying(inverse)
+        return vector.drawing.contains(center)
+            || vector.drawing.intersects(CGPath(rect: rect, transform: &inverse))
+    }
+
+    /// A stored mask for an explicit bake or exchange. Its outside coverage is zero
+    /// anywhere the vector path clips; a disabled or empty vector leaves the pixel mask intact.
+    package func rasterized(within domain: IntRect? = nil, word: Bool) throws -> LayerMask? {
+        guard let vector else { return pixel }
+        let rect = domain.map { vector.bounds.intersection($0) } ?? vector.bounds
+        guard rect.width <= 300_000, rect.height <= 300_000, rect.area <= 67_108_864 else {
+            throw VectorMaskError.rasterTooLarge
+        }
+        var result = try rasterizedVector(in: rect, factor: 1, word: word)
+        result.isLinked = (pixel?.isLinked ?? true) && vector.isLinked
+        return result
+    }
+
+    /// The rect is in the target grid. Full-resolution coverage multiplies native codes
+    /// and rounds once. Reduced previews box-sample the pixel mask over the same grid.
+    package func rasterizedVector(in rect: IntRect, factor: Int, word: Bool) throws -> LayerMask {
+        var output = LayerMask(size: .zero, fill: 0, origin: rect.origin)
+        guard let vector, !rect.isEmpty else { return output }
+        var codes = try vector.codes(in: rect, factor: factor, word: word)
+        if let pixel {
+            let stored = pixel.bounds.offset(by: pixel.origin)
+            let maximum = word ? UInt32(UInt16.max) : UInt32(UInt8.max)
+            let outside = UInt32(pixel.defaultValue) * 257
+            for y in rect.minY..<rect.maxY {
+                for x in rect.minX..<rect.maxX {
+                    let index = (y - rect.y) * rect.width + x - rect.x
+                    guard codes[index] != 0 else { continue }
+                    let p = IntPoint(x: x * factor, y: y * factor)
+                    let weight: UInt32
+                    if factor == 1 {
+                        weight = UInt32(pixel.code(atDocument: p))
+                    } else {
+                        let footprint = IntRect(origin: p, size: IntSize(width: factor, height: factor))
+                        let hit = footprint.intersection(stored)
+                        let count = UInt64(footprint.area)
+                        var sum = (count - UInt64(hit.area)) * UInt64(outside)
+                        for row in hit.minY..<hit.maxY {
+                            for column in hit.minX..<hit.maxX {
+                                sum += UInt64(pixel.code(atDocument: IntPoint(x: column, y: row)))
+                            }
+                        }
+                        weight = UInt32((sum + count / 2) / count)
+                    }
+                    codes[index] = UInt16(min(maximum, (UInt32(codes[index]) * weight + 32767) / 65535))
+                }
+            }
+        }
+        if word {
+            output.setWordBuffer(GrayMask16(size: rect.size, data: codes))
+        } else {
+            output.buffer = GrayBuffer(width: rect.width, height: rect.height, data: codes.map(UInt8.init))
+        }
+        return output
+    }
+}
+
+public enum VectorMaskError: LocalizedError {
+    case unavailableLayer, lockedPixels, rasterTooLarge, rasterizationFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .unavailableLayer: "The layer is unavailable."
+        case .lockedPixels: "Unlock pixels and transparency to edit its vector mask."
+        case .rasterTooLarge: "The vector mask is too large to rasterize."
+        case .rasterizationFailed: "Couldn’t draw the vector mask."
+        }
+    }
+}
+
+private final class VectorCoverageTile: NSObject {
+    let codes: [UInt16]
+    init(_ codes: [UInt16]) { self.codes = codes }
+}
+
+private final class VectorCoverageKey: NSObject {
+    let revision: UInt64
+    let rect: IntRect
+    let word: Bool
+    init(_ revision: UInt64, rect: IntRect, word: Bool) {
+        self.revision = revision
+        self.rect = rect
+        self.word = word
+    }
+
+    override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(revision)
+        hasher.combine(rect)
+        hasher.combine(word)
+        return hasher.finalize()
+    }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? Self else { return false }
+        return revision == other.revision && rect == other.rect && word == other.word
+    }
+}
+
+extension VectorMask {
+    // Keys and contents are immutable. NSCache synchronizes its public operations.
+    nonisolated(unsafe) private static let samples: NSCache<VectorCoverageKey, VectorCoverageTile> = {
+        let cache = NSCache<VectorCoverageKey, VectorCoverageTile>()
+        cache.totalCostLimit = 8 << 20
+        cache.countLimit = 1024
+        return cache
+    }()
+
+    package func sample(at point: IntPoint, word: Bool) -> Float {
+        guard bounds.contains(point) else { return 0 }
+        let size = 64
+        let rect = IntRect(x: floorDiv(point.x, size) * size, y: floorDiv(point.y, size) * size,
+                           width: size, height: size)
+        return autoreleasepool {
+            sample(at: point, in: rect, word: word)
+        }
+    }
+
+    private func sample(at point: IntPoint, in rect: IntRect, word: Bool) -> Float {
+        let key = VectorCoverageKey(revision, rect: rect, word: word)
+        let tile: VectorCoverageTile
+        if let cached = Self.samples.object(forKey: key) {
+            tile = cached
+        } else {
+            guard let drawn = try? self.codes(in: rect, factor: 1, word: word) else { return 0 }
+            tile = VectorCoverageTile(drawn)
+            Self.samples.setObject(tile, forKey: key, cost: rect.area * 2)
+        }
+        let i = (point.y - rect.y) * rect.width + point.x - rect.x
+        return Float(tile.codes[i]) / (word ? 65535 : 255)
+    }
+
+    fileprivate func codes(in rect: IntRect, factor: Int, word: Bool) throws -> [UInt16] {
+        let space = CGColorSpaceCreateDeviceGray()
+        func draw<T>(_ data: inout [T], bits: Int, flags: UInt32) throws {
+            let success = data.withUnsafeMutableBytes { bytes in
+                guard let ctx = CGContext(data: bytes.baseAddress, width: rect.width, height: rect.height,
+                                          bitsPerComponent: bits, bytesPerRow: rect.width * MemoryLayout<T>.stride,
+                                          space: space, bitmapInfo: flags) else { return false }
+                let scale = 1 / CGFloat(factor)
+                ctx.translateBy(x: -Double(rect.x), y: Double(rect.height) + Double(rect.y))
+                ctx.scaleBy(x: scale, y: -scale)
+                ctx.concatenate(transform)
+                ctx.setFillColor(gray: 1, alpha: 1)
+                ctx.addPath(drawing)
+                ctx.fillPath()
+                return true
+            }
+            guard success else { throw VectorMaskError.rasterizationFailed }
+        }
+        if word {
+            var words = [UInt16](repeating: 0, count: rect.area)
+            try draw(&words, bits: 16, flags: CGBitmapInfo.byteOrder16Little.rawValue)
+            return words
+        }
+        var bytes = [UInt8](repeating: 0, count: rect.area)
+        try draw(&bytes, bits: 8, flags: 0)
+        return bytes.map(UInt16.init)
+    }
+}
+
+public extension Document {
+    /// Install bounded geometry on the specified layer, retaining any pixel mask.
+    mutating func setVectorMask(_ mask: VectorMask?, for id: LayerID) throws {
+        let layer = try vectorMaskEditLayer(id)
+        guard layer.vectorMask != mask else { return }
+        updateLayer(id) { $0.vectorMask = mask }
+    }
+
+    /// Remove the vector clip while preserving the pixel mask.
+    mutating func removeVectorMask(for id: LayerID) throws {
+        try setVectorMask(nil, for: id)
+    }
+
+    /// Enable or disable the vector clip while preserving its geometry.
+    mutating func setVectorMaskEnabled(_ enabled: Bool, for id: LayerID) throws {
+        var mask = try vectorMaskEditLayer(id).vectorMask
+        mask?.isEnabled = enabled
+        try setVectorMask(mask, for: id)
+    }
+
+    /// Control whether whole-layer geometry edits also move its vector clip.
+    mutating func setVectorMaskLinked(_ linked: Bool, for id: LayerID) throws {
+        var mask = try vectorMaskEditLayer(id).vectorMask
+        mask?.isLinked = linked
+        try setVectorMask(mask, for: id)
+    }
+
+    /// Replace the vector clip with a pixel mask holding the combined visible coverage.
+    mutating func rasterizeVectorMask(for id: LayerID) throws {
+        let layer = try vectorMaskEditLayer(id)
+        guard let vector = layer.vectorMask else { return }
+        let coverage = LayerCoverage(layer)
+        let mask = vector.affectsCoverage ? try coverage.rasterized(word: bitDepth == .sixteen) : layer.mask
+        updateLayer(id) {
+            $0.vectorMask = nil
+            $0.mask = mask
+        }
+    }
+
+    private func vectorMaskEditLayer(_ id: LayerID) throws -> Layer {
+        guard let layer = layer(id) else { throw VectorMaskError.unavailableLayer }
+        guard !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
+            throw VectorMaskError.lockedPixels
+        }
+        return layer
+    }
+}

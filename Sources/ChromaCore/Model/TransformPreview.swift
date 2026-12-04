@@ -14,6 +14,7 @@ public struct TransformPreview: Sendable {
         /// Vector geometry from the same snapshot as the raster cache.
         public let vectorContent: LayerContent?
         public let linkedMaskBounds: IntRect?
+        package var linkedVectorMaskBounds: IntRect?
 
         public init(layerID: LayerID, raster: RasterContent, bounds: IntRect,
                     remainder: RasterContent?, selection: Selection?, vectorContent: LayerContent? = nil,
@@ -69,9 +70,17 @@ public struct TransformPreview: Sendable {
         return result
     }
 
+    package private(set) var vectorMaskDrawingBounds: IntRect?
+
+    package func includingVectorMaskBounds(_ rect: IntRect?) -> Self {
+        var result = self
+        result.vectorMaskDrawingBounds = rect
+        return result
+    }
+
     package var displayBounds: IntRect {
-        additionalLayers.reduce(bounds.union(linkedMaskBounds ?? .zero)) {
-            $0.union($1.bounds).union($1.linkedMaskBounds ?? .zero)
+        additionalLayers.reduce(bounds.union(linkedMaskBounds ?? .zero).union(vectorMaskDrawingBounds ?? .zero)) {
+            $0.union($1.bounds).union($1.linkedMaskBounds ?? .zero).union($1.vectorMaskDrawingBounds ?? .zero)
         }
     }
 
@@ -96,8 +105,8 @@ public struct TransformPreview: Sendable {
     /// The stationary remainder is identical across drag samples. On entering or leaving
     /// preview, the source region must also be replaced to show or remove the lifted hole.
     public var damage: IntRect {
-        additionalLayers.reduce(source.bounds.union(source.linkedMaskBounds ?? .zero).union(displayBounds)) {
-            $0.union($1.source.bounds).union($1.source.linkedMaskBounds ?? .zero)
+        additionalLayers.reduce(source.bounds.union(source.linkedMaskBounds ?? .zero).union(source.linkedVectorMaskBounds ?? .zero).union(displayBounds)) {
+            $0.union($1.source.bounds).union($1.source.linkedMaskBounds ?? .zero).union($1.source.linkedVectorMaskBounds ?? .zero)
         }
     }
 }

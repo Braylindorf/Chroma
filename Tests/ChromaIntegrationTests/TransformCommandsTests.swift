@@ -480,6 +480,44 @@ import Testing
         return layer
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func vectorMasksFollowMoveAndFreeTransform(linked: Bool, multiple: Bool) throws {
+        let rect = IntRect(origin: origin, size: IntSize(width: 20, height: 16))
+        var first = rasterLayer(format: .rgba8, rect: rect)
+        let second = rasterLayer(format: .rgba8, rect: rect.offset(by: IntPoint(x: 40, y: 0)))
+        let points = [CGPoint(x: 24, y: 20), CGPoint(x: 32, y: 20), CGPoint(x: 32, y: 28), CGPoint(x: 24, y: 28)]
+        let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)])
+        let mask = try #require(VectorMask(path: path, isLinked: linked))
+        first.vectorMask = mask
+        var doc = ChromaCore.Document(size: size, layers: [first, second])
+        doc.setActiveLayer(first.id)
+        if multiple { doc.selectedLayerIDs = [first.id, second.id] }
+        let editor = session(doc)
+        editor.selectTool(.move)
+        #expect(editor.activeTool.keyDown(.right, modifiers: [], editor))
+        let moved = try #require(editor.document.layer(first.id)?.vectorMask)
+        #expect(moved.bounds == (linked ? mask.bounds.offset(by: IntPoint(x: 1, y: 0)) : mask.bounds))
+        editor.undo()
+        #expect(editor.document.layer(first.id)?.vectorMask == mask)
+        editor.redo()
+        #expect(editor.document.layer(first.id)?.vectorMask == moved)
+
+        SelectionTools.beginFreeTransform(editor)
+        drag(editor, from: CGPoint(x: 32, y: 26), to: CGPoint(x: 36, y: 29), modifiers: [.control])
+        let sample = try #require(editor.transformPreview)
+        #expect(editor.document.layer(first.id)?.vectorMask == moved)
+        #expect(!sample.isIdentity)
+        editor.activeTool.commitPending(editor)
+        let transformed = try #require(editor.document.layer(first.id)?.vectorMask)
+        #expect(transformed.path == path)
+        #expect(transformed.bounds == (linked ? moved.bounds.offset(by: IntPoint(x: 4, y: 3)) : moved.bounds))
+        if multiple {
+            #expect(editor.document.layer(second.id)?.raster?.offset == (second.raster?.offset ?? .zero) + IntPoint(x: 5, y: 3))
+        }
+        editor.undo()
+        #expect(editor.document.layer(first.id)?.vectorMask == moved)
+    }
+
     private func session(_ document: ChromaCore.Document) -> EditorSession {
         let app = AppModel()
         app.openWindow = nil

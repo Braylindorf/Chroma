@@ -1,0 +1,119 @@
+import CoreGraphics
+import Foundation
+import simd
+
+/// A nonzero-winding clip, filled with implicit closure of open contours. A path with
+/// no anchors reveals everything. A nonempty path with no area reveals nothing.
+public struct VectorMask: Codable, Sendable, Equatable {
+    /// The editable path before its affine or projective document-space mapping.
+    public let path: VectorPath
+    /// Affine placement applied after any projective mapping.
+    public let transform: CGAffineTransform
+    public var isEnabled: Bool { didSet { if oldValue != isEnabled { revision = Revision.next() } } }
+    public var isLinked: Bool { didSet { if oldValue != isLinked { revision = Revision.next() } } }
+    public private(set) var revision = Revision.next()
+
+    private let projection: VectorMaskProjection?
+    // Core Graphics paths are immutable. The initializer copies the transient builder.
+    nonisolated(unsafe) package let drawing: CGPath
+    package let bounds: IntRect
+    private let drawingBounds: CGRect
+
+    public init?(path: VectorPath, isEnabled: Bool = true, isLinked: Bool = true) {
+        self.init(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: nil, transform: .identity)
+    }
+
+    private init?(path: VectorPath, isEnabled: Bool, isLinked: Bool, projection: VectorMaskProjection?, transform: CGAffineTransform) {
+        guard let outline = CubicOutline(subpaths: path.subpaths), path.name.utf8.count <= 4096 else { return nil }
+        let drawing: CGPath
+        if let projection {
+            guard let projected = projection.drawing(outline) else { return nil }
+            drawing = projected
+        } else {
+            let sourceDrawing = outline.cgPath
+            guard let immutable = sourceDrawing.copy() else { return nil }
+            drawing = immutable
+        }
+        self.init(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: projection,
+                  transform: transform, drawing: drawing, drawingBounds: drawing.boundingBoxOfPath)
+    }
+
+    private init?(path: VectorPath, isEnabled: Bool, isLinked: Bool, projection: VectorMaskProjection?,
+                  transform: CGAffineTransform, drawing: CGPath, drawingBounds: CGRect) {
+        let values = [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty]
+        guard transform.a * transform.d != transform.b * transform.c,
+              values.allSatisfy({ $0.isFinite && abs($0) <= 1e9 }) else { return nil }
+        let mapped = drawingBounds.applying(transform)
+        if mapped.isNull || mapped.isEmpty {
+            bounds = .zero
+        } else {
+            guard [mapped.minX, mapped.minY, mapped.maxX, mapped.maxY].allSatisfy({ abs($0) <= 1e10 }) else { return nil }
+            bounds = IntRect(enclosing: mapped)
+        }
+        self.path = path
+        self.isEnabled = isEnabled
+        self.isLinked = isLinked
+        self.projection = projection
+        self.transform = transform
+        self.drawing = drawing
+        self.drawingBounds = drawingBounds
+    }
+
+    package var affectsCoverage: Bool { isEnabled && !path.isEmpty }
+
+    package func applying(_ affine: CGAffineTransform) -> Self? {
+        if affine.isIdentity { return self }
+        if let projection, affine.a != 1 || affine.b != 0 || affine.c != 0 || affine.d != 1 {
+            let matrix = VectorMaskProjection(transform.concatenating(affine)).matrix * projection.matrix
+            return Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: VectorMaskProjection(matrix),
+                        transform: .identity)
+        }
+        return Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: projection,
+                    transform: transform.concatenating(affine), drawing: drawing, drawingBounds: drawingBounds)
+    }
+
+    package func applying(_ mapping: simd_double3x3) -> Self? {
+        let (a, b, c) = mapping.columns
+        if a.z == 0, b.z == 0, c.z != 0 {
+            return applying(CGAffineTransform(a: a.x / c.z, b: a.y / c.z, c: b.x / c.z, d: b.y / c.z,
+                                              tx: c.x / c.z, ty: c.y / c.z))
+        }
+        let matrix = mapping * VectorMaskProjection(transform).matrix * (projection?.matrix ?? matrix_identity_double3x3)
+        return Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: VectorMaskProjection(matrix),
+                    transform: .identity)
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.path == b.path && a.isEnabled == b.isEnabled && a.isLinked == b.isLinked && a.projection == b.projection
+            && a.transform == b.transform
+    }
+
+    private enum Key: String, CodingKey { case id, name, subpaths, isEnabled, isLinked, projection, transform }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        let outline = try fields.decode(CubicOutline.self, forKey: .subpaths)
+        let path = VectorPath(id: try fields.decode(UUID.self, forKey: .id),
+                              name: try fields.decode(String.self, forKey: .name), subpaths: outline.subpaths)
+        guard let mask = try Self(path: path,
+                                  isEnabled: fields.decode(Bool.self, forKey: .isEnabled),
+                                  isLinked: fields.decode(Bool.self, forKey: .isLinked),
+                                  projection: fields.decodeIfPresent(VectorMaskProjection.self, forKey: .projection),
+                                  transform: fields.decodeIfPresent(CGAffineTransform.self, forKey: .transform) ?? .identity) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "invalid vector mask geometry"))
+        }
+        self = mask
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: Key.self)
+        try fields.encode(path.id, forKey: .id)
+        try fields.encode(path.name, forKey: .name)
+        try fields.encode(CubicOutline(subpaths: path.subpaths), forKey: .subpaths)
+        try fields.encode(isEnabled, forKey: .isEnabled)
+        try fields.encode(isLinked, forKey: .isLinked)
+        try fields.encodeIfPresent(projection, forKey: .projection)
+        if !transform.isIdentity { try fields.encode(transform, forKey: .transform) }
+    }
+}
