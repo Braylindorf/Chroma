@@ -42,8 +42,9 @@ enum PSDPixelRows {
         return bounds.compactMap { $0 }.reduce(nil as IntRect?) { $0.union($1) }?.offset(by: raster.offset)
     }
 
-    static func raster(_ raster: RasterContent, bounds: IntRect, row: Int, component: Int, depth: Int,
+    static func raster(_ raster: RasterContent, bounds: IntRect, row: Int, component: Int, layout: PSDColorLayout,
                        into output: UnsafeMutableRawBufferPointer) {
+        let depth = layout.depth
         let side = Tile.size
         let y = bounds.y - raster.offset.y + row
         let ty = floorDiv(y, side)
@@ -78,6 +79,10 @@ enum PSDPixelRows {
                             target[2 * i] = UInt8(word >> 8)
                             target[2 * i + 1] = UInt8(truncatingIfNeeded: word)
                         }
+                    } else if tile.format == .rgba32f {
+                        let input = source.assumingMemoryBound(to: SIMD4<Float>.self) + index
+                        layout.row(width: width, component: component, matte: false, opaque: false,
+                                   into: UnsafeMutableRawBufferPointer(start: target, count: width * 4)) { input[$0] }
                     } else {
                         let input = source.assumingMemoryBound(to: Float16.self) + index * 4
                         halfRow(input, width: width, component: component, depth: depth, matte: false,

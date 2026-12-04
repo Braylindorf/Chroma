@@ -9,7 +9,11 @@ struct LabImageTransfer {
     let destination: WorkingColorProfile
     let settings: InkConversionSettings
 
-    func document(size: IntSize, samples: (Int, Int) -> SIMD4<Double>) throws -> Document {
+    func document(size: IntSize, samples: @escaping (Int, Int) -> SIMD4<Double>) throws -> Document {
+        try document(size: size, samplesForRows: { _ in samples })
+    }
+
+    func document(size: IntSize, samplesForRows: (Range<Int>) throws -> (Int, Int) -> SIMD4<Double>) throws -> Document {
         let transform = try LabConversion(profile: destination.apple, direction: .labToDevice,
                                           options: settings.options(separatingRGB: false))
         var raster = RasterContent(format: .rgba32f)
@@ -18,6 +22,7 @@ struct LabImageTransfer {
             let height = min(Tile.size, size.height - start)
             let bounds = IntRect(x: 0, y: start, width: size.width, height: height)
             var output = [SIMD4<Float>](repeating: .zero, count: bounds.area)
+            let samples = try samplesForRows(start..<(start + height))
             let packed = [Float](unsafeUninitializedCapacity: bounds.area * 3) { packed, count in
                 for y in 0..<height {
                     for x in 0..<size.width {

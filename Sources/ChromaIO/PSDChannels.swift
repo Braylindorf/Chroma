@@ -1,44 +1,63 @@
 import ChromaCore
-import Compression
 import Foundation
 
 enum PSDChannels {
     static func decode(_ source: inout ByteReader, width: Int, height: Int, count: Int,
-                       depth: Int, large: Bool, parallel: Bool = true) throws -> [Data] {
+                       depth: Int, large: Bool) throws -> [Data] {
+        try withCompositeRows(&source, width: width, height: height, count: count, depth: depth, large: large) {
+            try $0(0..<height)
+        }
+    }
+
+    /// The composite is in plane order, so a multi-plane ZIP stream is spooled once
+    /// to allow reads of corresponding rows across planes.
+    static func withCompositeRows<T>(_ source: inout ByteReader, width: Int, height: Int, count: Int,
+                                     depth: Int, large: Bool, _ use: ((Range<Int>) throws -> [Data]) throws -> T) throws -> T {
         let rowBytes = Self.rowBytes(width: width, depth: depth)
-        let total = try FileIO.rasterByteCount(width: rowBytes, height: height, stride: count)
-        let compression = try source.u16()
-        switch compression {
-        case 0:
-            return try (0..<count).map { _ in try source.bytes(rowBytes * height) }
-        case 1:
-            let rowCount = height * count
-            let packed = try PackedRows(&source, rowBytes: rowBytes, rows: rowCount, large: large)
-            return try planes(in: packed.decode(0..<rowCount, parallel: parallel), count: count, planeBytes: rowBytes * height)
-        case 2, 3:
-            let compressed = try source.bytes(source.remaining)
-            var bytes = try unzip(compressed, length: total)
-            if compression == 3 {
-                guard depth != 1 else { throw IOError.corrupt("unsupported ZIP prediction for bitmap PSD") }
-                undoPrediction(&bytes, width: width, rows: height * count, depth: depth)
+        let rows = try LayerRows(&source, rowBytes: rowBytes, rows: height * count, depth: depth, large: large)
+        if case .zip = rows, count > 1 {
+            return try FileIO.withScratch { scratch in
+                let rowsPerBand = max(1, (1024 * 1024) / max(1, rowBytes))
+                for start in stride(from: 0, to: height * count, by: rowsPerBand) {
+                    try Task.checkCancellation()
+                    let range = start..<min(start + rowsPerBand, height * count)
+                    try scratch.write(contentsOf: rows.decode(range, parallel: false))
+                }
+                return try use { range in
+                    try (0..<count).map { plane in
+                        try scratch.seek(toOffset: UInt64((plane * height + range.lowerBound) * rowBytes))
+                        return try FileIO.readExactly(range.count * rowBytes, from: scratch)
+                    }
+                }
             }
-            return planes(in: bytes, count: count, planeBytes: rowBytes * height)
-        default:
-            throw IOError.corrupt("unknown PSD channel compression \(compression)")
+        }
+        return try use { range in
+            try (0..<count).map { plane in
+                let start = plane * height + range.lowerBound
+                return try rows.decode(start..<(start + range.count), parallel: true)
+            }
         }
     }
 
     enum LayerRows: Sendable {
         case raw(Data, rowBytes: Int)
         case packed(PackedRows)
+        case zip(PSDZIP.Reader, rowBytes: Int, predictionDepth: Int?)
 
-        init?(_ input: ByteReader, rowBytes: Int, rows: Int, large: Bool) throws {
-            var source = input
+        init(_ source: inout ByteReader, rowBytes: Int, rows: Int, depth: Int, large: Bool) throws {
             let total = try FileIO.rasterByteCount(width: rowBytes, height: rows, stride: 1)
-            switch try source.u16() {
+            let compression = try source.u16()
+            switch compression {
             case 0: self = .raw(try source.bytes(total), rowBytes: rowBytes)
             case 1: self = .packed(try PackedRows(&source, rowBytes: rowBytes, rows: rows, large: large))
-            default: return nil
+            case 2, 3:
+                guard compression != 3 || [8, 16, 32].contains(depth) else {
+                    throw IOError.corrupt("unsupported PSD ZIP prediction depth")
+                }
+                let reader = try PSDZIP.Reader(source.bytes(source.remaining), length: total)
+                self = .zip(reader, rowBytes: rowBytes, predictionDepth: compression == 3 ? depth : nil)
+            default:
+                throw IOError.corrupt("unknown PSD channel compression \(compression)")
             }
         }
 
@@ -49,6 +68,10 @@ enum PSDChannels {
                 return bytes[start..<(start + rows.count * rowBytes)]
             case .packed(let plane):
                 return try plane.decode(rows, parallel: parallel)
+            case .zip(let reader, let rowBytes, let predictionDepth):
+                var data = try reader.read(offset: rows.lowerBound * rowBytes, count: rows.count * rowBytes)
+                if let predictionDepth { PSDZIP.undoPrediction(&data, rowBytes: rowBytes, depth: predictionDepth) }
+                return data
             }
         }
     }
@@ -110,13 +133,6 @@ enum PSDChannels {
         let output: UnsafeMutablePointer<UInt8>
     }
 
-    private static func planes(in bytes: Data, count: Int, planeBytes: Int) -> [Data] {
-        (0..<count).map { plane in
-            let start = plane * planeBytes
-            return bytes[start..<(start + planeBytes)]
-        }
-    }
-
     private static func unpack(_ packed: UnsafePointer<UInt8>, end: UnsafePointer<UInt8>,
                                into bytes: UnsafeMutablePointer<UInt8>, count: Int) throws {
         var input = packed
@@ -142,61 +158,6 @@ enum PSDChannels {
                 memset(output, Int32(input.pointee), length)
                 input += 1
                 output += length
-            }
-        }
-    }
-
-    private static func unzip(_ data: Data, length: Int) throws -> Data {
-        var header = ByteReader(data)
-        let cmf = Int(try header.u8())
-        let flags = Int(try header.u8())
-        guard cmf & 15 == 8, cmf >> 4 <= 7, (cmf * 256 + flags) % 31 == 0, flags & 32 == 0,
-              header.remaining >= 5 else {
-            throw IOError.corrupt("invalid PSD ZIP header")
-        }
-        let payload = try header.bytes(header.remaining - 4)
-        let checksum = try header.u32()
-        // Apple Compression's ZLIB codec takes the raw DEFLATE payload.
-        let output = try FileIO.inflate(payload, length: length, algorithm: COMPRESSION_ZLIB)
-        var a = 1
-        var b = 0
-        for byte in output {
-            a = (a + Int(byte)) % 65521
-            b = (b + a) % 65521
-        }
-        guard b << 16 | a == checksum else { throw IOError.corrupt("invalid PSD ZIP checksum") }
-        return output
-    }
-
-    private static func undoPrediction(_ data: inout Data, width: Int, rows: Int, depth: Int) {
-        data.withUnsafeMutableBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            for row in 0..<rows {
-                if depth == 32 {
-                    let start = row * width * 4
-                    let row = bytes.baseAddress! + start
-                    for i in 1..<(width * 4) { row[i] &+= row[i - 1] }
-                    withUnsafeTemporaryAllocation(of: UInt8.self, capacity: width * 4) { plane in
-                        let source = plane.baseAddress!
-                        source.initialize(from: row, count: width * 4)
-                        for x in 0..<width {
-                            for byte in 0..<4 { row[x * 4 + byte] = source[byte * width + x] }
-                        }
-                    }
-                } else if depth == 8 {
-                    let start = row * width
-                    for x in 1..<max(1, width) { bytes[start + x] &+= bytes[start + x - 1] }
-                } else {
-                    let start = row * width * 2
-                    for x in 1..<max(1, width) {
-                        let i = start + x * 2
-                        let last = UInt16(bytes[i - 2]) << 8 | UInt16(bytes[i - 1])
-                        let delta = UInt16(bytes[i]) << 8 | UInt16(bytes[i + 1])
-                        let value = last &+ delta
-                        bytes[i] = UInt8(value >> 8)
-                        bytes[i + 1] = UInt8(truncatingIfNeeded: value)
-                    }
-                }
             }
         }
     }

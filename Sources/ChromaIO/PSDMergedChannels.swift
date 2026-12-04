@@ -9,6 +9,8 @@ final class PSDMergedChannels {
     private let rle: Bool
     private var planes: [FileHandle] = []
     private var tables: [Data]
+    private var zipPlanes: [FileHandle] = []
+    private var zipWriters: [PSDZIP.Writer] = []
     private let colorCount: Int
     private(set) var hasAlpha = false
 
@@ -49,16 +51,38 @@ final class PSDMergedChannels {
         guard let transform = layout.lab else { throw IOError.writeFailed("missing Lab channel conversion") }
         let width = bounds.width
         try self.init(width: width, layout: layout, large: large)
+        if layout.depth >= 16 {
+            for i in planes.indices {
+                zipPlanes.append(try openPlane("zip-\(i)"))
+                zipWriters.append(PSDZIP.Writer())
+            }
+        }
         let rowsPerBand = max(1, min(64, (256 * 1024) / layout.rowBytes(width)))
         for start in stride(from: bounds.minY, to: bounds.maxY, by: rowsPerBand) {
             try Task.checkCancellation()
             let rows = start..<min(start + rowsPerBand, bounds.maxY)
             let lab = try LabFileSamples.encode(width: width, rows: rows, depth: layout.depth, encoding: .psd,
                                                transform: transform) { x, y in pixel(bounds.minX + x, y) }
-            try append(rows: rows.count, width: width, layout: layout, channels: planes.count) { component, row, output in
+            let fill: PSDChannelWriter.FillRow = { component, row, output in
                 layout.labPlane(lab, width: width, component: component, row: row, into: output)
             }
+            try append(rows: rows.count, width: width, layout: layout, channels: planes.count, fill: fill)
+            if !zipPlanes.isEmpty {
+                try PSDChannelWriter.zipBlocks(rows: rows.count, rowBytes: layout.rowBytes(width),
+                                               depth: layout.depth, count: planes.count, measureRLE: false,
+                                               fillRow: fill) { plane, block, _ in
+                    try zipWriters[plane].append(block, to: zipPlanes[plane])
+                }
+            }
         }
+    }
+
+    private func openPlane(_ name: String) throws -> FileHandle {
+        let url = directory.appendingPathComponent(name)
+        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw IOError.writeFailed("could not create a temporary PSD channel")
+        }
+        return try FileHandle(forUpdating: url)
     }
 
     private init(width: Int, layout: PSDColorLayout, large: Bool) throws {
@@ -72,13 +96,8 @@ final class PSDMergedChannels {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             for i in 0..<channels {
-                let url = directory.appendingPathComponent(String(i))
-                guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-                    throw IOError.writeFailed("could not create a temporary PSD channel")
-                }
-                planes.append(try FileHandle(forUpdating: url))
+                planes.append(try openPlane(String(i)))
             }
-
         } catch {
             cleanUp()
             throw error
@@ -103,6 +122,16 @@ final class PSDMergedChannels {
     /// Layer channels each carry their own compression word and row-length table.
     func writePlane(_ index: Int, to file: FileHandle) throws -> Int {
         let start = try file.offset()
+        if !zipPlanes.isEmpty {
+            let legacySize = 2 + tables[index].count + Int(try planes[index].seekToEnd())
+            let size = PSDZIP.Writer.overhead + zipWriters[index].payloadCount
+            if size <= legacySize {
+                try file.write(contentsOf: PSDZIP.Writer.header)
+                try copyPlane(zipPlanes[index], to: file)
+                try file.write(contentsOf: zipWriters[index].trailer)
+                return size
+            }
+        }
         try file.write(contentsOf: compressionHeader)
         try file.write(contentsOf: tables[index])
         try copyPlane(planes[index], to: file)
@@ -130,7 +159,7 @@ final class PSDMergedChannels {
     }
 
     private func cleanUp() {
-        for plane in planes { try? plane.close() }
+        for plane in planes + zipPlanes { try? plane.close() }
         try? FileManager.default.removeItem(at: directory)
     }
 

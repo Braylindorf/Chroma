@@ -347,26 +347,29 @@ enum PSDReader {
         if header.mode == .lab, let labTransfer {
             var layerData = alternate ?? mainLayers
             let layerCount = try layerData?.i16() ?? 0
-            let hasMergedAlpha = markedTransparency || layerCount < 0
-            let planes = try PSDChannels.decode(&source, width: header.size.width, height: header.size.height,
-                                                count: header.channels, depth: header.depth, large: header.large)
+            let useAlpha = header.channels > 3 && (markedTransparency || layerCount < 0 || layerData == nil)
             let encoding = LabEncoding.psd
-            return try labTransfer.document(size: header.size) { x, y in
-                let i = y * header.size.width + x
-                let lab: Lab
-                if header.depth == 8 {
-                    lab = encoding.decode(SIMD3(planes[0][planes[0].startIndex + i], planes[1][planes[1].startIndex + i],
-                                                planes[2][planes[2].startIndex + i]))
-                } else {
-                    func word(_ plane: Data) -> UInt16 {
-                        let start = plane.startIndex + i * 2
-                        return UInt16(plane[start]) << 8 | UInt16(plane[start + 1])
+            return try PSDChannels.withCompositeRows(&source, width: header.size.width, height: header.size.height,
+                                                      count: header.channels, depth: header.depth, large: header.large) { read in
+                try labTransfer.document(size: header.size, samplesForRows: { rows in
+                    let planes = try read(rows)
+                    return { x, y in
+                        let i = (y - rows.lowerBound) * header.size.width + x
+                        let lab: Lab
+                        if header.depth == 8 {
+                            lab = encoding.decode(SIMD3(planes[0][planes[0].startIndex + i], planes[1][planes[1].startIndex + i],
+                                                        planes[2][planes[2].startIndex + i]))
+                        } else {
+                            func word(_ plane: Data) -> UInt16 {
+                                let start = plane.startIndex + i * 2
+                                return UInt16(plane[start]) << 8 | UInt16(plane[start + 1])
+                            }
+                            lab = encoding.decode(SIMD3(word(planes[0]), word(planes[1]), word(planes[2])))
+                        }
+                        let a = useAlpha ? PSDChannels.sample(planes[3], at: i, depth: header.depth) : 1
+                        return SIMD4(lab, Double(a))
                     }
-                    lab = encoding.decode(SIMD3(word(planes[0]), word(planes[1]), word(planes[2])))
-                }
-                let a = header.channels > 3 && (hasMergedAlpha || layerData == nil)
-                    ? PSDChannels.sample(planes[3], at: i, depth: header.depth) : 1
-                return SIMD4(lab, Double(a))
+                })
             }
         }
         var layers: [Layer] = []
@@ -385,22 +388,36 @@ enum PSDReader {
             throw IOError.unsupportedFormat("extra CMYK PSD channels without a supported spot or saved-selection representation")
         }
         if layers.isEmpty {
-            let planes = try PSDChannels.decode(&source, width: header.size.width, height: header.size.height,
-                                                count: header.channels, depth: header.depth, large: header.large)
-            var color: [Int: Data] = [:]
-            for i in 0..<header.mode.channels { color[i] = planes[i] }
-            if header.channels > header.mode.channels { color[-1] = planes[header.mode.channels] }
-            let emptyPreview = explicitEmptyTree && color[-1]?.allSatisfy { $0 == 0 } == true
-            let hasHiddenInks = emptyPreview && header.mode == .cmyk &&
-                (0..<4).contains { color[$0]?.contains { $0 != 255 } == true }
-            if !emptyPreview || hasHiddenInks {
-                let content: LayerContent
-                if header.mode == .cmyk {
-                    content = .inks(try PSDInkChannels.raster(planes: color, bounds: IntRect(size: header.size), depth: header.depth))
-                } else {
-                    let surface = try makeSurface(color, size: header.size, header: header, lab: lab, unmatte: mergedAlpha)
-                    content = .pixels(RasterContent(surface: surface))
+            let content: LayerContent? = try PSDChannels.withCompositeRows(
+                &source, width: header.size.width, height: header.size.height,
+                count: header.channels, depth: header.depth, large: header.large
+            ) { read in
+                let colorCount = header.mode.channels
+                let hasAlpha = header.channels > colorCount
+                if explicitEmptyTree, hasAlpha {
+                    var empty = true
+                    for first in stride(from: 0, to: header.size.height, by: Tile.size) {
+                        let planes = try read(first..<min(first + Tile.size, header.size.height))
+                        let hasCoverage = planes[colorCount].contains { $0 != 0 }
+                        let hasHiddenInks = header.mode == .cmyk &&
+                            planes.prefix(colorCount).contains { $0.contains { $0 != 255 } }
+                        if hasCoverage || hasHiddenInks {
+                            empty = false
+                            break
+                        }
+                    }
+                    if empty { return nil }
                 }
+                return try readRasterBands(bounds: IntRect(size: header.size), header: header, lab: lab,
+                                           unmatte: mergedAlpha, declareExtent: false) { range in
+                    let planes = try read(range)
+                    var color: [Int: Data] = [:]
+                    for i in 0..<colorCount { color[i] = planes[i] }
+                    if hasAlpha { color[-1] = planes[colorCount] }
+                    return color
+                }
+            }
+            if let content {
                 var background = Layer(name: "Background", content: content)
                 background.locks = [.position]
                 layers = [background]
@@ -530,12 +547,12 @@ enum PSDReader {
         var userMask: LayerMask?
         var realMask: LayerMask?
         for channel in record.channels {
-            var contents = try source.section(channel.length)
+            let contents = try source.section(channel.length)
             switch channel.id {
             case -2:
-                if !generatedShapeMask, let mask = primary { userMask = try readMask(mask, from: &contents, header: header) }
+                if !generatedShapeMask, let mask = primary { userMask = try readMask(mask, from: contents, header: header) }
             case -3:
-                if let mask = real { realMask = try readMask(mask, from: &contents, header: header) }
+                if let mask = real { realMask = try readMask(mask, from: contents, header: header) }
             case -1, 0..<header.mode.channels:
                 if decodePixels {
                     colorChannels.append((channel.id, contents))
@@ -543,29 +560,17 @@ enum PSDReader {
             default: break
             }
         }
-        let jobs = colorChannels
-        let bandedSurface = (header.exact16 || lab != nil) && record.bounds.height > Tile.size
-            ? try readLayerBands(jobs, size: record.bounds.size, header: header, lab: lab) : nil
-        let records = try ParallelIO.tryCollect(count: bandedSurface == nil ? jobs.count : 0) { i -> (Int, Data) in
-            var input = jobs[i].section
-            let planes = try PSDChannels.decode(&input, width: record.bounds.width, height: record.bounds.height,
-                                                count: 1, depth: header.depth, large: header.large, parallel: jobs.count == 1)
-            return (jobs[i].id, planes[0])
-        }
-        var color: [Int: Data] = [:]
-        for (id, plane) in records { color[id] = plane }
         let content: LayerContent
         if record.divider == 1 || record.divider == 2 {
             content = .group(GroupContent(isExpanded: record.divider == 1))
         } else if let adjustment = record.content {
             content = adjustment
-        } else if header.mode == .cmyk {
-            content = .inks(try PSDInkChannels.raster(planes: color, bounds: record.bounds, depth: header.depth))
-        } else {
-            let surface = try bandedSurface ?? (color.isEmpty ? TiledSurface(format: header.format)
-                : makeSurface(color, size: record.bounds.size, header: header, lab: lab))
+        } else if colorChannels.isEmpty, header.mode != .cmyk {
             let declared = header.format == .rgba16u ? IntRect(size: record.bounds.size) : nil
-            content = .pixels(RasterContent(surface: surface, offset: record.bounds.origin, declaredExtent: declared))
+            content = .pixels(RasterContent(surface: TiledSurface(format: header.format), offset: record.bounds.origin,
+                                            declaredExtent: declared))
+        } else {
+            content = try readLayerBands(colorChannels, bounds: record.bounds, header: header, lab: lab)
         }
         var layer = Layer(name: record.name, content: content)
         layer.blendMode = record.blend
@@ -583,39 +588,64 @@ enum PSDReader {
         return layer
     }
 
-    private static func readLayerBands(_ channels: [(id: Int, section: ByteReader)], size: IntSize,
-                                       header: Header, lab: LabConversion?) throws -> TiledSurface? {
-        guard !channels.isEmpty else { return nil }
-        let rowBytes = PSDChannels.rowBytes(width: size.width, depth: header.depth)
-        var planes: [(id: Int, rows: PSDChannels.LayerRows)] = []
-        for channel in channels {
-            guard let rows = try PSDChannels.LayerRows(channel.section, rowBytes: rowBytes,
-                                                       rows: size.height, large: header.large) else { return nil }
-            planes.append((channel.id, rows))
+    private static func readLayerBands(_ channels: [(id: Int, section: ByteReader)], bounds: IntRect,
+                                       header: Header, lab: LabConversion?) throws -> LayerContent {
+        let rowBytes = PSDChannels.rowBytes(width: bounds.width, depth: header.depth)
+        let inputs = try channels.map { channel in
+            var source = channel.section
+            return (channel.id, try PSDChannels.LayerRows(&source, rowBytes: rowBytes,
+                                                          rows: bounds.height, depth: header.depth, large: header.large))
         }
-        let inputs = planes
+        return try readRasterBands(bounds: bounds, header: header, lab: lab) { range in
+            let decoded = try ParallelIO.tryCollect(count: inputs.count) { i in
+                let (id, rows) = inputs[i]
+                return (id, try rows.decode(range, parallel: inputs.count == 1))
+            }
+            var color: [Int: Data] = [:]
+            for (id, data) in decoded { color[id] = data }
+            return color
+        }
+    }
+
+    /// Pixel bytes one band may hold. Ordinary layers decode in a pass or two, and the widest stay bounded.
+    @TaskLocal static var bandBytes = 64 << 20
+
+    private static func bandRows(rowBytes: Int) -> Int {
+        max(1, bandBytes / max(1, rowBytes * Tile.size)) * Tile.size
+    }
+
+    private static func readRasterBands(bounds: IntRect, header: Header, lab: LabConversion?, unmatte: Bool = false,
+                                        declareExtent: Bool = true, read: (Range<Int>) throws -> [Int: Data]) throws -> LayerContent {
+        if header.mode != .cmyk, !bounds.isEmpty {
+            _ = try FileIO.rasterByteCount(width: bounds.width, height: bounds.height, stride: header.format.bytesPerPixel)
+        }
         var surface = TiledSurface(format: header.format)
-        for first in stride(from: 0, to: size.height, by: Tile.size) {
-            let range = first..<min(first + Tile.size, size.height)
-            try autoreleasepool {
-                let decoded = try ParallelIO.tryCollect(count: inputs.count) { i in
-                    let input = inputs[i]
-                    return (input.id, try input.rows.decode(range, parallel: inputs.count == 1))
-                }
-                var color: [Int: Data] = [:]
-                for (id, data) in decoded { color[id] = data }
-                let bandSize = IntSize(width: size.width, height: range.count)
-                let band = if let lab {
-                    try makeLabSurface(color, size: bandSize, format: header.format, transform: lab)
-                } else {
-                    makeExactSurface(color, size: bandSize, grayscale: header.mode == .grayscale, unmatte: false)
-                }
-                for (coord, tile) in band.tiles {
-                    surface.setTile(tile, at: TileCoord(x: coord.x, y: coord.y + first / Tile.size))
+        var inks = CMYKRaster(format: header.depth == 8 ? .cmyk8 : .cmyk16, at: bounds.origin)
+        if !bounds.isEmpty {
+            let step = bandRows(rowBytes: bounds.width * header.format.bytesPerPixel)
+            for first in stride(from: 0, to: bounds.height, by: step) {
+                try Task.checkCancellation()
+                let range = first..<min(first + step, bounds.height)
+                try autoreleasepool {
+                    let color = try read(range)
+                    let size = IntSize(width: bounds.width, height: range.count)
+                    if header.mode == .cmyk {
+                        let band = try PSDInkChannels.raster(planes: color, bounds: IntRect(size: size), depth: header.depth)
+                        for (coord, tile) in band.tiles {
+                            inks.setTile(tile, at: TileCoord(x: coord.x, y: coord.y + first / Tile.size))
+                        }
+                    } else {
+                        let band = try makeSurface(color, size: size, header: header, lab: lab, unmatte: unmatte)
+                        for (coord, tile) in band.tiles {
+                            surface.setTile(tile, at: TileCoord(x: coord.x, y: coord.y + first / Tile.size))
+                        }
+                    }
                 }
             }
         }
-        return surface
+        if header.mode == .cmyk { return .inks(inks) }
+        let declared = declareExtent && header.format == .rgba16u ? IntRect(size: bounds.size) : nil
+        return .pixels(RasterContent(surface: surface, offset: bounds.origin, declaredExtent: declared))
     }
 
     private static func emptyMask(_ info: MaskInfo, wordCoverage: Bool = false) -> LayerMask {
@@ -630,47 +660,72 @@ enum PSDReader {
         return result
     }
 
-    private static func readMask(_ info: MaskInfo, from source: inout ByteReader, header: Header) throws -> LayerMask {
+    private static func readMask(_ info: MaskInfo, from source: ByteReader, header: Header) throws -> LayerMask {
         let bounds = info.bounds
         guard !bounds.isEmpty else { return emptyMask(info, wordCoverage: header.format == .rgba16u) }
-        var result = emptyMask(info)
-        if header.format == .rgba16u { result.psdInverted = info.inverted }
-        var depth = header.depth
-        var decode = source
-        let planes: [Data]
-        func decodePlane(_ input: inout ByteReader, depth: Int) throws -> [Data] {
-            let planes = try PSDChannels.decode(&input, width: bounds.width, height: bounds.height,
-                                                count: 1, depth: depth, large: header.large)
-            return planes
-        }
+        let depth = header.depth
         do {
-            planes = try decodePlane(&decode, depth: depth)
+            return try readMaskBands(info, source: source, header: header, depth: depth)
         } catch where header.mode != .cmyk && (depth == 16 || depth == 32) {
-            // Some writers store user masks at 8 bits in 16-bit documents.
-            depth = 8
-            decode = source
-            planes = try decodePlane(&decode, depth: depth)
+            // Some writers store user masks at 8 bits in high-depth documents.
+            return try readMaskBands(info, source: source, header: header, depth: 8)
         }
-        let data = planes[0]
-        let hasWordCoverage = depth == 16 && ((header.format == .rgba16u) || (header.mode == .cmyk &&
-            stride(from: data.startIndex, to: data.endIndex, by: 2).contains { data[$0] != data[$0 + 1] }))
-        if hasWordCoverage {
-            let words = data.withUnsafeBytes { raw in
-                (0..<bounds.area).map { i in
-                    let value = UInt16(bigEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
-                    return info.inverted ? ~value : value
+    }
+
+    private static func readMaskBands(_ info: MaskInfo, source: ByteReader, header: Header, depth: Int) throws -> LayerMask {
+        let bounds = info.bounds
+        let rowBytes = PSDChannels.rowBytes(width: bounds.width, depth: depth)
+        var source = source
+        let rows = try PSDChannels.LayerRows(&source, rowBytes: rowBytes, rows: bounds.height, depth: depth, large: header.large)
+        let canWiden = depth == 16 && header.mode == .cmyk
+        var words: [UInt16]? = header.format == .rgba16u ? [] : nil
+        words?.reserveCapacity(bounds.area)
+        var bytes: [UInt8] = []
+        if words == nil { bytes.reserveCapacity(bounds.area) }
+
+        let step = bandRows(rowBytes: rowBytes)
+        for first in stride(from: 0, to: bounds.height, by: step) {
+            let range = first..<min(first + step, bounds.height)
+            let data = try rows.decode(range, parallel: true)
+            if canWiden, words == nil,
+               stride(from: data.startIndex, to: data.endIndex, by: 2).contains(where: { data[$0] != data[$0 + 1] }) {
+                words = bytes.map { UInt16($0) * 257 }
+                bytes = []
+                words?.reserveCapacity(bounds.area)
+            }
+            if words != nil {
+                data.withUnsafeBytes { raw in
+                    words?.append(contentsOf: (0..<(range.count * bounds.width)).lazy.map { i in
+                        let value = depth == 8 ? UInt16(raw[i]) * 257
+                            : UInt16(bigEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
+                        return info.inverted ? ~value : value
+                    })
+                }
+            } else if depth == 8 {
+                let start = bytes.count
+                data.withUnsafeBytes { bytes.append(contentsOf: $0) }
+                if info.inverted {
+                    bytes.withUnsafeMutableBufferPointer { values in
+                        for i in start..<values.count { values[i] = ~values[i] }
+                    }
+                }
+            } else {
+                data.withUnsafeBytes { raw in
+                    bytes.append(contentsOf: (0..<(range.count * bounds.width)).lazy.map { i in
+                        let value = depth == 32 ? PSDStructure.alphaByte(PSDChannels.sample(data, at: i, depth: depth))
+                            : raw[i * (depth / 8)]
+                        return info.inverted ? ~value : value
+                    })
                 }
             }
+        }
+        var result = emptyMask(info)
+        if let words {
             result.psdInverted = info.inverted
             result.setWordBuffer(GrayMask16(size: bounds.size, data: words))
-            return result
+        } else {
+            result.buffer = GrayBuffer(width: bounds.width, height: bounds.height, data: bytes)
         }
-        let bytes: [UInt8]
-        if depth == 8 { bytes = Array(data) }
-        else { bytes = (0..<bounds.area).map { PSDStructure.alphaByte(PSDChannels.sample(data, at: $0, depth: depth)) } }
-        result.buffer = GrayBuffer(width: bounds.width, height: bounds.height,
-                                   data: info.inverted ? bytes.map { 255 - $0 } : bytes)
-        if header.format == .rgba16u { result.promoteTo16Bit() }
         return result
     }
 

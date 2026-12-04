@@ -71,6 +71,20 @@ import Testing
         }
     }
 
+    /// Some writers store a layer mask at 8 bits in a 16-bit document.
+    @Test(arguments: [0, 1])
+    func anEightBitMaskWidensToWords(compression: Int) throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: compression,
+                                 icc: try exactFixtureICC(gray: false), untagged: false)
+        let mask = try #require(PSDReader.read(fixture.file(problem: .eightBitMask)).layers.first?.mask)
+        #expect(mask.bounds.size == fixture.maskBounds.size && mask.origin == fixture.maskBounds.origin)
+        let expected = fixture.maskCodes.map { code -> UInt16 in
+            let byte = UInt8(truncatingIfNeeded: code &* 7)
+            return UInt16(fixture.invertedMask ? ~byte : byte) * 257
+        }
+        #expect(mask.wordBuffer?.data == expected)
+    }
+
     @Test(arguments: [false, true])
     func extraPlanesAndWhiteMatteKeepWordPrecision(large: Bool) throws {
         let fixture = Exact16PSD(gray: false, large: large, compression: 0, icc: try exactFixtureICC(gray: false), untagged: false)
@@ -115,7 +129,7 @@ func maskOverlayRecords(addedTo psd: Data) throws -> Data {
 }
 
 private struct Exact16PSD {
-    enum Problem { case extraLayerPlane, extraImagePlane, extendedMask, matte }
+    enum Problem { case extraLayerPlane, extraImagePlane, extendedMask, eightBitMask, matte }
     var gray: Bool
     var large: Bool
     var compression: Int
@@ -196,7 +210,9 @@ private struct Exact16PSD {
                 records.testBE(UInt16(planes.count))
                 for (id, codes) in planes.sorted(by: { $0.key < $1.key }) {
                     let width = id <= -2 ? maskBounds.width : layer.bounds.width
-                    let bytes = try channel(codes, width: width)
+                    let bytes = id == -2 && problem == .eightBitMask
+                        ? Data([0, 0]) + codes.map { UInt8(truncatingIfNeeded: $0 &* 7) }
+                        : try channel(codes, width: width)
                     records.testBE(Int16(id))
                     records.testLength(bytes.count, large: large)
                     payloads.append(bytes)
@@ -382,6 +398,9 @@ private struct PSDTestDecoder {
                 }
                 guard raw.count - start == width * 2 else { throw PSDTestError.invalid }
             }
+        } else if compression == 2 || compression == 3 {
+            raw = try decodePSDTestZIP(take(data.count - offset), width: width, height: height, depth: 16,
+                                      predicted: compression == 3)
         } else { throw PSDTestError.invalid }
         guard offset == data.count else { throw PSDTestError.invalid }
         return raw.withUnsafeBytes { raw in

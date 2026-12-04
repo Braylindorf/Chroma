@@ -187,6 +187,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_BENCH_EXACT16_RETOUCH` | Selects a brush-based retouch tool by its `ToolID` in `Exact16BrushBenchmark`. Set `CHROMA_BENCH_EXACT16_BRUSH=half` or `exact` and `CHROMA_BENCH_FORMAT=rgba16f`; run each process under the measurement lock. |
 | `CHROMA_PLATFORM_BENCH=simple\|medium\|complex` | `BenchPlatform`: selection timings kept out of the gate's footprint numbers. |
 | `CHROMA_BENCH_METAL4=simple\|medium\|complex` | `BenchMetal4`. `CHROMA_METAL_PROFILE_PHASE=first\|cold\|opacity` isolates a phase; `CHROMA_BENCH_RESIDENCY=1` records residency timing. |
+| `CHROMA_PSD_ZIP_MEMORY=1` | Run `PSDZIPTests/largeChannelFootprint` alone in a fresh release test process to check the peak physical footprint for a large PSD ZIP channel. |
 | `CHROMA_IO_BENCH=import\|native\|psd` | `IOPerfBenchmarks`. Pair `native` or `psd` with `CHROMA_BENCH` to override the default simple fixture. `CHROMA_IO_IMAGE=<file>` replaces the import fixture. |
 | `CHROMA_MEMORY_CASE=photo\|layers\|white` | `memoryFootprint()` in `MemoryFootprintTests.swift` (`ChromaRenderTests`), one case per process. |
 | `CHROMA_INK_PROBE=1` | Native-CMYK display, input, packed document conversion (`ICCConversionTimingTests`), mode conversion and command-latency timing cases across the CMYK suites. `CHROMA_DRAG_TRACE=1` adds a per-thread drag trace to `SemanticCanvasInputTests`. |

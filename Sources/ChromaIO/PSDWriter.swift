@@ -39,21 +39,22 @@ enum PSDWriter {
             for component in [layout.colorCount] + Array(0..<layout.colorCount) {
                 let length: Int
                 if let inks, !bounds.isEmpty {
-                    length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(bounds.width),
-                                                        rows: bounds.height, count: 1, large: large) { _, row, output in
+                    length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
+                                                             rows: bounds.height, depth: depth, large: large) { _, row, output in
                         PSDInkChannels.row(width: bounds.width, component: component, format: inks.format, depth: depth,
                                            into: output) { inks.sample(at: IntPoint(x: bounds.x+$0, y: bounds.y+row)) }
                     }
                 } else if let labLayer {
                     length = try labLayer.writePlane(component, to: file)
                 } else if let raster, !bounds.isEmpty {
-                    length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(bounds.width),
-                                                        rows: bounds.height, count: 1, large: large) { _, row, output in
+                    length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
+                                                             rows: bounds.height, depth: depth, large: large) { _, row, output in
                         if raster.surface.format == .rgba16u {
                             let word = component == layout.colorCount ? 3 : component
-                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: word, depth: depth, into: output)
-                        } else if layout.mode == .rgb, depth < 32, raster.surface.format != .rgba32f {
-                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: component, depth: depth, into: output)
+                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: word, layout: layout, into: output)
+                        } else if (layout.mode == .rgb && depth < 32 && raster.surface.format != .rgba32f)
+                                    || (depth == 32 && raster.surface.format == .rgba32f) {
+                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: component, layout: layout, into: output)
                         } else {
                             layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
                                 raster.pixel(atDocument: IntPoint(x: bounds.x + $0, y: bounds.y + row))
@@ -61,8 +62,8 @@ enum PSDWriter {
                         }
                     }
                 } else if let solid {
-                    length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(bounds.width),
-                                                        rows: bounds.height, count: 1, large: large) { _, _, output in
+                    length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
+                                                             rows: bounds.height, depth: depth, large: large) { _, _, output in
                         layout.row(width: bounds.width, component: component, matte: false, opaque: true,
                                    into: output) { _ in solid.withAlpha(1).premultiplied }
                     }
@@ -75,8 +76,8 @@ enum PSDWriter {
             if let mask {
                 let invert = mask.psdInverted
                 let width = mask.size.width
-                let length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(width),
-                                                        rows: mask.size.height, count: 1, large: large) { _, row, output in
+                let length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(width),
+                                                             rows: mask.size.height, depth: depth, large: large) { _, row, output in
                     if let words = mask.wordBuffer, depth == 32 {
                         for i in 0..<width {
                             let code = words.data[row * width + i]
@@ -288,6 +289,9 @@ enum PSDWriter {
             }
 
             try writeComposite(file)
+            if !large, try file.offset() > 1 << 31 {
+                throw IOError.writeFailed("PSD exceeds 2 GiB. Save as PSB for larger files.")
+            }
         }
     }
 

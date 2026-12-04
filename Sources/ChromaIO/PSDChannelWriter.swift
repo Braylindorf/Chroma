@@ -9,6 +9,65 @@ enum PSDChannelWriter {
         var bytes: Data
     }
 
+    static func writeLayer(to file: FileHandle, rowBytes: Int, rows: Int, depth: Int, large: Bool,
+                           fillRow: @escaping FillRow) throws -> Int {
+        if depth >= 16, rowBytes > 0, rows > 0 {
+            let start = try file.offset()
+            let rle = usesRLE(rowBytes: rowBytes, large: large)
+            var legacySize = 2 + rows * (rle ? (large ? 4 : 2) : rowBytes)
+            var writer = PSDZIP.Writer()
+            try file.write(contentsOf: PSDZIP.Writer.header)
+            try zipBlocks(rows: rows, rowBytes: rowBytes, depth: depth, count: 1,
+                          measureRLE: rle, fillRow: fillRow) { _, block, packedSize in
+                try writer.append(block, to: file)
+                legacySize += packedSize
+            }
+            let size = PSDZIP.Writer.overhead + writer.payloadCount
+            if size <= legacySize {
+                try file.write(contentsOf: writer.trailer)
+                return size
+            }
+            // Layer channels are appended to the save transaction. Remove the speculative ZIP.
+            try file.truncate(atOffset: start)
+            try file.seek(toOffset: start)
+        }
+        return try write(to: file, rowBytes: rowBytes, rows: rows, count: 1, large: large, fillRow: fillRow)
+    }
+
+    static func zipBlocks(rows: Int, rowBytes: Int, depth: Int, count: Int, measureRLE: Bool,
+                          fillRow: FillRow, consume: (Int, PSDZIP.Block, Int) throws -> Void) throws {
+        let rowsPerBlock = max(1, min(64, (256 * 1024) / rowBytes))
+        let blocksPerPlane = (rows + rowsPerBlock - 1) / rowsPerBlock
+        let blockCount = count * blocksPerPlane
+        let batch = 48
+        for firstBlock in stride(from: 0, to: blockCount, by: batch) {
+            try Task.checkCancellation()
+            let blocks = try ParallelIO.tryCollect(count: min(batch, blockCount - firstBlock)) { index in
+                let block = firstBlock + index
+                let plane = block / blocksPerPlane
+                let start = (block % blocksPerPlane) * rowsPerBlock
+                let end = min(start + rowsPerBlock, rows)
+                var input = Data(count: (end - start) * rowBytes)
+                var packedSize = 0
+                input.withUnsafeMutableBytes { buffer in
+                    withUnsafeTemporaryAllocation(of: UInt8.self, capacity: depth == 32 ? rowBytes : 0) { scratch in
+                        for y in start..<end {
+                            let offset = (y - start) * rowBytes
+                            let row = UnsafeMutableRawBufferPointer(rebasing: buffer[offset..<(offset + rowBytes)])
+                            fillRow(plane, y, row)
+                            if measureRLE {
+                                packedSize += pack(row.bindMemory(to: UInt8.self).baseAddress!, length: rowBytes, into: nil)
+                            }
+                            PSDZIP.predict(row, depth: depth, scratch: scratch)
+                        }
+                    }
+                }
+                return (plane, try PSDZIP.encode(input), packedSize)
+            }
+            for (plane, block, size) in blocks { try consume(plane, block, size) }
+        }
+    }
+
     static func write(to file: FileHandle, rowBytes: Int, rows: Int, count: Int, large: Bool,
                       fillRow: @escaping FillRow) throws -> Int {
         let maxPacked = rowBytes + (rowBytes + 127) / 128
@@ -100,7 +159,8 @@ enum PSDChannelWriter {
         return block
     }
 
-    private static func pack(_ input: UnsafePointer<UInt8>, length: Int, into output: UnsafeMutablePointer<UInt8>) -> Int {
+    @inline(__always)
+    private static func pack(_ input: UnsafePointer<UInt8>, length: Int, into output: UnsafeMutablePointer<UInt8>?) -> Int {
         var i = 0
         var written = 0
         while i < length {
@@ -109,8 +169,8 @@ enum PSDChannelWriter {
             if i + 2 < end, value == input[i + 1], value == input[i + 2] {
                 var next = i + 3
                 while next < end, input[next] == value { next += 1 }
-                output[written] = UInt8(257 - (next - i))
-                output[written + 1] = value
+                output?[written] = UInt8(257 - (next - i))
+                output?[written + 1] = value
                 written += 2
                 i = next
             } else {
@@ -121,8 +181,10 @@ enum PSDChannelWriter {
                     i += 1
                 }
                 let count = i - start
-                output[written] = UInt8(count - 1)
-                (output + written + 1).update(from: input + start, count: count)
+                if let output {
+                    output[written] = UInt8(count - 1)
+                    (output + written + 1).update(from: input + start, count: count)
+                }
                 written += count + 1
             }
         }

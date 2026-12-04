@@ -180,12 +180,23 @@ It writes 1041 whenever the flag is set, so both resources can coexist.
 
 [`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
 for a .psb destination or either side over 30,000 pixels. It checks a matching composite, dimensions up
-to 300,000 per side and a representable signed layer-record count. [`PSDChannels.decode`](../../Sources/ChromaIO/PSDChannels.swift)
-reads raw, RLE, ZIP and ZIP with prediction. [`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB,
-CMYK and Lab to mode IDs 0, 1, 3, 4 and 9 and uses the document depth, with an optional 8→16 export.
-For exact 16-bit RGB and Gray layers and for Lab layers, `PSDReader.readLayerBands` reads raw and PackBits planes
-one tile row at a time. The reader attaches the decoded tiles directly to the layer and releases
-each band's planar scratch before reading the next band. ZIP channels use the full-plane decoder.
+to 300,000 per side and a representable signed layer-record count. PSD uses 32-bit section lengths
+and a 2 GiB file limit. PSB uses 64-bit layer and channel lengths.
+[`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB, CMYK and Lab to mode IDs 0, 1, 3, 4 and 9
+and uses the document depth, with an optional 8→16 export.
+
+[`PSDChannelWriter`](../../Sources/ChromaIO/PSDChannelWriter.swift) uses predicted ZIP for 16- and 32-bit layer color,
+transparency and pixel-mask channels when the encoded channel fits within the raw or PackBits size.
+Prediction restarts on each row. It differences big-endian words at 16 bits and shuffles bytes into four
+planes before differencing the row at 32 bits. Parallel DEFLATE blocks are written in fixed row order
+under one zlib header and combined Adler-32 checksum. Empty channels, 8-bit layers and the merged image
+use the raw or PackBits layout. Lab layer conversion supplies both candidate encodings from each converted band.
+
+[`PSDChannels.LayerRows`](../../Sources/ChromaIO/PSDChannels.swift) reads raw, PackBits, ZIP and predicted ZIP.
+`PSDReader` reads layer channels in bands of whole tile rows, each about 64 MB of pixels or a single tile row
+when that is larger. It releases planar scratch after producing tiles or copying mask coverage. The ZIP inflater retains its state between bands and checks the zlib header, checksum,
+exact expanded size and end of input. When a multi-plane ZIP composite supplies pixels, the reader stages
+the decoded planes in a temporary file so it can read the corresponding rows from every plane in one band.
 
 | Feature | What survives |
 | --- | --- |
