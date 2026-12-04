@@ -549,6 +549,49 @@ import Testing
         }
     }
 
+    /// The bar only passes on settings that change, so one left behind by Undo couldn't be chosen again.
+    @Test func inlineUndoTakesTheOptionsBarBackToo() throws {
+        try openWindow { s, h, _ in
+            s.options.vector.autoFontSize = true
+            s.app.foregroundColor = .black
+            let font = s.options.vector.fontName, antialiased = s.options.vector.textAntialiased
+            h.click(CGPoint(x: 40, y: 100))
+            let id = try #require(s.textEditingLayerID), editor = try #require(h.editor)
+            h.type("Type")
+            editor.selectAll()
+            let automatic = try #require(text(s, id)).fontSize
+            @MainActor func set(_ change: () -> Void) { change(); editor.typeStyleChanged() }
+            set { s.options.vector.fontSize = 72 }
+            set { s.app.foregroundColor = RGBA(r: 1, g: 0, b: 0) }
+            set { s.options.vector.textAlignment = .right }
+            set { s.options.vector.textAntialiased = !antialiased }
+            set { s.options.vector.fontName = "Courier-Bold" }
+            editor.view.undo(nil)
+            #expect(s.options.vector.fontName == font && s.options.vector.textAntialiased == !antialiased)
+            editor.view.undo(nil)
+            #expect(s.options.vector.textAntialiased == antialiased && s.options.vector.textAlignment == .right)
+            editor.view.undo(nil)
+            #expect(s.options.vector.textAlignment == .left && s.app.foregroundColor == RGBA(r: 1, g: 0, b: 0))
+            editor.view.undo(nil)
+            #expect(s.app.foregroundColor == .black && s.options.vector.fontSize == 72 && !s.options.vector.autoFontSize)
+            editor.view.undo(nil)
+            #expect(s.options.vector.autoFontSize && text(s, id)?.fontSize == automatic)
+            // The canvas reports the changes Undo made to the bar, which are not new ones.
+            editor.typeStyleChanged()
+            #expect(editor.canRedo)
+            editor.view.redo(nil)
+            #expect(s.options.vector.fontSize == 72 && !s.options.vector.autoFontSize && text(s, id)?.fontSize == 72)
+            editor.view.undo(nil)
+            set { s.options.vector.fontSize = 72 }
+            #expect(text(s, id)?.fontSize == 72, "the same size again")
+            // Undoing the typing after it leaves the bar as it is.
+            editor.setSelection(anchor: 4, head: 4)
+            h.type("!")
+            editor.view.undo(nil)
+            #expect(text(s, id)?.string == "Type" && s.options.vector.fontSize == 72 && !s.options.vector.autoFontSize)
+        }
+    }
+
     /// A change made outside the editor isn't one of its steps: inline undo never takes it back.
     @Test func inlineUndoLeavesAChangeFromElsewhereAlone() throws {
         try openWindow { s, h, _ in

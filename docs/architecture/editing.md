@@ -293,7 +293,8 @@ remain multiples of 1/255.
    when clicked gives it back on mouse-up. The regions are the options bar, whose Type settings and the foreground color
    arrive through `typeStyleChanged`, and the Type section of Properties, which shows `EditedTypeStyle` and writes
    through `EditorSession.restyleEditedText` and `restyleEditedCharacter`. Return in one of its number fields goes back
-   to the text.
+   to the text. The options bar passes on only settings that change, so Undo and Redo in the editor put the bar's back
+   with the text.
 
    **Character settings go to the selection**, from either place: font, size, color, tracking, baseline shift, underline
    and strikethrough (the options bar has the first three). The selection is widened to whole characters, and with every

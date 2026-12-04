@@ -58,8 +58,9 @@ public final class InlineTextEditorController {
 
     // MARK: Undo (inside the editing session)
 
-    /// The text as it was before a step: its words, settings and box, with the selection and the caret's style.
-    private struct Snapshot { var text: TextContent; var anchor: Int; var head: Int; var caretStyle: TextRunStyle? }
+    /// The text as it was before a step: its words, settings and box, with the selection, the caret's style and the
+    /// options bar's settings.
+    private struct Snapshot { var text: TextContent; var anchor: Int; var head: Int; var caretStyle: TextRunStyle?; var bar: TypeStyle }
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
     /// The kind of edit the last step was made of, while more of the same still joins it.
@@ -219,6 +220,8 @@ public final class InlineTextEditorController {
     private struct TypeStyle: Equatable {
         var fontName: String
         var fontSize: Double
+        /// The size follows the canvas (Auto).
+        var sizesItself: Bool
         var alignment: TextAlignment
         var antialiased: Bool
         var color: RGBA
@@ -237,9 +240,22 @@ public final class InlineTextEditorController {
             let o = session.options.vector
             fontName = o.fontName
             fontSize = TypeSizing.newTextSize(o, canvas: session.document.size)
+            sizesItself = o.autoFontSize
             alignment = o.textAlignment
             antialiased = o.textAntialiased
             color = session.foregroundColor
+        }
+
+        /// Puts what differs from `current` back in the options bar.
+        func restore(over current: Self, in session: EditorSession) {
+            var o = session.options.vector
+            if fontName != current.fontName { o.fontName = fontName }
+            if fontSize != current.fontSize, !sizesItself { o.fontSize = fontSize }
+            o.autoFontSize = sizesItself
+            if alignment != current.alignment { o.textAlignment = alignment }
+            if antialiased != current.antialiased { o.textAntialiased = antialiased }
+            session.options.vector = o
+            if color != current.color { session.foregroundColor = color }
         }
     }
 
@@ -249,7 +265,8 @@ public final class InlineTextEditorController {
     public func typeStyleChanged() {
         guard !isEnded, let session else { return }
         let old = appliedStyle, new = TypeStyle(session)
-        appliedStyle = new
+        // A step recorded here goes back to the old settings.
+        defer { appliedStyle = new }
         guard new != old, syncWithDocument() else { return }
         var (t, caret) = styled(TextRunStyle(
             fontName: new.fontName != old.fontName ? new.fontName : nil,
@@ -635,7 +652,7 @@ public final class InlineTextEditorController {
 
     // MARK: Undo
 
-    private var snapshot: Snapshot { Snapshot(text: text, anchor: anchor, head: head, caretStyle: caretStyle) }
+    private var snapshot: Snapshot { Snapshot(text: text, anchor: anchor, head: head, caretStyle: caretStyle, bar: appliedStyle) }
     private func differs(_ s: Snapshot) -> Bool { s.text != text || s.caretStyle != caretStyle }
 
     /// Call before changing the text. An edit of the kind still open joins the last step; any other, and every edit
@@ -668,6 +685,9 @@ public final class InlineTextEditorController {
             guard differs(s) else { continue }
             self[keyPath: other].append(snapshot)
             show(s.text, anchor: s.anchor, head: s.head, caretStyle: s.caretStyle)
+            let current = appliedStyle
+            appliedStyle = s.bar
+            if let session, s.bar != current { s.bar.restore(over: current, in: session) }
             view.restartBlink()
             return
         }
