@@ -296,7 +296,7 @@ enum PSDReader {
                     if key == "lrFX" {
                         style = try PSDLegacyEffects.read(&block, gray: gray)
                     } else {
-                        let decoded = try PSDEffects.read(&block)
+                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray)
                         style = gray.map { decoded.mappingColors($0.chromeColor) } ?? decoded
                     }
                 } catch {

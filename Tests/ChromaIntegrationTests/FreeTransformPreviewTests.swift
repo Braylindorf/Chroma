@@ -212,6 +212,40 @@ import Testing
         #expect(try read(frame(session, using: worker)) == base)
     }
 
+    /// A pattern over a layer's pixels turns and scales with them when it is linked. Perspective takes the pixels alone.
+    @Test(arguments: [Mode.move, .scale, .rotate, .distort], [(true, false), (false, false), (true, true), (false, true)])
+    func aPatternOverlayPreviewsItsCommit(_ mode: Mode, options: (linked: Bool, shape: Bool)) throws {
+        let linked = options.linked
+        let cells = Pattern(name: "Cells", width: 2, height: 2, rgba8: Data([
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255
+        ]))
+        var layer = pixels()
+        if options.shape {
+            let shape = ShapeContent(kind: .rectangle(cornerRadius: 0), rect: CGRect(x: 42, y: 43, width: 48, height: 40), fill: .black)
+            layer = Layer(name: "Box", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace)))
+        }
+        let overlay = PatternOverlayEffect(pattern: cells, scale: 5, linkWithLayer: linked)
+        layer.style = LayerStyle()
+        layer.style?.patternOverlay = overlay
+        let session = session(layer)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let base = try read(frame(session, using: worker))
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move), (from, to, mods) = mode.drag
+        drag(tool, session, from: from, to: to, modifiers: mods)
+        #expect(session.document.activeLayer?.style?.patternOverlay == overlay)
+        let preview = try read(frame(session, using: worker))
+        #expect(preview != base)
+        tool.commitPending(session)
+        #expect(session.history.current.name == "Free Transform")
+        let moved = try #require(session.document.activeLayer?.style?.patternOverlay)
+        #expect((moved != overlay) == (linked && mode != .distort))
+        // A distorted shape is previewed from its pixels and redrawn from its outline, so its edges differ a little.
+        compare(preview, try read(frame(session, using: worker)), tolerance: options.shape && mode == .distort ? 0.08 : 0.025)
+        session.undo()
+        #expect(try read(frame(session, using: worker)) == base)
+    }
+
     /// An unlinked pattern stays where it is while its mask moves, and has nothing to transform without one.
     @Test func anUnlinkedPatternStaysUnderItsMask() throws {
         let cells = Pattern(name: "Cells", width: 2, height: 1, rgba8: Data([255, 0, 0, 255, 0, 0, 255, 255]))

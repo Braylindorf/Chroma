@@ -124,8 +124,9 @@ final class Metal4FrameQueue: @unchecked Sendable {
         private var heapResources: [any MTLResource] = []
         private var transient: [any MTLAllocation] = []
         private var resources: [ObjectIdentifier: any MTLResource] = [:]
+        private static let bufferBindingCount = 7
         private var boundTextures = Array<ObjectIdentifier?>(repeating: nil, count: 8)
-        private var boundBuffers = Array(repeating: UInt64(0), count: 4)
+        private var boundBuffers = Array(repeating: UInt64(0), count: Slot.bufferBindingCount)
         private struct ConstantPage {
             let buffer: any MTLBuffer
             let residency: Metal4Residency.Lease?
@@ -152,7 +153,7 @@ final class Metal4FrameQueue: @unchecked Sendable {
         init(device: any MTLDevice, persistentResidency: Metal4Residency?, displayHeaps: DisplayHeapPool?) throws {
             let table = MTL4ArgumentTableDescriptor()
             // Maximum slots used by the display shaders (including layer styles).
-            table.maxBufferBindCount = 4
+            table.maxBufferBindCount = Self.bufferBindingCount
             table.maxTextureBindCount = 8
             table.initializeBindings = true
             let set = MTLResidencySetDescriptor()

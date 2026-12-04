@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import Foundation
 import simd
 import Testing
 @testable import ChromaRender
@@ -317,7 +318,7 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
 }
 
 /// Effects inside a layer cover each other as the Layer Style dialog lists them: Inner Shadow on top, then Inner Glow,
-/// Satin, Color Overlay and Gradient Overlay.
+/// Satin, Color Overlay, Gradient Overlay and Pattern Overlay.
 @Test func layerStyleInteriorEffectsStackInTheDialogsOrder() {
     var shadow = InnerShadowEffect()
     (shadow.color, shadow.blendMode, shadow.opacity, shadow.distance, shadow.size) = (red, .normal, 1, 40, 0)
@@ -330,9 +331,11 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
     (color.color, color.blendMode, color.opacity) = (RGBA(r: 1, g: 1, b: 0), .normal, 1)
     var gradient = GradientOverlayEffect()
     (gradient.gradient, gradient.blendMode, gradient.opacity) = (.twoColor(RGBA(r: 0, g: 1, b: 1), RGBA(r: 0, g: 1, b: 1)), .normal, 1)
+    let pattern = PatternOverlayEffect(pattern: Pattern(name: "Violet", width: 1, height: 1, rgba8: Data([128, 0, 255, 255])))
     let effects: [(String, (inout LayerStyle) -> Void)] = [
         ("Inner Shadow", { $0.innerShadow = shadow }), ("Inner Glow", { $0.innerGlow = glow }), ("Satin", { $0.satin = satin }),
-        ("Color Overlay", { $0.colorOverlay = color }), ("Gradient Overlay", { $0.gradientOverlay = gradient })
+        ("Color Overlay", { $0.colorOverlay = color }), ("Gradient Overlay", { $0.gradientOverlay = gradient }),
+        ("Pattern Overlay", { $0.patternOverlay = pattern })
     ]
     let compositor = Compositor()
     func shown(_ indices: [Int]) -> SIMD4<Float> {

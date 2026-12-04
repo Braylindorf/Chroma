@@ -106,3 +106,47 @@ private func patternFill(_ layer: Layer?) -> PatternFill? {
     #expect(raster.exact16Pixel(at: IntPoint(x: 6, y: 5)) == SIMD4(65535, 0, 0, 65535))
     #expect(raster.exact16Pixel(at: IntPoint(x: 7, y: 5))?.w == 0)
 }
+
+@Test(arguments: [true, false])
+func patternOverlayUsesCanvasPhaseWhenUnlinkedAndScalesWithImageSize(linked: Bool) throws {
+    var layer = Layer.pixels("Pattern", buffer: PixelBuffer(width: 10, height: 6, fill: .white),
+                             at: IntPoint(x: 2, y: 3))
+    layer.style = LayerStyle()
+    let overlay = PatternOverlayEffect(pattern: cells, scale: 4, angle: 20, offset: SIMD2(1, 3), linkWithLayer: linked)
+    layer.style?.patternOverlay = overlay
+    let size = IntSize(width: 24, height: 20)
+    let document = Document(size: size, layers: [layer])
+    let flipped = ImageOps.flipLayer(document, layer.id, horizontal: true)
+    let transform = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: Double(size.width), ty: 0)
+    let flippedPattern = try #require(flipped.layer(layer.id)?.style?.patternOverlay)
+    #expect(flippedPattern.fill == (linked ? overlay.fill.applying(transform) : overlay.fill))
+
+    let resized = ImageOps.resizeImage(document, to: IntSize(width: 48, height: 60), interpolation: .nearestNeighbor)
+    let resizedPattern = try #require(resized.layer(layer.id)?.style?.patternOverlay)
+    #expect(resizedPattern.fill == overlay.fill.applying(CGAffineTransform(scaleX: 2, y: 3)))
+    #expect(resizedPattern.fill.storage === overlay.fill.storage)
+    let noOp = ImageOps.resizeImage(document, to: size, interpolation: .nearestNeighbor)
+    #expect(noOp.layer(layer.id)?.style?.patternOverlay == overlay)
+}
+
+/// A linked overlay goes where its layer goes: tilted crops, artboards, quarter turns and groups that move.
+@Test func patternOverlayFollowsItsLayer() throws {
+    let overlay = PatternOverlayEffect(pattern: cells, scale: 4, offset: SIMD2(3, 2))
+    var layer = Layer.pixels("Pixels", buffer: PixelBuffer(width: 20, height: 12, fill: .white), at: IntPoint(x: 8, y: 6))
+    layer.style = LayerStyle()
+    layer.style?.patternOverlay = overlay
+    let doc = Document(size: IntSize(width: 60, height: 40), layers: [layer])
+    var output = CropOutput()
+    output.width = 90
+    let tilt = try #require(ImageOps.rotationGeometry(doc.size, .arbitrary(degrees: 12)))
+    let (cropped, transform) = try #require(try ImageOps.commitCrop(
+        doc, rotation: tilt, rect: IntRect(x: 10, y: 8, width: 30, height: 20), aspect: 1.5, output: output,
+        deletePixels: true, interpolation: .bilinear))
+    #expect(cropped.layer(layer.id)?.style?.patternOverlay?.fill == overlay.fill.applying(transform))
+
+    var board = Layer.group("Board", children: [layer])
+    board.style = layer.style
+    ArtboardTools.translate(&board, by: IntPoint(x: 7, y: -4))
+    #expect(board.style?.patternOverlay?.offset == SIMD2(10, -2))
+    #expect(board.children?.first?.style?.patternOverlay?.offset == SIMD2(10, -2))
+}

@@ -1,7 +1,7 @@
 extension ShaderSources {
     static let layerStyles = """
     enum StyleKind { dropShadow, outerGlow, innerShadow, innerGlow, satin, colorOverlay,
-                     gradientOverlay, bevel, stroke };
+                     gradientOverlay, bevel, stroke, patternOverlay };
 
     struct StyleEffect {
         float4 color;
@@ -339,13 +339,9 @@ extension ShaderSources {
         return pattern_mix(top, bottom, f.y);
     }
 
-    kernel void chroma_pattern_fill(texture2d<float, access::write> output [[texture(0)]],
-                                    constant PatternArguments &u [[buffer(0)]],
-                                    device const float4 *first [[buffer(1)]],
-                                    device const float4 *second [[buffer(2)]],
-                                    uint2 gid [[thread_position_in_grid]]) {
-        if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
-        float2 position = style_gradient_position(int2(gid) + u.origin, u.factor, u.canvas);
+    inline float4 pattern_pixel(int2 p, constant PatternArguments &u,
+                                device const float4 *first, device const float4 *second) {
+        float2 position = style_gradient_position(p, u.factor, u.canvas);
         float2 local = position - float2(u.origin) * float(u.factor);
         if (any(u.clip[0].zw != 0.0f)) {
             uint signs = 0;
@@ -355,16 +351,22 @@ extension ShaderSources {
                 float cross = edge.z * delta.y - edge.w * delta.x;
                 signs |= (cross < 0.0f ? 1u : cross > 0.0f ? 2u : 0u);
             }
-            if (signs == 3) {
-                output.write(float4(0.0f), gid);
-                return;
-            }
+            if (signs == 3) return float4(0.0f);
         }
         float2 phase = u.phase + u.axisX * local.x + u.axisY * local.y;
         phase -= floor(phase / u.period) * u.period;
         float4 color = pattern_sample(first, phase, u.period, u.first);
         if (u.levelMix > 0.0f) color = pattern_mix(color, pattern_sample(second, phase, u.period, u.second), u.levelMix);
-        output.write(color, gid);
+        return color;
+    }
+
+    kernel void chroma_pattern_fill(texture2d<float, access::write> output [[texture(0)]],
+                                    constant PatternArguments &u [[buffer(0)]],
+                                    device const float4 *first [[buffer(1)]],
+                                    device const float4 *second [[buffer(2)]],
+                                    uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
+        output.write(pattern_pixel(int2(gid) + u.origin, u, first, second), gid);
     }
 
     inline float4 style_over(float4 s, float4 d) { return s + d * (1.0 - s.a); }
@@ -388,16 +390,18 @@ extension ShaderSources {
         return float4(color.rgb * a, a);
     }
 
-    kernel void chroma_style_composite(texture2d<float, access::read> source [[texture(0)]],
-                                       texture2d<float, access::read> backdrop [[texture(1)]],
-                                       texture2d<float, access::write> output [[texture(2)]],
-                                       texture2d_array<float, access::read> masks [[texture(3)]],
-                                       texture2d<float, access::read> clipped [[texture(4)]],
-                                       constant StyleComposite &u [[buffer(0)]],
-                                       constant StyleEffect *effects [[buffer(1)]],
-                                       constant float *curves [[buffer(2)]],
-                                       device const float4 *gradient [[buffer(3)]],
-                                       uint2 tid [[thread_position_in_grid]]) {
+    inline void style_composite(texture2d<float, access::read> source,
+                                       texture2d<float, access::read> backdrop,
+                                       texture2d<float, access::write> output,
+                                       texture2d_array<float, access::read> masks,
+                                       texture2d<float, access::read> clipped,
+                                       constant StyleComposite &u,
+                                       constant StyleEffect *effects,
+                                       constant float *curves,
+                                       device const float4 *gradient,
+                                       constant PatternArguments *pattern,
+                                       device const float4 *first, device const float4 *second,
+                                       uint2 tid) {
         int2 p = u.origin + int2(tid);
         uint2 local = uint2(p - u.inputOrigin);
         float4 raw = float4(source.read(local));
@@ -415,6 +419,14 @@ extension ShaderSources {
             float2 coverage = e.slice >= 0 ? float2(masks.read(local, uint(e.slice)).rg) : float2(1.0, 0.0);
             float noise = chroma_dissolve_noise(uint2(p), u.seed ^ (uint(e.kind) * 0x9e3779b9u));
             float4 color = e.color;
+
+            if (pattern != nullptr && e.kind == patternOverlay) {
+                if (a > 0.0f) {
+                    float4 paint = pattern_pixel(p, *pattern, first, second) * e.opacity;
+                    inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
+                }
+                continue;
+            }
 
             if (e.kind == bevel) {
                 if (e.position == 4) {
@@ -484,5 +496,37 @@ extension ShaderSources {
         float4 top = inside * a + outside * (1.0 - a);
         output.write(float4(style_over(top, below)), uint2(p - u.outputOrigin));
     }
+
+    kernel void chroma_style_composite(texture2d<float, access::read> source [[texture(0)]],
+                                       texture2d<float, access::read> backdrop [[texture(1)]],
+                                       texture2d<float, access::write> output [[texture(2)]],
+                                       texture2d_array<float, access::read> masks [[texture(3)]],
+                                       texture2d<float, access::read> clipped [[texture(4)]],
+                                       constant StyleComposite &u [[buffer(0)]],
+                                       constant StyleEffect *effects [[buffer(1)]],
+                                       constant float *curves [[buffer(2)]],
+                                       device const float4 *gradient [[buffer(3)]],
+                                       uint2 tid [[thread_position_in_grid]]) {
+        style_composite(source, backdrop, output, masks, clipped, u, effects, curves, gradient,
+                        nullptr, nullptr, nullptr, tid);
+    }
+
+    kernel void chroma_style_pattern_composite(texture2d<float, access::read> source [[texture(0)]],
+                                       texture2d<float, access::read> backdrop [[texture(1)]],
+                                       texture2d<float, access::write> output [[texture(2)]],
+                                       texture2d_array<float, access::read> masks [[texture(3)]],
+                                       texture2d<float, access::read> clipped [[texture(4)]],
+                                       constant StyleComposite &u [[buffer(0)]],
+                                       constant StyleEffect *effects [[buffer(1)]],
+                                       constant float *curves [[buffer(2)]],
+                                       device const float4 *gradient [[buffer(3)]],
+                                       constant PatternArguments &pattern [[buffer(4)]],
+                                       device const float4 *first [[buffer(5)]],
+                                       device const float4 *second [[buffer(6)]],
+                                       uint2 tid [[thread_position_in_grid]]) {
+        style_composite(source, backdrop, output, masks, clipped, u, effects, curves, gradient,
+                        &pattern, first, second, tid);
+    }
+
     """
 }

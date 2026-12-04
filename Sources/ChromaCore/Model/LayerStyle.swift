@@ -1,5 +1,5 @@
 // CONTRACT. Layer effects ("fx"). The compositor renders them,
-// the Layer Style dialog edits them, ChromaIO persists them (.chroma and PSD `lfx2`).
+// the Layer Style dialog edits them, ChromaIO persists them in .chroma and object-based PSD effects.
 // Units: sizes/distances in document pixels, angles in degrees (0 = light from
 // the right, counter-clockwise, 120 = upper left), percentages as 0…1 fractions.
 
@@ -148,6 +148,57 @@ public struct GradientOverlayEffect: Codable, Sendable, Equatable {
     public init() {}
 }
 
+/// A periodic image composited inside the layer's coverage, below the other effects there.
+public struct PatternOverlayEffect: Codable, Sendable, Equatable {
+    public var isEnabled = true
+    public var blendMode: BlendMode = .normal
+    public var opacity: Float = 1
+    public var fill: PatternFill
+
+    public var pattern: Pattern {
+        get { fill.pattern }
+        set { fill.pattern = newValue }
+    }
+
+    /// 0.01…10 (1…1000%).
+    public var scale: Double {
+        get { fill.scale }
+        set { fill.scale = newValue }
+    }
+
+    public var angle: Double {
+        get { fill.angle }
+        set { fill.angle = newValue }
+    }
+
+    public var offset: SIMD2<Double> {
+        get { fill.offset }
+        set { fill.offset = newValue }
+    }
+
+    public var linkWithLayer: Bool {
+        get { fill.linkWithLayer }
+        set { fill.linkWithLayer = newValue }
+    }
+
+    public init(fill: PatternFill) {
+        self.fill = fill
+    }
+
+    public init(pattern: Pattern, scale: Double = 1, angle: Double = 0,
+                offset: SIMD2<Double> = .zero, linkWithLayer: Bool = true) {
+        self.init(fill: PatternFill(pattern: pattern, scale: scale, angle: angle,
+                                    offset: offset, linkWithLayer: linkWithLayer))
+    }
+
+    package var isValid: Bool { (0...1).contains(opacity) && fill.isValid }
+
+    package func dissolveSeed(for layer: LayerID) -> UInt32 {
+        // Matches the pattern effect's slot in the style shader.
+        BlendMath.dissolveSeed(layer) ^ (9 &* 0x9e3779b9)
+    }
+}
+
 public struct StrokeEffect: Codable, Sendable, Equatable {
     public var isEnabled = true
     public var size: Double = 3
@@ -175,20 +226,21 @@ public struct LayerStyle: Codable, Sendable, Equatable {
     public var colorOverlay: ColorOverlayEffect?
     public var gradientOverlay: GradientOverlayEffect?
     public var stroke: StrokeEffect?
+    public var patternOverlay: PatternOverlayEffect?
 
     public init() {}
 
     /// True when no effect is present.
     public var isEmpty: Bool {
         dropShadow == nil && innerShadow == nil && outerGlow == nil && innerGlow == nil && bevelEmboss == nil
-            && satin == nil && colorOverlay == nil && gradientOverlay == nil && stroke == nil
+            && satin == nil && colorOverlay == nil && gradientOverlay == nil && stroke == nil && patternOverlay == nil
     }
     /// True when at least one present effect is enabled and the master switch is on.
     public var hasVisibleEffects: Bool {
         guard isEnabled else { return false }
         return dropShadow?.isEnabled == true || innerShadow?.isEnabled == true || outerGlow?.isEnabled == true
             || innerGlow?.isEnabled == true || bevelEmboss?.isEnabled == true || satin?.isEnabled == true
-            || colorOverlay?.isEnabled == true || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true
+            || colorOverlay?.isEnabled == true || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || patternOverlay?.isEnabled == true
     }
 
     package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> LayerStyle {

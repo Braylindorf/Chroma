@@ -100,6 +100,18 @@ final class LayerStylePass {
     func patternTile(_ fill: PatternFill, region: IntRect, canvas: IntRect, grid: DisplayGrid,
                      cache: LayerStyleCache, compute: FrameComputeEncoder) throws -> CompositePlane {
         let texture = try sourceTexture(region.size)
+        let (arguments, buffers) = try patternBindings(fill, origin: region.origin, canvas: canvas, grid: grid, cache: cache)
+        var args = arguments
+        try run("chroma_pattern_fill", compute, size: region.size, textures: [texture]) {
+            try $0.setBytes(&args, length: MemoryLayout<PatternArguments>.stride, index: 0)
+            $0.setBuffer(buffers.first, offset: 0, index: 1)
+            $0.setBuffer(buffers.second, offset: 0, index: 2)
+        }
+        return CompositePlane(texture: texture, origin: region.origin, residency: command.registerDisplayResource(texture))
+    }
+
+    private func patternBindings(_ fill: PatternFill, origin tile: IntPoint, canvas: IntRect, grid: DisplayGrid,
+                                 cache: LayerStyleCache) throws -> (PatternArguments, LayerStyleCache.PatternBuffers) {
         let sampler = fill.sampler(footprint: grid.factor)
         let key = LayerStyleCache.PatternKey(pixels: fill.storage, level: sampler.levelIndex)
         let buffers: LayerStyleCache.PatternBuffers
@@ -112,22 +124,17 @@ final class LayerStylePass {
             cache.patternBuffers.store(buffers, for: key, bytes: first.length + (first === second ? 0 : second.length))
             cache.patternBuffers.trim()
         }
-        let origin = SIMD2(Double(region.x * grid.factor), Double(region.y * grid.factor))
+        let origin = SIMD2(Double(tile.x * grid.factor), Double(tile.y * grid.factor))
         let edges = sampler.clipEdges(relativeTo: origin)
         let clip = edges.isEmpty ? simd_float4x4(columns: (.zero, .zero, .zero, .zero)) : simd_float4x4(edges[0], edges[1], edges[2], edges[3])
-        var args = PatternArguments(
+        let args = PatternArguments(
             clip: clip, canvas: Self.vector(canvas), phase: sampler.phase(at: origin),
             axisX: SIMD2<Float>(sampler.axes.columns.0), axisY: SIMD2<Float>(sampler.axes.columns.1),
-            period: sampler.period, origin: Self.vector(region.origin),
+            period: sampler.period, origin: Self.vector(tile),
             first: SIMD2(Int32(sampler.first.size.width), Int32(sampler.first.size.height)),
             second: SIMD2(Int32(sampler.second.size.width), Int32(sampler.second.size.height)),
             factor: UInt32(grid.factor), levelMix: sampler.mix)
-        try run("chroma_pattern_fill", compute, size: region.size, textures: [texture]) {
-            try $0.setBytes(&args, length: MemoryLayout<PatternArguments>.stride, index: 0)
-            $0.setBuffer(buffers.first, offset: 0, index: 1)
-            $0.setBuffer(buffers.second, offset: 0, index: 2)
-        }
-        return CompositePlane(texture: texture, origin: region.origin, residency: command.registerDisplayResource(texture))
+        return (args, buffers)
     }
 
     private var matteFormat: MTLPixelFormat { float32 ? .r32Float : .r16Float }
@@ -181,7 +188,8 @@ final class LayerStylePass {
 
     func composite(_ geometry: LayerStyleCache.Geometry, style: LayerStyleParameters, layer: Layer,
                    over target: CompositePlane, into output: CompositePlane, region: IntRect,
-                   bounds: IntRect, alignment: IntRect, grid: DisplayGrid, clippedColors: CompositePlane?) throws {
+                   bounds: IntRect, alignment: IntRect, grid: DisplayGrid, clippedColors: CompositePlane?,
+                   cache: LayerStyleCache) throws {
         let curves: any MTLBuffer
         if let cached = self.curves {
             curves = cached
@@ -214,7 +222,11 @@ final class LayerStylePass {
         guard let compute = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
         compute.label = "Chroma layer effect composite"
         defer { compute.endEncoding() }
-        try run("chroma_style_composite", compute, size: region.size,
+        let pattern = try style.pattern.map {
+            try patternBindings($0, origin: geometry.source.origin, canvas: bounds, grid: grid, cache: cache)
+        }
+        let kernel = pattern == nil ? "chroma_style_composite" : "chroma_style_pattern_composite"
+        try run(kernel, compute, size: region.size,
                 textures: [geometry.source.texture, target.texture, output.texture, masks,
                            clippedColors?.texture ?? geometry.source.texture]) { compute in
             try compute.setBytes(&args, length: MemoryLayout<CompositeArguments>.stride, index: 0)
@@ -223,6 +235,12 @@ final class LayerStylePass {
             }
             compute.setBuffer(curves, offset: 0, index: 2)
             compute.setBuffer(ramp, offset: 0, index: 3)
+            if let (arguments, buffers) = pattern {
+                var arguments = arguments
+                try compute.setBytes(&arguments, length: MemoryLayout<PatternArguments>.stride, index: 4)
+                compute.setBuffer(buffers.first, offset: 0, index: 5)
+                compute.setBuffer(buffers.second, offset: 0, index: 6)
+            }
         }
     }
 

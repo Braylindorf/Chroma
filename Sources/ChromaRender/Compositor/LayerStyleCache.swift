@@ -61,6 +61,10 @@ final class LayerStyleCache {
         entries.keys.reduce(0) { $0 + ($1.isFill ? $1.rect.area : 0) }
     }
 
+    var cachedStyleTexels: Int {
+        entries.keys.reduce(0) { $0 + ($1.isFill ? 0 : $1.rect.area) }
+    }
+
     private var boundsCache: [LayerID: [TileCoord: TileBounds]] = [:]
     private(set) var parameters: [LayerID: LayerStyleParameters] = [:]
     private(set) var fills: [LayerID: Fill] = [:]
@@ -93,8 +97,7 @@ final class LayerStyleCache {
         domain = .zero
     }
 
-    /// Returns true if an aligned gradient's coordinate system moved. Pixels far
-    /// from the changed tile can then have a different color.
+    /// Returns true if procedural paint changed outside the reported pixel damage.
     func prepare(_ plan: [RenderLayer], canvas documentBounds: IntRect, light: GlobalLight, scopeChanged: Bool,
                  grid: DisplayGrid = .full, effectDomain: IntRect? = nil) -> Bool {
         frame &+= 1
@@ -148,10 +151,22 @@ final class LayerStyleCache {
                         activeFills.insert(id)
                     }
                 }
-                if node.includesLayer, layer.kind != .adjustment, let style = layer.style, style.hasVisibleEffects {
+                if node.includesLayer, layer.kind != .adjustment, var style = layer.style, style.hasVisibleEffects {
+                    if let overlay = style.patternOverlay, overlay.linkWithLayer,
+                       let preview = node.transform, !preview.isIdentity, preview.source.selection == nil,
+                       let affine = preview.vectorAffine {
+                        let mapped = overlay.fill.applying(affine)
+                        if mapped.isValid { style.patternOverlay?.fill = mapped }
+                    }
                     let id = layer.id
                     if parameters[id]?.style != style || parameters[id]?.light != light {
-                        parameters[id] = LayerStyleParameters(style, light: light, factor: grid.factor)
+                        let previous = parameters[id]
+                        let next = LayerStyleParameters(style, light: light, factor: grid.factor)
+                        if previous?.pattern != next.pattern
+                            || (next.pattern != nil && previous?.style.patternOverlay != next.style.patternOverlay) {
+                            fillAlignmentChanged = true
+                        }
+                        parameters[id] = next
                         for key in entries.keys where key.layer == id { remove(key) }
                     }
                     active.insert(id)
@@ -164,7 +179,10 @@ final class LayerStyleCache {
         }
         visit(plan, ancestorPadding: 0)
         domain = (effectDomain.map(grid.covering) ?? canvas).insetBy(dx: -compositionPadding, dy: -compositionPadding)
-        for id in parameters.keys where !active.contains(id) { parameters[id] = nil }
+        for id in parameters.keys where !active.contains(id) {
+            if parameters[id]?.pattern != nil { fillAlignmentChanged = true }
+            parameters[id] = nil
+        }
         for id in fills.keys where !activeFills.contains(id) { fills[id] = nil }
         for id in patterns.keys where !activeFills.contains(id) { patterns[id] = nil }
         for key in entries.keys where !(key.isFill ? activeFills : active).contains(key.layer) { remove(key) }

@@ -15,6 +15,7 @@ enum NativeDocument {
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
     fileprivate static let patternFillsFeature = "pattern-fills"
+    fileprivate static let patternOverlaysFeature = "pattern-overlays"
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
     fileprivate static let textCapsScaleSpacingFeature = "text-caps-scale-spacing"
@@ -35,7 +36,7 @@ enum NativeDocument {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
                              NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
-                             NativeDocument.textCapsScaleSpacingFeature]
+                             NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -95,6 +96,7 @@ enum NativeDocument {
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
+        if layers.contains(where: { $0.style?.patternOverlay != nil }) { features.append(patternOverlaysFeature) }
         let booleanPaths = ((document.workPath.map { [$0] } ?? []) + document.paths).filter(\.usesBooleanGeometry)
         guard booleanPaths.allSatisfy({ CubicOutline(subpaths: $0.subpaths) != nil }) else {
             throw IOError.writeFailed("invalid Boolean document path geometry")
@@ -289,10 +291,11 @@ private struct Manifest: Codable {
         guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
         if workPath != nil || paths != nil { try validatePaths(features: features) }
         if patterns != nil {
-            guard features.contains(NativeDocument.patternFillsFeature) else {
-                throw IOError.corrupt("pattern fills require the pattern-fills feature")
+            guard features.contains(NativeDocument.patternFillsFeature)
+                    || features.contains(NativeDocument.patternOverlaysFeature) else {
+                throw IOError.corrupt("pattern resources require a pattern feature")
             }
-            guard colorMode != .cmyk, inkICC == nil else { throw IOError.unsupportedFormat("Pattern Fill in native CMYK") }
+            guard colorMode != .cmyk, inkICC == nil else { throw IOError.unsupportedFormat("Patterns in native CMYK") }
             try read.loadPatterns(patterns ?? [])
         }
         let restored = try layers.map { try $0.layer(read: read, features: features) }
@@ -487,6 +490,7 @@ private struct StoredLayer: Codable {
     let vectorMask: VectorMask?
     let isClippingMask: Bool
     let style: LayerStyle?
+    let patternOverlay: StoredPatternOverlay?
     let artboard: Artboard?
 
     init(_ layer: Layer, write: NativeChunks.Writer) throws {
@@ -501,7 +505,15 @@ private struct StoredLayer: Codable {
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
         isClippingMask = layer.isClippingMask
-        style = layer.style
+        if let effect = layer.style?.patternOverlay {
+            patternOverlay = try StoredPatternOverlay(effect, write: write)
+            var styleWithoutPattern = layer.style
+            styleWithoutPattern?.patternOverlay = nil
+            style = styleWithoutPattern
+        } else {
+            patternOverlay = nil
+            style = layer.style
+        }
         artboard = layer.artboard
     }
 
@@ -519,12 +531,46 @@ private struct StoredLayer: Codable {
         try NativeDocument.requirePathOperations(vectorMask?.path.usesBooleanGeometry == true, in: features)
         layer.vectorMask = vectorMask
         layer.isClippingMask = isClippingMask
+        guard style?.patternOverlay == nil else { throw IOError.corrupt("Pattern Overlay must reference shared pixels") }
         layer.style = style
+        if let patternOverlay {
+            guard var style, features.contains(NativeDocument.patternOverlaysFeature) else {
+                throw IOError.corrupt("Pattern Overlay requires a layer style and the pattern-overlays feature")
+            }
+            style.patternOverlay = try patternOverlay.effect(read: read)
+            layer.style = style
+        }
         if let artboard {
             guard layer.isGroup else { throw IOError.corrupt("artboard on a non-group layer") }
             layer.artboard = artboard
         }
         return layer
+    }
+}
+
+private struct StoredPatternOverlay: Codable {
+    let index: Int
+    let placement: PatternFill.Placement
+    let isEnabled: Bool
+    let blendMode: BlendMode
+    let opacity: Float
+
+    init(_ effect: PatternOverlayEffect, write: NativeChunks.Writer) throws {
+        guard effect.isValid else { throw IOError.writeFailed("invalid Pattern Overlay") }
+        index = try write.pattern(effect.fill.storage)
+        placement = effect.fill.placement
+        isEnabled = effect.isEnabled
+        blendMode = effect.blendMode
+        opacity = effect.opacity
+    }
+
+    func effect(read: NativeChunks.Reader) throws -> PatternOverlayEffect {
+        guard (0...1).contains(opacity), placement.isValid else { throw IOError.corrupt("invalid Pattern Overlay") }
+        var effect = PatternOverlayEffect(fill: PatternFill(storage: try read.pattern(index), placement: placement))
+        effect.isEnabled = isEnabled
+        effect.blendMode = blendMode
+        effect.opacity = opacity
+        return effect
     }
 }
 

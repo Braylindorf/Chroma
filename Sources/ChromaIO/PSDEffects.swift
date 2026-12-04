@@ -20,7 +20,7 @@ enum PSDEffects {
     ]
     private static let strokePositions: [StrokeAlignment: String] = [.inside: "InsF", .center: "CtrF", .outside: "OutF"]
 
-    static func read(_ source: inout ByteReader) throws -> LayerStyle {
+    static func read(_ source: inout ByteReader, patterns: PSDPatterns.Reader = .init(), gray: GrayWorkingSpace? = nil) throws -> LayerStyle {
         guard try source.u32() == 0 else { throw IOError.corrupt("unsupported PSD effects version") }
         let root = try PSDDescriptor.readVersioned(&source)
         var style = LayerStyle()
@@ -131,6 +131,12 @@ enum PSDEffects {
             fx.dither = d.boolean("Dthr") ?? fx.dither
             style.gradientOverlay = fx
         }
+        if let d = effect("patternFill", multi: "patternFillMulti"),
+           let fill = patterns.fill(d, gray: gray) {
+            var fx = PatternOverlayEffect(fill: fill)
+            readPaint(d, into: &fx)
+            if fx.isValid { style.patternOverlay = fx }
+        }
         if let d = effect("FrFX", multi: "frameFXMulti"), d.enumeration("PntT") != "Ptrn" {
             var fx = StrokeEffect()
             readPaint(d, into: &fx)
@@ -145,7 +151,7 @@ enum PSDEffects {
         return style
     }
 
-    static func write(_ style: LayerStyle) -> Data {
+    static func write(_ style: LayerStyle, patternFields: [Entry]? = nil) -> Data {
         var entries: [Entry] = [percent("Scl ", 1), ("masterFXSwitch", .boolean(style.isEnabled))]
         func append(_ key: String, _ fields: [Entry]) {
             entries.append((key, .object(PSDDescriptor(type: key, entries: fields))))
@@ -194,6 +200,9 @@ enum PSDEffects {
             append("GrFl", paintFields(fx) + gradientFields(fx.gradient, style: fx.style, angle: fx.angle,
                                                             align: fx.alignWithLayer, scale: fx.scale,
                                                             reverse: fx.reverse, dither: fx.dither))
+        }
+        if let fx = style.patternOverlay, let patternFields {
+            append("patternFill", paintFields(fx) + patternFields)
         }
         if let fx = style.stroke {
             var fields = paintFields(fx) + [
@@ -352,4 +361,5 @@ extension InnerGlowEffect: EffectGlow {}
 extension SatinEffect: EffectColor {}
 extension ColorOverlayEffect: EffectColor {}
 extension GradientOverlayEffect: EffectPaint {}
+extension PatternOverlayEffect: EffectPaint {}
 extension StrokeEffect: EffectColor {}

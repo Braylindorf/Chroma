@@ -353,9 +353,11 @@ public extension EditorSession {
         endPendingToolEdits()
         guard let l = document.layer(id) else { return }
         if let reason = Self.rasterizeReason(l, in: document) { showMessage(reason); return }
-        if l.raster?.surface.format == .rgba16u, l.style?.hasVisibleEffects == true {
+        let exactStyle = l.raster?.surface.format == .rgba16u && l.style?.hasVisibleEffects == true
+        if exactStyle || Compositor.canBakePatternStyle(l) {
             do {
-                let raster = try compositor.bakingExactStyle(for: l, in: document)
+                let raster = try exactStyle ? compositor.bakingExactStyle(for: l, in: document)
+                    : compositor.bakingPatternStyle(for: l, in: document)
                 performImmediately("Rasterize Layer Style") { d in
                     d.updateLayer(id) { layer in
                         layer.content = .pixels(raster)

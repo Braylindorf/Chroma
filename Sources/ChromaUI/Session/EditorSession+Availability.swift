@@ -318,6 +318,7 @@ extension EditorSession {
             }
             return hasSamples ? nil : "“\(layer.name)” has no pixels to rasterize."
         }
+        if Compositor.canBakePatternStyle(layer) { return Compositor.patternStyleBakeReason(layer, in: document) }
         switch layer.kind {
         case .text, .shape, .solidColor: return nil
         case .gradientFill, .patternFill: return fillRasterizeReason(layer, in: document)

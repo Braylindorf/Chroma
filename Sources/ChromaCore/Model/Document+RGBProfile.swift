@@ -92,6 +92,9 @@ private struct WorkingProfileEdit {
             }
         }
         layer.style = try layer.style?.mappingColors(color)
+        if let overlay = layer.style?.patternOverlay {
+            layer.style?.patternOverlay?.fill = try patternFill(overlay.fill)
+        }
     }
 
     private func color(_ value: RGBA) throws -> RGBA {

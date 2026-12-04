@@ -7,6 +7,7 @@ enum VectorGeometry {
         guard delta != .zero else { return }
         let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
         _ = layer.mapPatternFill(by: shift, linkedOnly: linkedMasksOnly)
+        _ = layer.mapPatternOverlay(by: shift, linkedOnly: linkedMasksOnly)
         VectorMaskGeometry.translate(&layer, by: delta, linkedOnly: linkedMasksOnly)
         layer.withPixels { $0.offset = $0.offset + delta }
         layer.withInks { $0.offset = $0.offset + delta }

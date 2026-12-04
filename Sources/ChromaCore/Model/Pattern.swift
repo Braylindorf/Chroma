@@ -398,7 +398,7 @@ extension Pattern {
         }
     }
 
-    var fillFormat: PixelFormat { rgba32f != nil ? .rgba32f : rgba16 != nil ? .rgba16u : .rgba8 }
+    package var fillFormat: PixelFormat { rgba32f != nil ? .rgba32f : rgba16 != nil ? .rgba16u : .rgba8 }
 
     func mappingFillColors(to format: PixelFormat, _ convert: (RGBA) throws -> RGBA) rethrows -> Self {
         let source = rgba32f ?? rgba16 ?? rgba8

@@ -466,6 +466,7 @@ final class MoveTool: Tool, SnapFeedbackProviding {
             if case .patternFill(let fill) = layer.content { linkedPattern = fill.linkWithLayer }
             else { linkedPattern = false }
             if applies && (layer.raster != nil || layer.inkRaster != nil || linkedPattern
+                           || (layer.isGroup && layer.style?.patternOverlay?.linkWithLayer == true)
                            || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) {
                 result.append(layer.id)
             }

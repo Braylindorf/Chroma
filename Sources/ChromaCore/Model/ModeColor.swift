@@ -252,7 +252,10 @@ private extension Layer {
         let baseline = previous?[id]
         var changed = false
         if let style, style != baseline?.style {
-            let projected = style.mappingColors(projection.color)
+            var projected = style.mappingColors(projection.color)
+            if let overlay = style.patternOverlay {
+                projected.patternOverlay?.fill = overlay.fill.mappingColors(to: destination, projection.color)
+            }
             if projected != style {
                 self.style = projected
                 changed = true

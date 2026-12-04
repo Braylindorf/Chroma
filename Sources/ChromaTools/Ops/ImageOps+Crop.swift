@@ -154,7 +154,7 @@ extension ImageOps {
                 mask.touch()
                 layer.mask = mask
             }
-            if !layer.mapPatternFill(by: transform) { success = false }
+            if !layer.mapPatternFill(by: transform) || !layer.mapPatternOverlay(by: transform) { success = false }
             mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: transform)
         }
         guard success else { return nil }

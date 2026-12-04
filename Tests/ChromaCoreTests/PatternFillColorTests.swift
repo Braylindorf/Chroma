@@ -103,3 +103,45 @@ import Testing
         #expect(abs(fill.sampler().pixel(at: IntPoint(x: x, y: 0)).x - expected) < 0.0001)
     }
 }
+
+@Test func patternOverlayConvertsItsSharedPixelsAndUsesNativeCMYKEffectRules() throws {
+    let size = IntSize(width: 2, height: 1)
+    let tile = Pattern(name: "Patch", size: size, words: [
+        SIMD4(52241, 31004, 10301, 51561), SIMD4(1031, 44003, 23111, 0)
+    ])
+    let fill = PatternFill(pattern: tile, angle: 23, offset: SIMD2(6, -2))
+    var styled = Layer.pixels("Overlay", buffer: PixelBuffer(width: size.width, height: size.height, fill: .white), format: .rgba16u)
+    styled.style = LayerStyle()
+    styled.style?.patternOverlay = PatternOverlayEffect(fill: fill)
+    let live = Layer(name: "Fill", content: .patternFill(fill))
+    let document = Document(size: size, pixelFormat: .rgba16u, layers: [live, styled])
+    let converted = try document.convertingRGBProfile(to: .displayP3)
+    let overlay = try #require(converted.layer(styled.id)?.style?.patternOverlay?.fill)
+    guard case .patternFill(let reference)? = converted.layer(live.id)?.content else {
+        Issue.record("Expected a live pattern to compare")
+        return
+    }
+    #expect(overlay == reference)
+    #expect(overlay.pattern != tile)
+    #expect(overlay.offset == fill.offset)
+
+    let profile = try PressFixtures.profile()
+    let styledOnly = Document(size: size, pixelFormat: .rgba16u, layers: [styled])
+    #expect(throws: CMYKDocumentError.self) { try styledOnly.convertedInks(profile: profile, format: .cmyk16) }
+    var inks = Document(size: size, inkFormat: .cmyk8, profile: profile)
+    inks.layers[0].style = styled.style
+    #expect(throws: CMYKDocumentError.self) { try inks.validateInkStack() }
+}
+
+/// The overlay's pixels take the document's depth and mode with the rest of the layer.
+@Test func patternOverlayFollowsDepthAndMode() throws {
+    var layer = Layer.pixels("Overlay")
+    layer.style = LayerStyle()
+    layer.style?.patternOverlay = PatternOverlayEffect(pattern: Pattern(name: "Red", width: 1, height: 1, rgba8: Data([255, 0, 0, 255])))
+    var doc = Document(size: IntSize(width: 2, height: 2), layers: [layer])
+    doc.convertPixelFormat(to: .rgba16u)
+    #expect(doc.layers.first?.style?.patternOverlay?.pattern.rgba16?.count == 8)
+    doc.convertColorMode(to: .grayscale, depth: .sixteen)
+    let pixel = try #require(doc.layers.first?.style?.patternOverlay).pattern.premultipliedPixel(atX: 0, y: 0)
+    #expect(pixel.x == pixel.y && pixel.y == pixel.z && pixel.x > 0.1 && pixel.x < 0.9)
+}

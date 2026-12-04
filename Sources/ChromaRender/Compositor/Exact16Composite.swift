@@ -94,14 +94,52 @@ extension Compositor {
               let region = Self.exactStyleBakeRegion(layer, style: style) else {
             throw RenderError.commandFailure("The styled layer has no samples to rasterize.")
         }
+        return try rasterizingExact16(Self.isolatingStyle(layer, in: document), retaining: raster, region: region,
+                                      effectDomain: region.union(document.bounds))
+    }
+
+    package static func canBakePatternStyle(_ layer: Layer) -> Bool {
+        guard layer.style?.isEnabled == true, let effect = layer.style?.patternOverlay,
+              effect.isEnabled, effect.isValid else { return false }
+        return layer.raster != nil || [.solidColor, .gradientFill, .patternFill].contains(layer.kind)
+    }
+
+    package static func patternStyleBakeReason(_ layer: Layer, in document: Document) -> String? {
+        if let reason = InkOperation.layerEffects.reason(mode: document.colorMode, depth: document.bitDepth) { return reason }
+        guard canBakePatternStyle(layer) else { return "Select a layer with an active Pattern Overlay." }
+        if layer.locks.contains(.pixels) || layer.locks.contains(.transparency) { return "Unlock pixels and transparency first." }
+        if layer.raster?.surface.isEmpty == true { return "“\(layer.name)” has no pixels to rasterize." }
+        return nil
+    }
+
+    /// Bakes a Pattern Overlay style into the document storage format.
+    package func bakingPatternStyle(for layer: Layer, in document: Document) throws -> RasterContent {
+        if let reason = Self.patternStyleBakeReason(layer, in: document) { throw RenderError.commandFailure(reason) }
+        if layer.raster?.surface.format == .rgba16u { return try bakingExactStyle(for: layer, in: document) }
+        let rasterBounds = layer.raster.flatMap { $0.surface.allocatedBounds?.offset(by: $0.offset) }
+        let padded = rasterBounds.map { bounds in
+            let extent = layer.style.map(LayerStyleParameters.extent) ?? 0
+            return bounds.insetBy(dx: -extent, dy: -extent)
+        }
+        let region = padded ?? document.bounds
+        let isolated = Self.isolatingStyle(layer, in: document)
+        let source = try MetalCompositeBands(isolated, context: context, region: region,
+                                             exactOutput: true,
+                                             effectDomain: region.union(document.bounds))
+        var raster = try source.rasterizingTransfer(from: document.colorProfile, to: document.colorProfile,
+                                                    format: document.pixelFormat, settings: .init())
+        raster.offset = region.origin
+        return raster
+    }
+
+    private static func isolatingStyle(_ layer: Layer, in document: Document) -> Document {
         var isolated = document
         var visible = layer
         visible.isVisible = true
         visible.blendMode = .normal
         visible.isClippingMask = false
         isolated.layers = [visible]
-        return try rasterizingExact16(isolated, retaining: raster, region: region,
-                                      effectDomain: region.union(document.bounds))
+        return isolated
     }
 }
 

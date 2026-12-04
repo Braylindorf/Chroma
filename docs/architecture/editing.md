@@ -242,6 +242,8 @@ or target raster’s format.
   clipping flags for the surrounding stack. The bake retains hidden RGB and unchanged tiles.
   The isolated bake evaluates effect blends against the layer and transparency. A live effect
   that blended with the surrounding stack can look different after baking.
+  A linked Pattern Overlay moves with the layer and follows its affine transforms. Perspective leaves the pattern as it is. Image Size scales its period
+  and origin with the canvas, including when the overlay is unlinked.
 The [flat export contract](files.md#16-bit-flat-files) covers direct rows,
 recomposition and scaling.
 Layer masks created on exact rasters or in an exact document use UInt16 coverage. Brush, Pencil and

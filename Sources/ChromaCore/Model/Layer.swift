@@ -391,6 +391,7 @@ extension Layer {
         if format == .rgba16u { mask?.promoteTo16Bit() }
         else if format.bitDepth != .sixteen { mask?.narrowTo8Bit() }
         if case .patternFill(let fill) = content { content = .patternFill(fill.converted(to: format)) }
+        if let overlay = style?.patternOverlay { style?.patternOverlay?.fill = overlay.fill.converted(to: format) }
         withRaster { raster in
             if format != .rgba16u { raster.declaredExtent = nil }
             raster.surface = raster.surface.converted(to: format)

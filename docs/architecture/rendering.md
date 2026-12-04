@@ -148,7 +148,7 @@ coverage to serve as a clipping base. A clipped layer at the bottom of a sibling
 unclipped and can serve as the base for the clips above it.
 [`CPUComposite`](../../Sources/ChromaCore/Blending/CPUComposite.swift) applies the same chain rules to point
 samples for `TrimComposite` and the native PNG preview.
-Layer effects and native inks use their dedicated renderers.
+Pattern Overlay samples its tile in the CPU composite. Effects with geometric masks and native inks use dedicated renderers.
 
 ### Gradient Fill layers
 
@@ -165,7 +165,7 @@ data. Their inputs are the fill settings, alignment, layer ID and display grid. 
 the raw tiles through the normal layer path, so a sibling stroke and a mask edit that leaves alignment
 unchanged reuse the source. The CPU composite and explicit raster bakes sample the same Float32 table.
 
-### Pattern Fill layers
+### Pattern Fill and Pattern Overlay
 
 [`PatternFill`](../../Sources/ChromaCore/Model/PatternFill.swift) repeats a shared pixel tile
 from a document-space origin. It retains its authored scale and angle and composes affine document edits
@@ -177,6 +177,12 @@ sample precision at aligned 100% scale. Area-reduced levels and wrapped bilinear
 minification without dark borders at the repeat. `LayerStyleCache` retains the raw visible fill tiles
 and bounds GPU lookup buffers independently of the canvas size. Both Metal queues dispatch the fill
 kernel through `CompositePass`, then apply the ordinary layer masks, opacity, blending, effects, and clipping.
+
+Pattern Overlay samples the same periodic pyramid inside the layer-style composite, below the other
+effects there. Its alpha and opacity weight the pattern paint, and the layer's
+coverage clips the result. Fill opacity only fades the underlying content. Overlay phase is relative
+to a style tile in Metal and is derived from the document origin in Double. The overlay shares the
+fill buffer cache and doesn't allocate an overlay-sized raster or a style mask slice.
 
 ### Artboard scopes
 
@@ -197,8 +203,8 @@ interactive display have separate geometry caches. The viewport uses its display
 
 [`LayerStyle`](../../Sources/ChromaCore/Model/LayerStyle.swift) holds shadows, glows, bevel/emboss, satin, color and gradient overlays and
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
-direction, and holds the effects in drawing order. Inside the layer that is, from bottom to top, Gradient Overlay,
-Color Overlay, Satin, Inner Glow and Inner Shadow, as the Layer Style dialog lists them, then Bevel & Emboss and Stroke. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
+direction, and holds the effects in drawing order. Inside the layer that is, from bottom to top, Pattern Overlay,
+Gradient Overlay, Color Overlay, Satin, Inner Glow and Inner Shadow, as the Layer Style dialog lists them, then Bevel & Emboss and Stroke. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
 ancestor padding. A layer-aligned gradient can change far from a dab when its content bounds change.
 During a style bake the effect domain includes off-canvas pixels. Document-aligned effects still
 use the document rectangle for their gradient coordinates.

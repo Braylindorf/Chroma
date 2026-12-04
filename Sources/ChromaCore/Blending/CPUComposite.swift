@@ -1,5 +1,5 @@
-/// A prepared, point-sampled RGB composite for CPU consumers. Layer effects and native inks
-/// have dedicated renderers. Chains and adjustment parameters are resolved once per snapshot.
+/// A prepared, point-sampled RGB composite for CPU consumers. Pattern Overlay is sampled
+/// directly. Effects needing neighborhood geometry and native inks have dedicated renderers.
 package struct CPUComposite: Sendable {
     private let stack: [Chain]
     private let mode: ColorMode
@@ -34,7 +34,24 @@ package struct CPUComposite: Sendable {
             case artboard(Artboard, [Chain])
         }
 
+        struct Overlay: Sendable {
+            let sampler: PatternFillSampler
+            let mode: BlendMode
+            let opacity: Float
+            let fill: Float
+            let seed: UInt32
+
+            func paint(_ raw: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
+                guard raw.w > 0 else { return .zero }
+                let base = SIMD4((SIMD3(raw.x, raw.y, raw.z) / raw.w) * fill, fill)
+                let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
+                return BlendMath.composite(src: sampler.pixel(at: point) * opacity,
+                                           dst: base, mode: mode, opacity: 1, dissolveNoise: noise) * raw.w
+            }
+        }
+
         let content: Content
+        let overlay: Overlay?
         let opacity: Float
         let coverage: LayerCoverage
         let wordMask: Bool
@@ -43,8 +60,17 @@ package struct CPUComposite: Sendable {
         let range: AdjustmentMath.Range
 
         init?(_ layer: Layer, bounds: IntRect, profile: WorkingColorProfile, range: AdjustmentMath.Range, depth: BitDepth) {
-            let opacity = clamp(layer.opacity * layer.fillOpacity, 0, 1)
-            guard layer.isVisible, opacity > 0 else { return nil }
+            guard layer.isVisible, layer.opacity > 0 else { return nil }
+            if layer.kind != .adjustment, layer.style?.isEnabled == true,
+               let effect = layer.style?.patternOverlay, effect.isEnabled, effect.isValid {
+                overlay = Overlay(sampler: effect.fill.sampler(), mode: effect.blendMode, opacity: effect.opacity,
+                                  fill: clamp(layer.fillOpacity, 0, 1),
+                                  seed: effect.blendMode == .dissolve ? effect.dissolveSeed(for: layer.id) : 0)
+            } else {
+                overlay = nil
+            }
+            let opacity = clamp(overlay == nil ? layer.opacity * layer.fillOpacity : layer.opacity, 0, 1)
+            guard opacity > 0 else { return nil }
             switch layer.content {
             case .pixels(let raster), .text(_, let raster), .shape(_, let raster):
                 guard let bounds = raster.surface.allocatedBounds else { return nil }
@@ -95,6 +121,7 @@ package struct CPUComposite: Sendable {
 
         func blend(_ source: SIMD4<Float>, over backdrop: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
             let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
+            let source = overlay?.paint(source, at: point) ?? source
             return BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: weight(at: point),
                                        dissolveNoise: noise)
         }
@@ -114,7 +141,7 @@ package struct CPUComposite: Sendable {
                 let associated = SIMD4(blended * backdrop.w, backdrop.w)
                 if range == .unbounded { return AdjustmentMath.mixAssociated(backdrop, associated, coverage: mix) }
                 return backdrop + (associated - backdrop) * mix
-            case .group(let children) where mode == .passThrough:
+            case .group(let children) where mode == .passThrough && overlay == nil:
                 let combined = CPUComposite.composite(children, at: point, over: backdrop)
                 return backdrop + (combined - backdrop) * weight(at: point)
             default:

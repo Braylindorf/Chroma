@@ -11,6 +11,7 @@ struct TransformContent: Sendable {
     let linkedMask: LayerMask?
     let isVector: Bool
     let movesPattern: Bool
+    let movesPatternOverlay: Bool
     let projectiveRefusal: TransformRefusal?
     let previewSource: TransformPreview.Source?
 
@@ -22,6 +23,7 @@ struct TransformContent: Sendable {
         linkedMask = lifted == nil ? member.linkedMask : nil
         isVector = member.isVector
         movesPattern = member.movesPattern
+        movesPatternOverlay = member.movesPatternOverlay
         projectiveRefusal = member.projectiveRefusal
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
@@ -98,6 +100,10 @@ struct TransformCommit: Sendable {
         for member in members {
             var refusal: TransformRefusal?
             document.updateLayer(member.id) { layer in
+                if let affine, !layer.mapPatternOverlay(by: affine, linkedOnly: true) {
+                    refusal = .rasterOrMaskLimit
+                    return
+                }
                 if member.movesPattern, let affine {
                     guard layer.mapPatternFill(by: affine, linkedOnly: true) else {
                         refusal = .rasterOrMaskLimit

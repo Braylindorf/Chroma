@@ -35,6 +35,7 @@ struct TransformLayers {
             if case .patternFill(let fill) = layer.content { return fill.linkWithLayer }
             return false
         }
+        var movesPatternOverlay: Bool { layer.style?.patternOverlay?.linkWithLayer == true }
         var isVector: Bool { layer.kind == .text || layer.kind == .shape }
         var projectiveRefusal: TransformRefusal? {
             switch layer.content {
@@ -105,7 +106,7 @@ struct TransformLayers {
                     if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
                     if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
                     if target == .perspective, let refusal = member.projectiveRefusal { throw refusal }
-                    if !layer.isGroup || member.hasLinkedMask { members.append(member) }
+                    if !layer.isGroup || member.hasLinkedMask || member.movesPatternOverlay { members.append(member) }
                 }
                 if let children = layer.children {
                     try collect(children, insideSelection: applies, visible: shown)

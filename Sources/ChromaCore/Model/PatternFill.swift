@@ -53,7 +53,7 @@ public struct PatternFill: Hashable, Sendable {
         var offset: SIMD2<Double>
         var linkWithLayer: Bool
         // The linear part of document edits, including nonuniform resizing and reflection.
-        var basis = SIMD4<Double>(1, 0, 0, 1)
+        package var basis = SIMD4<Double>(1, 0, 0, 1)
         var domain: [SIMD2<Double>]?
 
         package init(scale: Double, angle: Double, offset: SIMD2<Double>, linkWithLayer: Bool) {
@@ -145,6 +145,26 @@ public struct PatternFill: Hashable, Sendable {
             return hasPixels
         }
         return raster
+    }
+}
+
+extension PatternFill: Codable {
+    private enum CodingKeys: String, CodingKey { case pattern, placement }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let placement = try fields.decode(Placement.self, forKey: .placement)
+        let pixels = try fields.decode(Pattern.self, forKey: .pattern)
+        self.init(storage: PatternFillPixels(pixels), placement: placement)
+        guard isValid else {
+            throw DecodingError.dataCorruptedError(forKey: .pattern, in: fields, debugDescription: "Invalid pattern fill.")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(pattern, forKey: .pattern)
+        try fields.encode(placement, forKey: .placement)
     }
 }
 
@@ -333,6 +353,17 @@ extension Layer {
         let mapped = fill.applying(transform)
         guard mapped.isValid else { return false }
         content = .patternFill(mapped)
+        return true
+    }
+}
+
+extension Layer {
+    @discardableResult
+    package mutating func mapPatternOverlay(by transform: CGAffineTransform, linkedOnly: Bool = false) -> Bool {
+        guard let overlay = style?.patternOverlay, !linkedOnly || overlay.linkWithLayer else { return true }
+        let mapped = overlay.fill.applying(transform)
+        guard mapped.isValid else { return false }
+        style?.patternOverlay?.fill = mapped
         return true
     }
 }

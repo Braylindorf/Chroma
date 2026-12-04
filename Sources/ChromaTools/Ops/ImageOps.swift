@@ -623,8 +623,11 @@ public enum ImageOps {
                 raster = result
             }
         }
-        if let affine = mapping.affine,
-           !layer.mapPatternFill(by: affine, linkedOnly: linkedMasksOnly || linkedPatternOnly) { return false }
+        if let affine = mapping.affine {
+            let linkedOnly = linkedMasksOnly || linkedPatternOnly
+            guard layer.mapPatternFill(by: affine, linkedOnly: linkedOnly),
+                  layer.mapPatternOverlay(by: affine, linkedOnly: linkedOnly) else { return false }
+        }
         guard mappedRaster, VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: linkedMasksOnly) else { return false }
         if let scale {
             VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,

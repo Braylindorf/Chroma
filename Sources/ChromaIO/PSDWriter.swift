@@ -331,6 +331,7 @@ enum PSDWriter {
             if vectorBlock == nil, layer.vectorMask?.affectsCoverage == true {
                 layer.mask = try LayerCoverage(layer).rasterized(word: layout.depth >= 16)
             }
+            let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
             let blocks: [(String, Data)]
             if case .adjustment(let adjustment) = layer.content {
                 blocks = try PSDAdjustments.write(adjustment)
@@ -361,9 +362,9 @@ enum PSDWriter {
                     var isolated = layer
                     if isolated.blendMode == .passThrough { isolated.blendMode = .normal }
                     let block = PSDArtboardDescriptor.write(board, layout: layout)
-                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)]))
+                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)], stylePattern: stylePattern))
                 } else {
-                    records.append(try record(layer, layout: layout, large: large, divider: divider))
+                    records.append(try record(layer, layout: layout, large: large, divider: divider, stylePattern: stylePattern))
                 }
             } else {
                 let bounds: IntRect
@@ -391,7 +392,7 @@ enum PSDWriter {
                 }
                 if !bounds.isEmpty { try checkRaster(bounds) }
                 records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
-                                          layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks))
+                                          layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks, stylePattern: stylePattern))
             }
         }
     }
@@ -405,7 +406,7 @@ enum PSDWriter {
 
     private static func record(_ layer: Layer, bounds: IntRect = .zero, raster: RasterContent? = nil,
                                solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
-                               blocks: [(String, Data)] = []) throws -> Record {
+                               blocks: [(String, Data)] = [], stylePattern: [PSDEffects.Entry]? = nil) throws -> Record {
         var channels = layout.layerChannels
         var maskData = Data()
         if let mask = layer.mask {
@@ -447,9 +448,9 @@ enum PSDWriter {
         }
         if let style = layer.style {
             // PSD uses a separate tag for group effects.
-            let key = divider == 1 || divider == 2 ? "lfxs" : "lfx2"
+            let key = divider == 1 || divider == 2 ? "lfxs" : large && stylePattern != nil ? "lmfx" : "lfx2"
             let encoded = layout.gray == nil ? style : style.mappingColors(layout.descriptorColor)
-            try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded), to: &extra)
+            try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern), to: &extra)
         }
         for (key, data) in blocks { try PSDStructure.appendTaggedBlock(key, data, to: &extra) }
 

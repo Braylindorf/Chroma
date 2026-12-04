@@ -118,7 +118,9 @@ public enum ArtboardTools {
     package static func translate(_ layer: inout Layer, by delta: IntPoint) {
         guard delta != .zero else { return }
         // A whole-pixel move reuses raster tiles and vector caches at the shifted origin.
-        _ = layer.mapPatternFill(by: CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y)), linkedOnly: true)
+        let translation = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
+        _ = layer.mapPatternFill(by: translation, linkedOnly: true)
+        _ = layer.mapPatternOverlay(by: translation, linkedOnly: true)
         VectorMaskGeometry.translate(&layer, by: delta)
         layer.withRaster { $0.offset = $0.offset + delta }
         switch layer.content {

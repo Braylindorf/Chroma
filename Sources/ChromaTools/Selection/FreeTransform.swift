@@ -360,7 +360,8 @@ final class FreeTransform {
                                     bounds: previewSource.bounds.isEmpty ? .zero : destination,
                                     linkedMaskBounds: member.mappedMaskBounds(mapping), nearest: nearest,
                                     isIdentity: identity,
-                                    vectorAffine: previewSource.vectorContent != nil || member.movesPattern ? mapping.affine : nil)
+                                    vectorAffine: previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay
+                                        ? mapping.affine : nil)
                 .includingVectorMaskBounds(previewSource.linkedVectorMaskBounds.flatMap { mapping.bounds(of: $0) })
         }
         if let first = members.first.flatMap(sample) {

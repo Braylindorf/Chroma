@@ -4,7 +4,7 @@ import Foundation
 /// What the shader draws for an effect. The parameters hold the effects in drawing order. A bevel has independently
 /// blended light and shade.
 enum StyleEffectKind: Int32 {
-    case dropShadow, outerGlow, innerShadow, innerGlow, satin, colorOverlay, gradientOverlay, bevel, stroke
+    case dropShadow, outerGlow, innerShadow, innerGlow, satin, colorOverlay, gradientOverlay, bevel, stroke, patternOverlay
 }
 
 /// Matches StyleEffect in Metal. Fields shared by several kinds have the same units.
@@ -76,6 +76,7 @@ struct LayerStyleParameters {
     private(set) var effects: [StyleEffect] = []
     private(set) var gradients: [SIMD4<Float>] = []
     private(set) var sliceCount = 0
+    private(set) var pattern: PatternFill?
 
     var distanceRadius: Int { Int(ceil(effects.map(\.distanceRadius).max() ?? 0)) }
     var padding: Int { max((Self.extent(style) + factor - 1) / factor, effects.map(\.padding).max() ?? 0) }
@@ -101,6 +102,10 @@ struct LayerStyleParameters {
             add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
         }
         // Inside the layer, from the bottom of the Layer Style dialog's list to its top.
+        if let overlay = style.patternOverlay, overlay.isEnabled, overlay.isValid {
+            pattern = overlay.fill
+            add(StyleEffect(.patternOverlay, .clear, overlay.blendMode, overlay.opacity))
+        }
         if let g = style.gradientOverlay, g.isEnabled {
             var fx = StyleEffect(.gradientOverlay, .clear, g.blendMode, g.opacity)
             fx.flags = (g.reverse ? 16 : 0) | (g.alignWithLayer ? 32 : 0) | (g.dither ? 64 : 0)
@@ -181,7 +186,7 @@ struct LayerStyleParameters {
             effect.gradientIndex = Int32(gradients.count)
             gradients.append(contentsOf: gradient.lut().map(\.simd))
         }
-        if effect.effect != .colorOverlay && effect.effect != .gradientOverlay {
+        if effect.effect != .colorOverlay && effect.effect != .gradientOverlay && effect.effect != .patternOverlay {
             effect.slice = Int32(sliceCount)
             sliceCount += 1
         }

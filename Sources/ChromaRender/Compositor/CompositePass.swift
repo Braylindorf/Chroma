@@ -256,7 +256,7 @@ final class CompositePass {
                 try pass.composite(geometry, style: style, layer: layer, over: target, into: styled,
                                         region: overlap, bounds: styles.documentBounds,
                                         alignment: styles.alignments[layer.id] ?? styles.documentBounds, grid: cache.grid,
-                                        clippedColors: clippedColors)
+                                        clippedColors: clippedColors, cache: styles)
                 try apply(.blend, from: styled, to: target, region: overlap, layer: appearance)
             }
         }
