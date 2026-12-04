@@ -217,6 +217,22 @@ private func lodRead(_ compositor: Compositor, _ document: Document, _ target: C
     #expect(latest.texture !== saved.texture)
 }
 
+@Test func thePublishedOverviewIsForOneModeAndDepth() throws {
+    let size = IntSize(width: 1025, height: 513)
+    let gray = Layer.pixels("Gray", buffer: PixelBuffer(width: size.width, height: size.height, fill: RGBA(white: 0.5)), format: .rgba8)
+    let document = Document(size: size, layers: [gray])
+    let context = try MetalContext()
+    let target = CanvasTarget(rect: document.bounds, grid: DisplayGrid(factor: 4))
+    _ = try lodRead(Compositor(context: context), document, target)
+    #expect(context.displayOverview.cached(for: document) != nil)
+    var other = document
+    other.colorMode = .grayscale
+    #expect(context.displayOverview.cached(for: other) == nil)
+    other = document
+    other.pixelFormat = .rgba16f
+    #expect(context.displayOverview.cached(for: other) == nil)
+}
+
 @Test(arguments: [PixelFormat.rgba8, .rgba16f])
 func progressiveViewportConvergesAfterPanAndPaint(format: PixelFormat) throws {
     let size = IntSize(width: 1537, height: 1025)

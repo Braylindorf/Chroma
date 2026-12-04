@@ -15,15 +15,21 @@ final class DisplayOverview: @unchecked Sendable {
     private let lock = NSLock()
     private let viewport = ViewportComposite()
     private let pyramid = LayerPyramid(tileBudget: 8 * 1024 * 1024, maskBudget: 2 * 1024 * 1024)
+    /// What the pixels depend on besides the canvas. Solid layers can keep their storage across a mode change.
+    struct State: Equatable {
+        let mode: ColorMode
+        let format: PixelFormat
+        let layers: [[DisplayLayerState]]
+    }
     private struct Snapshot {
-        let state: [[DisplayLayerState]]
+        let state: State
         let source: DisplayPreviewSource
     }
     private let snapshot = Mutex<Snapshot?>(nil)
 
     func cached(for document: Document) -> DisplayPreviewSource? {
-        let plan = RenderLayer.plan(document)
-        let state = DisplayLayerState.stack(plan, light: document.globalLight)
+        let state = State(mode: document.colorMode, format: document.pixelFormat,
+                          layers: DisplayLayerState.stack(RenderLayer.plan(document), light: document.globalLight))
         return snapshot.withLock { item in
             guard let item, item.source.target.rect == document.bounds, item.state == state else { return nil }
             return item.source
@@ -46,7 +52,7 @@ final class DisplayOverview: @unchecked Sendable {
         return DisplayPreviewSource(texture: texture, target: target)
     }
 
-    func publish(_ source: DisplayPreviewSource, state: [[DisplayLayerState]]) {
+    func publish(_ source: DisplayPreviewSource, state: State) {
         snapshot.withLock { $0 = Snapshot(state: state, source: source) }
     }
 

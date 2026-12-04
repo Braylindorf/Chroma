@@ -365,7 +365,8 @@ final class ViewportComposite {
         } else {
             command.commit()
         }
-        if let overview { context.displayOverview.publish(overview, state: next) }
+        if let overview { context.displayOverview.publish(
+            overview, state: .init(mode: document.colorMode, format: document.pixelFormat, layers: next)) }
         styles.trim()
         checkpoints.trim()
         pyramid.trim()
