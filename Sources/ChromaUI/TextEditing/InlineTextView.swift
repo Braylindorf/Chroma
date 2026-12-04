@@ -323,7 +323,7 @@ final class InlineTextView: NSView, NSTextInputClient, NSMenuItemValidation {
         let sel = NSRange(location: r.location + min(selectedRange.location, length),
                           length: min(selectedRange.length, max(0, length - selectedRange.location)))
         c.markedRange = nil
-        c.replace(r, with: s, typing: true, selectAfter: sel)
+        c.replace(r, with: s, typing: true, selectAfter: sel, composing: true)
         c.markedRange = length > 0 ? NSRange(location: r.location, length: length) : nil
         needsDisplay = true
     }

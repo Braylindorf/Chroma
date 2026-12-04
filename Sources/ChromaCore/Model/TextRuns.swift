@@ -24,7 +24,8 @@ public struct TextRunStyle: Codable, Equatable, Sendable {
         self.baselineShift = baselineShift
     }
 
-    func over(_ base: Self) -> Self {
+    /// These attributes, with `base` for the ones left nil.
+    package func over(_ base: Self) -> Self {
         Self(fontName: fontName ?? base.fontName, fontSize: fontSize ?? base.fontSize, color: color ?? base.color,
              tracking: tracking ?? base.tracking, isUnderlined: isUnderlined ?? base.isUnderlined,
              isStrikethrough: isStrikethrough ?? base.isStrikethrough, baselineShift: baselineShift ?? base.baselineShift)

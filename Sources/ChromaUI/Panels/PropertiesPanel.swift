@@ -105,11 +105,13 @@ private struct TextProperties: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space4) {
-            if let style = EditedTypeStyle.shared.style(of: layerID, in: session) {
-                // Being edited on the canvas: the changes belong to that edit.
-                TextEditorFields(text: Binding(get: { EditedTypeStyle.shared.style(of: layerID, in: session) ?? style },
+            if let edited = EditedTypeStyle.shared.style(of: layerID, in: session) {
+                // Being edited on the canvas: the changes belong to that edit, character settings to its selection or caret.
+                TextEditorFields(text: Binding(get: { EditedTypeStyle.shared.style(of: layerID, in: session)?.text ?? edited.text },
                                                set: { session.restyleEditedText($0) }),
-                                 onCharacterChange: { session.restyleEditedCharacter($0) },
+                                 characters: edited.characters,
+                                 target: { session.editedTypeTarget },
+                                 setCharacters: { session.restyleEditedCharacter($0, of: $1) },
                                  onCommit: { session.finishRestylingEditedText() })
                     .onSubmit { session.focusEditedText() }
             } else {
@@ -119,7 +121,9 @@ private struct TextProperties: View {
                 }) { v, commit in
                     session.updateText(layerID, v, commit: commit ? "Edit Type" : nil)
                 } content: { b, commit in
-                    TextEditorFields(text: b, onCommit: commit)
+                    TextEditorFields(text: b, characters: b.wrappedValue.characterSettings,
+                                     setCharacters: { change, _ in b.wrappedValue = b.wrappedValue.settingCharacterStyle(change) },
+                                     onCommit: commit)
                 }
             }
         }
@@ -130,23 +134,38 @@ private struct TextProperties: View {
 
 private struct TextEditorFields: View {
     @Binding var text: TextContent
-    var onCharacterChange: ((TextRunStyle) -> Void)? = nil
+    var characters: CharacterSettings
+    /// The letters `characters` are of, while type is edited on the canvas.
+    var target: () -> EditedTypeTarget? = { nil }
+    /// Changes the letters, or with a target only while it is the current one.
+    var setCharacters: (TextRunStyle, EditedTypeTarget?) -> Void
     var onCommit: () -> Void
 
-    private func character<V>(_ field: KeyPath<TextContent, V>,
-                              _ attribute: WritableKeyPath<TextRunStyle, V?>,
-                              commit: Bool = false) -> Binding<V> {
-        Binding(get: { text[keyPath: field] }, set: { value in
-            var change = TextRunStyle()
-            change[keyPath: attribute] = value
-            if let onCharacterChange { onCharacterChange(change) }
-            else { text = text.settingCharacterStyle(change) }
-            if commit { onCommit() }
-        })
+    private func set<V>(_ attribute: WritableKeyPath<TextRunStyle, V?>, _ value: V, of target: EditedTypeTarget? = nil, commit: Bool = false) {
+        var change = TextRunStyle()
+        change[keyPath: attribute] = value
+        setCharacters(change, target)
+        if commit { onCommit() }
+    }
+
+    private func number(_ label: String, _ attribute: WritableKeyPath<TextRunStyle, Double?>, _ range: ClosedRange<Double>, precision: Int = 0,
+                        unit: String, slider: SliderScale? = nil, help: String) -> CharacterNumberRow {
+        CharacterNumberRow(label: label, value: characters.shared[keyPath: attribute], first: characters.first[keyPath: attribute] ?? 0,
+                           range: range, precision: precision, unit: unit,
+                           perPoint: slider == nil ? 1 : (range.upperBound - range.lowerBound) / 300, slider: slider, help: help,
+                           set: { set(attribute, $0) }, onCommit: onCommit)
+    }
+
+    private func toggle(_ label: String, _ attribute: WritableKeyPath<TextRunStyle, Bool?>, help: String) -> CharacterToggle {
+        CharacterToggle(label: label, isOn: characters.shared[keyPath: attribute], help: help) { set(attribute, $0, commit: true) }
     }
 
     var body: some View {
-        let family = NSFont(name: text.fontName, size: Theme.NS.textBody.pointSize)?.familyName ?? text.fontName
+        let isMixedFont = characters.shared.fontName == nil
+        // No font has this name, so the menus show it as it is.
+        let fontName = characters.shared.fontName ?? "Mixed"
+        let font = Binding(get: { fontName }, set: { set(\.fontName, $0, commit: true) })
+        let family = NSFont(name: fontName, size: Theme.NS.textBody.pointSize)?.familyName ?? fontName
         let members = (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? [])
             .compactMap { m -> (ps: String, style: String)? in
                 guard let ps = m.first as? String, let style = m[safe: 1] as? String else { return nil }
@@ -154,25 +173,29 @@ private struct TextEditorFields: View {
             }
         PanelSection(title: "Character") {
             LabeledContent {
-                FontFamilyPicker(fontName: character(\.fontName, \.fontName, commit: true))
+                FontFamilyPicker(fontName: font)
             } label: {
                 Text("Font").font(Theme.textLabel).foregroundStyle(Theme.muted)
             }
-            ChromaMenuPicker(label: "Style", selection: character(\.fontName, \.fontName, commit: true)) {
+            ChromaMenuPicker(label: "Style", selection: font) {
                 ForEach(members, id: \.ps) { Text($0.style).tag($0.ps) }
-                if !members.contains(where: { $0.ps == text.fontName }) { Text(text.fontName).tag(text.fontName) }
+                if !members.contains(where: { $0.ps == fontName }) { Text(fontName).tag(fontName) }
             }
-            NumericSliderRow(label: "Size", value: character(\.fontSize, \.fontSize), range: 1...1296, precision: 1, unit: "px", scale: .power(2.5), onCommit: onCommit)
-            ColorWellRow(label: "Color", color: character(\.color, \.color), editsStoredColor: true, onCommit: onCommit)
-            NumericSliderRow(label: "Tracking", value: character(\.tracking, \.tracking), range: -1000...10000, unit: "‰", scale: .linear, onCommit: onCommit)
+            .help("Font style")
+            .disabled(because: isMixedFont ? "The type has more than one font. Choose a font first." : nil)
+            number("Size", \.fontSize, 1...1296, precision: 1, unit: "px", slider: .power(2.5), help: "Size in document pixels")
+            CharacterColorRow(color: characters.shared.color, first: characters.first.color ?? .black, target: target,
+                              set: { set(\.color, $0, of: $1) }, onCommit: onCommit)
+            number("Tracking", \.tracking, -1000...10000, unit: "‰", slider: .linear, help: "Space between letters, in thousandths of the size")
+            number("Baseline", \.baselineShift, -1296...1296, precision: 1, unit: "px", help: "How far letters sit above the line. Below zero lowers them.")
             NumericSliderRow(label: "Line spacing", value: $text.lineSpacing, range: 0.5...4, precision: 2, unit: "×", onCommit: onCommit)
         }
         PanelSection(title: "Paragraph") {
             ChromaSegmented("Alignment", selection: Binding(get: { text.alignment }, set: { text.alignment = $0; onCommit() }),
                             options: [(TextAlign.left, "Left"), (.center, "Center"), (.right, "Right"), (.justified, "Justify")])
             HStack(spacing: Theme.space4) {
-                Toggle("Underline", isOn: character(\.isUnderlined, \.isUnderlined, commit: true)).toggleStyle(.chroma)
-                Toggle("Strikethrough", isOn: character(\.isStrikethrough, \.isStrikethrough, commit: true)).toggleStyle(.chroma)
+                toggle("Underline", \.isUnderlined, help: "Draw a line under the letters")
+                toggle("Strikethrough", \.isStrikethrough, help: "Draw a line through the letters")
             }
             Toggle("Smooth edges", isOn: Binding(get: { text.antialiased }, set: { text.antialiased = $0; onCommit() })).toggleStyle(.chroma)
         }
@@ -195,11 +218,13 @@ private extension TextContent {
                !runs.contains(where: { $0.style[keyPath: attribute] != nil }) { return value }
             return nil
         }
+        let shift = characterSettings.shared.baselineShift
         result = result.settingCharacterStyle(TextRunStyle(
             fontName: changed(\.fontName, \.fontName), fontSize: changed(\.fontSize, \.fontSize),
             color: changed(\.color, \.color), tracking: changed(\.tracking, \.tracking),
             isUnderlined: changed(\.isUnderlined, \.isUnderlined),
-            isStrikethrough: changed(\.isStrikethrough, \.isStrikethrough)
+            isStrikethrough: changed(\.isStrikethrough, \.isStrikethrough),
+            baselineShift: shift != before.characterSettings.shared.baselineShift ? shift : nil
         ))
         carry(\.alignment); carry(\.lineSpacing); carry(\.antialiased)
         carry(\.origin); carry(\.boxSize); carry(\.transform)

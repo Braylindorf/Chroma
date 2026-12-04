@@ -292,12 +292,21 @@ remain multiples of 1/255.
    Presses in a region marked `keepsTextEditing()` keep the editor open, and a control there that takes the keyboard
    when clicked gives it back on mouse-up. The regions are the options bar, whose Type settings and the foreground color
    arrive through `typeStyleChanged`, and the Type section of Properties, which shows `EditedTypeStyle` and writes
-   through `EditorSession.restyleEditedText`. Return in one of its number fields goes back to the text.
+   through `EditorSession.restyleEditedText` and `restyleEditedCharacter`. Return in one of its number fields goes back
+   to the text.
+
+   **Character settings go to the selection**, from either place: font, size, color, tracking, baseline shift, underline
+   and strikethrough (the options bar has the first three). The selection is widened to whole characters, and with every
+   letter selected the layer's own settings change. At a caret they style what is typed next (`caretStyle`) until the
+   caret moves away. Typing over letters takes the style of the first one. Paragraph settings are always the layer's.
+   A click in the text can move the selection before the control it leaves has finished, so a control that stays open
+   must not write its last value then: the number fields write only as a number is typed, and the color picker passes
+   the `EditedTypeTarget` it opened with. Copy and paste carry plain text.
 
    **Undo inside the editor** has its own steps, which never touch the document's history. `recordStep` runs before
-   each change to the text and keeps its words, settings, box and caret. Typing joins one step, as do a box
-   drag, a panel control's gesture and a run of changes to one options-bar setting. Undoing past the first step does
-   nothing. A change to the layer from outside the editor drops the steps, so undo can't take that change back.
+   each change to the text or the caret's style and keeps the words, settings, box and selection. Typing joins one
+   step, as do a box drag, a panel control's gesture and a run of changes to one options-bar setting. Undoing past the
+   first step does nothing. A change to the layer from outside the editor drops the steps, so undo can't take that change back.
 
    The Layers panel lists the edited layer from the start of editing, so committing it never moves the rows.
    `TypeTool.overlay` draws the resizable frame for paragraph text. Point text uses the inline caret and
@@ -438,6 +447,8 @@ always shows what a click would select.
 `TextContent` holds base character settings and optional UTF-16 runs. Range edits preserve unrelated
 attributes. Replacement inherits the character style before the insertion, or the first character's
 style at the start. Whole-layer character commands clear the corresponding override from every run.
+A baseline shift has no base value, so a whole-layer shift is a run over all the text. `characterStyle(in:)` leaves a mixed
+attribute nil, which the controls in `CharacterControls.swift` show as mixed.
 Image resizing scales run sizes and baseline shifts with the base font; affine transforms apply to the
 laid-out glyphs. Profile and mode edits convert base and run colors together.
 

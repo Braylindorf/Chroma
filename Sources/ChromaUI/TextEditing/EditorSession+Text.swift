@@ -1,6 +1,7 @@
 // Session hooks for the Type tool and inline text editor.
 import ChromaCore
 import ChromaTools
+import Foundation
 
 /// Lets the Type tool read `textEditingLayerID` through its `ToolContext` and commit or cancel the edit.
 extension EditorSession: TextEditingState {
@@ -72,14 +73,27 @@ extension EditorSession {
 
 // MARK: Type settings from the Properties panel while editing
 
+/// A place in the text being edited: the words, and the selection or caret in them.
+struct EditedTypeTarget: Equatable {
+    var layer: LayerID
+    var string: String
+    var selection: NSRange
+}
+
 extension EditorSession {
     /// Sets the text being edited like `style`, in the open edit: it commits, cancels and undoes with the typing.
     func restyleEditedText(_ style: TextContent) { InlineTextEditorController.open(for: self)?.restyle(style) }
 
-    /// Sets a whole-layer character attribute inside the open edit.
-    func restyleEditedCharacter(_ change: TextRunStyle) {
-        InlineTextEditorController.open(for: self)?.restyleCharacter(change)
+    /// Sets character attributes of the letters selected in the open edit, or of what is typed next at its caret.
+    /// With a `target`, only while those letters are still the selected ones.
+    func restyleEditedCharacter(_ change: TextRunStyle, of target: EditedTypeTarget? = nil) {
+        guard let editor = InlineTextEditorController.open(for: self), target == nil || target == editor.target else { return }
+        editor.restyleCharacter(change)
     }
+
+    /// What character settings go to now. A picker that stays open notes it, since it can hand over its last value
+    /// after a click has selected something else.
+    var editedTypeTarget: EditedTypeTarget? { InlineTextEditorController.open(for: self)?.target }
 
     /// A control finished its change: the next one is a new step.
     func finishRestylingEditedText() { InlineTextEditorController.open(for: self)?.finishRestyling() }

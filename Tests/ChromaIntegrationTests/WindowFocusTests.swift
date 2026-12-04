@@ -178,6 +178,7 @@ import Testing
     @Test func fontPickerKeepsEditingAndAppliesTheChosenFamily() async throws {
         try await openWorkspace { ws in
             let id = try await startTyping(ws, "Type")
+            ws.canvas.textEditor?.setSelection(anchor: 3, head: 1)
             let bar = try #require(Self.find(KeepsTextEditingView.self, in: ws.window.contentView!).first)
             let frame = bar.convert(bar.bounds, to: nil)
             await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
@@ -199,7 +200,9 @@ import Testing
             await pump(until: { ws.window.childWindows?.isEmpty != false })
             try #require(ws.window.childWindows?.isEmpty != false)
             #expect(ws.session.textEditingLayerID == id)
-            #expect(text(ws.session.document, id)?.fontName == "Baskerville")
+            // Only the selected letters, which stay selected.
+            #expect(text(ws.session.document, id)?.runs == [TextRun(range: NSRange(location: 1, length: 2), style: .init(fontName: "Baskerville"))])
+            #expect(ws.canvas.textEditor?.anchor == 3 && ws.canvas.textEditor?.head == 1)
             #expect(ws.window.firstResponder === ws.canvas.textEditor?.view)
 
             await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
@@ -329,12 +332,13 @@ import Testing
         }
     }
 
-    /// The options bar's Type settings changed while editing apply to the text being edited, keep the editor
+    /// The options bar's Type settings changed while editing apply to the selected text, keep the editor
     /// open, and are recorded with the typing in a single step.
     @Test func optionsBarTypeSettingsApplyToTheTextBeingEdited() async throws {
         try await openWorkspace { ws in
             let s = ws.session
             let id = try await startTyping(ws, "Type")
+            ws.canvas.textEditor?.selectAll()
             let before = try #require(text(s.document, id))
             s.options.vector.fontName = "Helvetica-Bold"
             s.options.vector.fontSize = 72
@@ -353,6 +357,7 @@ import Testing
             #expect(s.history.entries.map(\.name) == ["Open"])
 
             // Typing continues in the new style.
+            ws.canvas.textEditor?.move(.documentEnd, extend: false)
             ws.canvas.textEditor?.insert("!")
             #expect(text(s.document, id)?.string == "Type!")
             #expect(text(s.document, id)?.fontName == "Helvetica-Bold")
@@ -440,6 +445,7 @@ import Testing
             let s = ws.session
             WorkspaceLayout.shared.show(.properties)
             let id = try await startTyping(ws, "Type")
+            ws.canvas.textEditor?.selectAll()
             let field = try await sizeField(ws, showing: "40")
             let editor = try await type("72", into: field, ws)
             #expect(s.textEditingLayerID == id, "the press kept the editor open")
@@ -454,6 +460,7 @@ import Testing
 
             switch ending {
             case .commit:
+                ws.canvas.textEditor?.move(.documentEnd, extend: false)
                 ws.canvas.textEditor?.insert("!")
                 s.endTextEditing(commit: true)
                 await pump(0.1)
@@ -497,6 +504,7 @@ import Testing
             await pump(until: { ws.canvas.textEditor != nil })
             let editor = try #require(ws.canvas.textEditor)
             editor.insert("!")
+            editor.selectAll()
             /// `click(at:)`, with the release seen by the event monitors as well.
             @MainActor func click(_ p: CGPoint) async throws {
                 let down = press(.leftMouseDown, at: p, in: w), up = press(.leftMouseUp, at: p, in: w)
@@ -534,6 +542,7 @@ import Testing
             let s = ws.session
             WorkspaceLayout.shared.show(.properties)
             let id = try await startTyping(ws, "Type")
+            ws.canvas.textEditor?.selectAll()
             let area = try await typeArea(ws, top: true)
             // The Font row is the first under the Character title.
             await click(at: CGPoint(x: area.maxX - 60, y: area.maxY - 36), in: ws.window)
@@ -560,6 +569,7 @@ import Testing
             let s = ws.session
             WorkspaceLayout.shared.show(.properties)
             let id = try await startTyping(ws, "Type")
+            ws.canvas.textEditor?.selectAll()
             s.options.vector.textAlignment = .right
             s.options.vector.fontSize = 60
             await pump(until: { text(s.document, id)?.fontSize == 60 })

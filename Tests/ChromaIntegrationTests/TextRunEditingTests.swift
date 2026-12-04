@@ -31,6 +31,7 @@ struct TextRunEditingTests {
         editor.insert("😀")
         #expect(editor.text.string == "AB😀C")
         #expect(editor.text.runs.first?.range == NSRange(location: 1, length: 3))
+        editor.selectAll()
         session.restyleEditedCharacter(.init(fontSize: text.fontSize))
         #expect(editor.text.runs.first?.style.fontSize == nil)
         #expect(editor.text.runs.first?.style.baselineShift == 4)

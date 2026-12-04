@@ -526,6 +526,7 @@ import Testing
             let id = try #require(s.textEditingLayerID)
             h.type("Type")
             let editor = try #require(h.editor)
+            editor.selectAll()
             let typed = try #require(text(s, id))
             // One scrub of the size: several values, one step.
             for size in [50.0, 60, 72] { s.options.vector.fontSize = size; editor.typeStyleChanged() }

@@ -46,11 +46,20 @@ public final class InlineTextEditorController {
     var markedRange: NSRange?
     /// Remembered x for consecutive up/down moves.
     private var goalX: CGFloat?
+    /// All the character settings of what is typed next, once they differ from the caret's surroundings. The caret
+    /// moving away drops them.
+    private var caretStyle: TextRunStyle?
+    /// Where the character settings go.
+    var target: EditedTypeTarget { EditedTypeTarget(layer: layerID, string: text.string, selection: selection) }
+    /// The selection widened to whole characters, so an emoji or an accented letter is never styled in part.
+    private var styledRange: NSRange {
+        selection.length == 0 ? selection : string.rangeOfComposedCharacterSequences(for: selection)
+    }
 
     // MARK: Undo (inside the editing session)
 
-    /// The text as it was before a step: its words, settings and box, with the caret.
-    private struct Snapshot { var text: TextContent; var anchor: Int; var head: Int }
+    /// The text as it was before a step: its words, settings and box, with the selection and the caret's style.
+    private struct Snapshot { var text: TextContent; var anchor: Int; var head: Int; var caretStyle: TextRunStyle? }
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
     /// The kind of edit the last step was made of, while more of the same still joins it.
@@ -99,7 +108,7 @@ public final class InlineTextEditorController {
             return
         }
         Self.register(self, for: session)
-        EditedTypeStyle.shared.publish(text, of: layerID, in: session)
+        publishStyle()
         hostView.addSubview(view)
         updateLayout()
         view.window?.makeFirstResponder(view)
@@ -187,7 +196,7 @@ public final class InlineTextEditorController {
         if autoNames.contains(layer.name), layer.name != newName {
             session.document.updateLayer(id) { $0.name = newName }
         }
-        let paint = UsedPaint.color(text.typingStyle(at: head).color ?? text.color)
+        let paint = UsedPaint.color(text.typingStyle(at: NSMaxRange(selection)).color ?? text.color)
         if isNew {
             session.commit("Type Layer", painting: paint)
         } else if text != committedText || session.document.layer(id)?.name != committedLayer?.name {
@@ -235,55 +244,82 @@ public final class InlineTextEditorController {
     }
 
     /// The canvas calls this when the tool options or the foreground color change. A setting changed in the
-    /// options bar while editing applies to the text being edited; the edit's commit
-    /// records it in the same history step as the typing.
+    /// options bar while editing applies to the text being edited, character settings to the same letters as the
+    /// Properties panel's; the edit's commit records it in the same history step as the typing.
     public func typeStyleChanged() {
         guard !isEnded, let session else { return }
         let old = appliedStyle, new = TypeStyle(session)
         appliedStyle = new
         guard new != old, syncWithDocument() else { return }
-        var t = text
-        t = t.settingCharacterStyle(TextRunStyle(
+        var (t, caret) = styled(TextRunStyle(
             fontName: new.fontName != old.fontName ? new.fontName : nil,
             fontSize: new.fontSize != old.fontSize ? new.fontSize : nil,
             color: new.color != old.color ? new.color : nil
         ))
         if new.alignment != old.alignment { t.alignment = new.alignment }
         if new.antialiased != old.antialiased { t.antialiased = new.antialiased }
-        guard t != text else { return }
+        guard t != text || caret != caretStyle else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastOptionsBarChange > Self.optionsBarPause, case .optionsBarSetting = openStep { openStep = nil }
         lastOptionsBarChange = now
         recordStep(.optionsBarSetting(new.changes(from: old)))
-        show(t, anchor: anchor, head: head)
+        restyled(t, caretStyle: caret)
     }
 
-    /// A Type setting changed in the Properties panel: it applies to the text at once. Everything up to
+    /// A paragraph setting changed in the Properties panel: it applies to the text at once. Everything up to
     /// `finishRestyling` (a slider's drag, a number being typed) is one step.
     func restyle(_ style: TextContent) {
-        restyle { text in
-            var result = text
-            result.lineSpacing = style.lineSpacing
-            result.alignment = style.alignment
-            result.antialiased = style.antialiased
-            return result
-        }
-    }
-
-    func restyleCharacter(_ change: TextRunStyle) {
-        restyle { text in
-            var change = change
-            if let color = change.color, let session { change.color = session.document.constrainColor(color) }
-            return text.settingCharacterStyle(change)
-        }
-    }
-
-    private func restyle(_ edit: (TextContent) -> TextContent) {
         guard syncWithDocument() else { return }
-        let result = edit(text)
+        var result = text
+        result.lineSpacing = style.lineSpacing
+        result.alignment = style.alignment
+        result.antialiased = style.antialiased
         guard result != text else { return }
         recordStep(.panelSetting)
-        show(result, anchor: anchor, head: head)
+        restyled(result, caretStyle: caretStyle)
+    }
+
+    /// A character setting changed in the Properties panel, in steps as `restyle` makes them.
+    func restyleCharacter(_ change: TextRunStyle) {
+        guard syncWithDocument() else { return }
+        var change = change
+        if let color = change.color, let session { change.color = session.document.constrainColor(color) }
+        let (result, caret) = styled(change)
+        guard result != text || caret != caretStyle else { return }
+        recordStep(.panelSetting)
+        restyled(result, caretStyle: caret)
+    }
+
+    /// The text with `change` made to the selected letters, or the style of what a caret types next.
+    private func styled(_ change: TextRunStyle) -> (text: TextContent, caretStyle: TextRunStyle?) {
+        guard change != TextRunStyle() else { return (text, caretStyle) }
+        let range = styledRange
+        guard range.length > 0 else {
+            // With no letters yet, the layer's own settings are those of what is typed.
+            let result = text.string.isEmpty ? text.settingCharacterStyle(change) : text
+            let style = change.over(caretStyle ?? text.typingStyle(at: head))
+            return (result, style == result.typingStyle(at: head) ? nil : style)
+        }
+        // The input method would put back what it wrote without the change.
+        keepComposition()
+        // Styling every letter styles the layer, which is then left without overrides.
+        return (range.length == string.length ? text.settingCharacterStyle(change) : text.applyingCharacterStyle(change, to: range), nil)
+    }
+
+    private func restyled(_ newText: TextContent, caretStyle style: TextRunStyle?) {
+        if newText != text {
+            show(newText, anchor: anchor, head: head, caretStyle: style)
+        } else {
+            caretStyle = style
+            publishStyle()
+        }
+    }
+
+    /// Shows the panel the settings at the selection or caret.
+    private func publishStyle() {
+        guard !isEnded, let session else { return }
+        let characters = caretStyle.map { CharacterSettings(shared: $0, first: $0) } ?? text.characterSettings(in: styledRange)
+        EditedTypeStyle.shared.publish(text, characters, of: layerID, in: session)
     }
 
     func finishRestyling() {
@@ -317,10 +353,11 @@ public final class InlineTextEditorController {
         openStep = nil
         if current.string != text.string { markedRange = nil }
         text = current
-        EditedTypeStyle.shared.publish(current, of: layerID, in: session)
         layout = TextLayout(current)
         anchor = clamp(anchor, 0, layout.length)
         head = clamp(head, 0, layout.length)
+        caretStyle = nil
+        publishStyle()
         goalX = nil
         boxResize = nil
         snapFeedback = nil
@@ -419,7 +456,7 @@ public final class InlineTextEditorController {
         snapFeedback = r.snapper?.feedback(forPoint: TextBoxGeometry.handles(of: resized)[r.handle])
         guard resized != text else { session.invalidateOverlay(); return }
         recordStep(.boxDrag)
-        show(resized, anchor: anchor, head: head)
+        show(resized, anchor: anchor, head: head, caretStyle: caretStyle)
     }
 
     func endBoxResize() {
@@ -445,14 +482,21 @@ public final class InlineTextEditorController {
 
     // MARK: Editing
 
-    /// Replaces `range` with `replacement`. `typing` coalesces consecutive keystrokes into one undo step.
-    func replace(_ range: NSRange, with replacement: String, typing: Bool, selectAfter: NSRange? = nil) {
+    /// Replaces `range` with `replacement`, in the caret's style or that of the first letter replaced. `typing` coalesces
+    /// consecutive keystrokes into one undo step. `composing` keeps the style for what follows an emptied composition.
+    func replace(_ range: NSRange, with replacement: String, typing: Bool, selectAfter: NSRange? = nil, composing: Bool = false) {
         guard syncWithDocument() else { return }
         let r = clampRange(range)
         let normalized = replacement.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         recordStep(typing ? .typing : nil)
         let after = selectAfter ?? NSRange(location: r.location + normalized.utf16.count, length: 0)
+        let style = caretStyle ?? (r.length > 0 ? text.typingStyle(at: r.location + 1) : nil)
         var t = text.replacingCharacters(in: r, with: normalized)
+        let inserted = NSRange(location: r.location, length: normalized.utf16.count)
+        var nextStyle: TextRunStyle?
+        if let style, style != t.typingStyle(at: NSMaxRange(inserted)) {
+            if inserted.length > 0 { t = t.applyingCharacterStyle(style, to: inserted) } else if composing { nextStyle = style }
+        }
         // Point text keeps its alignment anchor fixed (center/right text grows both ways / leftward).
         if t.boxSize == nil {
             let flush: CGFloat = switch t.alignment { case .center: 0.5; case .right: 1; default: 0 }
@@ -462,20 +506,21 @@ public final class InlineTextEditorController {
                 t.origin = t.origin + CGPoint(x: dx, y: 0).applying(linear)
             }
         }
-        show(t, anchor: after.location, head: after.location + after.length)
+        show(t, anchor: after.location, head: after.location + after.length, caretStyle: nextStyle)
         view.restartBlink()
     }
 
     /// Makes `newText` the edited text, in the layer and on the canvas.
-    private func show(_ newText: TextContent, anchor newAnchor: Int, head newHead: Int) {
+    private func show(_ newText: TextContent, anchor newAnchor: Int, head newHead: Int, caretStyle style: TextRunStyle?) {
         guard let session else { return }
         text = newText
         layout = TextLayout(newText)
         anchor = clamp(newAnchor, 0, layout.length)
         head = clamp(newHead, 0, layout.length)
         goalX = nil
+        caretStyle = style
         session.updateTextLive(layerID, newText)
-        EditedTypeStyle.shared.publish(newText, of: layerID, in: session)
+        publishStyle()
         updateLayout()
         session.invalidateOverlay()
     }
@@ -494,7 +539,7 @@ public final class InlineTextEditorController {
     func discardComposition() {
         guard let m = markedRange else { return }
         keepComposition()
-        replace(m, with: "", typing: true)
+        replace(m, with: "", typing: true, composing: true)
     }
 
     func insert(_ s: String) {
@@ -530,8 +575,13 @@ public final class InlineTextEditorController {
     // MARK: Selection & navigation
 
     func setSelection(anchor a: Int, head h: Int, keepGoalX: Bool = false) {
+        let before = selection
         anchor = clamp(a, 0, string.length)
         head = clamp(h, 0, string.length)
+        if selection != before {
+            caretStyle = nil
+            publishStyle()
+        }
         if !keepGoalX { goalX = nil }
         openStep = nil
         view.restartBlink()
@@ -585,7 +635,8 @@ public final class InlineTextEditorController {
 
     // MARK: Undo
 
-    private var snapshot: Snapshot { Snapshot(text: text, anchor: anchor, head: head) }
+    private var snapshot: Snapshot { Snapshot(text: text, anchor: anchor, head: head, caretStyle: caretStyle) }
+    private func differs(_ s: Snapshot) -> Bool { s.text != text || s.caretStyle != caretStyle }
 
     /// Call before changing the text. An edit of the kind still open joins the last step; any other, and every edit
     /// with no kind, starts one.
@@ -599,8 +650,8 @@ public final class InlineTextEditorController {
     }
 
     /// A step that came to nothing (a slider or box handle dragged back to where it was) isn't one to undo.
-    var canUndo: Bool { undoStack.contains { $0.text != text } }
-    var canRedo: Bool { redoStack.contains { $0.text != text } }
+    var canUndo: Bool { undoStack.contains(where: differs) }
+    var canRedo: Bool { redoStack.contains(where: differs) }
 
     func undo() { restore(from: \.undoStack, to: \.redoStack) }
     func redo() { restore(from: \.redoStack, to: \.undoStack) }
@@ -614,9 +665,9 @@ public final class InlineTextEditorController {
         snapFeedback = nil
         openStep = nil
         while let s = self[keyPath: source].popLast() {
-            guard s.text != text else { continue }
+            guard differs(s) else { continue }
             self[keyPath: other].append(snapshot)
-            show(s.text, anchor: s.anchor, head: s.head)
+            show(s.text, anchor: s.anchor, head: s.head, caretStyle: s.caretStyle)
             view.restartBlink()
             return
         }
