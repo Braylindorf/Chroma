@@ -25,7 +25,7 @@ package enum MaskPixelOps {
     package static func fill(_ mask: inout LayerMask, canvas: IntSize, selection: Selection?, pattern: Pattern,
                      origin: IntPoint, scale: Double = 100, opacity: Float, blendMode: BlendMode) throws -> Bool {
         guard !pattern.isEmpty, opacity > 0 else { return false }
-        let scaled = ScaledPattern(pattern: pattern, percent: scale, origin: origin, exact: true)
+        let scaled = ScaledPattern(pattern: pattern, percent: scale, origin: origin, format: .rgba16u)
         return try fill(&mask, canvas: canvas, selection: selection, opacity: opacity, blendMode: blendMode) { x, y in
             scaled?.pixel(x, y) ?? pattern.exactPremultipliedPixel(atX: x - origin.x, y: y - origin.y)
         }

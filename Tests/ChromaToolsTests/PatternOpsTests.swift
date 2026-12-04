@@ -35,6 +35,43 @@ import Testing
         }
     }
 
+    /// A 32-bit layer gets the pattern's own colors, which can be brighter than white or outside the gamut.
+    @Test(arguments: [BlendMode.normal, .linearDodge])
+    func fillKeepsFloatColorsAtEveryScale(mode: BlendMode) throws {
+        let canvas = IntSize(width: 12, height: 8)
+        let values: [SIMD4<Float>] = [SIMD4(4096.25, 0.1234567, -0.25, 1), SIMD4(0.5, 2.5, 0.0009765625, 0.75),
+                                      SIMD4(0, 0, 0, 1), SIMD4(16, 8, 4, 1)]
+        var captured = RasterContent(format: .rgba32f)
+        values.withUnsafeBufferPointer { captured.writeFloatPixels($0, stride: 2, in: IntRect(x: 0, y: 0, width: 2, height: 2)) }
+        let pattern = try #require(PatternOps.defineFloat32Pattern(name: "Light", from: captured, canvas: IntRect(size: canvas),
+                                                                   selection: nil))
+        func filled(_ scale: Double) -> RasterContent {
+            var raster = RasterContent(format: .rgba32f)
+            PatternOps.fill(&raster, canvas: canvas, selection: nil, pattern: pattern, scale: scale, blendMode: mode)
+            return raster
+        }
+        func pixel(_ raster: RasterContent, _ x: Int, _ y: Int) -> SIMD4<Float> {
+            raster.readFloatPixels(in: IntRect(x: x, y: y, width: 1, height: 1))[0]
+        }
+        func same(_ a: SIMD4<Float>, _ b: SIMD4<Float>) -> Bool { (0..<4).allSatisfy { abs(a[$0] - b[$0]) <= max(1, abs(b[$0])) * 1e-6 } }
+        let plain = filled(100), half = filled(50), double = filled(200)
+        let average = values.reduce(.zero, +) / 4
+        for y in 0..<canvas.height {
+            for x in 0..<canvas.width {
+                #expect(pixel(plain, x, y) == values[y % 2 * 2 + x % 2])
+                #expect(same(pixel(half, x, y), average))
+            }
+        }
+        // Between the centers of the four pixels, weighted by distance.
+        let mixed = (values[0] * 9 + values[1] * 3 + values[2] * 3 + values[3]) / 16
+        #expect(same(pixel(double, 1, 1), mixed))
+        // Other depths read the pattern in their own range.
+        var bytes = RasterContent(format: .rgba8)
+        PatternOps.fill(&bytes, canvas: canvas, selection: nil, pattern: pattern)
+        let clamped = bytes.pixel(atDocument: .zero)
+        #expect(clamped.x == 1 && abs(clamped.y - 0.1234567) < 0.01 && clamped.z == 0)
+    }
+
     @Test(arguments: [PixelFormat.rgba8, PixelFormat.rgba16f])
     func fillRespectsSelectionAndLayerAndPatternOffsets(format: PixelFormat) {
         let canvas = IntSize(width: 32, height: 32)

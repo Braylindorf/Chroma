@@ -2,7 +2,8 @@ import ChromaCore
 import Foundation
 
 /// Samples a repeating pattern at another size, in document space and associated color. Reducing averages everything a
-/// pixel covers. Enlarging interpolates between pixel centers, including across the repeat.
+/// pixel covers. Enlarging interpolates between pixel centers, including across the repeat. A 32-bit layer reads the
+/// pattern's Float32 pixels, whose colors can lie outside 0 to 1.
 ///
 /// The vertical half of the work is the same along a row, so it is kept for the row read last. Read rows in order and
 /// from one thread.
@@ -11,6 +12,7 @@ final class ScaledPattern {
     private let origin: IntPoint
     /// Pattern pixels per document pixel.
     private let step: Double
+    private let extended: Bool
     /// The pattern when enlarging, and its running sums (one column and row larger) when reducing.
     private let pixels: [SIMD4<Float>]
     private let sums: [SIMD4<Double>]
@@ -19,19 +21,28 @@ final class ScaledPattern {
     private var summed: [SIMD4<Double>]
 
     /// Nil at 100%, where a fill reads the pattern itself.
-    init?(pattern: Pattern, percent: Double, origin: IntPoint, exact: Bool) {
+    init?(pattern: Pattern, percent: Double, origin: IntPoint, format: PixelFormat) {
         let scale = percent.isFinite ? clamp(percent, 1, 1000) : 100
         guard scale != 100, !pattern.isEmpty else { return nil }
         size = pattern.size
         self.origin = origin
         step = 100 / scale
-        let table = exact
-            ? (0..<size.area).map { [size] in pattern.exactPremultipliedPixel(atX: $0 % size.width, y: $0 / size.width) }
-            : pattern.premultipliedTable()
+        extended = format == .rgba32f
+        let table = Self.table(of: pattern, for: format)
         pixels = scale > 100 ? table : []
         sums = scale > 100 ? [] : Self.sums(of: table, size: size)
         blended = scale > 100 ? Array(repeating: .zero, count: size.width) : []
         summed = scale > 100 ? [] : Array(repeating: .zero, count: size.width + 1)
+    }
+
+    /// The pattern's pixels row by row, at the precision a layer in `format` keeps.
+    static func table(of pattern: Pattern, for format: PixelFormat) -> [SIMD4<Float>] {
+        let width = pattern.width
+        return switch format {
+        case .rgba16u: (0..<pattern.size.area).map { pattern.exactPremultipliedPixel(atX: $0 % width, y: $0 / width) }
+        case .rgba32f: (0..<pattern.size.area).map { pattern.floatPremultipliedPixel(atX: $0 % width, y: $0 / width) }
+        default: pattern.premultipliedTable()
+        }
     }
 
     @inline(__always)
@@ -43,6 +54,7 @@ final class ScaledPattern {
             let value = SIMD4<Float>(sum / (step * step))
             // Subtracting sums can leave a trace outside the range.
             let alpha = clamp(value.w, 0, 1)
+            if extended { return alpha > 1e-7 ? SIMD4(value.x, value.y, value.z, alpha) : .zero }
             return SIMD4(clamp(value.x, 0, alpha), clamp(value.y, 0, alpha), clamp(value.z, 0, alpha), alpha)
         }
         let (a, b, weight) = neighbors(start, period: size.width)

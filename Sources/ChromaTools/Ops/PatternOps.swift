@@ -34,7 +34,7 @@ public enum PatternOps {
         let pw = pattern.width
         let ph = pattern.height
         let exact = raster.surface.format == .rgba16u
-        let scaled = ScaledPattern(pattern: pattern, percent: scale, origin: origin, exact: exact)
+        let scaled = ScaledPattern(pattern: pattern, percent: scale, origin: origin, format: raster.surface.format)
         if exact {
             raster.editExact16(in: area, allocatedOnly: preserveTransparency) { point, original in
                 let weight = selection?.coverage(point.x, point.y) ?? 1
@@ -49,7 +49,7 @@ public enum PatternOps {
             return
         }
 
-        let table = scaled == nil ? pattern.premultipliedTable() : []
+        let table = scaled == nil ? ScaledPattern.table(of: pattern, for: raster.surface.format) : []
         let offset = raster.offset
         let maskData = selection?.mask.data
         let maskStride = selection?.mask.width ?? 0
