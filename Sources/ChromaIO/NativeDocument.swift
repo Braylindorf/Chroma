@@ -14,6 +14,7 @@ enum NativeDocument {
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let gradientFillsFeature = "gradient-fills"
 
     /// Version 1.9 wraps the existing storage layout in a feature declaration. The base version
     /// keeps ICC, tile and mask checks independent of the list of document features.
@@ -22,7 +23,8 @@ enum NativeDocument {
         let baseVersion: Int
 
         func validate() throws {
-            let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature, NativeDocument.vectorMasksFeature]
+            let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature, NativeDocument.vectorMasksFeature,
+                             NativeDocument.gradientFillsFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -39,6 +41,10 @@ enum NativeDocument {
         let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
         if exact { try validateExactStorage(document) }
         let layers = document.allLayers
+        guard layers.allSatisfy({ layer in
+            if case .gradientFill(let fill) = layer.content { return fill.isValid }
+            return true
+        }) else { throw IOError.writeFailed("invalid gradient fill") }
         let extended = document.colorMode != .rgb || document.bitDepth != document.pixelFormat.bitDepth
             || document.pixelAspectRatio != .square || document.pixelFormat == .rgba32f || exact
             || layers.contains { $0.raster?.surface.format == .rgba32f }
@@ -66,6 +72,7 @@ enum NativeDocument {
         if hasCubicShapes { features.append(cubicShapesFeature) }
         if hasTextRuns { features.append(textRunsFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
+        if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
@@ -331,6 +338,7 @@ private struct StoredLayer: Codable {
         case group([StoredLayer], isExpanded: Bool)
         case adjustment(Adjustment)
         case solidColor(RGBA)
+        case gradientFill(GradientFill)
 
         init(_ content: LayerContent, write: NativeChunks.Writer) throws {
             switch content {
@@ -346,6 +354,7 @@ private struct StoredLayer: Codable {
                 self = .group(try group.children.map { try StoredLayer($0, write: write) }, isExpanded: group.isExpanded)
             case .adjustment(let adjustment): self = .adjustment(adjustment)
             case .solidColor(let color): self = .solidColor(color)
+            case .gradientFill(let fill): self = .gradientFill(fill)
             }
         }
 
@@ -387,6 +396,11 @@ private struct StoredLayer: Codable {
                 return .group(GroupContent(children: children, isExpanded: expanded))
             case .adjustment(let adjustment): return .adjustment(adjustment)
             case .solidColor(let color): return .solidColor(color)
+            case .gradientFill(let fill):
+                guard features.contains(NativeDocument.gradientFillsFeature) else {
+                    throw IOError.corrupt("gradient fills require the gradient-fills feature")
+                }
+                return .gradientFill(fill)
             }
         }
     }

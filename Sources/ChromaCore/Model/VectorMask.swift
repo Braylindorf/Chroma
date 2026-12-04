@@ -61,6 +61,9 @@ public struct VectorMask: Codable, Sendable, Equatable {
 
     package var affectsCoverage: Bool { isEnabled && !path.isEmpty }
 
+    /// The editable path in document coordinates when its placement is affine.
+    package var affinePath: VectorPath? { projection == nil ? path.applying(transform) : nil }
+
     package func applying(_ affine: CGAffineTransform) -> Self? {
         if affine.isIdentity { return self }
         if let projection, affine.a != 1 || affine.b != 0 || affine.c != 0 || affine.d != 1 {

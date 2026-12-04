@@ -234,6 +234,7 @@ extension ShaderSources {
         uint count;
         uint seed;
         uint clippedColors;
+        uint factor;
     };
 
     inline float style_contour(float coverage, constant StyleEffect &e, constant float *curves) {
@@ -246,29 +247,67 @@ extension ShaderSources {
         return curve[int(round(x))];
     }
 
-    inline float4 style_gradient(float t, constant StyleEffect &e, device const float4 *table) {
+    inline float4 style_gradient(float t, device const float4 *ramp) {
         float index = saturate(t) * 255.0;
         int lo = int(index);
-        device const float4 *ramp = table + e.gradientIndex;
         return mix(ramp[lo], ramp[min(lo + 1, 255)], fract(index));
     }
 
-    inline float style_gradient_coordinate(float2 p, float4 bounds, constant StyleEffect &e) {
+    inline float style_gradient_coordinate(float2 p, float4 bounds, float4 gradient, int style, uint flags, float2 offset) {
         float2 halfSize = max(bounds.zw * 0.5, 0.5);
-        float2 d = p - (bounds.xy + bounds.zw * 0.5);
-        float2 axis = e.gradient.xy, perpendicular = float2(-axis.y, axis.x);
-        float scale = e.gradient.z;
+        float2 d = p - (bounds.xy + bounds.zw * (0.5 + offset));
+        float2 axis = gradient.xy, perpendicular = float2(-axis.y, axis.x);
+        float scale = gradient.z;
         float2 projected = float2(dot(d, axis), dot(d, perpendicular));
         float2 radius = max(float2(dot(abs(axis), halfSize), dot(abs(perpendicular), halfSize)) * scale, 0.001);
         float t;
-        switch (e.gradientStyle) {
+        switch (style) {
             case 1: t = length(d) / (max(halfSize.x, halfSize.y) * scale); break;
-            case 2: t = fract(atan2(-projected.y, projected.x) / (2.0 * M_PI_F) + 1.0) / scale; break;
+            case 2: t = fract(atan2((flags & 128) ? projected.y : -projected.y, projected.x) / (2.0 * M_PI_F) + 1.0) / scale; break;
             case 3: t = abs(projected.x) / radius.x; break;
             case 4: t = (abs(projected.x) + abs(projected.y)) / max(radius.x, radius.y); break;
             default: t = 0.5 + 0.5 * projected.x / radius.x; break;
         }
-        return e.flags & 16 ? 1.0 - t : t;
+        return flags & 16 ? 1.0 - t : t;
+    }
+
+    inline float2 style_gradient_position(int2 p, uint factor, float4 canvas) {
+        float2 start = float2(p) * float(factor);
+        float2 end = start + float(factor);
+        float2 limit = canvas.xy + canvas.zw;
+        // Sample the center of a reduced cell, including a partial right or bottom edge.
+        end = select(end, min(end, limit), start < limit);
+        return 0.5 * (start + end);
+    }
+
+    inline float style_gradient_dither(float t, float2 position, uint flags, uint seed) {
+        if (flags & 64) t += (chroma_dissolve_noise(uint2(int2(floor(position))), seed) - 0.5) / 255.0;
+        return t;
+    }
+
+    struct GradientFillArguments {
+        float4 bounds;
+        float4 canvas;
+        float4 gradient;
+        float2 offset;
+        int2 origin;
+        int style;
+        uint flags;
+        uint seed;
+        uint factor;
+    };
+
+    kernel void chroma_gradient_fill(texture2d<float, access::write> output [[texture(0)]],
+                                     constant GradientFillArguments &u [[buffer(0)]],
+                                     device const float4 *ramp [[buffer(1)]],
+                                     uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
+        int2 p = int2(gid) + u.origin;
+        float2 position = style_gradient_position(p, u.factor, u.canvas);
+        float t = style_gradient_coordinate(position, u.bounds, u.gradient, u.style, u.flags, u.offset);
+        t = style_gradient_dither(t, position, u.flags, u.seed);
+        float4 color = style_gradient(t, ramp);
+        output.write(float4(color.rgb * color.a, color.a), gid);
     }
 
     inline float4 style_over(float4 s, float4 d) { return s + d * (1.0 - s.a); }
@@ -345,13 +384,14 @@ extension ShaderSources {
                 if (e.gradientIndex >= 0) {
                     float jitter = chroma_dissolve_noise(uint2(p), u.seed ^ (uint(e.kind) * 0x85ebca6bu));
                     float t = 1.0 - style_contour(strength, e, curves) + (jitter - 0.5) * e.geometry.w;
-                    color = style_gradient(t, e, gradient);
+                    color = style_gradient(t, gradient + e.gradientIndex);
                 }
             } else if (e.gradientIndex >= 0) {
                 float4 bounds = e.flags & 32 ? u.layerBounds : u.bounds;
-                float t = style_gradient_coordinate(float2(p) + 0.5, bounds, e);
-                if (e.flags & 64) t += (noise - 0.5) / 255.0;
-                color = style_gradient(t, e, gradient);
+                float2 position = style_gradient_position(p, u.factor, u.bounds);
+                float t = style_gradient_coordinate(position, bounds, e.gradient, e.gradientStyle, e.flags, float2(0.0));
+                t = style_gradient_dither(t, position, e.flags, u.seed ^ (uint(e.kind) * 0x9e3779b9u));
+                color = style_gradient(t, gradient + e.gradientIndex);
             }
 
             if (e.kind == stroke) {

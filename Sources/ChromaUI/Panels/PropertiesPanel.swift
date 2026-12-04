@@ -32,7 +32,7 @@ enum PropertiesEditors {
             if let board = g.artboard {
                 ArtboardProperties(layerID: layer.id, board: board, lockReason: EditorSession.artboardLockReason(layer))
             }
-        case .pixels, .inks:
+        case .pixels, .inks, .gradientFill:
             EmptyView()
         }
     }

@@ -5,7 +5,7 @@ package struct CPUComposite: Sendable {
     private let mode: ColorMode
 
     package init(_ document: Document) {
-        stack = Self.prepare(document.layers, profile: document.colorProfile,
+        stack = Self.prepare(document.layers, bounds: document.bounds, profile: document.colorProfile,
                              range: .init(pixelFormat: document.pixelFormat), depth: document.bitDepth)
         mode = document.colorMode
     }
@@ -27,6 +27,7 @@ package struct CPUComposite: Sendable {
         enum Content: Sendable {
             case raster(RasterContent, IntRect)
             case solid(SIMD4<Float>)
+            case gradient(GradientFillSampler, IntRect)
             case adjustment(AdjustmentMath.Transform, identity: Bool)
             case group([Chain])
             case artboard(Artboard, [Chain])
@@ -40,7 +41,7 @@ package struct CPUComposite: Sendable {
         let seed: UInt32
         let range: AdjustmentMath.Range
 
-        init?(_ layer: Layer, profile: WorkingColorProfile, range: AdjustmentMath.Range, depth: BitDepth) {
+        init?(_ layer: Layer, bounds: IntRect, profile: WorkingColorProfile, range: AdjustmentMath.Range, depth: BitDepth) {
             let opacity = clamp(layer.opacity * layer.fillOpacity, 0, 1)
             guard layer.isVisible, opacity > 0 else { return nil }
             switch layer.content {
@@ -48,12 +49,13 @@ package struct CPUComposite: Sendable {
                 guard let bounds = raster.surface.allocatedBounds else { return nil }
                 content = .raster(raster, bounds.offset(by: raster.offset))
             case .solidColor(let color): content = .solid(color.premultiplied)
+            case .gradientFill(let fill): content = .gradient(fill.sampler(in: bounds, for: layer), bounds)
             case .adjustment(let adjustment):
                 let resolved = adjustment.resolved(for: profile)
                 content = .adjustment(AdjustmentMath.prepare(resolved, range: range),
                                       identity: range == .unbounded && AdjustmentMath.isUnboundedIdentity(resolved))
             case .group(let group):
-                let children = CPUComposite.prepare(group.children, profile: profile, range: range, depth: depth)
+                let children = CPUComposite.prepare(group.children, bounds: bounds, profile: profile, range: range, depth: depth)
                 if let artboard = group.artboard { content = .artboard(artboard, children) }
                 else { content = .group(children) }
             case .inks: return nil
@@ -70,6 +72,7 @@ package struct CPUComposite: Sendable {
             switch content {
             case .raster(let raster, let bounds): bounds.contains(point) ? raster.pixel(atDocument: point) : .zero
             case .solid(let color): color
+            case .gradient(let fill, let bounds): bounds.contains(point) ? fill.color(at: point).premultiplied : .zero
             case .group(let children): CPUComposite.composite(children, at: point, over: .zero)
             case .artboard(let board, let children):
                 board.rect.contains(point)
@@ -115,7 +118,7 @@ package struct CPUComposite: Sendable {
         }
     }
 
-    private static func prepare(_ layers: [Layer], profile: WorkingColorProfile,
+    private static func prepare(_ layers: [Layer], bounds: IntRect, profile: WorkingColorProfile,
                                 range: AdjustmentMath.Range, depth: BitDepth) -> [Chain] {
         var chains: [Chain] = []
         var index = 0
@@ -124,8 +127,8 @@ package struct CPUComposite: Sendable {
             index += 1
             let firstClip = index
             while index < layers.count && layers[index].isClippingMask { index += 1 }
-            guard let node = Node(base, profile: profile, range: range, depth: depth) else { continue }
-            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, profile: profile, range: range, depth: depth) }
+            guard let node = Node(base, bounds: bounds, profile: profile, range: range, depth: depth) else { continue }
+            let clips = base.kind == .adjustment ? [] : layers[firstClip..<index].compactMap { Node($0, bounds: bounds, profile: profile, range: range, depth: depth) }
             chains.append(Chain(base: node, clips: clips))
         }
         return chains

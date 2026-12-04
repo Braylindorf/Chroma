@@ -305,6 +305,9 @@ private extension Layer {
         case .solidColor(let color):
             let value = projection.color(color)
             if value != color { content = .solidColor(value); changed = true }
+        case .gradientFill(let fill):
+            let value = fill.mappingColors(projection.color)
+            if value != fill { content = .gradientFill(value); changed = true }
         case .adjustment(let adjustment):
             if case .adjustment(let old)? = baseline?.content, old == adjustment { break }
             let value = adjustment.mappingColors(projection.color)

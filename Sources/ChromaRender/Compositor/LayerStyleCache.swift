@@ -16,6 +16,7 @@ final class LayerStyleCache {
     struct TileKey: Hashable {
         let layer: LayerID
         let rect: IntRect
+        var isFill = false
     }
 
     struct Geometry {
@@ -23,6 +24,12 @@ final class LayerStyleCache {
         let masks: (any MTLTexture)?
         var residency: [Metal4Residency.Lease] = []
         var bytes: Int { source.texture.allocatedSize + (masks?.allocatedSize ?? 0) }
+    }
+
+    struct Fill {
+        let value: GradientFill
+        let bounds: IntRect
+        let table: [SIMD4<Float>]
     }
 
     private struct Entry {
@@ -39,6 +46,7 @@ final class LayerStyleCache {
     private var entries: [TileKey: Entry] = [:]
     private var boundsCache: [LayerID: [TileCoord: TileBounds]] = [:]
     private(set) var parameters: [LayerID: LayerStyleParameters] = [:]
+    private(set) var fills: [LayerID: Fill] = [:]
     private(set) var alignments: [LayerID: IntRect] = [:]
     private(set) var dirtyPadding = 0
     private(set) var canvas: IntRect = .zero
@@ -56,6 +64,7 @@ final class LayerStyleCache {
     func removeAll() {
         entries.removeAll()
         parameters.removeAll()
+        fills.removeAll()
         boundsCache.removeAll()
         alignments.removeAll()
         bytes = 0
@@ -78,6 +87,8 @@ final class LayerStyleCache {
         let canvas = grid.covering(documentBounds)
         self.canvas = canvas
         var active = Set<LayerID>()
+        var activeFills = Set<LayerID>()
+        var fillAlignmentChanged = false
         var compositionPadding = 0
         dirtyPadding = 0
 
@@ -85,6 +96,22 @@ final class LayerStyleCache {
             for node in nodes where node.isDrawn {
                 let layer = node.layer
                 var padding = 0
+                if node.includesLayer, case .gradientFill(let fill) = layer.content {
+                    let id = layer.id
+                    var source = layer
+                    if let mask = node.transformedVectorMask { source.vectorMask = mask }
+                    let bounds = fill.bounds(in: documentBounds, for: source)
+                    let previous = fills[id]
+                    if previous?.value != fill || previous?.bounds != bounds {
+                        if let previous, previous.bounds != bounds { fillAlignmentChanged = true }
+                        let table: [SIMD4<Float>]
+                        if let previous, previous.value.gradient == fill.gradient { table = previous.table }
+                        else { table = fill.gradient.lut().map(\.simd) }
+                        fills[id] = Fill(value: fill, bounds: bounds, table: table)
+                        for key in entries.keys where key.layer == id { remove(key) }
+                    }
+                    activeFills.insert(id)
+                }
                 if node.includesLayer, layer.kind != .adjustment, let style = layer.style, style.hasVisibleEffects {
                     let id = layer.id
                     if parameters[id]?.style != style || parameters[id]?.light != light {
@@ -102,7 +129,8 @@ final class LayerStyleCache {
         visit(plan, ancestorPadding: 0)
         domain = (effectDomain.map(grid.covering) ?? canvas).insetBy(dx: -compositionPadding, dy: -compositionPadding)
         for id in parameters.keys where !active.contains(id) { parameters[id] = nil }
-        for key in entries.keys where !active.contains(key.layer) { remove(key) }
+        for id in fills.keys where !activeFills.contains(id) { fills[id] = nil }
+        for key in entries.keys where !(key.isFill ? activeFills : active).contains(key.layer) { remove(key) }
 
         let previous = alignments
         alignments.removeAll(keepingCapacity: true)
@@ -110,14 +138,14 @@ final class LayerStyleCache {
         func align(_ nodes: [RenderLayer]) {
             for node in nodes where node.isDrawn {
                 if parameters[node.layer.id]?.needsAlignedBounds == true {
-                    alignments[node.layer.id] = contentBounds(node, measured: &measured).map(grid.covering) ?? canvas
+                    alignments[node.layer.id] = contentBounds(node, measured: &measured) ?? documentBounds
                 }
                 align(node.children)
             }
         }
         align(plan)
         for id in boundsCache.keys where !measured.contains(id) { boundsCache[id] = nil }
-        return alignments != previous
+        return fillAlignmentChanged || alignments != previous
     }
 
     /// A styled layer draws its own content over full effect tiles with a halo.
@@ -159,6 +187,9 @@ final class LayerStyleCache {
         }
 
         if case .solidColor(let color) = layer.content, color.a > 0 { return documentBounds }
+        if case .gradientFill(let fill) = layer.content, fill.gradient.stops.contains(where: { $0.color.a > 0 }) {
+            return documentBounds
+        }
         if let board = layer.artboard, board.background.color.a > 0 { return board.rect.intersection(documentBounds) }
         var bounds: IntRect?
         var base: IntRect?

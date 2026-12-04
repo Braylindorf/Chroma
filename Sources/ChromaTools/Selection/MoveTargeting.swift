@@ -31,15 +31,20 @@ public enum MoveTargeting {
     public static func autoSelectTarget(in doc: Document, at point: IntPoint, options: SelectionOptions) -> Target? {
         guard options.autoSelectLayer, doc.selection == nil,
               doc.activeLayer?.artboard?.rect.contains(point) != true else { return nil }
-        return target(in: doc.layers, at: point, mode: options.autoSelectTarget)
+        return target(in: doc.layers, at: point, mode: options.autoSelectTarget, documentBounds: doc.bounds)
     }
 
     /// The topmost visible layer with pixels at `point`, resolved to its outermost group in `.group` mode.
     /// Artboards are not groups here: Group picks the outermost group inside the board, and a layer that is in
     /// no group is picked itself.
     public static func target(in layers: [Layer], at point: IntPoint, mode: AutoSelectTarget) -> Target? {
+        target(in: layers, at: point, mode: mode, documentBounds: nil)
+    }
+
+    public static func target(in layers: [Layer], at point: IntPoint, mode: AutoSelectTarget,
+                              documentBounds: IntRect?) -> Target? {
         var path: [Layer] = []
-        guard hit(in: layers, at: point, path: &path), let leaf = path.last else { return nil }
+        guard hit(in: layers, at: point, path: &path, documentBounds: documentBounds), let leaf = path.last else { return nil }
         let ancestors = path.dropLast()
         if mode == .group, let i = ancestors.firstIndex(where: { $0.isGroup && $0.artboard == nil }) {
             return Target(id: path[i].id, ancestors: path[..<i].map(\.id))
@@ -49,7 +54,7 @@ public enum MoveTargeting {
 
     /// Depth-first from the top of the stack; on a hit, `path` holds the hit layer and its ancestors, outermost
     /// first. Reads one pixel (and one mask code) per layer whose subtree it enters: a dictionary lookup each.
-    private static func hit(in layers: [Layer], at point: IntPoint, path: inout [Layer]) -> Bool {
+    private static func hit(in layers: [Layer], at point: IntPoint, path: inout [Layer], documentBounds: IntRect?) -> Bool {
         var clipShows: Bool?   // whether the base of the clipping chain being walked shows its clipped layers here
         for (i, layer) in layers.enumerated().reversed() {
             let isClipped = i > 0 && layer.isClippingMask
@@ -58,7 +63,7 @@ public enum MoveTargeting {
             if isClipped {
                 let shows = clipShows ?? base(below: i, in: layers).map { base in
                     var covered: [Layer] = []
-                    return showsClippedLayers(base) && hit(in: [base], at: point, path: &covered)
+                    return showsClippedLayers(base) && hit(in: [base], at: point, path: &covered, documentBounds: documentBounds)
                 } ?? false
                 clipShows = shows
                 guard shows else { continue }
@@ -66,10 +71,12 @@ public enum MoveTargeting {
             guard LayerCoverage(layer).revealsPixel(at: point) else { continue }
             if let board = layer.artboard, !board.rect.contains(point) { continue }
             path.append(layer)
-            if let children = layer.children, hit(in: children, at: point, path: &path) { return true }
+            if let children = layer.children, hit(in: children, at: point, path: &path, documentBounds: documentBounds) { return true }
             if let board = layer.artboard, board.background.color.a > 0 { return true }
             if layer.raster?.pixel(atDocument: point).w ?? 0 > 0 { return true }
             if case .solidColor(let color) = layer.content, color.a > 0 { return true }
+            if case .gradientFill(let fill) = layer.content, let documentBounds,
+               fill.covers(point, in: documentBounds, for: layer) { return true }
             path.removeLast()
         }
         return false
@@ -111,7 +118,7 @@ public enum MoveTargeting {
                 return r?.union(b) ?? b
             }
         }
-        if case .solidColor = layer.content { return documentBounds.cgRect }
+        if layer.kind == .solidColor || layer.kind == .gradientFill { return documentBounds.cgRect }
         guard let raster = layer.raster else { return nil }
         return opaqueBounds(of: raster)?.cgRect
     }

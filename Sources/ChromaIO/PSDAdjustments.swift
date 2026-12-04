@@ -11,6 +11,10 @@ enum PSDAdjustments {
             let descriptor = try PSDDescriptor.readVersioned(&data)
             return descriptor.object("Clr ").flatMap(rgb).map(LayerContent.solidColor)
         }
+        if key == "GdFl" {
+            let descriptor = try PSDDescriptor.readVersioned(&data)
+            return PSDEffects.gradientFill(descriptor).map(LayerContent.gradientFill)
+        }
         let adjustment: Adjustment
         switch key {
         case "brit":

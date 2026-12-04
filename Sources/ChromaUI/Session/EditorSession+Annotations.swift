@@ -53,7 +53,7 @@ extension EditorSession {
             return
         }
         switch layer.content {
-        case .adjustment, .solidColor:
+        case .adjustment, .solidColor, .gradientFill:
             guard layer.mask != nil || layer.vectorMask != nil else {
                 showMessage("“\(layer.name)” has no pixels to rotate.")
                 return

@@ -84,7 +84,8 @@ extension ImageOps {
         var success = true
         walk(&result.layers) { layer in
             guard success else { return }
-            let exactFill = !rotation.isQuarterTurn && boundSolidFill(&layer, to: doc)
+            let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
+            let exactFill = !rotation.isQuarterTurn && boundCanvasFill(&layer, to: doc)
             if var board = layer.artboard {
                 let aligned = IntRect(enclosing: board.rect.cgRect.applying(rotation.transform))
                 let shifted = aligned.cgRect.applying(shift)
@@ -151,6 +152,7 @@ extension ImageOps {
                 mask.touch()
                 layer.mask = mask
             }
+            mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: transform)
         }
         guard success else { return nil }
         if let selection = doc.selection {

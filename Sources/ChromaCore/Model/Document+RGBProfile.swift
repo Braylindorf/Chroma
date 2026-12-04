@@ -70,6 +70,7 @@ private struct WorkingProfileEdit {
         try layer.withRaster { try raster(&$0.surface) }
         switch layer.content {
         case .solidColor(let fill): layer.content = .solidColor(try color(fill))
+        case .gradientFill(let fill): layer.content = .gradientFill(try fill.mappingColors(color))
         case .text(let text, let rendered):
             layer.content = .text(try text.mappingColors(color), rendered: rendered)
         case .shape(var shape, let rendered):

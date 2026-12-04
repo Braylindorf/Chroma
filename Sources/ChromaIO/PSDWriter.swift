@@ -11,6 +11,7 @@ enum PSDWriter {
         let bounds: IntRect
         let raster: RasterContent?
         let solid: RGBA?
+        let gradient: GradientFillSampler?
         let inks: CMYKRaster?
         let mask: LayerMask?
 
@@ -27,11 +28,11 @@ enum PSDWriter {
             }
             let bounds = self.bounds
             let labLayer: PSDMergedChannels?
-            if layout.lab != nil, !bounds.isEmpty, raster != nil || solid != nil {
-                let raster = self.raster, solid = self.solid
+            if layout.lab != nil, !bounds.isEmpty, raster != nil || solid != nil || gradient != nil {
+                let raster = self.raster, solid = self.solid, gradient = self.gradient
                 labLayer = try PSDMergedChannels(labLayer: bounds, layout: layout, large: large) { x, y in
                     if let raster { return LabFileSamples.straightPixel(raster, x: x, y: y) }
-                    return solid?.withAlpha(1) ?? .clear
+                    return gradient?.color(at: IntPoint(x: x, y: y)) ?? solid?.withAlpha(1) ?? .clear
                 }
             } else {
                 labLayer = nil
@@ -59,6 +60,13 @@ enum PSDWriter {
                             layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
                                 raster.pixel(atDocument: IntPoint(x: bounds.x + $0, y: bounds.y + row))
                             }
+                        }
+                    }
+                } else if let gradient {
+                    length = try PSDChannelWriter.write(to: file, rowBytes: layout.rowBytes(bounds.width),
+                                                        rows: bounds.height, count: 1, large: large) { _, row, output in
+                        layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
+                            gradient.color(at: IntPoint(x: bounds.x + $0, y: bounds.y + row)).premultiplied
                         }
                     }
                 } else if let solid {
@@ -299,7 +307,13 @@ enum PSDWriter {
                                       into records: inout [Record]) throws {
         for original in layers {
             var layer = original
-            if layer.vectorMask?.affectsCoverage == true {
+            let vectorBlock: Data?
+            if layer.kind == .gradientFill, let vector = layer.vectorMask {
+                vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size)
+            } else {
+                vectorBlock = nil
+            }
+            if vectorBlock == nil, layer.vectorMask?.affectsCoverage == true {
                 layer.mask = try LayerCoverage(layer).rasterized(word: layout.depth >= 16)
             }
             let blocks: [(String, Data)]
@@ -311,6 +325,11 @@ enum PSDWriter {
                 }
             } else if case .solidColor(let color) = layer.content {
                 blocks = [("SoCo", PSDAdjustments.solid(layout.descriptorColor(color)))]
+            } else if case .gradientFill(let fill) = layer.content {
+                guard fill.isValid else { throw IOError.writeFailed("invalid gradient fill") }
+                let encoded = layout.gray == nil ? fill : fill.mappingColors(layout.descriptorColor)
+                let gradientBlock = ("GdFl", PSDEffects.writeGradientFill(encoded))
+                blocks = vectorBlock.map { [gradientBlock, ("vmsk", $0)] } ?? [gradientBlock]
             } else {
                 blocks = []
             }
@@ -331,6 +350,7 @@ enum PSDWriter {
             } else {
                 let bounds: IntRect
                 var solid: RGBA?
+                var gradient: GradientFillSampler?
                 var fillOpacity = layer.fillOpacity
                 let raster = layer.raster
                 if let inks = layer.inkRaster {
@@ -341,11 +361,14 @@ enum PSDWriter {
                     bounds = canvas
                     solid = color
                     fillOpacity *= color.a
+                } else if case .gradientFill(let fill) = layer.content {
+                    bounds = canvas
+                    gradient = fill.sampler(in: canvas, for: original)
                 } else {
                     bounds = .zero
                 }
                 if !bounds.isEmpty { try checkRaster(bounds) }
-                records.append(try record(layer, bounds: bounds, raster: raster, solid: solid,
+                records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient,
                                           layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks))
             }
         }
@@ -359,7 +382,7 @@ enum PSDWriter {
     }
 
     private static func record(_ layer: Layer, bounds: IntRect = .zero, raster: RasterContent? = nil,
-                               solid: RGBA? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
+                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
                                blocks: [(String, Data)] = []) throws -> Record {
         var channels = layout.layerChannels
         var maskData = Data()
@@ -425,7 +448,7 @@ enum PSDWriter {
         fields.append(flags)
         fields.append(0)
         try fields.appendSized(extra)
-        return Record(fields: fields, bounds: bounds, raster: raster, solid: solid, inks: layer.inkRaster,
+        return Record(fields: fields, bounds: bounds, raster: raster, solid: solid, gradient: gradient, inks: layer.inkRaster,
                       mask: layer.mask)
     }
 

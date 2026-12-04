@@ -43,6 +43,63 @@ enum PSDPathResources {
         return path
     }
 
+    /// A single nonzero-winding component is representable as a Chroma vector mask.
+    /// Inversion and Boolean operations require the file's cached coverage.
+    static func vectorMask(_ body: inout ByteReader, size: IntSize) throws -> VectorMask? {
+        guard try body.u32() == 3 else { return nil }
+        let flags = try body.u32()
+        guard flags & ~6 == 0, body.remaining.isMultiple(of: recordBytes) else { return nil }
+        var check = body
+        var started = false
+        while check.remaining > 0 {
+            var record = try check.section(recordBytes)
+            switch try record.u16() {
+            case 0, 3:
+                let count = try record.u16()
+                let operation = try record.i16()
+                guard count > 0, started ? operation == -1 : (operation == -1 || operation == 1),
+                      try record.u16() == 2 else { return nil }
+                started = true
+                try check.skip(count * recordBytes)
+            case 6: break
+            case 8:
+                guard try record.u16() == 0 else { return nil }
+            default: return nil
+            }
+        }
+        guard started else { return nil }
+        var path = try read(&body, name: "Vector Mask", size: size)
+        // A fixed-point rounding error at an integer edge can change the enclosing
+        // pixel bounds and shift a layer-aligned gradient across the entire mask.
+        func snap(_ point: CGPoint) -> CGPoint {
+            func coordinate(_ value: Double, extent: Int) -> Double {
+                let integral = value.rounded()
+                return abs(value - integral) <= Double(extent) / (2 * scale) ? integral : value
+            }
+            return CGPoint(x: coordinate(point.x, extent: size.width), y: coordinate(point.y, extent: size.height))
+        }
+        for i in path.subpaths.indices {
+            for j in path.subpaths[i].anchors.indices {
+                var anchor = path.subpaths[i].anchors[j]
+                anchor.point = snap(anchor.point)
+                anchor.inHandle = snap(anchor.inHandle)
+                anchor.outHandle = snap(anchor.outHandle)
+                path.subpaths[i].anchors[j] = anchor
+            }
+        }
+        return VectorMask(path: path, isEnabled: flags & 4 == 0, isLinked: flags & 2 == 0)
+    }
+
+    static func writeVectorMask(_ mask: VectorMask, size: IntSize) throws -> Data? {
+        guard let path = mask.affinePath, !path.isEmpty else { return nil }
+        var data = Data()
+        data.appendBE(UInt32(3))
+        let flags: UInt32 = (mask.isLinked ? 0 : 2) | (mask.isEnabled ? 0 : 4)
+        data.appendBE(flags)
+        data.append(try write(path, size: size))
+        return data
+    }
+
     private static func readPoint(_ body: inout ByteReader, size: IntSize) throws -> CGPoint {
         let y = Double(try body.i32()) / scale * Double(size.height)
         let x = Double(try body.i32()) / scale * Double(size.width)

@@ -108,8 +108,10 @@ public enum ImageOps {
             out.selection = cropped.isEmpty ? nil : cropped
         }
         let colorSpace = doc.colorSpace
+        let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
         let bounds = out.bounds
         walk(&out.layers) { layer in
+            let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
             if var board = layer.artboard {
                 board.rect = board.rect.offset(by: delta)
                 layer.artboard = board
@@ -130,8 +132,8 @@ public enum ImageOps {
                     layer.mask = mask
                 }
             }
+            mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: shift)
         }
-        let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
         out.guides = mappedGuides(doc.guides, by: shift)
         out.mapAnnotations(by: shift)
         return out
@@ -191,6 +193,7 @@ public enum ImageOps {
         let plane = closedPath(corners)
         let source = IntRect(enclosing: boundingRect(corners)).intersection(doc.bounds)
         var rasterized = false
+        var bakedGradient = false
         func rectify(_ layer: inout Layer) throws {
             guard shouldContinue() else { throw CancellationError() }
             if var board = layer.artboard {
@@ -205,12 +208,24 @@ public enum ImageOps {
                 layer.content = .pixels(raster)
                 rasterized = true
             }
+            let gradientFormat: PixelFormat?
+            if case .gradientFill(let fill) = layer.content {
+                layer.content = .pixels(fill.raster(in: source, referenceCanvas: doc.bounds, for: layer, format: .rgba32f))
+                gradientFormat = doc.pixelFormat == .rgba16u ? .rgba32f : doc.pixelFormat
+                bakedGradient = true
+            } else {
+                gradientFormat = nil
+            }
             try layer.withPixels { raster in
                 guard let warped = ImageResampler.raster(raster, source: source, mapping: mapping, interpolation: interpolation,
-                                                         clip: output, sourcePlane: plane, shouldContinue: shouldContinue) else {
+                                                         clip: output, format: gradientFormat, sourcePlane: plane,
+                                                         shouldContinue: shouldContinue) else {
                     throw PerspectiveCropError(reason: "Couldn’t resample the crop at the requested size.")
                 }
                 raster = warped
+                if gradientFormat != nil, doc.pixelFormat == .rgba16u {
+                    raster.surface = raster.surface.converted(to: .rgba16u)
+                }
             }
             guard VectorMaskGeometry.apply(&layer, mapping: mapping) else {
                 throw PerspectiveCropError(reason: "The perspective crop would send the vector mask outside the supported coordinates.")
@@ -271,6 +286,7 @@ public enum ImageOps {
         }
         var notices: [String] = []
         if rasterized { notices.append("Rasterized text and shape layers.") }
+        if bakedGradient { notices.append("Rasterized gradient fill layers.") }
         if result.guides.count < doc.guides.count { notices.append("Removed guides that no longer fit the canvas axes.") }
         if let transform = mapping.affine {
             result.paths = doc.paths.map { $0.applying(transform) }
@@ -338,8 +354,11 @@ public enum ImageOps {
             for id in ids {
                 var mapped = true
                 out.updateLayer(id) {
+                    let oldGradientBounds = gradientBounds($0, in: doc.bounds)
                     mapped = mapLayer(&$0, mapping: mapping, interpolation: .nearestNeighbor, area: false,
                                       colorSpace: colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
+                    mapGradient(&$0, from: oldGradientBounds, newCanvas: doc.bounds,
+                                by: mapping.affine ?? .identity)
                 }
                 if !mapped { return nil }
             }
@@ -370,13 +389,17 @@ public enum ImageOps {
         var out = doc
         var mappedAll = true
         out.updateLayer(id) { layer in
+            let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
             mappedAll = mapLayer(&layer, mapping: mapping, interpolation: interpolation, area: false,
                                  colorSpace: doc.colorSpace, format: doc.pixelFormat)
+            mapGradient(&layer, from: oldGradientBounds, newCanvas: doc.bounds, by: affine)
             layer.withChildren { children in
                 walk(&children) {
                     if mappedAll {
+                        let oldGradientBounds = gradientBounds($0, in: doc.bounds)
                         mappedAll = mapLayer(&$0, mapping: mapping, interpolation: interpolation, area: false,
                                              colorSpace: doc.colorSpace, format: doc.pixelFormat)
+                        mapGradient(&$0, from: oldGradientBounds, newCanvas: doc.bounds, by: affine)
                     }
                 }
             }
@@ -459,17 +482,22 @@ public enum ImageOps {
            !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return nil }
         var out = doc
         out.size = size
+        let bounds = out.bounds
         let colorSpace = doc.colorSpace
         var mappedAll = true
         walk(&out.layers) { layer in
             guard mappedAll else { return }
-            let rasterizingExactFill = boundedSolidFills && boundSolidFill(&layer, to: doc)
+            let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
+            let rasterizingExactFill = boundedSolidFills && boundCanvasFill(&layer, to: doc)
             if var board = layer.artboard, let affine = mapping.affine {
                 board.rect = IntRect(enclosing: board.rect.cgRect.applying(affine))
                 layer.artboard = board
             }
             mappedAll = mapLayer(&layer, mapping: mapping, interpolation: interpolation, area: area,
                                  colorSpace: colorSpace, format: doc.pixelFormat, scale: scale)
+            if let affine = mapping.affine {
+                mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: affine)
+            }
             if rasterizingExactFill { layer.withPixels { $0.surface = $0.surface.converted(to: .rgba16u) } }
         }
         guard mappedAll else { return nil }
@@ -484,7 +512,11 @@ public enum ImageOps {
     }
 
     /// Makes a canvas-spanning fill finite before rotating it onto transparent corners.
-    static func boundSolidFill(_ layer: inout Layer, to doc: Document) -> Bool {
+    static func boundCanvasFill(_ layer: inout Layer, to doc: Document) -> Bool {
+        if case .gradientFill(let fill) = layer.content {
+            layer.content = .pixels(fill.raster(in: doc.bounds, for: layer, format: .rgba32f))
+            return doc.pixelFormat == .rgba16u
+        }
         guard case .solidColor(let color) = layer.content else { return false }
         let exact = doc.pixelFormat == .rgba16u
         if doc.pixelFormat == .rgba32f || exact {
@@ -495,6 +527,18 @@ public enum ImageOps {
             layer.content = .pixels(doc.makeRaster(PixelBuffer(width: doc.size.width, height: doc.size.height, fill: color)))
         }
         return exact
+    }
+
+    static func gradientBounds(_ layer: Layer, in canvas: IntRect) -> IntRect? {
+        guard case .gradientFill(let fill) = layer.content else { return nil }
+        return fill.bounds(in: canvas, for: layer)
+    }
+
+    static func mapGradient(_ layer: inout Layer, from oldBounds: IntRect?, newCanvas: IntRect,
+                            by transform: CGAffineTransform) {
+        guard let oldBounds, case .gradientFill(let fill) = layer.content else { return }
+        let newBounds = fill.bounds(in: newCanvas, for: layer)
+        layer.content = .gradientFill(fill.applying(transform, from: oldBounds, to: newBounds))
     }
 
     static func canMapExactMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {

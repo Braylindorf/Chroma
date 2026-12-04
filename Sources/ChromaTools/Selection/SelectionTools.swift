@@ -243,6 +243,10 @@ enum SelectionGesture {
         }
         guard let layer = ctx.document.activeLayer else { return nil }
         if case .solidColor(let color) = layer.content { return SelectionColors(fill: color, canvas: size, exact: exact) }
+        if case .gradientFill(let fill) = layer.content {
+            let format: PixelFormat = exact ? .rgba16u : .rgba8
+            return SelectionColors(raster: fill.raster(in: ctx.document.bounds, for: layer, format: format), canvas: size)
+        }
         guard let raster = layer.raster else {
             ctx.showMessage("“\(layer.name)” has no pixels to sample. Select a pixel layer or turn on Sample All Layers.")
             return nil

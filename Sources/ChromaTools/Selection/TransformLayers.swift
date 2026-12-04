@@ -69,6 +69,7 @@ struct TransformLayers {
                 let member = Member(layer: layer, isShown: shown)
                 // Adjustments and solid fills cover the canvas. Only their masks have a place on it.
                 let hasPlace = layer.kind != .adjustment && layer.kind != .solidColor
+                    && (layer.kind != .gradientFill || target == .canvasFlip)
                 if applies && (hasPlace || member.hasLinkedMask) {
                     if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
                     if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
@@ -89,11 +90,14 @@ struct TransformLayers {
         } else {
             try collect(doc.layers, insideSelection: false, visible: true)
         }
-        guard members.contains(where: \.canHaveBounds) else {
+        guard members.contains(where: {
+            $0.canHaveBounds || (target == .canvasFlip && $0.isShown && $0.layer.kind == .gradientFill)
+        }) else {
             let reason: String
             switch single?.kind {
             case .group: reason = "The group has no content to transform."
             case .adjustment: reason = "Adjustment layers have no content to transform."
+            case .gradientFill: reason = "Gradient fill layers have no pixels to transform. Rasterize the layer first."
             case .solidColor: reason = "Solid color layers have no bounds to transform."
             default: reason = selected.isEmpty ? "Select a layer to transform." : "The selected layers have no content to transform."
             }

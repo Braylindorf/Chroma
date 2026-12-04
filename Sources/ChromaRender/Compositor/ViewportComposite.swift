@@ -42,7 +42,7 @@ final class ViewportComposite {
                 }
                 return [Self(signature: LayerSignature(layer, light: light), versions: versions,
                              mask: mask, vectorMask: layer.vectorMask.flatMap { $0.affectsCoverage ? $0.revision : nil },
-                             alignment: styles.alignments[layer.id])]
+                             alignment: styles.fills[layer.id]?.bounds ?? styles.alignments[layer.id])]
                     + stack(node.children, within: region, styles: styles, light: light)
             }
         }

@@ -55,7 +55,7 @@ public enum SnapBoundsCache {
     /// groups and adjustments. Text and shape layers use their rendered pixels.
     public static func bounds(of layer: Layer, documentBounds: IntRect) -> CGRect? {
         if let board = layer.artboard { return board.rect.cgRect }
-        if case .solidColor = layer.content { return documentBounds.cgRect }
+        if layer.kind == .solidColor || layer.kind == .gradientFill { return documentBounds.cgRect }
         guard let raster = layer.raster, let r = bounds(of: raster) else { return nil }
         return r.cgRect
     }

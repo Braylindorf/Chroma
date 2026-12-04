@@ -150,11 +150,11 @@ final class PropertiesController {
         case .document(let n): s.body = .document(layerCount: n)
         case .pixels(let b): s.body = .pixels(b)
         case .group(let n): s.body = .group(name: layer.name, children: n, blend: layer.blendMode.displayName)
+        case .gradientFill: break
         case .adjustment, .text, .shape, .solidColor, .artboard: s.body = .editor(layer.id, layer.kind)
         }
         if let m = layer.mask {
-            let reason = InkOperation.maskApplication.reason(mode: d.colorMode, depth: d.bitDepth)
-                ?? (layer.kind == .pixels ? EditorSession.exactAlphaLockReason(layer) : "Only pixel layers can apply a mask.")
+            let reason = session.availability.applyMask(for: layer.id)
             s.mask = .init(isEnabled: m.isEnabled, applyReason: reason, paintsMask: session.paintTarget == .mask)
         }
         return s

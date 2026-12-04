@@ -254,8 +254,8 @@ final class CompositePass {
             try withScratch(overlap, format: format) { styled in
                 finish()
                 try pass.composite(geometry, style: style, layer: layer, over: target, into: styled,
-                                        region: overlap, bounds: styles.canvas,
-                                        alignment: styles.alignments[layer.id] ?? styles.canvas,
+                                        region: overlap, bounds: styles.documentBounds,
+                                        alignment: styles.alignments[layer.id] ?? styles.documentBounds, grid: cache.grid,
                                         clippedColors: clippedColors)
                 try apply(.blend, from: styled, to: target, region: overlap, layer: appearance)
             }
@@ -284,6 +284,29 @@ final class CompositePass {
             if !fill.isEmpty {
                 try apply(styled ? .blend : .replace, to: target, region: fill,
                           color: color.premultiplied, layer: styled ? layer : nil)
+            }
+        case .gradientFill:
+            if !styled && !styles.canvas.contains(region) { try apply(.replace, to: target, region: region) }
+            guard let fill = styles.fills[layer.id] else { return }
+            let visible = region.intersection(styles.canvas)
+            guard !visible.isEmpty else { return }
+            // Tiles are independent of siblings, masks, and partial composite regions.
+            let tileGrid = styles.effectTiles
+            for coord in TiledSurface.tileCoords(covering: tileGrid.documentRect(visible)) {
+                let tile = tileGrid.covering(TiledSurface.tileRect(coord)).intersection(styles.canvas)
+                let key = LayerStyleCache.TileKey(layer: layer.id, rect: tile, isFill: true)
+                let source: CompositePlane
+                if let cached = styles.lookup(key, dependencies: []) {
+                    source = cached.source
+                } else {
+                    let compute = try computeEncoder()
+                    source = try stylePass.gradientTile(fill, id: layer.id, region: tile, canvas: styles.documentBounds,
+                                                        grid: cache.grid, compute: compute)
+                    compute.setComputePipelineState(pipeline)
+                    styles.store(.init(source: source, masks: nil), for: key, dependencies: [])
+                }
+                try apply(styled ? .blend : .replace, from: source, to: target,
+                          region: tile.intersection(visible), layer: styled ? layer : nil)
             }
         default:
             if !styled { try apply(.replace, to: target, region: region) }
@@ -369,7 +392,7 @@ final class CompositePass {
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
-            && (float32Readback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix)
+            && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix)
         if floatMask {
             dispatchPipeline = try context.computePipeline("chroma_composite_float_mask")
             compute.setComputePipelineState(dispatchPipeline)

@@ -93,7 +93,7 @@ public enum ArtboardTools {
         }
         if let children = layer.children { return children.contains { overlaps($0, rect, canvas: canvas) } }
         switch layer.content {
-        case .adjustment, .solidColor:
+        case .adjustment, .solidColor, .gradientFill:
             guard let mask = layer.mask, mask.isEnabled, mask.defaultValue == 0 else { return canvas.intersects(rect) }
             return mask.bounds.offset(by: mask.origin).intersects(rect)
         default:

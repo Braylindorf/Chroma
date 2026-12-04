@@ -351,6 +351,9 @@ public extension EditorSession {
                         raster.surface = raster.surface.converted(to: format)
                     }
                     layer.content = .pixels(raster)
+                case .gradientFill(let fill):
+                    layer.content = .pixels(fill.raster(in: IntRect(size: size), for: l, format: format))
+                    if format == .rgba16u { layer.mask?.promoteTo16Bit() }
                 case .solidColor(let color) where format == .rgba16u || format == .rgba32f:
                     var raster = RasterContent(format: format)
                     raster.surface.fill(premultiplied: color.premultiplied, in: IntRect(size: size))
@@ -449,9 +452,19 @@ public extension EditorSession {
     func applyMask(_ id: LayerID) {
         guard document.colorMode != .cmyk || allows(.maskApplication) else { return }
         endPendingToolEdits()
-        guard let l = document.layer(id), let m = l.mask, l.kind == .pixels else { return }
-        if let reason = Self.exactAlphaLockReason(l) { showMessage(reason); return }
+        guard let l = document.layer(id), let m = l.mask else { return }
+        if let reason = availability.applyMask(for: id) { showMessage(reason); return }
         perform("Apply Layer Mask") { d in
+            if case .gradientFill(let fill) = l.content {
+                var pixelMaskOnly = l
+                pixelMaskOnly.vectorMask = nil
+                let raster = fill.raster(in: d.bounds, for: l, format: d.pixelFormat, applying: LayerCoverage(pixelMaskOnly))
+                d.updateLayer(id) {
+                    $0.content = .pixels(raster)
+                    $0.mask = nil
+                }
+                return
+            }
             d.updateLayer(id) { layer in
                 layer.withPixels { r in
                     if r.surface.format == .rgba16u {

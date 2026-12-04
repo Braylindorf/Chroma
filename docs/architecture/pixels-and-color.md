@@ -149,7 +149,7 @@ ColorSync fallback, even when `ProfileGate.decide` allows the destination. `LabP
 `InkColorTransform` can use ColorSync fallback.
 
 The device conversion transforms straight channels, including hidden color in integer tiles, and carries coverage
-separately. Editable colors in solid fills, artboards, text, shapes, color-bearing adjustments and effects follow
+separately. Editable colors in solid fills, Gradient Fill stops, artboards, text, shapes, color-bearing adjustments and effects follow
 the raster conversion. Blend modes, interpolation and adjustments evaluate in the working space, so the composite
 can change after conversion. `Exact16ColorConversion` handles packed tiles for profile changes, Lab projection and
 `RasterContent.transferring`. Its transfer path uses `ICCConversion.linearRGB` for owned transforms into linear

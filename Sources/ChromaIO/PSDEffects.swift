@@ -289,10 +289,37 @@ enum PSDEffects {
         return fields
     }
 
+    static func gradientFill(_ descriptor: PSDDescriptor) -> GradientFill? {
+        let form = descriptor.object("Grad")?.enumeration("GrdF")
+        guard form == nil || form == "CstS", let gradient = descriptor.gradient else { return nil }
+        let styleID = descriptor.enumeration("Type")
+        guard styleID == nil || choice(styleID, from: gradientStyles) != nil else { return nil }
+        let offset = descriptor.object("Ofst")
+        let reflected = descriptor.boolean("chromaReflectedAngle") ?? false
+        var fill = GradientFill(gradient: gradient, style: choice(styleID, from: gradientStyles) ?? .linear,
+                                angle: descriptor.angle("Angl") ?? 90,
+                                scale: (descriptor.scalar("Scl ") ?? 100) / 100,
+                                reverse: (descriptor.boolean("Rvrs") ?? false) != reflected,
+                                dither: descriptor.boolean("Dthr") ?? false,
+                                offset: SIMD2(offset?.scalar("Hrzn") ?? 0, offset?.scalar("Vrtc") ?? 0) / 100,
+                                alignWithLayer: descriptor.boolean("Algn") ?? true)
+        fill.reflectedAngle = reflected
+        return fill.isValid ? fill : nil
+    }
+
+    static func writeGradientFill(_ fill: GradientFill) -> Data {
+        let reflected = fill.style == .angle && fill.reflectedAngle
+        var fields = gradientFields(fill.gradient, style: fill.style, angle: fill.angle, align: fill.alignWithLayer,
+                                    scale: fill.scale, reverse: fill.reverse != reflected, dither: fill.dither,
+                                    displacement: fill.offset)
+        if reflected { fields.append(("chromaReflectedAngle", .boolean(true))) }
+        return PSDDescriptor(type: "null", entries: fields).versionedBytes()
+    }
+
     private static func gradientFields(_ gradient: Gradient, style: GradientStyle, angle degrees: Double,
                                        align: Bool = true, scale: Double = 1, reverse: Bool = false,
-                                       dither: Bool = false) -> [Entry] {
-        let offset = PSDDescriptor(type: "Pnt ", entries: [percent("Hrzn", 0), percent("Vrtc", 0)])
+                                       dither: Bool = false, displacement: SIMD2<Double> = .zero) -> [Entry] {
+        let offset = PSDDescriptor(type: "Pnt ", entries: [percent("Hrzn", displacement.x), percent("Vrtc", displacement.y)])
         return [("Grad", gradient.descriptorValue), ("Type", .enumeration("GrdT", gradientStyles[style] ?? "Lnr ")),
                 angle("Angl", degrees), percent("Scl ", scale), ("Algn", .boolean(align)),
                 ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))]

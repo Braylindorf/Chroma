@@ -247,9 +247,10 @@ public enum LayerContent: Sendable {
     case adjustment(Adjustment)
     /// Solid color fill layer covering the whole canvas.
     case solidColor(RGBA)
+    case gradientFill(GradientFill)
 }
 
-public enum LayerKind: String, Sendable, Codable { case pixels, text, shape, group, adjustment, solidColor }
+public enum LayerKind: String, Sendable, Codable { case pixels, text, shape, group, adjustment, solidColor, gradientFill }
 
 public struct Layer: Identifiable, Sendable {
     public var id: LayerID
@@ -294,6 +295,7 @@ public struct Layer: Identifiable, Sendable {
         case .group: .group
         case .adjustment: .adjustment
         case .solidColor: .solidColor
+        case .gradientFill: .gradientFill
         }
     }
     public var isGroup: Bool { if case .group = content { true } else { false } }

@@ -22,6 +22,19 @@ final class LayerStylePass {
         var count: UInt32
         var seed: UInt32
         var clippedColors: UInt32
+        var factor: UInt32
+    }
+
+    private struct GradientFillArguments {
+        var bounds: SIMD4<Float>
+        var canvas: SIMD4<Float>
+        var gradient: SIMD4<Float>
+        var offset: SIMD2<Float>
+        var origin: SIMD2<Int32>
+        var style: Int32
+        var flags: UInt32
+        var seed: UInt32
+        var factor: UInt32
     }
 
     private let context: MetalContext
@@ -29,6 +42,7 @@ final class LayerStylePass {
     private let float32: Bool
     private var scratch: [ScratchKey: any MTLTexture] = [:]
     private var gradients: [LayerID: any MTLBuffer] = [:]
+    private var fillRamps: [LayerID: any MTLBuffer] = [:]
     private var curves: (any MTLBuffer)?
     private var dummyMasks: (any MTLTexture)?
     private var blurTaps: [Float: [SIMD2<Float>]] = [:]
@@ -41,6 +55,31 @@ final class LayerStylePass {
 
     func sourceTexture(_ size: IntSize) throws -> any MTLTexture {
         try makeTexture(size, format: float32 ? .rgba32Float : .rgba16Float)
+    }
+
+    func gradientTile(_ fill: LayerStyleCache.Fill, id: LayerID, region: IntRect, canvas: IntRect,
+                      grid: DisplayGrid, compute: FrameComputeEncoder) throws -> CompositePlane {
+        let texture = try sourceTexture(region.size)
+        let ramp: any MTLBuffer
+        if let cached = fillRamps[id] {
+            ramp = cached
+        } else {
+            ramp = try buffer(fill.table)
+            fillRamps[id] = ramp
+        }
+        let direction = fill.value.direction
+        var args = GradientFillArguments(
+            bounds: Self.vector(fill.bounds), canvas: Self.vector(canvas),
+            gradient: SIMD4(direction.x, direction.y, Float(max(0.000001, fill.value.scale)), 0),
+            offset: SIMD2(Float(fill.value.offset.x), Float(fill.value.offset.y)),
+            origin: Self.vector(region.origin), style: fill.value.styleIndex,
+            flags: (fill.value.reverse ? 16 : 0) | (fill.value.dither ? 64 : 0) | (fill.value.reflectedAngle ? 128 : 0),
+            seed: fill.value.ditherSeed(for: id), factor: UInt32(grid.factor))
+        try run("chroma_gradient_fill", compute, size: region.size, textures: [texture]) {
+            try $0.setBytes(&args, length: MemoryLayout<GradientFillArguments>.stride, index: 0)
+            $0.setBuffer(ramp, offset: 0, index: 1)
+        }
+        return CompositePlane(texture: texture, origin: region.origin, residency: command.registerDisplayResource(texture))
     }
 
     private var matteFormat: MTLPixelFormat { float32 ? .r32Float : .r16Float }
@@ -94,7 +133,7 @@ final class LayerStylePass {
 
     func composite(_ geometry: LayerStyleCache.Geometry, style: LayerStyleParameters, layer: Layer,
                    over target: CompositePlane, into output: CompositePlane, region: IntRect,
-                   bounds: IntRect, alignment: IntRect, clippedColors: CompositePlane?) throws {
+                   bounds: IntRect, alignment: IntRect, grid: DisplayGrid, clippedColors: CompositePlane?) throws {
         let curves: any MTLBuffer
         if let cached = self.curves {
             curves = cached
@@ -121,7 +160,8 @@ final class LayerStylePass {
                                       clippedOrigin: Self.vector(clippedColors?.origin ?? .zero),
                                       bounds: Self.vector(bounds), layerBounds: Self.vector(alignment),
                                       fill: clamp(layer.fillOpacity, 0, 1), count: UInt32(style.effects.count),
-                                      seed: BlendMath.dissolveSeed(layer.id), clippedColors: clippedColors == nil ? 0 : 1)
+                                      seed: BlendMath.dissolveSeed(layer.id), clippedColors: clippedColors == nil ? 0 : 1,
+                                      factor: UInt32(grid.factor))
 
         guard let compute = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
         compute.label = "Chroma layer effect composite"

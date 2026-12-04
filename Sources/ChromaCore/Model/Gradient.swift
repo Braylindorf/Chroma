@@ -49,7 +49,8 @@ public struct Gradient: Codable, Sendable, Equatable, Hashable {
 
     /// Lookup table of `count` straight-alpha colors (for shaders and fast fills).
     public func lut(count: Int = 256) -> [RGBA] {
-        (0..<count).map { color(at: Float($0) / Float(max(count - 1, 1))) }
+        let sorted = stops.sorted { $0.location < $1.location }
+        return (0..<count).map { Self.color(at: Float($0) / Float(max(count - 1, 1)), sortedStops: sorted) }
     }
 }
 

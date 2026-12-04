@@ -142,6 +142,21 @@ unclipped and can serve as the base for the clips above it.
 samples for `TrimComposite` and the native PNG preview.
 Layer effects and native inks use their dedicated renderers.
 
+### Gradient Fill layers
+
+[`GradientFill`](../../Sources/ChromaCore/Model/GradientFill.swift) fills the canvas. Center offset is a
+fraction of the reference width and height. With layer alignment enabled, the reference is the canvas
+intersected with enabled finite mask bounds. A mask with nonzero outside coverage does not restrict
+the reference. A missing or empty intersection uses the canvas.
+
+The fill, Gradient Overlay and gradient strokes share the Metal gradient coordinate and Float32 lookup
+functions in `LayerStyleShaders`. Reduced display cells sample in document coordinates, and partial
+readback and export bands use the same origin. The screen uses the same half-float composite as other
+layers. Exact readback and export use Float32. `LayerStyleCache` owns the raw fill tiles and their ramp
+data. Their inputs are the fill settings, alignment, layer ID and display grid. The compositor blends
+the raw tiles through the normal layer path, so a sibling stroke and a mask edit that leaves alignment
+unchanged reuse the source. The CPU composite and explicit raster bakes sample the same Float32 table.
+
 ### Artboard scopes
 
 `CompositePass` renders an artboard's children and background into an isolated plane bounded by the

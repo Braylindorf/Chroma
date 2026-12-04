@@ -35,6 +35,14 @@ service fails inside the runner, use `--build-system native -Xswiftc -disable-sa
 and test. Access to platform tools and the GPU still depends on the runner. For scripts that invoke `swift` themselves, a local
 `swift` wrapper on `PATH` can pass these flags to `/usr/bin/swift`.
 
+## Gradient Fill rendering benchmark
+
+Build the release test bundle with `swift build -c release --build-tests --jobs 2 -Xswiftc -enable-testing`.
+Run `scripts/bench-lock.sh env CHROMA_BENCH_GRADIENT_FILL=1 swift test -c release --skip-build --jobs 2 --filter gradientFillPairedPanAndBrush`.
+Each `GRADIENT_PAIR` row reports the pair index followed by the solid and gradient pan medians and
+the solid and gradient brush-frame medians in milliseconds. Both use a 6000 × 4000 RGB8 canvas,
+the same viewport, and the same brush gesture.
+
 ## PSD and Lab files
 
 `PSDCorpusTests` runs when `Local/psd-corpus` exists in the checkout, or when `CHROMA_PSD_CORPUS` names that directory from another checkout.

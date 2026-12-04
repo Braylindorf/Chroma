@@ -290,6 +290,7 @@ struct LayerSignature: Equatable {
     var rasterOffset: IntPoint?
     var adjustment: Adjustment?
     var color: RGBA?
+    var gradientFill: GradientFill?
     var artboard: Artboard?
     var maskOrigin: IntPoint?
     var maskSize: IntSize?
@@ -311,6 +312,7 @@ struct LayerSignature: Equatable {
         rasterOffset = layer.raster?.offset
         if case .adjustment(let value) = layer.content { adjustment = value }
         if case .solidColor(let value) = layer.content { color = value }
+        if case .gradientFill(let value) = layer.content { gradientFill = value }
         maskOrigin = layer.mask?.origin
         maskSize = layer.mask?.size
         maskDefault = layer.mask?.defaultValue

@@ -212,7 +212,7 @@ public enum LayerAlignment {
             rect = group.children.reduce(CGRect.null) { union, child in
                 bounds(of: child, measurePixels: true).map { union.union($0) } ?? union
             }
-        case .inks, .adjustment, .solidColor:
+        case .inks, .adjustment, .solidColor, .gradientFill:
             // Adjustments and fills have no position, and native plates use a separate move path.
             return nil
         }

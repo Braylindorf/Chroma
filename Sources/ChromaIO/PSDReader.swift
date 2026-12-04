@@ -190,8 +190,9 @@ enum PSDReader {
         var style: LayerStyle?
         var artboard: Artboard?
         var usesCachedShape = false
+        var vectorMask: VectorMask?
 
-        init(_ source: inout ByteReader, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?) throws {
+        init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?) throws {
             bounds = try PSDStructure.rect(&source)
             let count = try source.u16()
             guard count <= 56 else { throw IOError.corrupt("invalid PSD layer channel count") }
@@ -223,7 +224,7 @@ enum PSDReader {
             try extra.skip((4 - (nameLength + 1) % 4) % 4)
 
             var effectBlocks: [String: ByteReader] = [:]
-            var hasVectorMask = false
+            var vectorMaskBlock: ByteReader?
             while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
                 var block = block
                 if nativeInks, !["luni", "iOpa", "lsct", "lsdk", "lspf", "lyid", "lclr", "fxrp", "lyvr",
@@ -238,7 +239,7 @@ enum PSDReader {
                     let unicode = try block.unicode()
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX": effectBlocks[key] = block
-                case "vmsk", "vsms": hasVectorMask = true
+                case "vmsk", "vsms": vectorMaskBlock = block
                 case "iOpa": fillOpacity = Float(try block.u8()) / 255
                 case "lsct", "lsdk":
                     divider = try block.u32()
@@ -258,6 +259,8 @@ enum PSDReader {
                             if let value = try PSDAdjustments.read(key, from: &block) {
                                 if let gray, case .solidColor(let color) = value {
                                     content = .solidColor(gray.chromeColor(color))
+                                } else if let gray, case .gradientFill(let fill) = value {
+                                    content = .gradientFill(fill.mappingColors(gray.chromeColor))
                                 } else {
                                     content = value
                                 }
@@ -271,9 +274,14 @@ enum PSDReader {
                 }
             }
             // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
-            if hasVectorMask, case .solidColor = content {
-                usesCachedShape = true
-                content = nil
+            if var block = vectorMaskBlock {
+                if case .gradientFill = content {
+                    vectorMask = try? PSDPathResources.vectorMask(&block, size: size)
+                    if vectorMask == nil { usesCachedShape = true; content = nil }
+                } else if case .solidColor = content {
+                    usesCachedShape = true
+                    content = nil
+                }
             }
             if let key = ["lmfx", "lfxs", "lfx2", "lrFX"].first(where: { effectBlocks[$0] != nil }),
                var block = effectBlocks[key] {
@@ -477,7 +485,7 @@ enum PSDReader {
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
         let records = try (0..<count).map { _ in
-            try Record(&source, large: header.large, nativeInks: header.mode == .cmyk, gray: gray)
+            try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk, gray: gray)
         }
         // PSD uses bottom-to-top records with a group terminator before its children.
         // Earlier Chroma exports used the reverse order, detectable in files with groups.
@@ -535,7 +543,7 @@ enum PSDReader {
         }
         var colorChannels: [(id: Int, section: ByteReader)] = []
         // A PSD can store the rendered vector shape in both alpha and a generated mask.
-        let generatedShapeMask = record.usesCachedShape && (record.mask?.flags ?? 0) & 8 != 0
+        let generatedShapeMask = (record.usesCachedShape || record.vectorMask != nil) && (record.mask?.flags ?? 0) & 8 != 0
         func maskInfo(_ info: MaskInfo?) -> MaskInfo? {
             guard var info else { return nil }
             // The link bit governs movement, but PSD stores both rectangles in document space.
@@ -580,7 +588,9 @@ enum PSDReader {
         layer.isVisible = record.flags & 2 == 0
         layer.locks = record.locks
         layer.style = record.style
-        if let mask = userMask ?? realMask {
+        layer.vectorMask = record.vectorMask
+        let storedMask = record.vectorMask == nil ? userMask ?? realMask : realMask ?? userMask
+        if let mask = storedMask {
             layer.mask = mask
         } else if !generatedShapeMask, let mask = primary {
             layer.mask = emptyMask(mask, wordCoverage: header.format == .rgba16u)

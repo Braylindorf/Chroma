@@ -809,6 +809,13 @@ use the combined inverse transform for a sized rotation, while guides, slices, s
 paths and editable layers follow the geometry of rotation, crop and Image Size. Turning off Delete
 Cropped Pixels keeps off-canvas raster pixels and masks. Rotation and sizing require resampling support.
 
+`GradientFillGeometry` carries a live fill’s center, direction and scale through canvas crop,
+canvas size, image size, quarter-turn rotations and flips. Nonuniform resize keeps radial gradients
+circular. Arbitrary canvas rotation and perspective crop bake the source into a finite raster before
+resampling. Free Transform can operate on linked masks. To transform fill pixels directly, rasterize
+the layer. Rasterize Layer keeps the masks separate. Applying the pixel mask bakes its coverage and
+retains any vector mask.
+
 ## Perspective Crop
 
 `PerspectiveCropTool` accepts a dragged rectangle or four corners placed in order around a plane. Drag the
@@ -817,7 +824,7 @@ use the longer opposite edge. Resolution at zero keeps the document’s value. F
 active document’s dimensions and resolution. Clear resets the frame and dimensions.
 
 `ImageMapping` and `ImageResampler` inverse-sample pixel layers, masks and the selection into the new
-canvas. Text and shape layers become pixels with a status notice. Fills, adjustments and layer effects
+canvas. Text, shapes and Gradient Fill layers become pixels with a status notice. Solid fills, adjustments and layer effects
 continue to render on the rectified stack. Samplers and slice bounds follow the homography. Guides that
 cannot remain aligned to a canvas axis and paths that require a non-affine transform are cleared with a
 notice. Perspective Crop supports Float32 rasters. Native CMYK is gated because the resampler cannot

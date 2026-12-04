@@ -196,3 +196,49 @@ private func frameBytes(_ texture: any MTLTexture, context: MetalContext, bytesP
     pool.purgeUnused()
     #expect(!residency.set.containsAllocation(heap))
 }
+
+@Test(.enabled(if: metal4Available))
+func gradientFillViewportMatchesBothBackendsThroughPanAndEdits() throws {
+    let size = IntSize(width: 2301, height: 1249)
+    let view = CGSize(width: 425, height: 270)
+    let fill = GradientFill(gradient: .twoColor(.clear, RGBA(r: 2.713, g: 0.37, b: 0.29)), style: .radial,
+                            angle: 22, scale: 0.8, dither: true, offset: SIMD2(0.08, -0.0925))
+    var gradient = Layer(name: "Gradient Fill", content: .gradientFill(fill))
+    gradient.mask = LayerMask(size: IntSize(width: 1500, height: 970), fill: 167, origin: IntPoint(x: 290, y: 141))
+    gradient.mask?.defaultValue = 0
+    let paint = Layer.pixels("Paint", format: .rgba32f)
+    var doc = Document(size: size, pixelFormat: .rgba32f, layers: [gradient, paint])
+    doc.activeLayerID = paint.id
+    let renderers = try ["legacy", "metal4"].map { Compositor(context: try MetalContext(frameBackend: $0)) }
+    try #require(renderers[1].context.metal4Frames != nil)
+    @discardableResult
+    func compare(_ vp: Viewport, dirty: IntRect?) throws -> Data {
+        let data = try renderers.map { renderer in
+            _ = try renderer.renderViewportFramesUntilRefined(doc, viewport: vp, viewSize: view, dirty: dirty)
+            try #require(renderer.benchmarkFrameIsFinal)
+            return try frameBytes(#require(renderer.benchmarkDrawable), context: renderer.context, bytesPerPixel: 8)
+        }
+        #expect(data[0] == data[1])
+        return data[0]
+    }
+    let fit = Viewport.fit(size, in: view)
+    try compare(fit, dirty: nil)
+    var zoom = Viewport(zoom: 1, center: CGPoint(x: 1291, y: 650))
+    try compare(zoom, dirty: .zero)
+    zoom.center.x += 89
+    let panned = try compare(zoom, dirty: .zero)
+    let dab = IntRect(x: 1367, y: 654, width: 12, height: 8)
+    doc.updateLayer(paint.id) { layer in
+        layer.withPixels { $0.surface.fill(premultiplied: RGBA.white.premultiplied, in: dab) }
+    }
+    let painted = try compare(zoom, dirty: dab)
+    #expect(panned != painted)
+    var changed = fill
+    changed.offset.x += 0.13
+    doc.updateLayer(gradient.id) { $0.content = .gradientFill(changed) }
+    let edited = try compare(zoom, dirty: dab)
+    #expect(painted != edited)
+    let fresh = Compositor(context: renderers[0].context)
+    _ = try fresh.renderViewportFramesUntilRefined(doc, viewport: zoom, viewSize: view, dirty: nil)
+    #expect(edited == (try frameBytes(#require(fresh.benchmarkDrawable), context: fresh.context, bytesPerPixel: 8)))
+}

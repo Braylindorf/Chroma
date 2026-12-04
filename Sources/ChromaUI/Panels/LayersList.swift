@@ -485,6 +485,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         case .group: "group"
         case .adjustment: "\(s.adjustmentKind?.displayName ?? "") adjustment layer"
         case .solidColor: "color fill layer"
+        case .gradientFill: "gradient fill layer"
         }
     }
 
