@@ -476,15 +476,22 @@ final class HostedInfoPanel {
         layout()
     }
 
-    /// Runs until `done`. The whole suite running at once can hold the main actor for many seconds, so the wait is long;
-    /// after one that runs out, the rest are short and a broken panel still fails soon.
+    /// Runs until `done`. The whole suite running at once can hold the main actor for longer than any fixed wait, so it
+    /// also takes turns enough for the panel to draw and its reads to land. After a wait that runs out, the rest are
+    /// short and a broken panel still fails soon.
     func settle(_ done: () -> Bool) async {
         let deadline = ContinuousClock.now + patience
+        var turns = 0
         while !done() {
-            guard ContinuousClock.now < deadline else { patience = .seconds(1); return }
+            guard turns < leastTurns || ContinuousClock.now < deadline else {
+                (patience, leastTurns) = (.seconds(1), 20)
+                return
+            }
+            turns += 1
             await turn()
         }
     }
+    private var leastTurns = 400
     private var patience = Duration.seconds(90)
 
     private var elements: [NSObject] {
