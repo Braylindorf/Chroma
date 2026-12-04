@@ -6,8 +6,8 @@ import Foundation
 
 /// Rasterizes shape previews on a background queue so a drag never rasterizes on the main thread.
 ///
-/// While a render is in flight, keep only the newest waiting request. Superseded results are discarded unless their
-/// request asked for them.
+/// While a render is in flight, only the newest waiting request is kept. A finished result is delivered even when a
+/// newer request has overtaken it, so a drag whose events outrun the renderer still shows pixels.
 final class ShapePreviewRenderer: @unchecked Sendable {
     struct Result: Sendable {
         let generation: UInt64
@@ -21,7 +21,6 @@ final class ShapePreviewRenderer: @unchecked Sendable {
         let shape: ShapeContent
         let colorSpace: CGColorSpace
         let format: PixelFormat
-        let deliversSuperseded: Bool
         let deliver: @MainActor @Sendable (Result) -> Void
     }
 
@@ -32,21 +31,16 @@ final class ShapePreviewRenderer: @unchecked Sendable {
     private var latest: UInt64 = 0
     private var cancelled: UInt64 = 0
 
-    /// The generation of the newest request (or cancellation); results from older ones are stale.
-    var currentGeneration: UInt64 { lock.withLock { latest } }
-
     /// Whether nothing has been cancelled since this request. Results arrive in the order they were requested.
     func isLive(_ generation: UInt64) -> Bool { lock.withLock { generation > cancelled } }
 
     /// Queues `shape` for rendering, replacing any request that hasn't started. `deliver` runs on the
-    /// main actor with the result, unless a newer request or `cancel()` superseded it. With `deliversSuperseded` only
-    /// `cancel()` stops it, so a drag whose events outrun the renderer still shows pixels.
-    func submit(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat, deliversSuperseded: Bool = false,
+    /// main actor with the result, unless `cancel()` came first.
+    func submit(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat,
                 deliver: @escaping @MainActor @Sendable (Result) -> Void) {
         let start: Bool = lock.withLock {
             latest &+= 1
-            pending = Request(generation: latest, shape: shape, colorSpace: colorSpace, format: format,
-                              deliversSuperseded: deliversSuperseded, deliver: deliver)
+            pending = Request(generation: latest, shape: shape, colorSpace: colorSpace, format: format, deliver: deliver)
             let idle = !draining
             draining = true
             return idle
@@ -74,7 +68,7 @@ final class ShapePreviewRenderer: @unchecked Sendable {
             let raster = ShapeRenderer.render(request.shape, colorSpace: request.colorSpace, format: request.format)
             let result = Result(generation: request.generation, shape: request.shape, raster: raster,
                                 bounds: raster.contentBounds())
-            guard request.deliversSuperseded ? isLive(result.generation) : result.generation == currentGeneration else { continue }
+            guard isLive(result.generation) else { continue }
             let deliver = request.deliver
             DispatchQueue.main.async { MainActor.assumeIsolated { deliver(result) } }
         }

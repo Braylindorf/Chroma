@@ -44,6 +44,24 @@ import Testing
         #expect(ctx.document.layer(try #require(id))?.shapeContent?.rect == CGRect(x: 500, y: 500, width: 1000, height: 1000))
     }
 
+    /// Each render of a canvas-sized ellipse takes longer than an event, and the pixels still follow the drag.
+    @Test func pixelsFollowAPointerThatNeverRests() async throws {
+        let ctx = VectorMockContext(size: IntSize(width: 6000, height: 6000))
+        let tool = try #require(VectorTools.make(.ellipse))
+        tool.mouseDown(event(0, 0), ctx)
+        var x = 5000.0
+        tool.mouseDragged(event(x, 5900), ctx)
+        let id = ctx.document.activeLayerID
+        for _ in 0..<4000 where raster(ctx, id)?.surface.tiles.isEmpty != false {
+            x += 0.25
+            tool.mouseDragged(event(x, 5900), ctx)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(raster(ctx, id)?.surface.tiles.isEmpty == false)
+        tool.mouseUp(event(5000, 5900), ctx)
+        #expect(raster(ctx, id)?.opaqueBounds() == IntRect(x: 0, y: 0, width: 5000, height: 5900))
+    }
+
     /// Bug: deleting the preview layer mid-drag (a command run during the gesture) left the tool writing
     /// to a missing layer and committing an empty "Rectangle Tool" step on mouse-up.
     @Test func deletingThePreviewLayerMidDragEndsTheGesture() throws {

@@ -447,7 +447,7 @@ one worker's rules onto another kind of work.
 | --- | --- | --- |
 | Brush rasterization | `Paint/BrushRasterWorker.swift`, `BrushWorker.swift`, `CMYKBrushStroke.swift` | One serial `.userInteractive` queue. **Every input sample is processed, in order.** Only finished display updates are merged before the main actor applies them. Published tiles are copy-on-write snapshots. `drain()` waits for work submitted by that worker. |
 | Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
-| Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. Results a newer request has overtaken are dropped, except while the path tools drag an outline. |
+| Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. A finished result shows even when a newer request has overtaken it, so the pixels follow a pointer that never rests. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The tool discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |

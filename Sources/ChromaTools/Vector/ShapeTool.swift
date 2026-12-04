@@ -211,16 +211,15 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
             ctx.document.setActiveLayer(layer.id)
             layerID = layer.id
         }
-        preview.submit(shape, colorSpace: ctx.document.colorSpace, format: ctx.document.pixelFormat) { [weak self] result in
-            self?.deliver(result)
-        }
+        preview.submit(shape, colorSpace: ctx.document.colorSpace, format: ctx.document.pixelFormat) { [weak self] in self?.deliver($0) }
     }
 
-    /// Puts a finished preview into the layer, if it is still the shape being drawn.
+    /// Puts a finished preview into the layer. The pointer may have moved on, so the pixels can be a little behind the
+    /// shape until the last one lands.
     private func deliver(_ result: ShapePreviewRenderer.Result) {
-        guard result.generation == preview.currentGeneration, start != nil, let id = layerID, let ctx = gestureContext,
-              ctx.document.layer(id)?.shapeContent == result.shape else { return }
-        ctx.document.updateLayer(id) { $0.content = .shape(result.shape, rendered: result.raster) }
+        guard preview.isLive(result.generation), start != nil, let id = layerID, let ctx = gestureContext,
+              let shape = ctx.document.layer(id)?.shapeContent else { return }
+        ctx.document.updateLayer(id) { $0.content = .shape(shape, rendered: result.raster) }
         renderedShape = result.shape
         if let dirty = lastBounds.union(result.bounds) { ctx.invalidate(dirty) }
         lastBounds = result.bounds

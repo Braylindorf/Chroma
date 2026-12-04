@@ -117,7 +117,7 @@ final class ShapeOutlineEditor {
         self.edit?.draft = draft
         guard let shape = edit.outline.shape(drawing: draft) else { return }
         preview.submit(shape, colorSpace: ctx.document.colorSpace,
-                       format: ctx.document.vectorRasterFormat(edit.outline.layer), deliversSuperseded: true) { [weak self] in
+                       format: ctx.document.vectorRasterFormat(edit.outline.layer)) { [weak self] in
             self?.deliver($0)
         }
     }
