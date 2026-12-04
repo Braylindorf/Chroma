@@ -454,7 +454,8 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.delegate = self
-        field.setAccessibilityLabel(name)
+        // Assistive apps read a text field through its cell.
+        field.cell?.setAccessibilityLabel(name)
         suffix.font = Theme.NS.textLabel
         suffix.textColor = Theme.NS.muted
         suffix.setAccessibilityElement(false)
@@ -469,7 +470,7 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
     /// The text shown (tests).
     var text: String { field.stringValue }
     /// What VoiceOver calls the field (defaults to `name`).
-    var accessibilityName: String = "" { didSet { field.setAccessibilityLabel(accessibilityName) } }
+    var accessibilityName: String = "" { didSet { field.cell?.setAccessibilityLabel(accessibilityName) } }
 
     /// Shows a value (kept out of the text while the user is typing, unless it was their own commit landing).
     func show(_ v: Double, precision: Int, unit: String, range: ClosedRange<Double>, enabled: Bool = true, reason: String? = nil) {

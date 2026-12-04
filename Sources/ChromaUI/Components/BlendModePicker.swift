@@ -21,7 +21,6 @@ struct BlendModePicker: View {
         }
         .labelsHidden()
         .pickerStyle(.menu)
-        .accessibilityLabel(label)
         .help(label)
     }
 }

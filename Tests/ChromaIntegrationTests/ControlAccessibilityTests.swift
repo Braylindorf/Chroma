@@ -58,6 +58,35 @@ import Testing
         #expect(panel.focused?.label == "Path name")
     }
 
+    // MARK: Number fields and the blend menu
+
+    @Test func theLayersPanelNamesItsNumberFields() throws {
+        let session = try Self.session()
+        let panel = Self.host(LayersPanel(), session)
+        defer { panel.close() }
+        #expect(panel.wait { panel.elements.contains { $0.role == .textField } })
+        let fields = panel.elements.filter { $0.role == .textField }
+        #expect(Set(["Opacity", "Fill"]).isSubset(of: fields.map(\.label)), "\(fields.map { "\($0.label) \($0.value)" })")
+    }
+
+    @Test func thePropertiesPanelNamesItsNumberFieldsAndSaysWhyOneIsOff() throws {
+        let session = try Self.session()
+        let panel = Self.host(PropertiesPanel(), session, size: CGSize(width: 340, height: 900))
+        defer { panel.close() }
+        #expect(panel.wait { panel.elements.contains { $0.role == .textField } })
+        let fields = panel.elements.filter { $0.role == .textField }
+        #expect(!fields.isEmpty && fields.allSatisfy { !$0.label.isEmpty }, "\(fields.map { "\($0.label) \($0.value)" })")
+        #expect(fields.allSatisfy { $0.isEnabled || !$0.help.isEmpty }, "\(fields.map { "\($0.label): \($0.help)" })")
+    }
+
+    @Test func theBlendMenuSaysItsNameOnce() throws {
+        let session = try Self.session()
+        let panel = Self.host(PatternsPanel(), session)
+        defer { panel.close() }
+        let menus = panel.elements.filter { Self.menus.contains($0.role) }
+        #expect(menus.contains { $0.label == "Blend mode" }, "\(menus.map(\.label))")
+    }
+
     // MARK: Panel menus
 
     @Test(arguments: [ColorScheme.light, .dark]) func thePanelsActionMenusAreNamed(_ scheme: ColorScheme) throws {

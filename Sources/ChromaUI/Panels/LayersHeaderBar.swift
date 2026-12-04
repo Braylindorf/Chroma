@@ -291,7 +291,8 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.delegate = self
-        field.setAccessibilityLabel(label)
+        // Assistive apps read a text field through its cell.
+        field.cell?.setAccessibilityLabel(label)
         unit.font = Theme.NS.textLabel
         unit.textColor = Theme.NS.muted
         unit.setAccessibilityElement(false)
