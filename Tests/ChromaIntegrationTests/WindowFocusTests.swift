@@ -182,6 +182,7 @@ import Testing
             let bar = try #require(Self.find(KeepsTextEditingView.self, in: ws.window.contentView!).first)
             let frame = bar.convert(bar.bounds, to: nil)
             await click(at: CGPoint(x: frame.minX + 125, y: frame.midY), in: ws.window)
+            await pump(until: { ws.window.childWindows?.isEmpty == false })
             let picker = try #require(ws.window.childWindows?.first)
             #expect((320...400).contains(picker.frame.height))
             #expect(picker.alphaValue == 1)
