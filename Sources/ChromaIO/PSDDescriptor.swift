@@ -4,6 +4,7 @@ import Foundation
 struct PSDDescriptor {
     indirect enum Value {
         case number(Double)
+        case double(Double)
         case unit(String, Double)
         case enumeration(String, String)
         case text(String)
@@ -31,7 +32,7 @@ struct PSDDescriptor {
     func scalar(_ key: String) -> Double? {
         let number: Double
         switch value(key) {
-        case .number(let value), .unit(_, let value): number = value
+        case .number(let value), .double(let value), .unit(_, let value): number = value
         default: return nil
         }
         return number.isFinite ? number : nil
@@ -189,9 +190,11 @@ struct PSDDescriptor {
                 data.appendTag("long")
                 data.appendBE(integer)
             } else {
-                data.appendTag("doub")
-                data.appendBE(number.bitPattern)
+                append(.double(number), key: key, to: &data)
             }
+        case .double(let number):
+            data.appendTag("doub")
+            data.appendBE(number.bitPattern)
         case .unit(let unit, let value):
             data.appendTag("UntF")
             data.appendTag(unit)

@@ -152,8 +152,7 @@ so a failed save preserves the previous file. The cleanup path removes the tempo
 
 `StoredLayer.artboard` in `NativeDocument.swift` optionally stores a root group's rectangle and background. Its name and
 children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects
-invalid geometry or nesting. PSD and PSB retain ordinary groups and children, with artboard metadata preserved
-in the native format.
+invalid geometry or nesting.
 
 ### Compatibility names and numbers
 
@@ -191,18 +190,20 @@ each band's planar scratch before reading the next band. ZIP channels use the fu
 | Feature | What survives |
 | --- | --- |
 | Pixel layers, groups and masks | [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) writes positioned channels, names, group dividers, blend keys, visibility, clipping, opacity, fill opacity, supported locks, mask rectangle, default coverage and flags. PSD opacity is quantized to a byte. [`PSDReader.readLayers`](../../Sources/ChromaIO/PSDReader.swift) reconstructs the hierarchy. |
+| Artboards | [`PSDArtboardDescriptor`](../../Sources/ChromaIO/PSDArtboardDescriptor.swift) writes an `artb` descriptor on each valid root board's opening group record. The reader also accepts `artd` and `abdd` there and restores the group as an isolated board with its blend mode. A board is never pass-through. Rectangle edges round to the nearest document pixel and may fall outside the canvas. White, black, transparent and opaque custom RGB backgrounds survive. Custom components are limited to the descriptor's RGB range. Invalid or nested artboards retain their group and children. The merged image includes the board backgrounds. |
 | Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. Hue/Saturation's `hue2` block retains the shifts and boundary angles for all six ranges as signed 16-bit integers. A solid fill gets a SoCo descriptor. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
 | Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. The reader maps recognized descriptor fields into Chroma’s model. |
 | Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. On import, a vector-masked solid shape can use its cached pixels so the fill retains its original coverage. |
 | Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |
 | Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions. A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and imports geometry without PSD clipping, Boolean path operations, symmetry or shape origination data. |
 | User slices and color samplers | [`PSDAnnotationResources`](../../Sources/ChromaIO/PSDAnnotationResources.swift) writes version 6 of resource 1050 and reads versions 6, 7 and 8. User slice bounds, names and order survive. Auto and layer slices and web metadata are omitted. Sampler positions and order use resource 1073 (version 3 on write, versions 1–3 on read). The reader also accepts legacy resource 1038 and skips alpha-channel DisplayInfo (1077). Sampler readout settings are outside the document model. [`Document.validateAnnotations`](../../Sources/ChromaCore/Model/Annotations.swift) clips imported slices, drops off-canvas samplers and enforces the sampler limit. |
-| Other document state | [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes resolution, aspect, global light and applicable profile data. The native pixel selection, selected-layer set and guides have no corresponding write path here. |
+| Document guides | [`PSDGuideResource`](../../Sources/ChromaIO/PSDGuideResource.swift) reads and writes resource 1032. Guide positions round to the nearest signed 1/32 pixel, including positions outside the canvas. Non-finite positions and rounded values outside the representable range are omitted. The last valid resource supplies the guide list when the file contains duplicates. |
+| Other document state | [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes resolution, aspect, global light and applicable profile data. The native pixel selection and selected-layer set remain native-format fields. |
 
-[`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) skips invalid optional path, slice and sampler
+[`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) skips invalid optional path, guide, slice and sampler
 payloads inside valid resource boundaries. Invalid resource framing can prevent opening the file.
 
-Managed Grayscale PSD solid-fill and layer-style RGB descriptors use sRGB. The reader encodes them into gray
+Managed Grayscale PSD artboard, solid-fill and layer-style RGB descriptors use sRGB. The reader encodes them into gray
 device codes, and the writer converts stored colors to sRGB for these descriptors. Raster planes carry gray
 codes directly. Native `.chroma` files keep stored colors as written.
 
@@ -444,6 +445,7 @@ saves. An ordinary Export is a separate task.
 | [NativeDocumentTests.swift](../../Tests/ChromaIOTests/NativeDocumentTests.swift) | `roundTrip` and `emptyLayerTreeAndSelectionPresence` check native editable state. |
 | [CMYKPSDPlateTests.swift](../../Tests/ChromaIOTests/CMYKPSDPlateTests.swift) | `layerAndMergedChannels` and `maskPrecision` inspect plate encoding and mask limits. |
 | [PSDAnnotationTests.swift](../../Tests/ChromaIOTests/PSDAnnotationTests.swift) | `roundTripDocumentAnnotations` checks the PSD resource layout and editable annotations in RGB and native CMYK PSD and PSB. `ignoresDamagedOptionalResourcePayloads` checks malformed metadata and adjacent resource recovery. |
+| [PSDGuideArtboardTests.swift](../../Tests/ChromaIOTests/PSDGuideArtboardTests.swift) | Hand-written resource and descriptor bytes, board-edge compositing in each supported layered RGB, Grayscale and Lab depth, and recovery from damaged optional data. |
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaIntegrationTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. |

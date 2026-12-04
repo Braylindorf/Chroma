@@ -218,13 +218,14 @@ import Testing
         let d = p.session.document, native = folder.appendingPathComponent("Board.chroma"), psd = folder.appendingPathComponent("Board.psd")
         try DocumentIO.writeNative(d, to: native)
         let read = try DocumentIO.read(from: native)
-        #expect(read.layer(id)?.artboard == Artboard(rect: IntRect(x: 26, y: 15, width: 40, height: 25), background: .black))
+        let edited = Artboard(rect: IntRect(x: 26, y: 15, width: 40, height: 25), background: .black)
+        #expect(read.layer(id)?.artboard == edited)
         #expect(try p.session.compositor.sample(read, in: d.bounds) == p.session.compositor.sample(d, in: d.bounds))
         try DocumentIO.writePSD(d, flattened: try p.session.compositor.sample(d, in: d.bounds), to: psd)
-        let group = try #require(DocumentIO.read(from: psd).layers.last)
-        #expect(group.name == "Board" && group.artboard == nil)
-        #expect(group.children?.map(\.name) == ["Paint", "Text", "Levels", "Inner"])
-        #expect(group.children?.first?.raster?.contentBounds() == d.layer(id)?.children?.first?.raster?.contentBounds())
+        let board = try #require(DocumentIO.read(from: psd).layers.last)
+        #expect(board.name == "Board" && board.artboard == edited)
+        #expect(board.children?.map(\.name) == ["Paint", "Text", "Levels", "Inner"])
+        #expect(board.children?.first?.raster?.contentBounds() == d.layer(id)?.children?.first?.raster?.contentBounds())
     }
 
     @Test func pendingDragIsDiscardedBeforeCommandsAndHistory() async throws {

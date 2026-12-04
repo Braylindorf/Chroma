@@ -291,7 +291,7 @@ enum PSDWriter {
         }
     }
 
-    private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool,
+    private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool, root: Bool = true,
                                       into records: inout [Record]) throws {
         for original in layers {
             var layer = original
@@ -314,8 +314,16 @@ enum PSDWriter {
             if case .group(let group) = layer.content {
                 let end = Layer.pixels("</Layer group>")
                 records.append(try record(end, layout: layout, large: large, divider: 3))
-                try appendRecords(group.children, canvas: canvas, layout: layout, large: large, into: &records)
-                records.append(try record(layer, layout: layout, large: large, divider: group.isExpanded ? 1 : 2))
+                try appendRecords(group.children, canvas: canvas, layout: layout, large: large, root: false, into: &records)
+                let divider: UInt32 = group.isExpanded ? 1 : 2
+                if root, layout.mode != .cmyk, let board = group.artboard, board.isValid {
+                    var isolated = layer
+                    if isolated.blendMode == .passThrough { isolated.blendMode = .normal }
+                    let block = PSDArtboardDescriptor.write(board, layout: layout)
+                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)]))
+                } else {
+                    records.append(try record(layer, layout: layout, large: large, divider: divider))
+                }
             } else {
                 let bounds: IntRect
                 var solid: RGBA?
@@ -477,6 +485,8 @@ enum PSDWriter {
         if !slices.isEmpty { try resource(PSDAnnotationResources.slicesID, bytes: slices, to: &resources) }
         let samplers = PSDAnnotationResources.writeSamplers(document, layout: layout)
         if !samplers.isEmpty { try resource(PSDAnnotationResources.samplersID, bytes: samplers, to: &resources) }
+        let guides = try PSDGuideResource.write(document.guides)
+        if !guides.isEmpty { try resource(PSDGuideResource.id, bytes: guides, to: &resources) }
         return resources
     }
 

@@ -79,6 +79,7 @@ enum PSDReader {
         var globalLight = GlobalLight()
         var effectsVisible = true
         var pixelAspectRatio = PixelAspectRatio.square
+        var guides: [Guide] = []
         var workPath: VectorPath?
         var savedPaths: [VectorPath?] = []
         var pathSelection: PSDPathResources.Selection?
@@ -121,6 +122,8 @@ enum PSDReader {
                     profileData = Data(try body.bytes(count))
                 case 1041:
                     intentionallyUntagged = try body.u8() != 0
+                case PSDGuideResource.id where signature == "8BIM":
+                    guides = (try? PSDGuideResource.read(&body)) ?? guides
                 case PSDPathResources.workPathID where signature == "8BIM":
                     workPath = (try? PSDPathResources.read(&body, name: "Work Path", size: size)) ?? workPath
                 case PSDPathResources.savedPathIDs where signature == "8BIM":
@@ -185,6 +188,7 @@ enum PSDReader {
         var locks: LayerLocks = []
         var content: LayerContent?
         var style: LayerStyle?
+        var artboard: Artboard?
         var usesCachedShape = false
 
         init(_ source: inout ByteReader, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?) throws {
@@ -246,6 +250,8 @@ enum PSDReader {
                 case "lspf":
                     let value = try block.u32()
                     locks = LayerLocks(rawValue: value & LayerLocks.all.rawValue)
+                case "artb", "artd", "abdd":
+                    artboard = (try? PSDArtboardDescriptor.read(&block, gray: gray)) ?? artboard
                 default:
                     if PSDAdjustments.keys.contains(key) {
                         do {
@@ -410,6 +416,7 @@ enum PSDReader {
         document.colorMode = header.documentMode
         document.bitDepth = header.bitDepth
         document.pixelAspectRatio = settings.pixelAspectRatio
+        document.guides = settings.guides
         document.globalLight = settings.globalLight
         document.workPath = settings.workPath
         document.paths = settings.savedPaths.enumerated().compactMap { index, path in
@@ -459,17 +466,17 @@ enum PSDReader {
         // Earlier Chroma exports used the reverse order, detectable in files with groups.
         let firstDivider = records.first { (1...3).contains($0.divider) }?.divider
         let legacyOrder = firstDivider.map { $0 != 3 } ?? false
-        var decoded: [(divider: Int, layer: Layer)] = []
+        var decoded: [(divider: Int, layer: Layer, artboard: Artboard?)] = []
         for record in records {
             var layer = try readLayer(record, from: &source, header: header, lab: lab,
                                       legacyMaskCoordinates: legacyOrder)
             if !effectsVisible { layer.style?.isEnabled = false }
-            decoded.append((record.divider, layer))
+            decoded.append((record.divider, layer, record.artboard))
         }
 
         if legacyOrder { decoded.reverse() }
         var stack: [[Layer]] = [[]]
-        for (divider, var layer) in decoded {
+        for (divider, var layer, artboard) in decoded {
             switch divider {
             case 3:
                 guard stack.count < 256 else { throw IOError.corrupt("PSD groups are nested too deeply") }
@@ -478,6 +485,10 @@ enum PSDReader {
                 if stack.count > 1, let children = stack.popLast(), case .group(var group) = layer.content {
                     group.children = children
                     layer.content = .group(group)
+                }
+                if stack.count == 1, let artboard {
+                    layer.artboard = artboard
+                    if layer.blendMode == .passThrough { layer.blendMode = .normal }
                 }
                 stack[stack.count - 1].append(layer)
             default:
