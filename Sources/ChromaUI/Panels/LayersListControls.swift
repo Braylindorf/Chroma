@@ -408,7 +408,6 @@ final class LayerTypeIconView: NSView {
             muted = true
         case .adjustment: name = state.adjustmentKind?.symbol
         case .solidColor: color = state.solidColor
-        case .gradientFill: name = "circle.lefthalf.filled"
         default: break
         }
         symbol.set(name.flatMap { Symbols.image($0, size: 14) }, scale: window?.backingScaleFactor ?? 2)

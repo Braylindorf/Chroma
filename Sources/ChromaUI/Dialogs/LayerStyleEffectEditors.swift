@@ -355,10 +355,7 @@ private struct GradientOverlayEditor: View {
                 Check(label: "Dither", isOn: $e.dither)
             }
             StyleRow(label: "Style") {
-                Picker("Style", selection: $e.style) {
-                    ForEach(GradientStyle.allCases) { Text($0.displayName).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).fixedSize().frame(width: 160, alignment: .leading)
+                GradientStylePicker("Style", selection: $e.style).frame(width: 160, alignment: .leading)
                 Check(label: "Align with layer", isOn: $e.alignWithLayer)
             }
             AngleRow(angle: $e.angle, labelWidth: labelWidth)
@@ -384,10 +381,7 @@ private struct StrokeEditor: View {
             ColorOrGradient(color: $e.color, gradient: $e.gradient, label: "Fill type")
             if e.gradient != nil {
                 StyleRow(label: "Style") {
-                    Picker("Gradient style", selection: $e.gradientStyle) {
-                        ForEach(GradientStyle.allCases) { Text($0.displayName).tag($0) }
-                    }
-                    .labelsHidden().pickerStyle(.menu).fixedSize().frame(width: 160, alignment: .leading)
+                    GradientStylePicker("Gradient style", selection: $e.gradientStyle).frame(width: 160, alignment: .leading)
                 }
                 AngleRow(angle: $e.gradientAngle, labelWidth: labelWidth)
             }

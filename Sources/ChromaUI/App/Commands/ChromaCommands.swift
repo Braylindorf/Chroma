@@ -422,6 +422,7 @@ struct LayerCommands: Commands {
                         guard let s else { return }
                         s.addSolidColorLayer(s.foregroundColor)
                     }
+                    Button("Gradient") { s?.addGradientFillLayer() }
                 }
                 .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
                 Menu("New Adjustment Layer") {

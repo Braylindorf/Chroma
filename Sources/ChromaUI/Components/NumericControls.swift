@@ -397,14 +397,18 @@ struct LabeledNumberField: View {
     var precision: Int = 0
     var unit: String = ""
     var width: CGFloat = 96
+    /// Less than 72 lets the label give up room in a narrow panel.
+    var minLabelWidth: CGFloat = 72
+    var help = ""
     var onCommit: () -> Void = {}
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
             ScrubLabel(title: label, value: $value, range: range,
                        perPoint: precision > 0 ? pow(10, -Double(precision)) : 1, precision: precision, onCommit: onCommit)
-                .frame(minWidth: 72, alignment: .leading)
+                .frame(minWidth: minLabelWidth, maxWidth: minLabelWidth < 72 ? 72 : nil, alignment: .leading)
             NumericField(value: $value, range: range, precision: precision, unit: unit,
                          step: precision > 0 ? pow(10, -Double(precision)) : 1, width: width, accessibilityName: label, onCommit: onCommit)
+                .help(help)
         }
     }
 }

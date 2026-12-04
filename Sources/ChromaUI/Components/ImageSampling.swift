@@ -32,8 +32,28 @@ nonisolated enum ImageSampling {
                 out.setPixel(x, y, acc * 0.25)
             }
         }
-        if let profile, !profile.usesTaggedPresentation { return try? MetalContext.shared.thumbnailImage(out, profile: profile) }
-        return out.makeCGImage(colorSpace: colorSpace)
+        return image(out, colorSpace: colorSpace, profile: profile)
+    }
+
+    /// Canvas-sized thumbnail of a gradient fill without its masks. Drawn from the settings at this size, so the canvas
+    /// size costs nothing.
+    static func thumbnail(of fill: GradientFill, mode: ColorMode, canvas: IntSize, maxSide: Int, colorSpace: CGColorSpace, profile: WorkingColorProfile?) -> CGImage? {
+        let t = fitted(canvas, maxSide: maxSide)
+        var out = PixelBuffer(width: t.width, height: t.height)
+        let sampler = fill.sampler(in: IntRect(size: t), for: Layer(name: "", content: .gradientFill(fill)))
+        for y in 0..<t.height {
+            if Task.isCancelled { return nil }
+            for x in 0..<t.width {
+                out.setPixel(x, y, mode.constrained(sampler.color(at: IntPoint(x: x, y: y)), in: colorSpace).premultiplied)
+            }
+        }
+        return image(out, colorSpace: colorSpace, profile: profile)
+    }
+
+    /// `pixels` as the canvas presents them.
+    private static func image(_ pixels: PixelBuffer, colorSpace: CGColorSpace, profile: WorkingColorProfile?) -> CGImage? {
+        if let profile, !profile.usesTaggedPresentation { return try? MetalContext.shared.thumbnailImage(pixels, profile: profile) }
+        return pixels.makeCGImage(colorSpace: colorSpace)
     }
 
     /// Canvas-sized grayscale thumbnail of a layer mask.
@@ -93,6 +113,18 @@ struct ThumbnailKey: Hashable, Sendable {
     var inkProfile: CMYKProfile? = nil
     var workingProfile: WorkingColorProfile? = nil
     var isVectorMask = false
+    var gradientFill: GradientFill? = nil
+    /// The mode a gradient fill is drawn in: a Bitmap shows black and white.
+    var colorMode: ColorMode? = nil
+}
+
+extension ThumbnailKey {
+    /// A gradient fill has no pixels or version of its own: its settings are the key.
+    init?(gradientFillOf layer: Layer, in document: ChromaCore.Document) {
+        guard case .gradientFill(let fill) = layer.content else { return nil }
+        self.init(layer: layer.id, isMask: false, version: 0, tileCount: 0, offset: .zero, canvas: document.size,
+                  maxSide: LayerThumbnail.pixelSide, workingProfile: document.colorProfile, gradientFill: fill, colorMode: document.colorMode)
+    }
 }
 
 /// Process-wide cache of layer and mask thumbnails.

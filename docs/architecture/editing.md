@@ -118,7 +118,7 @@ or target raster’s format.
   own value for dot gain, and 2.2 for lookup-table profiles. [`Adjustment.resolved(for:)`](../../Sources/ChromaCore/Adjustments/Adjustment.swift)
   supplies it when a filter runs and when `RenderLayer.plan` or `CPUComposite` reads the layers, so assigning a
   profile changes the composite. It is never saved with the adjustment.
-- New adjustment and solid-color fill layers in an exact document have UInt16 masks. The
+- New adjustment and fill layers in an exact document have UInt16 masks. The
   compositor applies their colors, opacity and masks in Float32 for exact output. The layer
   creation commands and property edits share the normal history and preview paths. The composite
   agrees with the Double reference within one UInt16 code.

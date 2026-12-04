@@ -20,10 +20,13 @@ struct LightDial: View {
     var altitude: Binding<Double>? = nil
     var diameter: CGFloat = 44
     var accessibilityName = "Angle"
+    /// Once per drag, and once keyboard steps pause.
+    var onCommit: () -> Void = {}
 
     @FocusState private var focused: Bool
     @State private var hovering = false
     @State private var dragging = false
+    @State private var keyCommit: Task<Void, Never>?
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -65,7 +68,11 @@ struct LightDial: View {
                         if alt != altitude.wrappedValue { altitude.wrappedValue = alt }
                     }
                 }
-                .onEnded { _ in dragging = false }
+                .onEnded { _ in
+                    guard dragging else { return }
+                    dragging = false
+                    onCommit()
+                }
         )
         .focusable(isEnabled)
         .focused($focused)
@@ -80,6 +87,7 @@ struct LightDial: View {
                 let d: Double = (press.key == .upArrow ? 1 : -1) * (big ? 10 : 1)
                 altitude.wrappedValue = clamp(altitude.wrappedValue + d, 0, 90)
             }
+            commitSteps()
             return .handled
         }
         .accessibilityElement()
@@ -91,9 +99,18 @@ struct LightDial: View {
             case .decrement: angle = normalizedAngle(angle - 1)
             @unknown default: break
             }
+            commitSteps()
         }
         // Help set before `accessibilityElement()` stays with the parts it replaces.
         .help(altitude == nil ? "Drag to aim. ⇧ snaps to 15°." : "Drag to aim the light; nearer the center is higher. ⇧ snaps to 15°.")
+    }
+
+    private func commitSteps() {
+        keyCommit?.cancel()
+        keyCommit = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { onCommit() }
+        }
     }
 }
 
@@ -103,19 +120,23 @@ struct AngleRow<Trailing: View>: View {
     @Binding var angle: Double
     var altitude: Binding<Double>? = nil
     var labelWidth: CGFloat
+    /// What the angle does, for the field.
+    var help = ""
+    var onCommit: () -> Void = {}
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.space3) {
             Text(label).font(Theme.textLabel).foregroundStyle(Theme.muted)
                 .frame(width: labelWidth, alignment: .leading)
-            LightDial(angle: $angle, altitude: altitude, accessibilityName: label)
+            LightDial(angle: $angle, altitude: altitude, accessibilityName: label, onCommit: onCommit)
             VStack(alignment: .leading, spacing: Theme.space1) {
                 NumericField(value: Binding(get: { angle }, set: { angle = normalizedAngle($0) }),
-                             range: -180...180, unit: "°", width: 64, accessibilityName: label)
+                             range: -180...180, unit: "°", width: 64, accessibilityName: label, onCommit: onCommit)
+                    .help(help)
                 if let altitude {
                     HStack(spacing: Theme.space1) {
-                        NumericField(value: altitude, range: 0...90, unit: "°", width: 64, accessibilityName: "Altitude")
+                        NumericField(value: altitude, range: 0...90, unit: "°", width: 64, accessibilityName: "Altitude", onCommit: onCommit)
                         Text("Altitude").font(Theme.textLabel).foregroundStyle(Theme.muted)
                     }
                 }
@@ -128,7 +149,8 @@ struct AngleRow<Trailing: View>: View {
 }
 
 extension AngleRow where Trailing == EmptyView {
-    init(label: String = "Angle", angle: Binding<Double>, altitude: Binding<Double>? = nil, labelWidth: CGFloat) {
-        self.init(label: label, angle: angle, altitude: altitude, labelWidth: labelWidth) { EmptyView() }
+    init(label: String = "Angle", angle: Binding<Double>, altitude: Binding<Double>? = nil, labelWidth: CGFloat,
+         help: String = "", onCommit: @escaping () -> Void = {}) {
+        self.init(label: label, angle: angle, altitude: altitude, labelWidth: labelWidth, help: help, onCommit: onCommit) { EmptyView() }
     }
 }

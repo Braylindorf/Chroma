@@ -28,11 +28,13 @@ enum PropertiesEditors {
                 .disabled(because: EditorSession.contentLockReason(layer))
         case .solidColor(let c):
             SolidColorProperties(layerID: layer.id, color: c).disabled(because: EditorSession.contentLockReason(layer))
+        case .gradientFill(let f):
+            GradientFillProperties(layerID: layer.id, fill: f).disabled(because: EditorSession.contentLockReason(layer))
         case .group(let g):
             if let board = g.artboard {
                 ArtboardProperties(layerID: layer.id, board: board, lockReason: EditorSession.artboardLockReason(layer))
             }
-        case .pixels, .inks, .gradientFill:
+        case .pixels, .inks:
             EmptyView()
         }
     }
@@ -474,6 +476,74 @@ private struct SolidColorProperties: View {
             }
             .id(layerID)
         }
+    }
+}
+
+// MARK: - Gradient fill layer
+
+private struct GradientFillProperties: View {
+    var layerID: LayerID
+    var fill: GradientFill
+    @Environment(EditorSession.self) private var session
+    @Environment(AppModel.self) private var app
+
+    private static let labelWidth: CGFloat = 44
+
+    var body: some View {
+        PanelSection(title: "Gradient Fill") {
+            Drafting(source: fill) { v, commit in
+                session.updateGradientFill(layerID, v, commit: commit)
+            } content: { b, commit in
+                VStack(alignment: .leading, spacing: Theme.space3) {
+                    // The stops show the colors the document keeps, not the ones that were picked.
+                    GradientEditor(gradient: Binding(get: { b.wrappedValue.gradient }, set: {
+                        b.wrappedValue.gradient = $0.mappingColors(session.document.constrainColor)
+                    }), editsStoredColors: true, presets: app.gradientStore.presets.map(\.gradient), onCommit: commit)
+                    HStack(spacing: Theme.space3) {
+                        Text("Style").font(Theme.textLabel).foregroundStyle(Theme.muted)
+                            .frame(width: Self.labelWidth, alignment: .leading)
+                        GradientStylePicker("Style", selection: committing(b.style, commit))
+                            .help("How the colors spread from the center")
+                    }
+                    AngleRow(angle: whole(b.angle, shows: normalizedAngle), labelWidth: Self.labelWidth,
+                             help: "The direction the gradient runs", onCommit: commit)
+                    NumericSliderRow(label: "Scale", value: whole(Binding(get: { b.wrappedValue.scale * 100 }, set: { b.wrappedValue.scale = max($0, 1) / 100 })),
+                                     range: scaleRange, unit: "%", scale: .power(3), help: "The gradient's length against the layer", onCommit: commit)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: Theme.space4) {
+                            Toggle("Reverse", isOn: committing(b.reverse, commit)).help("Run the colors the other way")
+                            Toggle("Dither", isOn: committing(b.dither, commit)).help("Add fine noise that hides banding")
+                        }
+                        Toggle("Align with layer", isOn: committing(b.alignWithLayer, commit))
+                            .help("Fit the gradient to the layer's mask. Off, it fits the canvas.")
+                    }
+                    .toggleStyle(.chroma)
+                    Button("Reset position") {
+                        b.wrappedValue.offset = .zero
+                        commit()
+                    }
+                    .buttonStyle(ChromaButtonStyle())
+                    .help("Center the gradient on the layer")
+                    .disabled(because: b.wrappedValue.offset == .zero ? "The gradient is centered." : nil)
+                }
+            }
+            .id(layerID)
+        }
+    }
+
+    /// 1–1000 %, and as far as the fill already goes.
+    private var scaleRange: ClosedRange<Double> {
+        let shown = (fill.scale * 100).rounded()
+        return min(1, shown)...max(1000, shown)
+    }
+
+    private func committing<V>(_ b: Binding<V>, _ commit: @escaping () -> Void) -> Binding<V> {
+        Binding(get: { b.wrappedValue }, set: { b.wrappedValue = $0; commit() })
+    }
+
+    /// A number the controls show whole. Entering the one they show leaves the fraction behind it alone.
+    private func whole(_ b: Binding<Double>, shows: @escaping (Double) -> Double = { $0 }) -> Binding<Double> {
+        Binding(get: { shows(b.wrappedValue.rounded()) }, set: { if $0 != shows(b.wrappedValue.rounded()) { b.wrappedValue = $0 } })
     }
 }
 

@@ -74,7 +74,7 @@ must never read `session.document`. Read the narrowest observable that answers t
 | The Ruler's measurement, Slice Select's selected slice | `RulerTool.readout`, `SliceSelectTool.selection` (through `session.rulerTool`, `session.sliceSelectTool`) | Written when a gesture ends and at most 30 times a second during a ruler drag. |
 | A picture of the document (Navigator, Histogram) | `CompositeRevision(session)` with `CompositeSampler` | Refreshes use `CompositeRevision` (session, pixel and structure revisions). The sampler debounces updates and calls `Compositor.panelPreview` off the main thread, keeping the encoded sample buffer (`preview`) beside the display image. |
 | The histogram in an adjustment's editor | `AdjustmentSource` | Reads the image going into the adjustment, so it doesn't depend on the settings. `refresh` takes a `CompositeRevision` and reads off the main thread with `HistogramReader`. |
-| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). A vector mask's is drawn from its outline at thumbnail size and follows only the mask's revision and the canvas size. |
+| A layer or mask thumbnail | The row model's `thumbnails` | Rendered off the main thread and cached by tile versions and mask revisions (`LayerThumbnail.swift`, `ImageSampling.swift`). A vector mask's is drawn from its outline at thumbnail size and follows only the mask's revision and the canvas size. A Gradient Fill layer's is drawn from its settings without the masks, and follows only the fill, the canvas size, the mode and the profile. |
 | The window's edited dot | `session.isDirty` | Written only when it flips. |
 
 Zoom controls report device pixels per document pixel. `CanvasNSView` updates the session's backing scale
@@ -197,7 +197,7 @@ pickers. Its `stored` form displays existing device codes and carrier values.
 
 Managed Grayscale encodes at each entry point with `Document.grayCodeFromInterface`.
 `EditorSession.foregroundColor` and `backgroundColor` encode the app's picks on read and turn sampled device colors
-back into picker values on write. Fill, Stroke, Fill Path, Color Range, shape colors, Solid Color layers, the canvas
+back into picker values on write. Fill, Stroke, Fill Path, Color Range, shape colors, Solid Color and Gradient Fill layers, the canvas
 fill and new artboard colors encode where they run. `GradientPaint` (`GradientTool`) encodes custom stops before
 interpolation and takes the session's encoded foreground and background. `StoredColorPicker`
 (`Components/ColorPickers.swift`) holds an sRGB draft while a well edits a stored color, writes only changed colors
@@ -336,6 +336,18 @@ takes no paint. A row with both masks narrows their thumbnails, then drops the l
 A table passes on its cells' labels and actions to assistive apps, and neither the row view's nor a cell's value. So a
 Layers cell's label is the layer's name and kind followed by its states, such as a mask that is off
 (`LayersListController.accessibilityCellLabel`).
+
+### Gradient Fill layers
+
+Layer ▸ New Fill Layer ▸ Gradient and the Layers footer's fill menu add the Gradient tool's gradient above the active
+layer (`EditorSession.addGradientFillLayer`), with the full layer mask a Solid Color layer gets. A selection doesn't
+become that mask.
+
+Properties edits the fill through `EditorSession.updateGradientFill`: a drag writes the settings, redraws the canvas and
+is one Modify Fill Layer step at its end. No pixels are made, so the work to handle an event doesn't grow with the canvas.
+`GradientEditor`, `GradientStylePicker` and `AngleRow` are the same controls as in Layer Style ▸ Gradient Overlay. The
+Presets menu lists the Gradients panel's presets (`AppModel.gradientStore`). Number fields show whole degrees and
+percentages, and leave a finer stored value alone until another is entered.
 
 ### Adjustment layer clipping
 
@@ -561,6 +573,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `PropertiesPanelTests.swift`, `ArtboardWorkflowTests.swift` | The Artboard section disagreeing with the options bar, the canvas or undo; a typed move that differs from a drag; a number landing on another board; a locked board moving |
 | `ShapePropertiesTests.swift` | A shape's fields disagreeing with its drawn outline, in every kind, mode and depth; lines turning around; a locked shape moving; a linked mask left behind |
 | `VectorMaskCommandsTests.swift`, `VectorMaskPanelTests.swift` | Vector mask commands in every menu and button, layer kind and mode: pixels, undo, refusals; the thumbnail's clicks, shape and redraws; narrow rows; Properties; accessible names |
+| `GradientFillLayerTests.swift`, `GradientFillDispatchTests.swift`, `GradientFillRowTests.swift` | Gradient Fill layers from the footer and Properties in every mode: pixels, one step per drag, undo, typed numbers, presets, stop colors, locks, refusals; the row's picture and when it is drawn again; the Layer Style dialog's Gradient Overlay |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `PathsPanelTests.swift` | The Paths list, footer, menu and dialogs: clicks, rename and Save Path, reorder, keys, gates in every mode, observation cost |

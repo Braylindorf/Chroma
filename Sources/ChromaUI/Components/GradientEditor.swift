@@ -27,12 +27,15 @@ struct GradientPreview: View {
 struct GradientEditor: View {
     @Binding var gradient: ColorGradient
     var editsStoredColors = false
+    var presets = Self.presets
     var onCommit: () -> Void
 
     @Environment(\.documentColors) private var colors
 
     @State private var selected: Int? = 0
     @State private var dragging: Int?
+    /// The drag took its stop off the lane and has nothing left to move.
+    @State private var removed = false
     @State private var keyCommit: Task<Void, Never>?
     @FocusState private var focused: Bool
 
@@ -89,7 +92,8 @@ struct GradientEditor: View {
                 Text(gradient.name).font(Theme.textLabel).foregroundStyle(Theme.muted)
                 Spacer()
                 Menu("Presets") {
-                    ForEach(Self.presets, id: \.name) { g in
+                    // Saved gradients can share a name.
+                    ForEach(Array(presets.enumerated()), id: \.offset) { _, g in
                         Button(g.name) {
                             gradient = editsStoredColors ? g.mappingColors(colors.grayCode) : g
                             selected = 0
@@ -99,11 +103,14 @@ struct GradientEditor: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .help("Start from a saved gradient")
             }
             GradientPreview(gradient: gradient).frame(height: 24)
             lane
             stopControls
         }
+        // Undo can take the selected stop away.
+        .onChange(of: gradient.stops.count) { _, n in if selected.map({ $0 >= n }) == true { selected = 0 } }
     }
 
     private var sortedIndices: [Int] { gradient.stops.indices.sorted { gradient.stops[$0].location < gradient.stops[$1].location } }
@@ -121,6 +128,7 @@ struct GradientEditor: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
+                    guard !removed else { return }
                     focused = true
                     if dragging == nil {
                         let x = g.startLocation.x
@@ -136,12 +144,15 @@ struct GradientEditor: View {
                     }
                     guard let i = dragging, i < gradient.stops.count else { return }
                     if g.location.y > 36, gradient.stops.count > 2 {
-                        gradient.stops.remove(at: i); dragging = nil; selected = 0; onCommit()
+                        gradient.stops.remove(at: i); dragging = nil; removed = true; selected = 0; onCommit()
                         return
                     }
                     gradient.stops[i].location = Float(clamp(g.location.x / max(w, 1), 0, 1))
                 }
-                .onEnded { _ in if dragging != nil { dragging = nil; onCommit() } })
+                .onEnded { _ in
+                    removed = false
+                    if dragging != nil { dragging = nil; onCommit() }
+                })
         }
         .frame(height: 14)
         .focusable()
@@ -149,11 +160,12 @@ struct GradientEditor: View {
         .focusEffectDisabled()
         .focusRing(focused, radius: Theme.radiusSmall)
         .onKeyPress { press in key(press) }
-        .help("Click to add a color stop. Drag a stop down to remove it.")
         .accessibilityElement()
         .accessibilityLabel("Gradient stops")
         .accessibilityValue("\(gradient.stops.count) stops" + (selected.flatMap { gradient.stops[safe: $0] }.map {
             ", selected at \(Int($0.location * 100)) percent" } ?? ""))
+        // Help set before `accessibilityElement()` stays with the parts it replaces.
+        .help("Click to add a color stop. Drag a stop down to remove it.")
     }
 
     @ViewBuilder private var stopControls: some View {
@@ -165,11 +177,13 @@ struct GradientEditor: View {
                 LabeledNumberField(label: "Location", value: Binding(
                     get: { Double((gradient.stops[safe: i]?.location ?? 0) * 100).rounded() },
                     set: { if i < gradient.stops.count { gradient.stops[i].location = Float($0 / 100) } }),
-                    range: 0...100, unit: "%", width: 60, onCommit: onCommit)
-                Spacer()
+                    range: 0...100, unit: "%", width: 60, minLabelWidth: 48, help: "Where the stop sits along the gradient", onCommit: onCommit)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
                 Button { remove(i) } label: { Image(systemName: "trash") }
                     .buttonStyle(ChromaIconButtonStyle())
                     .accessibilityLabel("Delete stop")
+                    .help("Remove the selected stop")
                     .disabled(because: gradient.stops.count <= 2 ? "A gradient needs at least two stops." : nil)
             }
         }
@@ -216,6 +230,19 @@ private struct StopMarker: View {
             RoundedRectangle(cornerRadius: 2).strokeBorder(isSelected ? Theme.accent : Theme.lineStrong, lineWidth: isSelected ? 2 : 1)
         }
         .frame(width: 12, height: 14)
+    }
+}
+
+/// How a gradient's colors spread. Its row gives the visible name.
+struct GradientStylePicker: View {
+    var name: String
+    @Binding var selection: GradientStyle
+    init(_ name: String, selection: Binding<GradientStyle>) { self.name = name; _selection = selection }
+    var body: some View {
+        Picker(name, selection: $selection) {
+            ForEach(GradientStyle.allCases) { Text($0.displayName).tag($0) }
+        }
+        .labelsHidden().pickerStyle(.menu).fixedSize()
     }
 }
 

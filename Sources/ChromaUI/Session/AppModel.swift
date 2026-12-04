@@ -75,6 +75,9 @@ public final class AppModel {
     /// them in the defaults it is given, or for its own lifetime.
     @ObservationIgnored private(set) lazy var swatchStore = SwatchStore(defaults: swatchDefaults)
     @ObservationIgnored private let swatchDefaults: UserDefaults?
+    /// The Gradients panel's presets, kept where the swatches are.
+    @ObservationIgnored private(set) lazy var gradientStore: GradientPresetStore =
+        swatchDefaults === UserDefaults.standard ? .shared : GradientPresetStore(defaults: swatchDefaults)
     @ObservationIgnored var patternStore: PatternPresetStore?
     /// The catalog profiles the pickers list, and the Color Settings they remember located files in.
     /// Tests give an app its own library and settings.

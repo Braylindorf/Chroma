@@ -1,7 +1,7 @@
 // The Properties panel's frame in AppKit.
 //
 // AppKit sections follow the LayerRowsModel listener and update only the values that differ. The rich
-// editors (adjustment, text, shape, color fill, artboard) stay SwiftUI in a nested hosting controller that exists only
+// editors (adjustment, text, shape, color fill, gradient fill, artboard) stay SwiftUI in a nested hosting controller that exists only
 // while such a layer is active, so pixel-to-pixel selection never touches SwiftUI.
 //
 // Layout: the active layer's sections first (Pixel Layer or the group, the kind editor,
@@ -33,7 +33,7 @@ struct PropertiesPanelState: Equatable {
         case document(layerCount: Int)
         case pixels(PixelBounds)
         case group(name: String, children: Int, blend: String)
-        /// Adjustment, text, shape, color fill or artboard: the SwiftUI editor shows it.
+        /// Adjustment, text, shape, color fill, gradient fill or artboard: the SwiftUI editor shows it.
         case editor(LayerID, LayerKind)
     }
     var body: Body = .document(layerCount: 0)
@@ -157,8 +157,7 @@ final class PropertiesController {
         case .document(let n): s.body = .document(layerCount: n)
         case .pixels(let b): s.body = .pixels(b)
         case .group(let n): s.body = .group(name: layer.name, children: n, blend: layer.blendMode.displayName)
-        case .gradientFill: break
-        case .adjustment, .text, .shape, .solidColor, .artboard: s.body = .editor(layer.id, layer.kind)
+        case .adjustment, .text, .shape, .solidColor, .gradientFill, .artboard: s.body = .editor(layer.id, layer.kind)
         }
         if let m = layer.mask {
             let reason = session.availability.applyMask(for: layer.id)
@@ -373,7 +372,7 @@ final class PropertiesContentView: NSView {
     private var maskViews: [NSView] { [maskOn, maskInvert, maskSelect, maskApply, maskDelete, maskHint] + vectorMaskViews }
     private var vectorMaskViews: [NSView] { [vectorOn, vectorLinked, vectorSelect, vectorRasterize, vectorDelete] }
 
-    /// The SwiftUI editor for adjustment, text, shape, color-fill and artboard layers (only while one is active).
+    /// The SwiftUI editor for adjustment, text, shape, color-fill, gradient-fill and artboard layers (only while one is active).
     private var editor: NSHostingController<AnyView>?
     private var editorFor: LayerID?
     private var state = PropertiesPanelState()
@@ -964,7 +963,7 @@ private final class ChainBracketView: NSView {
     }
 }
 
-/// The SwiftUI editor for the active adjustment, text, shape, color-fill or artboard layer.
+/// The SwiftUI editor for the active adjustment, text, shape, color-fill, gradient-fill or artboard layer.
 struct KindEditor: View {
     let model: LayerRowsModel
 

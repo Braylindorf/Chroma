@@ -502,7 +502,7 @@ import Testing
                 #expect(bar.item("File", "Export", "Quick Export as PNG…") != nil, "it asks where to save")
                 let adjustments = AdjustmentKind.allCases.filter(\.supportsLayer).map { "Layer ▸ New Adjustment Layer ▸ \($0.displayName)" }
                 #expect(adjustments.count > 10)
-                let actAtOnce = ["Layer ▸ New ▸ Layer", "Layer ▸ New Fill Layer ▸ Solid Color"] + adjustments
+                let actAtOnce = ["Layer ▸ New ▸ Layer", "Layer ▸ New Fill Layer ▸ Solid Color", "Layer ▸ New Fill Layer ▸ Gradient"] + adjustments
                 #expect(actAtOnce.filter { bar.item($0) == nil } == [], "these add a layer without asking, so they have no ellipsis")
                 for path in actAtOnce where bar.item(path) != nil {
                     let layers = s.document.allLayers.count
@@ -761,8 +761,7 @@ import Testing
                         await bar.expect("\(mode) \(depth)") { bar.item("Image", "Mode", mode.displayName)?.state == .on }
                         for color in [RGBA(r: 0.91, g: 0.13, b: 0.47, a: 1), RGBA(white: 0.5), .black] {
                             app.foregroundColor = color
-                            // The menu's only item, whatever its title.
-                            if let menu = bar.item("Layer", "New Fill Layer")?.submenu { menu.performActionForItem(at: 0) }
+                            bar.choose("Layer ▸ New Fill Layer ▸ Solid Color")
                             let fromMenu = s.document.activeLayer?.content
                             s.addSolidColorLayer(s.document.grayCodeFromInterface(color))
                             guard case .solidColor(let a) = fromMenu, case .solidColor(let b) = s.document.activeLayer?.content else {
@@ -773,6 +772,33 @@ import Testing
                         }
                         app.close(s)
                     }
+                }
+            }
+        }
+    }
+
+    @Test func gradientIsANewFillLayerInEveryModeButNativeCMYK() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let app = AppModel.shared
+                await bar.expect("nothing is open") { bar.item("Layer", "New Fill Layer", "Gradient")?.isEnabled == false }
+                for mode in ColorMode.allCases where mode != .cmyk {
+                    for depth in mode.supportedDepths {
+                        let s = app.createDocument(.init(size: .init(width: 4, height: 4), colorMode: mode, bitDepth: depth))
+                        app.activeSession = s
+                        await bar.expect("\(mode) \(depth)") { bar.isEnabled("Layer", "New Fill Layer", "Gradient") && bar.item("Image", "Mode", mode.displayName)?.state == .on }
+                        let layers = s.document.allLayers.count
+                        bar.choose("Layer ▸ New Fill Layer ▸ Gradient")
+                        #expect(s.document.allLayers.count == layers + 1 && s.document.activeLayer?.kind == .gradientFill, "\(mode) \(depth)")
+                        #expect(s.history.current.name == "New Fill Layer")
+                        app.close(s)
+                    }
+                }
+                let s = app.createDocument(.init(size: .init(width: 4, height: 4), colorMode: .cmyk))
+                app.activeSession = s
+                await bar.expect("native CMYK refuses it and says why") {
+                    bar.item("Layer", "New Fill Layer", "Gradient")?.isEnabled == false
+                        && bar.item("Layer", "New Fill Layer")?.toolTip == "Adjustment and fill layers are unavailable for native CMYK plates."
                 }
             }
         }

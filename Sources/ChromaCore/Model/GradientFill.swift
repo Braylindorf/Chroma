@@ -3,7 +3,7 @@ import Foundation
 import simd
 
 /// A live fill in the document's working color space.
-public struct GradientFill: Codable, Equatable, Sendable {
+public struct GradientFill: Codable, Hashable, Sendable {
     public var gradient: Gradient
     public var style: GradientStyle
     /// Degrees counterclockwise from the right in document space.

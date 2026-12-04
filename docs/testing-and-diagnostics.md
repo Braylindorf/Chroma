@@ -43,6 +43,10 @@ Each `GRADIENT_PAIR` row reports the pair index followed by the solid and gradie
 the solid and gradient brush-frame medians in milliseconds. Both use a 6000 × 4000 RGB8 canvas,
 the same viewport, and the same brush gesture.
 
+`--filter gradientFillSliderDrag` with the same setting drags the Scale slider in Properties on a 1-megapixel and a
+12-megapixel document. Each `GRADIENT_DRAG` row reports the canvas size, then the median and 95th percentile of the main
+thread's time per event and the median viewport frame, in milliseconds.
+
 ## PSD and Lab files
 
 `PSDCorpusTests` runs when `Local/psd-corpus` exists in the checkout, or when `CHROMA_PSD_CORPUS` names that directory from another checkout.

@@ -1,4 +1,4 @@
-// Layer and mask thumbnails, rendered off the main thread and cached by tile versions (the view is
+// Layer and mask thumbnails, rendered off the main thread and cached by what they show (the view is
 // `ThumbnailView` in `LayersListControls.swift`).
 import ChromaCore
 import ChromaRender
@@ -21,6 +21,10 @@ enum ThumbnailRenderer {
                 return layer.vectorMask.flatMap { ImageSampling.thumbnail(of: $0, canvas: key.canvas, maxSide: key.maxSide) }
             }
             if key.isMask, let m = layer.mask { return ImageSampling.thumbnail(of: m, canvas: key.canvas, maxSide: key.maxSide) }
+            if let fill = key.gradientFill {
+                return ImageSampling.thumbnail(of: fill, mode: key.colorMode ?? .rgb, canvas: key.canvas, maxSide: key.maxSide,
+                                               colorSpace: colorSpace, profile: key.workingProfile)
+            }
             if let r = layer.raster { return ImageSampling.thumbnail(of: r, canvas: key.canvas, maxSide: key.maxSide, colorSpace: colorSpace, profile: key.workingProfile) }
             if let raster = layer.inkRaster, let profile = key.inkProfile, !Task.isCancelled {
                 var doc = Document(size: key.canvas, inkFormat: raster.format, profile: profile)

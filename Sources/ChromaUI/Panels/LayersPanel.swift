@@ -123,6 +123,7 @@ private struct LayersBottomBarContent: View, Equatable {
                 .help(!hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : "Add layer mask"))
             Menu {
                 Button("Solid Color") { session.addSolidColorLayer(session.document.grayCodeFromInterface(app.foregroundColor)) }
+                Button("Gradient") { session.addGradientFillLayer() }
                 Divider()
                 ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
                     if i > 0 { Divider() }

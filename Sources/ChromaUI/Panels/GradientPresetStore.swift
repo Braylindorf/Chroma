@@ -25,11 +25,12 @@ public final class GradientPresetStore {
     public private(set) var presets: [GradientPresetItem] = []
 
     static let storageKey = "chroma.gradientPresets.v1"
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let defaults: UserDefaults?
 
-    public init(defaults: UserDefaults = .standard) {
+    /// Without defaults, the presets last as long as the store.
+    public init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey),
+        if let data = defaults?.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([GradientPresetItem].self, from: data) {
             presets = decoded
         } else {
@@ -117,7 +118,7 @@ public final class GradientPresetStore {
 
     private func save() {
         if let data = try? JSONEncoder().encode(presets) {
-            defaults.set(data, forKey: Self.storageKey)
+            defaults?.set(data, forKey: Self.storageKey)
         }
     }
 }

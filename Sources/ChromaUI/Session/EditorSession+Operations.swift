@@ -89,6 +89,16 @@ public extension EditorSession {
         recordingPaint(.color(document.constrainColor(color))) { addLayer(l, name: "New Fill Layer") }
     }
 
+    /// Adds the Gradient tool's gradient as a live fill, running up the canvas.
+    func addGradientFillLayer() {
+        guard allows(.adjustmentLayer) else { return }
+        endPendingToolEdits()
+        let gradient = GradientPresetStore.currentToolGradient(for: app).mappingColors(document.constrainInterfaceColor)
+        var l = Layer(name: "Gradient Fill 1", content: .gradientFill(GradientFill(gradient: gradient)))
+        l.mask = newEffectLayerMask()
+        addLayer(l, name: "New Fill Layer", generatedName: "Gradient Fill")
+    }
+
     private func newEffectLayerMask() -> LayerMask {
         guard document.exact16BitEditingUnavailableReason != nil else { return LayerMask(size: document.size) }
         var mask = LayerMask(size: .zero)
@@ -259,6 +269,20 @@ public extension EditorSession {
         document.updateLayer(id) { $0.content = .solidColor(color) }
         onInvalidate?(nil)
         if commit { self.commit("Modify Fill Layer") }
+    }
+
+    /// Live Gradient Fill edit. The compositor draws the fill, so a step of a drag writes only its settings.
+    func updateGradientFill(_ id: LayerID, _ fill: GradientFill, commit: Bool) {
+        if let reason = document.layer(id).flatMap(Self.contentLockReason) { showMessage(reason); return }
+        guard allows(.adjustmentLayer) else { return }
+        endPendingToolEdits()
+        let fill = fill.mappingColors(document.constrainColor)
+        guard fill.isValid, document.layer(id)?.kind == .gradientFill else { return }
+        document.updateLayer(id) { $0.content = .gradientFill(fill) }
+        onInvalidate?(nil)
+        guard commit else { return }
+        if case .gradientFill(fill)? = committedDocument.layer(id)?.content { return }
+        self.commit("Modify Fill Layer")
     }
 
     /// Text/shape edits: re-renders the layer's raster cache.
