@@ -537,6 +537,27 @@ struct VectorMaskBench {
         b.checkSettled()
     }
 
+    /// The canvas redraws what the mask covered and covers now. One that starts filled changes everything around it.
+    @Test(arguments: [false, true]) func previewsRedrawWhatTheyChange(inverted: Bool) async throws {
+        var square = B.square(10, 10)
+        if inverted { square.operation = .subtract }
+        let b = try B([square]), f = b.f, s = b.s
+        try b.choose()
+        var redrawn: [IntRect?] = []
+        s.onInvalidate = { redrawn.append($0) }
+        func covers(_ area: IntRect) -> Bool {
+            redrawn.contains { $0 == nil } || (!inverted && redrawn.contains { $0.map { $0.union(area) == $0 } == true })
+        }
+        f.down(50, 50)
+        f.drag(110, 100)
+        #expect(await eventually { !redrawn.isEmpty })
+        let changed = IntRect(x: 10, y: 10, width: 100, height: 90)
+        #expect(covers(changed) && redrawn.contains { $0 == nil } == inverted, "\(redrawn)")
+        redrawn = []
+        #expect(f.key(.escape))
+        #expect(covers(changed), "cancelled: \(redrawn)")
+    }
+
     // MARK: Choosing the mask
 
     /// The row follows the active layer. Choosing a layer leaves its mask alone.

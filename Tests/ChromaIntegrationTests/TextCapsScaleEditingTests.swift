@@ -203,6 +203,33 @@ extension TextSelectionStyleTests {
         #expect(panel.wait { menu("Caps", panel)?.value == "Small caps" && number("Box width", panel) == "260 px" })
     }
 
+    /// A number typed during a transform lands on the transformed type, and both stay.
+    @Test func aSettingTypedDuringATransformKeepsBoth() throws {
+        let e = try Edit("one two\nthree", box: CGSize(width: 200, height: 100), editing: false)
+        defer { e.close() }
+        let panel = try e.openPanel()
+        for (n, label) in ["Space before", "Space after", "Horizontal scale", "Vertical scale", "Box width"].enumerated() {
+            #expect(panel.wait { panel.field(label) != nil })
+            let before = TextLayout(e.text).localToDocument
+            SelectionTools.beginFreeTransform(e.session)
+            let tool = e.session.tool(for: .move)
+            tool.mouseDown(ToolEvent(location: CGPoint(x: 100, y: 100), modifiers: .control), e.session)
+            tool.mouseDragged(ToolEvent(location: CGPoint(x: 107, y: 103), modifiers: .control), e.session)
+            tool.mouseUp(ToolEvent(location: CGPoint(x: 107, y: 103), modifiers: .control), e.session)
+            // Each setting changes the box, so the press turns the type in some rounds and moves it in others.
+            let pending = try #require(e.session.transformPreview?.vectorAffine)
+            #expect(panel.type("130", into: label))
+            let after = TextLayout(e.text).localToDocument
+            let expected = before.concatenating(pending)
+            let pairs = [(after.a, expected.a), (after.b, expected.b), (after.c, expected.c), (after.d, expected.d), (after.tx, expected.tx), (after.ty, expected.ty)]
+            #expect(after != before && pairs.allSatisfy { abs($0.0 - $0.1) < 0.01 }, "\(label): \(expected) \(after)")
+            #expect(e.steps.count == (n + 1) * 2, "\(label): \(e.steps)")
+        }
+        let style = e.text.characterStyle(in: NSRange(location: 0, length: 3))
+        #expect(e.text.spaceBefore == 130 && e.text.spaceAfter == 130 && style.horizontalScale == 1.3 && style.verticalScale == 1.3)
+        #expect(e.text.boxSize?.width == 130)
+    }
+
     /// The text reflows as the digits arrive, and the number is one step when it is finished.
     @Test func aBoxSizeShowsWhileItIsTyped() throws {
         let e = try Edit("one two three four five", box: CGSize(width: 400, height: 90.5), editing: false)
