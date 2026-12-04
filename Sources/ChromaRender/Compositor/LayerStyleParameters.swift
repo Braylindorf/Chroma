@@ -1,7 +1,8 @@
 import ChromaCore
 import Foundation
 
-/// The order here is also the drawing order. A bevel has independently blended light and shade.
+/// What the shader draws for an effect. The parameters hold the effects in drawing order. A bevel has independently
+/// blended light and shade.
 enum StyleEffectKind: Int32 {
     case dropShadow, outerGlow, innerShadow, innerGlow, satin, colorOverlay, gradientOverlay, bevel, stroke
 }
@@ -99,18 +100,17 @@ struct LayerStyleParameters {
             fx.geometry = SIMD4(Self.pixels(g.size), Self.fraction(g.spread), Self.fraction(g.range), Self.fraction(g.jitter))
             add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
         }
-        if let d = style.innerShadow, d.isEnabled {
-            var fx = StyleEffect(.innerShadow, d.color, d.blendMode, d.opacity)
-            fx.offset = -Self.direction(d.useGlobalLight ? light.angle : d.angle) * Self.pixels(d.distance)
-            fx.geometry = SIMD4(Self.pixels(d.size), Self.fraction(d.choke), 0, 0)
-            add(fx, contour: d.contour, antialias: d.antiAliased, noise: d.noise)
+        // Inside the layer, from the bottom of the Layer Style dialog's list to its top.
+        if let g = style.gradientOverlay, g.isEnabled {
+            var fx = StyleEffect(.gradientOverlay, .clear, g.blendMode, g.opacity)
+            fx.flags = (g.reverse ? 16 : 0) | (g.alignWithLayer ? 32 : 0) | (g.dither ? 64 : 0)
+            fx.gradientStyle = Self.index(g.style, in: GradientStyle.allCases)
+            let direction = Self.direction(g.angle)
+            fx.gradient = SIMD4(direction.x, direction.y, max(0.01, Self.pixels(g.scale)), 0)
+            add(fx, gradient: g.gradient)
         }
-        if let g = style.innerGlow, g.isEnabled {
-            var fx = StyleEffect(.innerGlow, g.color, g.blendMode, g.opacity)
-            fx.technique = g.technique == .precise ? 1 : 0
-            fx.flags = g.source == .center ? 4 : 0
-            fx.geometry = SIMD4(Self.pixels(g.size), Self.fraction(g.choke), Self.fraction(g.range), Self.fraction(g.jitter))
-            add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
+        if let c = style.colorOverlay, c.isEnabled {
+            add(StyleEffect(.colorOverlay, c.color, c.blendMode, c.opacity))
         }
         if let s = style.satin, s.isEnabled {
             var fx = StyleEffect(.satin, s.color, s.blendMode, s.opacity)
@@ -119,16 +119,18 @@ struct LayerStyleParameters {
             fx.flags = s.invert ? 8 : 0
             add(fx, contour: s.contour, antialias: s.antiAliased)
         }
-        if let c = style.colorOverlay, c.isEnabled {
-            add(StyleEffect(.colorOverlay, c.color, c.blendMode, c.opacity))
+        if let g = style.innerGlow, g.isEnabled {
+            var fx = StyleEffect(.innerGlow, g.color, g.blendMode, g.opacity)
+            fx.technique = g.technique == .precise ? 1 : 0
+            fx.flags = g.source == .center ? 4 : 0
+            fx.geometry = SIMD4(Self.pixels(g.size), Self.fraction(g.choke), Self.fraction(g.range), Self.fraction(g.jitter))
+            add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
         }
-        if let g = style.gradientOverlay, g.isEnabled {
-            var fx = StyleEffect(.gradientOverlay, .clear, g.blendMode, g.opacity)
-            fx.flags = (g.reverse ? 16 : 0) | (g.alignWithLayer ? 32 : 0) | (g.dither ? 64 : 0)
-            fx.gradientStyle = Self.index(g.style, in: GradientStyle.allCases)
-            let direction = Self.direction(g.angle)
-            fx.gradient = SIMD4(direction.x, direction.y, max(0.01, Self.pixels(g.scale)), 0)
-            add(fx, gradient: g.gradient)
+        if let d = style.innerShadow, d.isEnabled {
+            var fx = StyleEffect(.innerShadow, d.color, d.blendMode, d.opacity)
+            fx.offset = -Self.direction(d.useGlobalLight ? light.angle : d.angle) * Self.pixels(d.distance)
+            fx.geometry = SIMD4(Self.pixels(d.size), Self.fraction(d.choke), 0, 0)
+            add(fx, contour: d.contour, antialias: d.antiAliased, noise: d.noise)
         }
         if let b = style.bevelEmboss, b.isEnabled, b.style != .strokeEmboss || style.stroke?.isEnabled == true {
             var fx = StyleEffect(.bevel, b.highlightColor, b.highlightMode, b.highlightOpacity)

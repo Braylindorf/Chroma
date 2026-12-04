@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import simd
 import Testing
 @testable import ChromaRender
 
@@ -86,7 +87,10 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
 
     var gradient = GradientOverlayEffect()
     gradient.angle = 0
-    doc.updateLayer(layer.id) { $0.style?.gradientOverlay = gradient }
+    doc.updateLayer(layer.id) {
+        $0.style?.gradientOverlay = gradient
+        $0.style?.colorOverlay?.isEnabled = false
+    }
     expectPixel(compositor.flatten(doc).pixel(8, 10), SIMD4(0.03125, 0.03125, 0.03125, 0.5))
     expectPixel(compositor.flatten(doc).pixel(15, 10), SIMD4(0.46875, 0.46875, 0.46875, 0.5))
     doc.updateLayer(layer.id) {
@@ -310,4 +314,39 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
     expectPixel(gradient.pixel(8, 7), SIMD4(0.9375, 0.0625, 0, 1))
     expectPixel(gradient.pixel(15, 7), SIMD4(0.0625, 0.9375, 0, 1))
     expectPixel(gradient.pixel(8, 8), .zero)
+}
+
+/// Effects inside a layer cover each other as the Layer Style dialog lists them: Inner Shadow on top, then Inner Glow,
+/// Satin, Color Overlay and Gradient Overlay.
+@Test func layerStyleInteriorEffectsStackInTheDialogsOrder() {
+    var shadow = InnerShadowEffect()
+    (shadow.color, shadow.blendMode, shadow.opacity, shadow.distance, shadow.size) = (red, .normal, 1, 40, 0)
+    var glow = InnerGlowEffect()
+    (glow.color, glow.blendMode, glow.opacity, glow.size, glow.choke, glow.range) = (green, .normal, 1, 12, 1, 1)
+    glow.technique = .precise
+    var satin = SatinEffect()
+    (satin.color, satin.blendMode, satin.opacity, satin.distance, satin.size, satin.invert) = (RGBA(r: 0, g: 0, b: 1), .normal, 1, 40, 0, true)
+    var color = ColorOverlayEffect()
+    (color.color, color.blendMode, color.opacity) = (RGBA(r: 1, g: 1, b: 0), .normal, 1)
+    var gradient = GradientOverlayEffect()
+    (gradient.gradient, gradient.blendMode, gradient.opacity) = (.twoColor(RGBA(r: 0, g: 1, b: 1), RGBA(r: 0, g: 1, b: 1)), .normal, 1)
+    let effects: [(String, (inout LayerStyle) -> Void)] = [
+        ("Inner Shadow", { $0.innerShadow = shadow }), ("Inner Glow", { $0.innerGlow = glow }), ("Satin", { $0.satin = satin }),
+        ("Color Overlay", { $0.colorOverlay = color }), ("Gradient Overlay", { $0.gradientOverlay = gradient })
+    ]
+    let compositor = Compositor()
+    func shown(_ indices: [Int]) -> SIMD4<Float> {
+        var layer = square(), style = LayerStyle()
+        for i in indices { effects[i].1(&style) }
+        layer.style = style
+        return compositor.flatten(document(layer)).pixel(8, 8)
+    }
+    let alone = effects.indices.map { shown([$0]) }
+    for upper in effects.indices {
+        for lower in effects.indices where lower > upper {
+            expectPixel(shown([upper, lower]), alone[upper], tolerance: 0.004)
+            #expect(simd_distance(alone[upper], alone[lower]) > 0.5, "\(effects[upper].0) and \(effects[lower].0) look the same")
+        }
+    }
+    expectPixel(shown(Array(effects.indices)), alone[0], tolerance: 0.004)
 }

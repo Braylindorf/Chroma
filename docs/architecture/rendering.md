@@ -197,7 +197,8 @@ interactive display have separate geometry caches. The viewport uses its display
 
 [`LayerStyle`](../../Sources/ChromaCore/Model/LayerStyle.swift) holds shadows, glows, bevel/emboss, satin, color and gradient overlays and
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
-direction. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
+direction, and holds the effects in drawing order. Inside the layer that is, from bottom to top, Gradient Overlay,
+Color Overlay, Satin, Inner Glow and Inner Shadow, as the Layer Style dialog lists them, then Bevel & Emboss and Stroke. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
 ancestor padding. A layer-aligned gradient can change far from a dab when its content bounds change.
 During a style bake the effect domain includes off-canvas pixels. Document-aligned effects still
 use the document rectangle for their gradient coordinates.
