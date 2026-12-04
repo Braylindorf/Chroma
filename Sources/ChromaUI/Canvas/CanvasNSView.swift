@@ -723,6 +723,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             session.showMessage(reason)
             return
         }
+        session.discardUnfinishedLayers(sparing: session.activeToolID)
         // High-rate input while drawing: deliver every pointer sample instead of coalescing.
         NSEvent.isMouseCoalescingEnabled = false
         dragTool = tool

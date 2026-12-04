@@ -755,6 +755,7 @@ Commands, tool switches and Undo discard a path drag while the pointer is down. 
 Return or Escape with the pointer up ends the open subpath and hides the active path. In Path Selection and Direct Selection, the arrows
 move the selected geometry and handles by one document pixel (ten with Shift). As with Move, the axes are relative
 to the document and each press commits one history step. The path outline remains visible across tool switches.
+Undo and Redo between a contour’s anchors go on drawing it from the state they show, until it is ended.
 Free Transform Path and controls for changing Boolean operations are unavailable.
 
 With Magnetic on, click to start, then move or drag along an edge. Click to fasten a point, Delete
@@ -820,7 +821,7 @@ refuses Shape at the control, in `EditorSession.setPenOutput` and in the tool.
 Every anchor of a shape is a history step, from the first, which makes the layer. Return, Escape, another tool and the
 other output end the contour and keep the layer. One anchor draws nothing, so when drawing ends
 `Tool.discardUnfinishedLayer` removes its layer. `EditorSession.endPendingToolEdits` calls it too, so no command, save
-or export sees that layer. `ToolContext.takeBackStep(adding:)` undoes the step when it is the current one, which leaves
+or export sees that layer, and the canvas does before it sends a press to another tool. `ToolContext.takeBackStep(adding:)` undoes the step when it is the current one, which leaves
 it in Redo; otherwise a step deletes the layer. Undo and Redo between anchors go on drawing from the contour they show.
 
 With no document path selected, the path tools edit the outline of the active curved shape layer, whichever of Path

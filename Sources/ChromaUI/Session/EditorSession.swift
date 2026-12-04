@@ -618,6 +618,12 @@ public final class EditorSession: Identifiable, ToolContext {
             tool.resolvePendingPaint(self, includeInProgress: true)
             if tool.hasPendingState { tool.resolvePendingBeforeCommand(removing: removed, self) }
         }
+        discardUnfinishedLayers(sparing: spared)
+    }
+
+    /// Removes layers a tool began drawing and left with nothing to show. Undo can bring one back while another tool is
+    /// active, so the canvas also asks before a press.
+    func discardUnfinishedLayers(sparing spared: ToolID? = nil) {
         for (id, tool) in toolCache where id != spared { tool.discardUnfinishedLayer(self) }
     }
 

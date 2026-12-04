@@ -63,6 +63,69 @@ import Testing
         #expect(s.document.workPath?.subpaths.first?.isClosed == true)
     }
 
+    @Test(arguments: [ToolID.pen, .curvaturePen]) func drawingAPathGoesOnAfterUndoAndRedo(tool: ToolID) throws {
+        let other = rectangle(50, 40, 10, 8)
+        let s = session(path: VectorPath(name: "Work Path", subpaths: [other]))
+        s.setActiveTool(tool)
+        func points(_ i: Int = 1) -> [CGPoint]? {
+            guard let subpaths = s.document.workPath?.subpaths, subpaths.indices.contains(i) else { return nil }
+            return subpaths[i].anchors.map(\.point)
+        }
+        for point in [p(6, 6), p(20, 6), p(34, 10)] { click(point, in: s) }
+        s.undo()
+        s.undo()
+        s.activeTool.mouseMoved(ToolEvent(location: p(16, 20)), s)
+        #expect(s.activeTool.overlay(s).contains { if case .pathPreview = $0 { true } else { false } })
+        click(p(16, 24), in: s)
+        #expect(points() == [p(6, 6), p(16, 24)])
+        // Undo takes the whole contour away. Redo brings it back, still open.
+        s.undo()
+        s.undo()
+        #expect(s.document.workPath?.subpaths == [other])
+        s.activeTool.mouseMoved(ToolEvent(location: p(30, 30)), s)
+        s.redo()
+        click(p(22, 20), in: s)
+        click(p(34, 30), in: s)
+        click(p(6, 6), in: s)
+        #expect(s.document.workPath?.subpaths.count == 2 && s.document.workPath?.subpaths[1].isClosed == true)
+        s.undo()
+        click(p(8, 34), in: s)
+        #expect(points() == [p(6, 6), p(22, 20), p(34, 30), p(8, 34)], "undoing the close reopens the contour")
+        // With the contour undone, a click starts its own and leaves the closed one alone.
+        for _ in 0..<4 { s.undo() }
+        click(p(10, 10), in: s)
+        #expect(s.document.workPath?.subpaths.first == other && points() == [p(10, 10)])
+    }
+
+    @Test func redoingACloseLeavesTheContourClosed() {
+        let s = session()
+        s.setActiveTool(.pen)
+        for point in [p(6, 6), p(20, 6), p(34, 30), p(6, 6)] { click(point, in: s) }
+        let closed = s.document.workPath?.subpaths
+        for step in [s.undo, s.redo] {
+            step()
+            s.activeTool.mouseMoved(ToolEvent(location: p(16, 20)), s)
+        }
+        #expect(s.document.workPath?.subpaths == closed && closed?.first?.isClosed == true)
+        click(p(8, 34), in: s)
+        #expect(s.document.workPath?.subpaths.first == closed?.first)
+        #expect(s.document.workPath?.subpaths.dropFirst().map(\.anchors.count) == [1], "a click starts another contour")
+    }
+
+    /// An ended contour stays ended, whatever Undo shows of it.
+    @Test func undoDoesNotReopenAnEndedPath() throws {
+        for end in [{ (s: EditorSession) in _ = s.activeTool.keyDown(.return, modifiers: [], s) },
+                    { s in s.setActiveTool(.brush); s.setActiveTool(.pen) }] {
+            let s = session()
+            s.setActiveTool(.pen)
+            for point in [p(6, 6), p(20, 6), p(34, 10)] { click(point, in: s) }
+            end(s)
+            s.undo()
+            click(p(20, 30), in: s)
+            #expect(s.document.workPath?.subpaths.map(\.anchors.count) == [2, 1])
+        }
+    }
+
     @Test func splitConvertAndDelete() throws {
         let a = PathAnchor(p(10, 30), out: p(20, 10)), b = PathAnchor(p(50, 30), in: p(40, 10))
         let path = VectorPath(name: "Work Path", subpaths: [Subpath(anchors: [a, b])])

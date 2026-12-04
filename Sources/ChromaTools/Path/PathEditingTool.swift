@@ -54,6 +54,8 @@ final class PathEditingTool: Tool {
     private let shapes = ShapeOutlineEditor()
     /// The shape layer being drawn. It outlives closing and undo, which can leave the contour open again.
     private var contourLayer: LayerID?
+    /// The same for a contour drawn on a path. Undo can take the whole contour away, and Redo bring it back.
+    private var contourPath: (path: UUID, subpath: Int)?
     /// Shape layers this tool began. One with a single anchor draws nothing and goes when drawing ends.
     private var begun: Set<LayerID> = []
 
@@ -96,9 +98,14 @@ final class PathEditingTool: Tool {
         track(target(ctx), ctx)
     }
 
-    /// Undo and redo step through a shape's anchors, so drawing goes on from the state they show.
+    /// Undo and redo step through a contour's anchors, so drawing goes on from the state they show.
     private func resumeContour(_ ctx: any ToolContext) {
-        guard let layer = trackedLayer, let subpaths = trackedPath?.subpaths else { return }
+        guard let subpaths = trackedPath?.subpaths else { return }
+        guard let layer = trackedLayer else {
+            guard let contour = contourPath, contour.path == trackedPath?.id else { contourPath = nil; return }
+            if contour.subpath == subpaths.count - 1, !subpaths[contour.subpath].isClosed { drawing = contour.subpath }
+            return
+        }
         if isUnfinished(layer, ctx) { contourLayer = layer }
         guard contourLayer == layer else { contourLayer = nil; return }
         if subpaths.count == 1, !subpaths[0].isClosed { drawing = 0 }
@@ -117,6 +124,7 @@ final class PathEditingTool: Tool {
     private func endContour() {
         drawing = nil
         contourLayer = nil
+        contourPath = nil
         selected = []
         selectedSubpaths = []
     }
@@ -511,6 +519,7 @@ final class PathEditingTool: Tool {
         selected = kept ? g.selected : []
         selectedSubpaths = kept ? g.selectedSubpaths : []
         drawing = kept ? g.drawing : nil
+        if case .path = g.destination, let drawing { contourPath = (g.draft.id, drawing) }
         hover = nil
         if changed { commit(g, ctx) }
         ctx.invalidateOverlay()
@@ -547,6 +556,7 @@ final class PathEditingTool: Tool {
         discardUnfinishedLayer(ctx)
         drawing = nil
         contourLayer = nil
+        contourPath = nil
         pointer = nil
         hover = nil
         modifiers = []
@@ -660,9 +670,7 @@ final class PathEditingTool: Tool {
                 return true
             }
             trackedPath = nil
-            drawing = nil
-            selected = []
-            selectedSubpaths = []
+            endContour()
             ctx.modifyWithoutHistory { $0.activePathID = nil }
             ctx.invalidateOverlay()
             return true

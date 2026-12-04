@@ -249,6 +249,54 @@ struct PenShapeFixture {
         f.checkSettled()
     }
 
+    /// Nor does a press on the canvas, which goes to a tool without a command in between.
+    @Test(arguments: [ToolID.brush, .rectangle, .pen])
+    func aPressAfterUndoingToOneAnchorStartsWithoutIt(tool: ToolID) async throws {
+        _ = NSApplication.shared
+        let f = try PenShapeFixture(shapes: true), s = f.session
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = CanvasNSView(session: s)
+        window.contentView = canvas
+        canvas.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        canvas.layout()
+        defer { window.close() }
+        s.setViewport(Viewport(zoom: 2, center: CGPoint(x: 60, y: 50)), animated: false)
+        func send(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws {
+            let point = canvas.convert(s.viewport.documentToView(CGPoint(x: x, y: y), viewSize: canvas.bounds.size), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: canvas.mouseDown(with: event)
+            case .leftMouseDragged: canvas.mouseDragged(with: event)
+            default: canvas.mouseUp(with: event)
+            }
+        }
+        s.options.paint.brush.diameter = 12
+        s.setActiveTool(.pen)
+        f.click(20, 20)
+        f.click(60, 20)
+        s.setActiveTool(tool)
+        s.undo()
+        #expect(f.names == ["Base", "Shape 1"] && f.outline?.first?.anchors.count == 1)
+        try send(.leftMouseDown, 40, 50)
+        try send(.leftMouseDragged, 80, 80)
+        try send(.leftMouseUp, 80, 80)
+        await s.waitForPendingToolEdits()
+        switch tool {
+        case .brush:
+            #expect(f.names == ["Base"])
+            #expect(s.document.layers[0].raster?.pixel(atDocument: IntPoint(x: 60, y: 65)).w == 1, "the stroke lands on the layer below")
+        case .rectangle:
+            #expect(f.names.count == 2 && f.outline == nil, "only the new rectangle")
+        default:
+            // The Pen is still drawing it.
+            #expect(f.names == ["Base", "Shape 1"] && f.outline?.first?.anchors.count == 2)
+        }
+        f.checkSettled("\(tool)")
+    }
+
     @Test func curvatureAndFreeformPensDrawShapes() throws {
         let f = try PenShapeFixture(shapes: true), s = f.session
         s.setActiveTool(.curvaturePen)
