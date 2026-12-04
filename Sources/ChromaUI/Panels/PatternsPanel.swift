@@ -147,12 +147,14 @@ public struct PatternsPanel: View {
                 if let selected {
                     Button("Fill with “\(selected.name)”") { fill(selected) }
                         .disabledMenuItem(because: fillProblem)
+                        .keepsHelpInMenuWithHelp()
                     Button("Rename “\(selected.name)”…") { beginRename(selected) }
                     Button("Delete “\(selected.name)”", role: .destructive) { store.delete(id: selected.id) }
                     Divider()
                 }
                 Button("Define Pattern…") { session.promptDefinePattern(into: store) }
                     .disabledMenuItem(because: defineProblem)
+                    .keepsHelpInMenuWithHelp()
                 Button("Restore Default Patterns") { store.restoreDefaults() }
             } label: {
                 // The label goes on the image: the menu's own doesn't replace the symbol's.

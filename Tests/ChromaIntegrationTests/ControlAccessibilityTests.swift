@@ -101,6 +101,37 @@ import Testing
         }
     }
 
+    /// Each greyed-out item keeps the reason it is off, also in a menu whose button has a help tag of its own.
+    @Test func menuItemsThatAreOffSayWhy() throws {
+        func disabled(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.update()
+            return menu.items.flatMap { item in item.submenu.map(disabled) ?? (item.isEnabled || item.isSeparatorItem ? [] : [item]) }
+        }
+        func check(_ view: some View, _ session: EditorSession, _ titles: [String], _ location: SourceLocation = #_sourceLocation) {
+            let menu = NSHostingMenu(rootView: view.environment(session).environment(session.app))
+            let off = disabled(menu)
+            for title in titles {
+                let item = off.first { $0.title == title }
+                #expect(item != nil, "\(title) isn't off: \(off.map(\.title))", sourceLocation: location)
+                #expect(item?.toolTip?.isEmpty == false, "\(title) doesn't say why it is off", sourceLocation: location)
+            }
+        }
+        let empty = try Self.session()
+        empty.document.setActiveLayer(nil)
+        empty.commit("Select Nothing")
+        check(SwatchesPanel(), empty, ["Restore Defaults"])
+        check(PathsPanel(), empty, ["Delete Path", "Make Selection…", "Stroke Path…"])
+        check(PatternsPanel(), empty, ["Define Pattern…"])
+        let converting = try Self.session()
+        converting.isConvertingMode = true
+        check(StatusBar(), converting, ["Assign Profile…", "Convert to Profile…"])
+        let settings = ColorSettings(defaults: TestDefaults.make("menu-reasons"))
+        settings.setProfileID("press.fogra39", for: .cmyk)
+        converting.app.profileLibrary = ProfileLibrary(settings: settings, files: [])
+        check(ColorModeMenu(), converting, [ColorPanelMode.cmyk.title])
+        check(ItemActionsButton(name: "Photo", visible: true) { Button("Show in Finder") {}.disabledMenuItem(because: "It's gone.") }, empty, ["Show in Finder"])
+    }
+
     // MARK: Angle dial
 
     @Observable @MainActor final class Light {

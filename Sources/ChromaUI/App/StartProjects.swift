@@ -375,14 +375,14 @@ struct MoveToMenu: View {
 
 /// The ⋯ button on a tile or row: the same actions as its context menu, reachable with Tab. Visible on hover
 /// or when it has keyboard focus.
-private struct ItemActionsButton<Actions: View>: View {
+struct ItemActionsButton<Actions: View>: View {
     let name: String
     let visible: Bool
     @ViewBuilder let actions: () -> Actions
     @FocusState private var focused: Bool
 
     var body: some View {
-        Menu { actions() } label: { Image(systemName: "ellipsis") }
+        Menu { actions().keepsHelpInMenuWithHelp() } label: { Image(systemName: "ellipsis") }
             .menuStyle(.button)
             .buttonStyle(ChromaIconButtonStyle(size: 22))
             .menuIndicator(.hidden)

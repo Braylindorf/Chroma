@@ -179,7 +179,7 @@ struct ColorChannelRow: View {
 
 // MARK: - Mode menu
 
-private struct ColorModeMenu: View {
+struct ColorModeMenu: View {
     @Environment(EditorSession.self) private var session
     @Environment(AppModel.self) private var app
 
@@ -189,6 +189,7 @@ private struct ColorModeMenu: View {
             ForEach(ColorPanelMode.allCases) { mode in
                 Toggle(mode.title, isOn: Binding(get: { preferences.mode == mode }, set: { if $0 { preferences.mode = mode } }))
                     .disabledMenuItem(because: session.unavailableReason(mode))
+                    .keepsHelpInMenuWithHelp()
                 if mode == .square { Divider() }
             }
         } label: {

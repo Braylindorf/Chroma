@@ -110,8 +110,10 @@ private struct ProfileFactMenu: View {
         Menu {
             Button("Assign Profile…") { session.activeDialog = .colorProfile(convert: false) }
                 .disabledMenuItem(because: session.profileCommandReason(.assign))
+                .keepsHelpInMenuWithHelp()
             Button("Convert to Profile…") { session.activeDialog = .colorProfile(convert: true) }
                 .disabledMenuItem(because: session.profileCommandReason(.convert))
+                .keepsHelpInMenuWithHelp()
             Divider()
             Button("Color Settings…") { ColorSettingsWindow.show() }
         } label: {

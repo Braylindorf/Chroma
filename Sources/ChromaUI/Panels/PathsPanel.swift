@@ -63,7 +63,7 @@ private struct PathsFooter: View {
                 let rename: @MainActor (UUID?) -> Void = { [bridge] id in bridge.controller?.beginRename(id) }
                 ForEach(Array(PathsMenu.items(session, rename: rename).enumerated()), id: \.offset) { _, item in
                     if item.separatorBefore { Divider() }
-                    Button(item.title, action: item.action).disabled(item.reason != nil)
+                    Button(item.title, action: item.action).disabledMenuItem(because: item.reason).keepsHelpInMenuWithHelp()
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

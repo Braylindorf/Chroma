@@ -62,7 +62,7 @@ public struct SwatchesPanel: View {
             .help("Add a group of swatches")
             .accessibilityLabel("New Group")
             Menu {
-                RestoreDefaultSwatches(store: store)
+                RestoreDefaultSwatches(store: store).keepsHelpInMenuWithHelp()
             } label: {
                 // The label goes on the image: the menu's own doesn't replace the symbol's.
                 Image(systemName: "ellipsis.circle").font(.system(size: 11)).foregroundStyle(Theme.fg)
