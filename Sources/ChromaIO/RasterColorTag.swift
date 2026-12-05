@@ -12,12 +12,13 @@ enum RasterColorTag {
     case encoded(RGBEncoding, name: String, system: CFString? = nil)
     case hdr(CodedHDRRaster)
 
-    static func read(_ data: Data, container: RasterICC.Container, recognizeHDR: Bool = true) throws -> Self? {
+    static func read(_ data: Data, container: RasterICC.Container, recognizeHDR: Bool = true,
+                     itemID: Int? = nil) throws -> Self? {
         switch container {
         case .png:
             return try png(data, recognizeHDR: recognizeHDR)
         case .heif:
-            guard let property = try HEIFProfile.profile(in: data, includeCodedColor: true) else { return nil }
+            guard let property = try HEIFProfile.profile(in: data, includeCodedColor: true, itemID: itemID) else { return nil }
             if let icc = property.payload { return .icc(data.subdata(in: icc)) }
             let body = property.color.body
             guard body.count == 11 else { return nil }

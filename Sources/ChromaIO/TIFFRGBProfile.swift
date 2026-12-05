@@ -1,6 +1,6 @@
 import Foundation
 
-/// The ICC field in the first classic TIFF or BigTIFF image file directory.
+/// The ICC field in a classic TIFF or BigTIFF image file directory.
 enum TIFFRGBProfile {
     struct Entry {
         let field: Int
@@ -9,8 +9,8 @@ enum TIFFRGBProfile {
         let width: Int
     }
 
-    static func entry(in data: Data) throws -> Entry? {
-        let directory = try TIFFDirectory(data)
+    static func entry(in data: Data, page: TIFFDirectory? = nil) throws -> Entry? {
+        let directory = try page ?? TIFFDirectory(data)
         let width = directory.width
         let little = directory.little
         func value(_ start: Int, _ count: Int) -> Int { RasterICC.number(data, start, count, little: little) }

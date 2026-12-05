@@ -5,16 +5,23 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum RasterIO {
-    private static var sourceOptions: CFDictionary { [kCGImageSourceShouldAllowFloat: true] as CFDictionary }
+    static var sourceOptions: CFDictionary { [kCGImageSourceShouldAllowFloat: true] as CFDictionary }
 
     static func read(_ url: URL, labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
                      labConversion: InkConversionSettings = .init()) throws -> Document {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         if let hdr = try HDRRaster.read(data, extension: url.pathExtension.lowercased()) { return hdr }
-        let exact = try exactRows(data)
         let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions)
+        if let page = try firstTIFFPage(in: data, source: source) {
+            return try readTIFF(data, page: page, labProfile: labProfile, labConversion: labConversion)
+        }
+        let exact = try exactRows(data)
+        if exact == nil, let normalized = try APNGFrames.withPosterFrame(data),
+           let source = CGImageSourceCreateWithData(normalized as CFData, sourceOptions) {
+            return try readPage(source, data: normalized, index: 1, labProfile: labProfile, labConversion: labConversion)
+        }
         if var direct = exact {
-            direct.photoMetadata = source.flatMap(PhotoMetadataIO.read)
+            direct.photoMetadata = source.flatMap { PhotoMetadataIO.read($0) }
             return direct
         }
         guard let source, CGImageSourceGetType(source) != nil else {
@@ -25,11 +32,19 @@ enum RasterIO {
         return document
     }
 
-    private static func exactRows(_ data: Data) throws -> Document? {
+    /// The first page when it needs its own reader: other directories come before or after it.
+    private static func firstTIFFPage(in data: Data, source: CGImageSource?) throws -> TIFFDirectory? {
+        guard Exact16TIFF.recognizes(data),
+              let page = try TIFFDirectory.pages(in: data, type: source.flatMap(CGImageSourceGetType))?.first else { return nil }
+        let original = RasterICC.number(data, page.width == 4 ? 4 : 8, page.width, little: page.little)
+        return page.offset == original && page.next(in: data) == 0 ? nil : page
+    }
+
+    private static func exactRows(_ data: Data, page: TIFFDirectory? = nil) throws -> Document? {
         // ImageIO also accepts some files outside the strict row decoders' layout and validation rules. It fills
         // damaged TIFF blocks with blank pixels, so those fail here instead.
         do {
-            return try Exact16PNG.read(data) ?? Exact16TIFF.read(data)
+            return try Exact16PNG.read(data) ?? Exact16TIFF.read(data, page: page)
         } catch let damage as Exact16TIFF.DamagedBlock {
             throw damage.reason
         } catch {
@@ -40,12 +55,24 @@ enum RasterIO {
     static func readTransferImage(_ data: Data, labTransfer: LabImageTransfer? = nil,
                                   fileExtension: String? = nil) throws -> Document {
         if let hdr = try HDRRaster.read(data) { return hdr }
+        let source = CGImageSourceCreateWithData(data as CFData, sourceOptions)
+        if let page = try firstTIFFPage(in: data, source: source) {
+            return try readTIFF(data, page: page, labTransfer: labTransfer, forPlacement: true)
+        }
         if let exact = try exactRows(data) { return exact }
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
-              CGImageSourceGetType(source) != nil else {
+        if let normalized = try APNGFrames.withPosterFrame(data),
+           let source = CGImageSourceCreateWithData(normalized as CFData, sourceOptions) {
+            return try read(source, data: normalized, preserveClipboardPrecision: true, index: 1)
+        }
+        guard let source, CGImageSourceGetType(source) != nil else {
             if let fileExtension { throw IOError.unsupportedFormat(fileExtension) }
             throw IOError.corrupt("ImageIO could not read the clipboard image")
         }
+        return try readTransfer(source, data: data, labTransfer: labTransfer)
+    }
+
+    private static func readTransfer(_ source: CGImageSource, data: Data, page: TIFFDirectory? = nil,
+                                     labTransfer: LabImageTransfer?) throws -> Document {
         if let labTransfer, RasterICC.Container(CGImageSourceGetType(source).map { $0 as String } ?? "") == .tiff {
             let (image, properties) = try image(from: source)
             if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
@@ -53,42 +80,67 @@ enum RasterIO {
                 return try labTransfer.decodedTIFF(image, orientation: properties[kCGImagePropertyOrientation] as? Int ?? 1,
                                                    photometric: photometric)
             }
-            return try read(source, data: data, decodedImage: (image, properties), preserveClipboardPrecision: true)
+            return try read(source, data: data, decodedImage: (image, properties), preserveClipboardPrecision: true, page: page)
         }
-        return try read(source, data: data, preserveClipboardPrecision: true)
+        return try read(source, data: data, preserveClipboardPrecision: true, page: page)
+    }
+
+    static func readTIFF(_ data: Data, page: TIFFDirectory, labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
+                         labConversion: InkConversionSettings = .init(), labTransfer: LabImageTransfer? = nil,
+                         forPlacement: Bool = false) throws -> Document {
+        let exact = try exactRows(data, page: page)
+        if forPlacement, let exact { return exact }
+        guard let source = page.source(in: data, options: sourceOptions) else {
+            throw IOError.corrupt("ImageIO could not read the TIFF page")
+        }
+        if forPlacement { return try readTransfer(source, data: data, page: page, labTransfer: labTransfer) }
+        var document = try exact ?? read(source, data: data, page: page, labProfile: labProfile, labConversion: labConversion)
+        document.photoMetadata = PhotoMetadataIO.read(source)
+        return document
+    }
+
+    static func readPage(_ source: CGImageSource, data: Data, index: Int, itemID: Int? = nil,
+                         labProfile: (BitDepth) -> WorkingColorProfile,
+                         labConversion: InkConversionSettings) throws -> Document {
+        var document = try read(source, data: data, index: index, itemID: itemID, labProfile: labProfile, labConversion: labConversion)
+        document.photoMetadata = PhotoMetadataIO.read(source, index: index)
+        return document
     }
 
     private static func read(_ source: CGImageSource, data: Data,
                              decodedImage: (CGImage, [CFString: Any])? = nil, preserveClipboardPrecision: Bool = false,
+                             index: Int? = nil, page: TIFFDirectory? = nil, itemID: Int? = nil,
                              labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
                              labConversion: InkConversionSettings = .init()) throws -> Document {
         let type = CGImageSourceGetType(source).map { $0 as String } ?? ""
         let container = RasterICC.Container(type)
-        if container == .tiff, let lab = try TIFFLab.read(data, profile: labProfile, settings: labConversion) {
+        if container == .tiff, let lab = try TIFFLab.read(data, profile: labProfile, settings: labConversion, page: page) {
             return lab
         }
         let jpeg = container == .jpeg ? try RasterICC.jpegProfile(in: data) : nil
         if let jpeg, jpeg.components == 4 { return try CMYKJPEG.read(data, header: jpeg, source: source) }
-        let hasAlternateColorTags = container == .png || container == .heif
-        var colorTag = hasAlternateColorTags ? try RasterColorTag.read(data, container: container) : nil
+        let useDecoderProfile = container == .heif && itemID == nil && type != "public.heics"
+            && index.map { $0 != CGImageSourceGetPrimaryImageIndex(source) } == true
+        let hasAlternateColorTags = container == .png || (container == .heif && !useDecoderProfile)
+        var colorTag = hasAlternateColorTags ? try RasterColorTag.read(data, container: container, itemID: itemID) : nil
         if case .hdr(let hdr) = colorTag {
-            if let document = try? readHDR(hdr, from: source) { return document }
-            colorTag = try RasterColorTag.read(data, container: container, recognizeHDR: false)
+            if let document = try? readHDR(hdr, from: source, index: index) { return document }
+            colorTag = try RasterColorTag.read(data, container: container, recognizeHDR: false, itemID: itemID)
         }
         let (image, properties) = try decodedImage ?? (
-            container == .bitmap ? bitmapImage(from: source, data: data) : image(from: source)
+            container == .bitmap ? bitmapImage(from: source, data: data) : image(from: source, index: index)
         )
         if image.colorSpace?.model == .cmyk || properties[kCGImagePropertyColorModel] as? String == "CMYK" {
             guard image.colorSpace?.model == .cmyk, CGImageSourceGetType(source) == UTType.tiff.identifier as CFString else {
                 throw IOError.unsupportedFormat("native CMYK in this file format")
             }
-            let icc = try TIFFProfile.read(data)
+            let icc = try TIFFProfile.read(data, page: page)
             return try CMYKTIFF.read(image, icc: icc, properties: properties)
         }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
         // ImageIO may expand packed bilevel TIFF data into 8-bit Gray, including with an ICC tag.
-        let bilevelTIFF = container == .tiff && (try? TIFFDirectory(data))?.short(258, in: data) == 1
+        let bilevelTIFF = container == .tiff && (page ?? (try? TIFFDirectory(data)))?.short(258, in: data) == 1
         let pngGray = container == .png && data.count > 25 && [0, 4].contains(data[25])
         let tiffGray = container == .tiff
             && (tiff?[kCGImagePropertyTIFFPhotometricInterpretation] as? Int).map { $0 == 0 || $0 == 1 } == true
@@ -116,8 +168,16 @@ enum RasterIO {
         let profile: WorkingColorProfile
         if mode == .rgb || (mode == .grayscale && bitDepth != .thirtyTwo) {
             let gray = mode == .grayscale
-            let bytes = hasAlternateColorTags ? try colorTag?.bytes(gray: gray)
-                : try (jpeg == nil ? profileBytes(in: image, data: data, container: container, jpeg2000: jpeg2000) : jpeg?.bytes)
+            let bytes: Data?
+            if useDecoderProfile {
+                // ImageIO attaches the secondary image's decoded color space independently of the primary item.
+                bytes = image.colorSpace?.copyICCData() as Data?
+            } else if hasAlternateColorTags {
+                bytes = try colorTag?.bytes(gray: gray)
+            } else {
+                bytes = try jpeg?.bytes ?? (jpeg == nil
+                    ? profileBytes(in: image, data: data, container: container, jpeg2000: jpeg2000, page: page) : nil)
+            }
             profile = try fileProfile(bytes, gray: gray, container: container, properties: properties, depth: bitDepth)
         } else {
             profile = .system(workingProfile(image.colorSpace, label: properties[kCGImagePropertyProfileName] as? String))
@@ -127,7 +187,7 @@ enum RasterIO {
         let decoded = mode == .rgb ? try preservingTag(image, colorSpace: space) : image
         let surface: TiledSurface
         let planarAlpha = format == .rgba16u && container == .tiff && image.bitsPerComponent == 16
-            ? try Planar16TIFF.alpha(in: data, size: IntSize(width: image.width, height: image.height), gray: monochrome)
+            ? try Planar16TIFF.alpha(in: data, size: IntSize(width: image.width, height: image.height), gray: monochrome, page: page)
             : nil
         if format == .rgba16u, !preserveClipboardPrecision || planarAlpha != nil {
             if let direct = ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format,
@@ -209,11 +269,12 @@ enum RasterIO {
     }
 
     private static func profileBytes(in image: CGImage, data: Data, container: RasterICC.Container,
-                                     jpeg2000: JPEG2000Header?) throws -> Data? {
+                                     jpeg2000: JPEG2000Header?, page: TIFFDirectory?) throws -> Data? {
         // JPEG XL's characterization is coded into the compressed stream. The decoder's
         // color space characterizes the samples it actually returned, including decoded XYB.
         if container == .jpegXL { return image.colorSpace?.copyICCData() as Data? }
         if let jpeg2000 { return try jpeg2000.profile(in: data) }
+        if let page { return try TIFFRGBProfile.entry(in: data, page: page).map { data.subdata(in: $0.payload) } }
         return try RasterICC.read(data, container: container)
     }
 
@@ -250,11 +311,11 @@ enum RasterIO {
         return tagged
     }
 
-    private static func readHDR(_ hdr: CodedHDRRaster, from source: CGImageSource) throws -> Document? {
+    private static func readHDR(_ hdr: CodedHDRRaster, from source: CGImageSource, index: Int? = nil) throws -> Document? {
         let options = [kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR,
                        kCGImageSourceShouldAllowFloat: true,
                        kCGImageSourceGenerateImageSpecificLumaScaling: false] as CFDictionary
-        let (image, properties) = try image(from: source, options: options)
+        let (image, properties) = try image(from: source, index: index, options: options)
         guard let depth = properties[kCGImagePropertyDepth] as? Int else { return nil }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         return try hdr.document(from: image, depth: depth, orientation: orientation, resolution: resolution(properties))
@@ -278,8 +339,8 @@ enum RasterIO {
         return try image(from: decoder)
     }
 
-    static func image(from source: CGImageSource, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
-        let index = CGImageSourceGetPrimaryImageIndex(source)
+    static func image(from source: CGImageSource, index: Int? = nil, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
+        let index = index ?? CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         if let width = properties[kCGImagePropertyPixelWidth] as? Int,
            let height = properties[kCGImagePropertyPixelHeight] as? Int {

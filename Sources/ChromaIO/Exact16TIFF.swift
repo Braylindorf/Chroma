@@ -14,12 +14,12 @@ enum Exact16TIFF {
             || data.starts(with: [0x49, 0x49, 43, 0]) || data.starts(with: [0x4d, 0x4d, 0, 43])
     }
 
-    static func read(_ data: Data) throws -> Document? {
+    static func read(_ data: Data, page: TIFFDirectory? = nil) throws -> Document? {
         guard recognizes(data) else { return nil }
-        let directory = try TIFFDirectory(data)
+        let directory = try page ?? TIFFDirectory(data)
         let little = directory.little, word = directory.width
         func value(_ offset: Int, _ width: Int) -> Int { RasterICC.number(data, offset, width, little: little) }
-        guard value(directory.nextOffset, word) == 0 else { return nil }
+        guard page != nil || directory.next(in: data) == 0 else { return nil }
         var fields: [Int: Int] = [:]
         for field in directory.fields {
             guard fields.updateValue(field, forKey: value(field, 2)) == nil else {
@@ -91,7 +91,7 @@ enum Exact16TIFF {
             guard offsets[i] >= word * 2, offsets[i] <= data.count, counts[i] > 0, counts[i] <= data.count - offsets[i],
                   compression != 1 || counts[i] >= decodedSize(i) else { throw IOError.corrupt("invalid TIFF block size") }
         }
-        let profile = try RasterICC.read(data, container: .tiff)
+        let profile = try TIFFRGBProfile.entry(in: data, page: directory).map { data.subdata(in: $0.payload) }
         if profile == nil, fields[318] != nil || fields[319] != nil { return nil }
 
         var resolution = 72.0

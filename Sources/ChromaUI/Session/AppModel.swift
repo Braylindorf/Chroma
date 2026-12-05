@@ -60,7 +60,15 @@ public struct NewDocumentSpec: Hashable, Sendable {
 @Observable
 @MainActor
 public final class AppModel {
-    public static let shared = AppModel(swatchDefaults: .standard)
+    public static let shared: AppModel = {
+        let app = AppModel(swatchDefaults: .standard)
+        app.recordsRecentDocuments = true
+        return app
+    }()
+
+    @ObservationIgnored private(set) var recordsRecentDocuments = false
+    @ObservationIgnored var pendingFileOpens: [URL] = []
+    @ObservationIgnored var isChoosingRasterPages = false
 
     public private(set) var sessions: [EditorSession] = []
     public var toolOptions = ToolOptions()
@@ -81,7 +89,7 @@ public final class AppModel {
     @ObservationIgnored var patternStore: PatternPresetStore?
     /// The catalog profiles the pickers list, and the Color Settings they remember located files in.
     /// Tests give an app its own library and settings.
-    @ObservationIgnored var profileLibrary: ProfileLibrary = .shared
+    @ObservationIgnored lazy var profileLibrary: ProfileLibrary = .shared
     var colorSettings: ColorSettings { profileLibrary.settings }
     /// The Color panel's mode and the recent colors. In memory until the app delegate installs the stored ones.
     @ObservationIgnored var colorPanel = ColorPanelPreferences()
@@ -226,11 +234,13 @@ public final class AppModel {
         let doc = assumingColorSettings(try DocumentIO.read(from: url, labProfile: { depth in
             assumedRGBProfile(depth: depth) ?? .sRGB
         }, labConversion: colorSettings.conversion))
-        let s = EditorSession(document: doc, name: url.deletingPathExtension().lastPathComponent, app: self)
-        s.fileURL = url
-        sessions.append(s)
-        showWindow(s.id)
-        return s
+        return presentOpened(doc, from: url)
+    }
+
+    func presentOpened(_ document: Document, from url: URL) -> EditorSession {
+        let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
+        session.fileURL = url
+        return present(session)
     }
 
     public func close(_ session: EditorSession) {

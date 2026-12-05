@@ -35,8 +35,8 @@ enum PhotoMetadataIO {
 
     /// ImageIO reconciles EXIF, IPTC, TIFF and XMP tags on the existing source when the
     /// container supports them. This call does not decode an image or thumbnail.
-    static func read(_ source: CGImageSource) -> PhotoMetadata? {
-        guard let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) else { return nil }
+    static func read(_ source: CGImageSource, index: Int = 0) -> PhotoMetadata? {
+        guard let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil) else { return nil }
         return filtered(metadata, mode: .all, includeLocation: true).flatMap(packet)
     }
 

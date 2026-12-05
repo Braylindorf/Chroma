@@ -33,7 +33,7 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Files opened from Finder, dropped on the Dock icon, or passed by `open`.
     public func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls { DocumentActions.open(url, app: .shared) }
+        DocumentActions.open(urls, app: .shared)
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -105,10 +105,30 @@ struct Planar16TIFFTests {
         for payload in payloads { append(UInt32(payload.count), to: &file) }
         for payload in payloads { file.append(payload) }
 
+        let single = file
+        // The same picture as the second page, after one gray pixel.
+        if !file.count.isMultiple(of: 2) { file.append(0) }
+        let cover = file.count
+        append(UInt16(9), to: &file)
+        for (tag, type, value) in [(256, 4, 1), (257, 4, 1), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, cover + 114),
+                                   (277, 3, 1), (278, 4, 1), (279, 4, 1)] as [(UInt16, UInt16, Int)] {
+            field(tag, type: type, value: value)
+        }
+        append(UInt32(8), to: &file)
+        file.append(200)
+        var start = Data()
+        append(UInt32(cover), to: &start)
+        file.replaceSubrange(4..<8, with: start)
+
         try withIOTestDirectory { directory in
-            let url = directory.appendingPathComponent("planar.tif")
-            try file.write(to: url)
-            let document = try DocumentIO.read(from: url)
+            let url = directory.appendingPathComponent("planar.tif"), pages = directory.appendingPathComponent("pages.tif")
+            try single.write(to: url)
+            try file.write(to: pages)
+            let inventory = try #require(try RasterPages.inspect(pages))
+            try expectPicture(DocumentIO.read(from: url))
+            try expectPicture(RasterPages.Reader(inventory).read(1))
+        }
+        func expectPicture(_ document: Document) throws {
             #expect(document.pixelFormat == .rgba16u)
             let raster = try #require(document.activeLayer?.raster)
             for y in 0..<size.height {

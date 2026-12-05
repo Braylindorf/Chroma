@@ -117,8 +117,15 @@ extension EditorSession {
 
     private nonisolated static func transfer(_ input: Document, into destination: inout Document, origin: IntPoint,
                                              name: String, settings: InkConversionSettings) throws -> String? {
+        let (layer, message) = try transferredLayer(input, into: destination, origin: origin, name: name, settings: settings)
+        Self.insertNewLayer(layer, into: &destination)
+        return message
+    }
+
+    nonisolated static func transferredLayer(_ input: Document, into destination: Document, origin: IntPoint,
+                                            name: String, settings: InkConversionSettings) throws -> (Layer, String?) {
         if destination.colorMode == .cmyk {
-            return try transferInks(input, into: &destination, origin: origin, name: name, settings: settings)
+            return try transferInks(input, into: destination, origin: origin, name: name, settings: settings)
         }
         let source: Document
         if input.colorMode == .cmyk {
@@ -144,12 +151,11 @@ extension EditorSession {
         raster.offset = raster.offset + origin
         try Task.checkCancellation()
         let layer = destination.constrainedLayer(Layer(name: name, content: .pixels(raster)))
-        Self.insertNewLayer(layer, into: &destination)
-        return transferPrecisionMessage(from: originalFormat, to: format)
+        return (layer, transferPrecisionMessage(from: originalFormat, to: format))
     }
 
-    private nonisolated static func transferInks(_ input: Document, into destination: inout Document, origin: IntPoint,
-                                                 name: String, settings: InkConversionSettings) throws -> String? {
+    private nonisolated static func transferInks(_ input: Document, into destination: Document, origin: IntPoint,
+                                                 name: String, settings: InkConversionSettings) throws -> (Layer, String?) {
         try destination.validateInkStack()
         guard let profile = destination.cmykProfile, let format = destination.inkFormat else {
             throw CMYKDocumentError.mixedStorage
@@ -189,8 +195,8 @@ extension EditorSession {
         if convertedProfile != nil { raster.clip(to: input.bounds) }
         raster.offset = raster.offset + origin
         try Task.checkCancellation()
-        insertNewLayer(Layer(name: name, content: .inks(raster)), into: &destination)
-        return convertedProfile.map { "Inks converted from \($0.name) to this document’s CMYK profile." }
+        return (Layer(name: name, content: .inks(raster)),
+                convertedProfile.map { "Inks converted from \($0.name) to this document’s CMYK profile." })
     }
 
     private nonisolated static func transferPrecisionMessage(from: PixelFormat, to: PixelFormat) -> String? {

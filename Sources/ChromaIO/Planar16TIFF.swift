@@ -10,31 +10,15 @@ enum Planar16TIFF {
         let associated: Bool
     }
 
-    static func alpha(in data: Data, size: IntSize, gray: Bool) throws -> Alpha? {
-        guard data.count >= 8 else { return nil }
-        let little = data.starts(with: [0x49, 0x49])
-        guard little || data.starts(with: [0x4d, 0x4d]) else { return nil }
+    static func alpha(in data: Data, size: IntSize, gray: Bool, page: TIFFDirectory? = nil,
+                      unassociated: Bool = false) throws -> Alpha? {
+        guard let directory = page ?? (try? TIFFDirectory(data)) else { return nil }
+        let word = directory.width, little = directory.little
         func number(_ start: Int, _ width: Int) -> Int {
             RasterICC.number(data, start, width, little: little)
         }
-        let big: Bool
-        switch number(2, 2) {
-        case 42: big = false
-        case 43 where data.count >= 16 && number(4, 2) == 8 && number(6, 2) == 0: big = true
-        default: return nil
-        }
-        let word = big ? 8 : 4
-        let countWidth = big ? 8 : 2
-        let directory = number(big ? 8 : 4, word)
-        guard directory >= (big ? 16 : 8), directory <= data.count - countWidth else { return nil }
-        let count = number(directory, countWidth)
-        let entrySize = 4 + 2 * word
-        guard count >= 0, count <= (data.count - directory - countWidth) / entrySize else { return nil }
         var fields: [Int: Int] = [:]
-        for i in 0..<count {
-            let start = directory + countWidth + i * entrySize
-            fields[number(start, 2)] = start
-        }
+        for field in directory.fields { fields[number(field, 2)] = field }
 
         func integers(_ tag: Int, limit: Int) throws -> [Int]? {
             guard let start = fields[tag] else { return nil }
@@ -42,7 +26,7 @@ enum Planar16TIFF {
             switch number(start + 2, 2) {
             case 3: width = 2
             case 4: width = 4
-            case 16 where big: width = 8
+            case 16 where word == 8: width = 8
             default: throw IOError.corrupt("invalid planar TIFF field \(tag)")
             }
             let count = number(start + 4, word)
@@ -111,7 +95,7 @@ enum Planar16TIFF {
             }
             initialized = size.area
         }
-        return Alpha(words: words, associated: extra == 1)
+        return Alpha(words: words, associated: extra == 1 && !unassociated)
     }
 
     /// A plane block uses the same compression as a single-channel strip. Give ImageIO a small

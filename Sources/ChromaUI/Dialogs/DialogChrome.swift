@@ -18,6 +18,8 @@ extension EnvironmentValues {
 struct DialogFrame<Content: View, Accessory: View>: View {
     var title: String
     var okTitle = "OK"
+    var okHelp: String? = nil
+    var cancelHelp: String? = nil
     /// When set, OK is disabled and this says why (shown as help on the button).
     var okDisabledReason: String? = nil
     var width: CGFloat = 380
@@ -35,17 +37,25 @@ struct DialogFrame<Content: View, Accessory: View>: View {
                 accessory
                 Spacer()
                 Button("Cancel", action: onCancel)
+                    .dialogHelp(cancelHelp)
                     .buttonStyle(ChromaButtonStyle(.secondary))
                     .keyboardShortcut(.cancelAction)
                 Button(okTitle, action: onOK)
                     .buttonStyle(ChromaButtonStyle(.primary))
                     .keyboardShortcut(.defaultAction)
+                    .dialogHelp(okHelp)
                     .disabled(because: okDisabledReason)
             }
         }
         .padding(Theme.space5)
         .frame(width: width)
         .background(Theme.surface)
+    }
+}
+
+private extension View {
+    @ViewBuilder func dialogHelp(_ text: String?) -> some View {
+        if let text { help(text) } else { self }
     }
 }
 

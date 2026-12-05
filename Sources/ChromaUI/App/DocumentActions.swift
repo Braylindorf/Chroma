@@ -85,22 +85,83 @@ public enum DocumentActions {
         panel.canChooseDirectories = false
         panel.message = "Choose images or Chroma documents to open."
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls { open(url, app: app) }
+        open(panel.urls, app: app)
+    }
+
+    typealias ChooseRasterPages = (RasterPages, @escaping (RasterPageChoice?) -> Void) -> Void
+
+    public static func open(_ urls: [URL], app: AppModel) {
+        open(urls, app: app, choose: RasterPagesDialog.present)
+    }
+
+    static func open(_ urls: [URL], app: AppModel, choose: @escaping ChooseRasterPages) {
+        for url in urls { open(url, app: app, choose: choose) }
     }
 
     @discardableResult
     public static func open(_ url: URL, app: AppModel) -> Bool {
+        open(url, app: app, choose: RasterPagesDialog.present)
+    }
+
+    @discardableResult
+    private static func open(_ url: URL, app: AppModel, choose: @escaping ChooseRasterPages) -> Bool {
+        if app.isChoosingRasterPages {
+            app.pendingFileOpens.append(url)
+            return true
+        }
+        app.isChoosingRasterPages = true
+        var hasChooser = false
+        defer { if !hasChooser { advanceFileOpens(app, choose: choose) } }
         do {
-            let s = try app.open(url)
-            RecentDocuments.shared.add(url)
-            app.closeStartWindow?()
-            s.showMessage("Opened “\(url.lastPathComponent)”")
+            if let inventory = try RasterPages.inspect(url), inventory.pages.count > 1 {
+                hasChooser = true
+                choose(inventory) { choice in
+                    Task { @MainActor in
+                        defer { advanceFileOpens(app, choose: choose) }
+                        guard let choice else { return }
+                        do {
+                            finishOpen(try await app.open(inventory, choice: choice), url: url, app: app)
+                        } catch { showOpenError(error, url: url, app: app, window: nil) }
+                    }
+                }
+            } else {
+                finishOpen(try app.open(url), url: url, app: app)
+            }
             return true
         } catch {
-            RecentDocuments.shared.removeIfMissing(url)
-            ShellAlerts.show(error, title: "Couldn't open “\(url.lastPathComponent)”", in: NSApp.keyWindow)
+            showOpenError(error, url: url, app: app, window: nil)
             return false
         }
+    }
+
+    private static func advanceFileOpens(_ app: AppModel, choose: @escaping ChooseRasterPages) {
+        app.isChoosingRasterPages = false
+        guard !app.pendingFileOpens.isEmpty else { return }
+        let pending = app.pendingFileOpens
+        app.pendingFileOpens.removeAll()
+        open(pending, app: app, choose: choose)
+    }
+
+    @discardableResult
+    static func openFirstPicture(_ url: URL, app: AppModel) -> Bool {
+        do {
+            finishOpen(try app.open(url), url: url, app: app)
+            return true
+        } catch {
+            showOpenError(error, url: url, app: app, window: NSApp.keyWindow)
+            return false
+        }
+    }
+
+    private static func finishOpen(_ session: EditorSession, url: URL, app: AppModel) {
+        if app.recordsRecentDocuments { RecentDocuments.shared.add(url) }
+        app.closeStartWindow?()
+        session.showMessage("Opened “\(url.lastPathComponent)”")
+    }
+
+    private static func showOpenError(_ error: any Error, url: URL, app: AppModel, window: NSWindow?) {
+        if app.recordsRecentDocuments { RecentDocuments.shared.removeIfMissing(url) }
+        ShellAlerts.show(error, title: "Couldn't open “\(url.lastPathComponent)”", in: window)
     }
 
     // MARK: Save

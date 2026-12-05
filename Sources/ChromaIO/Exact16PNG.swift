@@ -331,7 +331,7 @@ enum Exact16PNG {
         }
     }
 
-    private static func chunk(_ tag: String, _ body: Data) -> Data {
+    static func chunk(_ tag: String, _ body: Data) -> Data {
         var bytes = Data()
         bytes.appendBE(UInt32(body.count))
         bytes.appendTag(tag)

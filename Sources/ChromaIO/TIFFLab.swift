@@ -9,8 +9,8 @@ enum TIFFLab {
     /// Exposes Lab sample codes to ImageIO under a temporary RGB photometric tag. This lets the
     /// platform decompress strips and tiles without running its implicit Lab color conversion.
     static func read(_ data: Data, profile: (BitDepth) -> WorkingColorProfile,
-                     settings: InkConversionSettings) throws -> Document? {
-        let directory = try TIFFDirectory(data)
+                     settings: InkConversionSettings, page: TIFFDirectory? = nil) throws -> Document? {
+        let directory = try page ?? TIFFDirectory(data)
         func number(_ start: Int, _ count: Int) -> Int {
             RasterICC.number(data, start, count, little: directory.little)
         }
@@ -29,11 +29,8 @@ enum TIFFLab {
         guard compression != 6, compression != 7 else {
             throw IOError.unsupportedFormat("JPEG-compressed Lab TIFF")
         }
-        var samples = data
-        func setShort(_ at: Int, _ value: UInt16) {
-            var word = directory.little ? value.littleEndian : value.bigEndian
-            withUnsafeBytes(of: &word) { samples.replaceSubrange(at..<(at + 2), with: $0) }
-        }
+        var edits: [Int: [UInt8]] = [:]
+        func setShort(_ at: Int, _ value: Int) { edits[at] = directory.bytes(value, count: 2) }
         setShort(photoValue, 2)
         // Hide the original profile from the decoder. The file's photometric tag specifies the Lab coding.
         if let icc = field(34675) { setShort(icc, 65000) }
@@ -41,7 +38,7 @@ enum TIFFLab {
         let associated = extra == 1
         if associated, let alpha = field(338) { setShort(alpha + 4 + directory.width, 2) }
 
-        guard let input = CGImageSourceCreateWithData(samples as CFData, nil),
+        guard let input = directory.source(in: data, edits: edits),
               let properties = CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any],
               let image = CGImageSourceCreateImageAtIndex(input, 0, nil),
               [8, 16].contains(image.bitsPerComponent), image.colorSpace?.model == .rgb,
@@ -57,7 +54,8 @@ enum TIFFLab {
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
         _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: format.bytesPerPixel)
-        let planar = wide ? try Planar16TIFF.alpha(in: samples, size: .init(width: image.width, height: image.height), gray: false) : nil
+        let planar = wide ? try Planar16TIFF.alpha(in: data, size: .init(width: image.width, height: image.height),
+                                                  gray: false, page: directory, unassociated: associated) : nil
         guard extra == nil || planar != nil || [.first, .last].contains(image.alphaInfo),
               var surface = ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format,
                                                   planarAlpha: planar) else {

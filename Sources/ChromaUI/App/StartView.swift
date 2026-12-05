@@ -69,7 +69,7 @@ struct StartView: View {
         .frame(width: NewDocumentDialog.size.width + 40, height: NewDocumentDialog.size.height + 40)
         .dropDestination(for: URL.self) { urls, _ in
             var any = false
-            for u in urls where DocumentActions.open(u, app: app) { any = true }
+            for u in urls where DocumentActions.openFirstPicture(u, app: app) { any = true }
             return any
         }
         .sheet(item: $host.activeDialog) { request in

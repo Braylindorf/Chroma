@@ -11,7 +11,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 
 | User action | Route |
 | --- | --- |
-| Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and calls `DocumentActions.open` per URL. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) reads synchronously. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
+| Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and sends its URLs to `DocumentActions.open`. Finder and Open Recent use the same serialized chooser. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) opens single pictures directly and builds selected pages and layer stacks on a worker. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
 | Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG) and PSB go through Save As. |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
@@ -20,6 +20,26 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | Print / Page Setup | [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) ends pending edits and prints `committedDocument` through the system print panel. See [Printing](#printing). |
 
 For `UserDefaults` keys and the Start window’s Projects store, see [Interface](ui.md#persisted-user-state).
+
+### Multipage pictures
+
+[`RasterPages`](../../Sources/ChromaIO/RasterPages.swift) inventories TIFF pages, GIF, APNG and WebP frames,
+and HEIF or AVIF pictures from directory and decoder metadata. TIFF skips reduced-resolution IFDs and masks,
+bounds directory traversal and rejects cycles. ImageIO supplies the display images for HEIF and AVIF.
+Auxiliary data and thumbnails belong to those images. The primary picture is first in the picker.
+
+TIFF's selected directory feeds the same exact-row, planar alpha, Lab, CMYK, ICC and orientation readers as
+a standalone TIFF. Its ImageIO source addresses one directory over the original bytes. Animation decoding uses
+ImageIO's composed frames, including blend and disposal. For an APNG with a separate poster, [`APNGFrames`](../../Sources/ChromaIO/APNGFrames.swift)
+presents the poster as an initial frame that clears the canvas. The picker exposes the real animation frames.
+[`APNGExact16`](../../Sources/ChromaIO/APNGExact16.swift) composes exact-row 16-bit patches in straight
+device codes and composes their thumbnails at display size.
+
+Open All as Layers checks a memory estimate for the stored layers and decode scratch before loading any of them.
+It uses the first picture's precision and color settings, with the same conversion as Place for other pictures.
+The canvas uses the largest width and height in the set. All layers start at the canvas origin, with the first
+on top and visible. This stack is the session's initial history entry. Place and file drops use the first
+picture, and raster exports write one picture.
 
 ### Paste, Place and clipboard precision
 

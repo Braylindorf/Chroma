@@ -152,6 +152,10 @@ commit writes.
   not in `onDisappear`: SwiftUI may not call that for a closed sheet, and calls it only after the closing animation.
 - File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
   the main thread on a value copy of the document; see [Files](files.md).
+- Open, Finder and Open Recent queue multipicture files through `DocumentActions`. [`RasterPagesDialog`](../../Sources/ChromaUI/Dialogs/RasterPagesDialog.swift)
+  selects the first row and opens the selection with Return. Escape cancels that file. The next chooser waits
+  for the current decision. Rows request thumbnails at display size on a serial worker only while visible.
+  The sheet attaches to a window when one is available and opens in a panel otherwise.
 - Status messages have one place: `session.showMessage(_:)`, shown in the status bar. Failures that need a
   decision use sheets and alerts from `DocumentActions`. A running profile or mode conversion shows a spinner
   there; when it runs on the cancellable conversion worker the status bar offers Cancel and Esc on the canvas
