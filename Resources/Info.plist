@@ -8,7 +8,7 @@
     <key>CFBundleExecutable</key><string>Chroma</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0.1</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Braylin. Licensed under the Apache License 2.0.</string>
     <key>CFBundleIconName</key><string>Chroma</string>
     <key>CFBundleIconFile</key><string>Chroma</string>

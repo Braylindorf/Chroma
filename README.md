@@ -43,7 +43,7 @@
 <table>
   <tr>
     <td width="25%"><strong>Layers</strong></td>
-    <td>Groups, pixel and vector masks, clipping, blend modes, artboards, color and gradient fills, 15 kinds of adjustment layer, and effects such as shadows, glows, bevels and strokes.</td>
+    <td>Groups, pixel and vector masks, clipping, blend modes, artboards, color, gradient and pattern fills, 15 kinds of adjustment layer, and effects such as shadows, glows, bevels and strokes.</td>
   </tr>
   <tr>
     <td width="25%"><strong>Painting</strong></td>
@@ -100,7 +100,7 @@ Prefer to compile it yourself? See [Build from source](#build-from-source).
 | :--- | :---: | :---: | :--- |
 | Chroma (`.chroma`) | ✓ | ✓ | Keeps everything you can edit. |
 | PSD and PSB | ✓ | ✓ | Keeps layers, groups, masks, effects, paths and most adjustments. Text and shapes become pixels. |
-| PNG, JPEG, HEIC, TIFF, GIF, BMP | ✓ | ✓ | One flat image. |
+| PNG, JPEG, HEIC, TIFF, GIF, BMP | ✓ | ✓ | One flat image. From a file with several pictures, open one or all as layers. CMYK JPEGs keep their inks. |
 | OpenEXR, Radiance HDR | ✓ | ✓ | One flat image. Keeps values brighter than white. |
 | AVIF, WebP | ✓ | If your Mac can write it | One flat image. |
 | JPEG XL, JPEG 2000 | ✓ | — | One flat image. |
@@ -109,7 +109,7 @@ Save your work as `.chroma`, and export the other formats from it.
 
 ## Good to know
 
-- **CMYK has fewer tools.** In a CMYK document you can paint, fill, erase, select, move, copy, paste and crop on the real inks. Text, shapes, retouching, filters, adjustment layers, effects and changing the image size need RGB, so design in RGB and convert to CMYK at the end.
+- **CMYK has fewer tools.** In a CMYK document you can paint, fill, erase, select, move, copy, paste, place pictures, clip layers and crop on the real inks. Text, shapes, retouching, filters, adjustment layers, effects and changing the image size need RGB, so design in RGB and convert to CMYK at the end.
 - **CMYK profiles.** Chroma includes four European press profiles: coated, uncoated, web coated and newspaper. For another press, such as SWOP or GRACoL in the US, choose **Load Profile File…** and pick the file from your printer.
 - **Your settings** are in `~/Library/Preferences/com.bsuite.chroma.plist`, and your list of projects is in `~/Library/Application Support/com.bsuite.chroma`. Delete both, and the app, to remove Chroma completely. Your documents stay where you saved them.
 
