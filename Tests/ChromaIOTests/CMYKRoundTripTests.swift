@@ -147,3 +147,93 @@ extension CMYKRoundTripTests {
         }
     }
 }
+
+extension CMYKRoundTripTests {
+    @Test(arguments: CMYKFormat.allCases)
+    func clippedLayersAndMergedExports(format: CMYKFormat) throws {
+        try withIOTestDirectory { directory in
+            let m = format.maximum
+            let size = IntSize(width: 33, height: 1)
+            var doc = Document(size: size, inkFormat: format, profile: try .generic())
+            func layer(_ name: String, _ sample: (IntPoint) -> CMYKSample) -> Layer {
+                var raster = CMYKRaster(format: format)
+                raster.edit(doc.bounds) { p, _ in sample(p) }
+                return Layer(name: name, content: .inks(raster))
+            }
+            var seed: UInt64 = 57
+            func code() -> UInt16 {
+                seed = seed &* 6364136223846793005 &+ 1
+                return UInt16(truncatingIfNeeded: seed >> 32) & m
+            }
+            let base = layer("Base") { p in
+                CMYKSample(ink: SIMD4(code(), code(), code(), code()),
+                           alpha: p.x == 32 ? 0 : UInt16(p.x + 1) * (m / 33))
+            }
+            var clip = layer("Clip") { p in
+                CMYKSample(ink: SIMD4(code(), code(), code(), code()),
+                           alpha: UInt16(33 - p.x) * (m / 33))
+            }
+            clip.isClippingMask = true
+            var group = Layer.group("Clipped group", children: [clip])
+            group.isClippingMask = true
+            doc.layers = [base, group]
+            for ext in ["chroma", "psd", "psb", "tiff"] {
+                let url = directory.appending(path: "Clipping.\(ext)")
+                var options = ExportOptions()
+                options.sixteenBit = format == .cmyk16
+                switch ext {
+                case "chroma": try DocumentIO.writeNative(doc, to: url)
+                case "tiff": try DocumentIO.exportInks(doc, format: .tiff, options: options, to: url)
+                default: try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: size), options: options, to: url)
+                }
+                let read = try DocumentIO.read(from: url)
+                if ext != "tiff" {
+                    #expect(read.layers.map(\.isClippingMask) == [false, true])
+                    #expect(read.layers.last?.children?.first?.isClippingMask == true)
+                }
+                for x in 0..<size.width {
+                    let p = IntPoint(x: x, y: 0)
+                    let b = try #require(base.inkRaster?.sample(at: p))
+                    let c = try #require(clip.inkRaster?.sample(at: p))
+                    let mix = Double(c.alpha) / Double(m)
+                    let expected = SIMD4<Double>(b.ink) * (1 - mix) + SIMD4<Double>(c.ink) * mix
+                    let actual = read.mergedInks(at: p).quantized(to: format)
+                    #expect(actual.alpha == b.alpha, "\(ext) at \(x)")
+                    for i in 0..<4 {
+                        let expectedCode = b.alpha > 0 ? Int(expected[i].rounded()) : 0
+                        #expect(abs(Int(actual.ink[i]) - expectedCode) <= 1, "\(ext) at \(x)")
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension CMYKRoundTripTests {
+    @Test(arguments: CMYKFormat.allCases)
+    func jpegMattesClipsWithinTheBase(format: CMYKFormat) throws {
+        try withIOTestDirectory { directory in
+            var doc = Document(size: IntSize(width: 32, height: 16), inkFormat: format, profile: try .generic())
+            let m = format.maximum
+            var base = CMYKRaster(format: format)
+            base.fill(IntRect(x: 0, y: 0, width: 16, height: 16), with: CMYKSample(ink: [m, 0, 0, 0], alpha: m / 3))
+            var clip = CMYKRaster(format: format)
+            clip.fill(doc.bounds, with: CMYKSample(ink: [0, m, 0, 0], alpha: m / 3))
+            var top = Layer(name: "Clip", content: .inks(clip))
+            top.isClippingMask = true
+            doc.layers = [Layer(name: "Base", content: .inks(base)), top]
+            let url = directory.appending(path: "Clipping.jpg")
+            var options = ExportOptions()
+            options.quality = 1
+            try DocumentIO.exportInks(doc, format: .jpeg, options: options, to: url)
+            let decoded = try DocumentIO.read(from: url)
+            let raster = try #require(decoded.activeLayer?.inkRaster)
+            // The base has one-third coverage. The clip replaces one-third of cyan with magenta.
+            let expected = SIMD4<Double>(2, 1, 0, 0) * (255.0 / 9)
+            let pixel = raster.sample(at: IntPoint(x: 4, y: 4))
+            #expect(pixel.alpha == 255)
+            for i in 0..<4 { #expect(abs(Double(pixel.ink[i]) - expected[i]) <= 2) }
+            #expect(raster.sample(at: IntPoint(x: 28, y: 4)) == .paper(.cmyk8))
+        }
+    }
+}

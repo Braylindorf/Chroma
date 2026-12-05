@@ -35,11 +35,11 @@ struct CMYKComposite {
     private struct Parameters {
         var src, dst, maskOrigin: SIMD2<Int32>
         var opacity, outside: Float
-        var first, associated, masked: UInt32
+        var first, associated, masked, clipped: UInt32
     }
 
     func draw(ink input: any MTLTexture, alpha coverage: any MTLTexture, source: IntPoint, destination: IntPoint,
-              size: IntSize, opacity: Float, first: Bool = false, associated: Bool,
+              size: IntSize, opacity: Float, first: Bool = false, associated: Bool, clipped: Bool = false,
               mask: (any MTLTexture)?, maskOrigin: IntPoint, outside: Float, command: FrameCommand,
               inkLease: Metal4Residency.Lease? = nil, alphaLease: Metal4Residency.Lease? = nil) throws {
         guard let encoder = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
@@ -47,7 +47,7 @@ struct CMYKComposite {
         func vector(_ p: IntPoint) -> SIMD2<Int32> { SIMD2(Int32(clamping: p.x), Int32(clamping: p.y)) }
         var params = Parameters(src: vector(source), dst: vector(destination), maskOrigin: vector(maskOrigin),
                                 opacity: opacity, outside: outside, first: first ? 1 : 0, associated: associated ? 1 : 0,
-                                masked: mask == nil ? 0 : 1)
+                                masked: mask == nil ? 0 : 1, clipped: clipped ? 1 : 0)
         encoder.setComputePipelineState(pipeline)
         encoder.setTexture(input, index: 0, residency: inkLease)
         encoder.setTexture(coverage, index: 1, residency: alphaLease)

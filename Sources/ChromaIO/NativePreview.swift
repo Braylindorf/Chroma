@@ -15,10 +15,12 @@ enum NativePreview {
             let transform = try InkColorTransform(source: profile.appleProfile, destination: WorkingColorProfile.displayP3.apple)
             var preview = PixelBuffer(width: width, height: height)
             for y in 0..<height {
-                let samples = (0..<width).map { x in
-                    document.mergedInks(at: IntPoint(x: (2*x+1)*document.size.width/(2*width),
-                                                     y: (2*y+1)*document.size.height/(2*height)))
-                }
+                let sourceY = (2*y+1)*document.size.height/(2*height)
+                let samples = width == document.size.width
+                    ? document.mergedInkRow(at: IntPoint(x: 0, y: sourceY), width: width)
+                    : (0..<width).map { x in
+                        document.mergedInks(at: IntPoint(x: (2*x+1)*document.size.width/(2*width), y: sourceY))
+                    }
                 let inks = samples.flatMap { s in [s.straight.x, s.straight.y, s.straight.z, s.straight.w] }
                 let rgb = try transform.convert(inks)
                 for x in 0..<width {

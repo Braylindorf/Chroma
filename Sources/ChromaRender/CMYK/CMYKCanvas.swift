@@ -8,6 +8,7 @@ final class CMYKCanvas {
     private struct Dependency: Hashable {
         let layer: LayerID
         let depth: Int
+        let clippingBase: LayerID?
         let opacity, fill: Float
         let offset: IntPoint
         let maskVersion: UInt64?
@@ -67,6 +68,7 @@ final class CMYKCanvas {
         }
         var batch: FrameCommand?
         var batchSize = 0
+        let scratch = CMYKScratch(context: context)
         // Entries in the current command cannot be reused by another render until its GPU writes finish.
         var staged: [Key: any MTLTexture] = [:]
         func finishBatch() throws {
@@ -158,10 +160,11 @@ final class CMYKCanvas {
                     let side = IntSize(width: Tile.size, height: Tile.size)
                     let full = try context.makeCompositeTexture(side, storage: .shared, mipmapped: level > 0)
                     if let transform {
-                        let scratch = try CMYKComposite(size: side, context: context)
-                        try scratch.clear(context: context, command: cmd)
-                        try draw(doc.layers, into: scratch, region: clipped, context: context, command: cmd, word: doc.bitDepth == .sixteen)
-                        try transform.encode(ink: scratch.ink, alpha: scratch.alpha, into: full, command: cmd)
+                        try scratch.withPlane(command: cmd) { plane in
+                            try draw(doc.layers, into: plane, region: clipped, context: context, command: cmd,
+                                     word: doc.bitDepth == .sixteen, scratch: scratch)
+                            try transform.encode(ink: plane.ink, alpha: plane.alpha, into: full, command: cmd)
+                        }
                     } else if let fallback {
                         try cpuTile(doc, rect: clipped, into: full, conversion: fallback)
                     }
@@ -216,7 +219,19 @@ final class CMYKCanvas {
 
     private func dependencies(_ layers: [Layer], in rect: IntRect, depth: Int) -> [Dependency] {
         var result: [Dependency] = []
-        for l in layers where l.isVisible {
+        var index = 0
+        while index < layers.count {
+            let run = Layer.clippingRun(in: layers, startingAt: index)
+            index = run.upperBound
+            let base = layers[run.lowerBound]
+            guard append(base, clippingBase: nil) else { continue }
+            for clip in layers[run.dropFirst()] { append(clip, clippingBase: base.id) }
+        }
+        return result
+
+        @discardableResult
+        func append(_ l: Layer, clippingBase: LayerID?) -> Bool {
+            guard l.contributesInks else { return false }
             let raster = l.inkRaster, offset = raster?.offset ?? .zero
             let local = rect.offsetBy(dx: -offset.x, dy: -offset.y)
             let versions = raster.map { r in TiledSurface.tileCoords(covering: local).map { r.tiles[$0]?.version ?? 0 } } ?? []
@@ -224,24 +239,44 @@ final class CMYKCanvas {
             // by their source phase, coverage and versions, including the mask's local origin.
             // The empty rectangle requests stack layout only, independently of any viewport.
             let layoutOnly = rect.isEmpty
-            if !layoutOnly, raster != nil, !versions.contains(where: { $0 != 0 }) { continue }
+            if !layoutOnly, raster != nil, !versions.contains(where: { $0 != 0 }) { return false }
             let children = l.children.map { dependencies($0, in: rect, depth: depth+1) }
-            if !layoutOnly, children?.isEmpty == true { continue }
+            if !layoutOnly, children?.isEmpty == true { return false }
             let mask = l.mask.flatMap { $0.isEnabled ? $0 : nil }
             let phase = layoutOnly ? offset : IntPoint(x: offset.x & (Tile.size-1), y: offset.y & (Tile.size-1))
-            result.append(Dependency(layer: l.id, depth: depth, opacity: l.opacity, fill: l.fillOpacity, offset: phase,
+            result.append(Dependency(layer: l.id, depth: depth, clippingBase: clippingBase, opacity: l.opacity, fill: l.fillOpacity, offset: phase,
                                      maskVersion: layoutOnly ? mask?.identity : mask?.revision, maskAdjustments: mask?.adjustments,
                                      vectorMaskVersion: l.vectorMask?.revision,
                                      vectorCropOrigin: l.vectorMask?.affectsCoverage == true ? rect.origin : nil, maskOrigin: layoutOnly ? nil : mask.map { $0.origin - rect.origin },
                                      outside: mask?.defaultValue, versions: versions))
             if let children { result += children }
+            return true
         }
-        return result
     }
 
     private func draw(_ layers: [Layer], into target: CMYKComposite, region: IntRect, context: MetalContext,
-                      command: FrameCommand, word: Bool) throws {
-        for layer in layers where layer.isVisible && layer.opacity > 0 {
+                      command: FrameCommand, word: Bool, scratch: CMYKScratch) throws {
+        var index = 0
+        while index < layers.count {
+            let run = Layer.clippingRun(in: layers, startingAt: index)
+            index = run.upperBound
+            let base = layers[run.lowerBound]
+            guard base.contributesInks else { continue }
+            let clips = layers[run.dropFirst()].filter(\.contributesInks)
+            if clips.isEmpty {
+                try drawLayer(base, into: target, clipped: false)
+            } else {
+                try scratch.withPlane(command: command) { chain in
+                    try drawLayer(base, into: chain, clipped: false)
+                    for clip in clips { try drawLayer(clip, into: chain, clipped: true) }
+                    try target.draw(ink: chain.ink, alpha: chain.alpha, source: .zero, destination: .zero,
+                                    size: region.size, opacity: 1, associated: true, mask: nil, maskOrigin: .zero,
+                                    outside: 1, command: command)
+                }
+            }
+        }
+
+        func drawLayer(_ layer: Layer, into target: CMYKComposite, clipped: Bool) throws {
             let coverage = LayerCoverage(layer)
             let mask = coverage.pixel
             let maskRect: IntRect?
@@ -263,12 +298,12 @@ final class CMYKCanvas {
             }
             let opacity = layer.opacity*layer.fillOpacity*(maskTex == nil ? outside : 1)
             if let group = layer.children {
-                let scratch = try CMYKComposite(size: IntSize(width: target.ink.width, height: target.ink.height), context: context)
-                try scratch.clear(context: context, command: command)
-                try draw(group, into: scratch, region: region, context: context, command: command, word: word)
-                try target.draw(ink: scratch.ink, alpha: scratch.alpha, source: .zero, destination: .zero,
-                                size: region.size, opacity: opacity, associated: true, mask: maskTex,
-                                maskOrigin: region.origin - (maskRect?.origin ?? .zero), outside: outside, command: command)
+                try scratch.withPlane(command: command) { plane in
+                    try draw(group, into: plane, region: region, context: context, command: command, word: word, scratch: scratch)
+                    try target.draw(ink: plane.ink, alpha: plane.alpha, source: .zero, destination: .zero,
+                                    size: region.size, opacity: opacity, associated: true, clipped: clipped, mask: maskTex,
+                                    maskOrigin: region.origin - (maskRect?.origin ?? .zero), outside: outside, command: command)
+                }
             } else if let r = layer.inkRaster {
                 let local = region.offsetBy(dx: -r.offset.x, dy: -r.offset.y)
                 for coord in TiledSurface.tileCoords(covering: local) {
@@ -282,7 +317,7 @@ final class CMYKCanvas {
                     let tileRect = TiledSurface.tileRect(coord).offset(by: r.offset)
                     let part = region.intersection(tileRect)
                     try target.draw(ink: binding.ink.texture, alpha: binding.alpha.texture, source: part.origin-tileRect.origin,
-                                    destination: part.origin-region.origin, size: part.size, opacity: opacity, associated: false,
+                                    destination: part.origin-region.origin, size: part.size, opacity: opacity, associated: false, clipped: clipped,
                                     mask: maskTex, maskOrigin: part.origin - (maskRect?.origin ?? .zero), outside: outside,
                                     command: command, inkLease: binding.ink.residency, alphaLease: binding.alpha.residency)
                 }
@@ -316,5 +351,21 @@ final class CMYKCanvas {
             texture.replace(region: MTLRegionMake2D(0,0,Tile.size,Tile.size), mipmapLevel: 0,
                             withBytes: $0.baseAddress!, bytesPerRow: Tile.size*8)
         }
+    }
+}
+
+/// Sequential tile passes reuse planes after their texture barriers. Only nested
+/// groups and clipping runs need concurrent scratch.
+private final class CMYKScratch {
+    private let context: MetalContext
+    private var available: [CMYKComposite] = []
+
+    init(context: MetalContext) { self.context = context }
+
+    func withPlane(command: FrameCommand, _ body: (CMYKComposite) throws -> Void) throws {
+        let plane = try available.popLast() ?? CMYKComposite(size: IntSize(width: Tile.size, height: Tile.size), context: context)
+        defer { available.append(plane) }
+        try plane.clear(context: context, command: command)
+        try body(plane)
     }
 }

@@ -635,3 +635,22 @@ private final class FileDrag: NSObject, NSDraggingInfo {
     var springLoadingHighlight: NSSpringLoadingHighlight { .none }
     func resetSpringLoading() {}
 }
+
+extension LayerContextMenuTests {
+    @Test(arguments: [Mode.cmyk8, .cmyk16])
+    func clippingUsesTheSameContextMenuReasons(mode: Mode) throws {
+        let base = pixels("Base", mode)
+        var upper = pixels("Upper", mode)
+        upper.locks = [.pixels]
+        let s = try session(mode, [base, upper])
+        try expect("Create Clipping Mask", on: "Base", in: s, disabled: "There's no layer below to clip to.")
+        let (menu, create) = try item("Create Clipping Mask", upper.id, s)
+        #expect(create.isEnabled)
+        withExtendedLifetime(menu) { run(create) }
+        #expect(s.document.layer(upper.id)?.isClippingMask == true)
+        let (updated, release) = try item("Release Clipping Mask", upper.id, s)
+        #expect(release.isEnabled)
+        withExtendedLifetime(updated) { run(release) }
+        #expect(s.document.layer(upper.id)?.isClippingMask == false)
+    }
+}

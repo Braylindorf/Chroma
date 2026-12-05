@@ -1307,3 +1307,33 @@ private final class DocumentWindow: NSWindow {
     override func toggleFullScreen(_ sender: Any?) { toggles += 1 }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
+
+extension MenuBarTests {
+    @Test func nativeInkClippingUsesTheLayerMenuAndShortcut() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let format = CMYKFormat.cmyk16
+                guard let profile = try? CMYKProfile.generic() else {
+                    Issue.record("Missing CMYK profile")
+                    return
+                }
+                let document = Document(size: IntSize(width: 32, height: 32), inkFormat: format, profile: profile)
+                let s = AppModel.shared.adopt(document, name: "CMYK Clipping")
+                AppModel.shared.activeSession = s
+                let create = "Create Clipping Mask", release = "Release Clipping Mask"
+                await bar.expect("the bottom ink layer explains why it cannot clip") {
+                    let item = bar.item("Layer", create)
+                    return item?.isEnabled == false && item?.toolTip == "There's no layer below to clip to."
+                }
+                s.newLayer()
+                await bar.expect("the upper ink layer can clip") { bar.isEnabled("Layer", create) }
+                #expect(bar.press(5, [.maskCommand, .maskAlternate]))
+                await bar.expect("the shortcut creates a clipping mask") { bar.isEnabled("Layer", release) }
+                #expect(s.document.activeLayer?.isClippingMask == true)
+                bar.choose("Layer", release)
+                await bar.expect("the menu releases the clipping mask") { bar.isEnabled("Layer", create) }
+                #expect(s.document.activeLayer?.isClippingMask == false)
+            }
+        }
+    }
+}

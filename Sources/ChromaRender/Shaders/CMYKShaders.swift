@@ -21,7 +21,7 @@ extension ShaderSources {
     struct InkLayerParams {
         int2 src, dst, maskOrigin;
         float opacity, outside;
-        uint first, associated, masked;
+        uint first, associated, masked, clipped;
     };
     kernel void compositeCMYKNormal(texture2d<float, access::read> ink [[texture(0)]],
                                     texture2d<float, access::read> alpha [[texture(1)]],
@@ -40,8 +40,10 @@ extension ShaderSources {
         float a = sourceAlpha * strength;
         float4 backdrop = layer.first ? float4(0) : accumulated.read(dst);
         float t = layer.first ? 0 : coverage.read(dst).r;
-        accumulated.write(ink.read(src)*(layer.associated ? strength : a) + backdrop*(1-a), dst);
-        coverage.write(float4(a + t*(1-a)), dst);
+        float scale = layer.associated ? strength : a;
+        // Clipping mixes plate colors within the base's existing coverage.
+        accumulated.write(ink.read(src) * (layer.clipped ? scale*t : scale) + backdrop*(1-a), dst);
+        if (!layer.clipped) coverage.write(float4(a + t*(1-a)), dst);
     }
     """
 }

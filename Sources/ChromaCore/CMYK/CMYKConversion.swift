@@ -29,7 +29,7 @@ public extension Document {
             try Task.checkCancellation()
             var layer = value
             if format == .cmyk8 { layer.mask?.narrowTo8Bit() }
-            guard !layer.isClippingMask, layer.style?.isEmpty != false else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
+            guard layer.style?.isEmpty != false else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
             if case .group(var g) = layer.content, [.normal, .passThrough].contains(layer.blendMode) {
                 g.children = try g.children.map(convertLayer)
                 layer.content = .group(g)

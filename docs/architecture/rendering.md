@@ -311,7 +311,10 @@ without exposure. File writers and Info readouts take values from the document.
 
 `CMYKCanvas.render` validates the stack and composites visible Normal ink layers and Normal or
 Pass Through groups with their opacity and masks into associated Float32 process and coverage
-planes. `ProfileDisplayKernel` transforms those planes to associated linear Display P3 before
+planes. Each clipping run mixes its clips into the base’s process colors at fixed base coverage.
+A hidden base suppresses its run, and a flagged bottom sibling serves as a base. The same rules
+apply independently inside groups and in the CPU ink rows used for numeric samples and exports.
+`ProfileDisplayKernel` transforms those planes to associated linear Display P3 before
 destination transfer curves and clipping. It binds its tables through `FrameComputeEncoder` so
 Metal 4 retains them through completion. See [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swift)
 and [CMYKComposite.swift](../../Sources/ChromaRender/CMYK/CMYKComposite.swift).
@@ -326,7 +329,7 @@ See [CMYKCompositeSample.swift](../../Sources/ChromaCore/CMYK/CMYKCompositeSampl
 
 `CMYKCanvas` caches raw bindings by tile version and resets finished proof tiles when the ink ICC
 digest changes. Proof tile keys include render dependencies such as layer placement, tile versions,
-masks, opacity, document dimensions and level. New textures stay in a batch-local map until the GPU
+masks, opacity, clipping bases, document dimensions and level. New textures stay in a batch-local map until the GPU
 command completes successfully. Publishing at encode time could expose unwritten pixels after
 cancellation. [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swift)
 

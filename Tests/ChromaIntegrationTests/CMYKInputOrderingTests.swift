@@ -177,3 +177,39 @@ import Testing
         #expect((times.max() ?? 0) <= 1)
     }
 }
+
+extension CMYKInputOrderingTests {
+    @Test(arguments: CMYKFormat.allCases)
+    func clippingWaitsForPendingBrushAndHasItsOwnUndo(format: CMYKFormat) async throws {
+        let defaults = TestDefaults.make("ink-clip-brush")
+        let app = AppModel(swatchDefaults: defaults)
+        app.preferences = GeneralPreferences(defaults: defaults)
+        let doc = Document(size: IntSize(width: 300, height: 160), inkFormat: format, profile: try .generic())
+        let s = EditorSession(document: doc, name: "Clipped inks", app: app, viewDefaults: defaults)
+        let base = try #require(s.document.activeLayerID)
+        let inside = IntPoint(x: 50, y: 65), outside = IntPoint(x: 210, y: 65)
+        let paper = CMYKSample.paper(format), black = CMYKSample.black(format)
+        s.perform("Fill base") { d in
+            d.updateLayer(base) { $0.withInks { $0.fill(IntRect(x: 0, y: 0, width: 150, height: 160), with: paper) } }
+        }
+        s.newLayer()
+        let front = try #require(s.document.activeLayerID)
+        s.setActiveTool(.brush)
+        s.options.paint.brush.diameter = 40
+        s.options.paint.brush.hardness = 1
+        stroke(s, event(inside.x, inside.y))
+        stroke(s, event(outside.x, outside.y))
+        s.toggleClippingMask(front)
+        await s.waitForPendingToolEdits()
+        #expect(s.document.layer(front)?.isClippingMask == true)
+        #expect(s.document.layer(front)?.inkRaster?.sample(at: outside) == black)
+        #expect(s.document.mergedInks(at: inside).quantized(to: format) == black)
+        #expect(s.document.mergedInks(at: outside).quantized(to: format) == .clear)
+        s.undo()
+        #expect(s.document.layer(front)?.isClippingMask == false)
+        #expect(s.document.mergedInks(at: outside).quantized(to: format) == black)
+        s.redo()
+        #expect(s.document.layer(front)?.isClippingMask == true)
+        #expect(s.document.mergedInks(at: outside).quantized(to: format) == .clear)
+    }
+}

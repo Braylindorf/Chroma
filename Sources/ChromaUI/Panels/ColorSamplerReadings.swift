@@ -196,7 +196,9 @@ nonisolated final class SampleReader {
         }
         if sampleAllLayers {
             guard (try? document.validateInkStack()) != nil else { return nil }
-            area.forEachPixel { add(document.mergedInks(at: $0)) }
+            for y in area.minY..<area.maxY {
+                for sample in document.mergedInkRow(at: IntPoint(x: area.x, y: y), width: area.width) { add(sample) }
+            }
         } else {
             guard let raster = document.activeLayer?.inkRaster else { return nil }
             if area.area == 1 {

@@ -390,7 +390,9 @@ Rules that follow:
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
 
 Merge Down, Merge Visible, Flatten Image and Apply Layer Mask settle pending tool edits and set one
-history entry per command. Native CMYK edits the plates directly in either depth. See the
+history entry per command. Native CMYK edits the plates directly in either depth. Merging two
+clips on a shared base keeps the result clipped. When Merge Down crosses clipping bases, it
+includes visible clips whose base coverage would change. See the
 [native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
 
 `assignRGBProfile` and `convertRGBProfile` live in

@@ -7,12 +7,18 @@ public extension Document {
         try rasterizingInks(only: ids, paperMatte: paperMatte, region: nil)
     }
 
+    /// Combine clipped siblings into a single source that will still clip to their live base.
+    package func rasterizingInkClips(_ ids: Set<LayerID>) throws -> CMYKRaster {
+        try rasterizingInks(only: ids, paperMatte: false, region: nil, mergingClips: true)
+    }
+
     /// Composites only the visible samples in an image region, clearing hidden ink in the result.
     package func rasterizingInks(in region: IntRect) throws -> CMYKRaster {
         try rasterizingInks(only: nil, paperMatte: false, region: region.intersection(bounds))
     }
 
-    private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
+    private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?,
+                                 mergingClips: Bool = false) throws -> CMYKRaster {
         try validateInkStack()
         guard let format = inkFormat else { throw CMYKDocumentError.mixedStorage }
         let selected: [Layer]
@@ -20,8 +26,21 @@ public extension Document {
             guard let first = ids.first, let siblings = siblings(of: first)?.layers else {
                 throw CMYKDocumentError.invalidMergeLayers
             }
-            selected = siblings.filter { ids.contains($0.id) }
-            guard selected.count == ids.count else { throw CMYKDocumentError.invalidMergeLayers }
+            guard siblings.filter({ ids.contains($0.id) }).count == ids.count else {
+                throw CMYKDocumentError.invalidMergeLayers
+            }
+            selected = siblings.compactMap { layer in
+                var layer = layer
+                if mergingClips {
+                    guard ids.contains(layer.id) else { return nil }
+                    layer.isClippingMask = false
+                } else if !ids.contains(layer.id) {
+                    // Keep missing bases as separators. Their clips don't draw on the
+                    // preceding visible layer in a Merge Visible composite.
+                    layer.isVisible = false
+                }
+                return layer
+            }
         } else {
             selected = layers
         }
@@ -123,10 +142,24 @@ public extension Document {
         }
     }
 
-    /// Drop empty and hidden branches while collecting the tiles each contributing raster can touch.
+    /// Collect only the tiles that can add coverage. Clipped plates change ink within those tiles.
     private static func inkMergeSources(_ layers: [Layer], include: (CMYKRaster) -> Void) -> [Layer] {
-        layers.compactMap { layer in
-            guard layer.isVisible, layer.opacity > 0, layer.fillOpacity > 0 else { return nil }
+        var sources: [Layer] = []
+        var index = 0
+        while index < layers.count {
+            let run = Layer.clippingRun(in: layers, startingAt: index)
+            index = run.upperBound
+            guard var base = source(layers[run.lowerBound], include: include) else { continue }
+            base.isClippingMask = false
+            sources.append(base)
+            for clip in layers[run.dropFirst()] {
+                if let clip = source(clip, include: { _ in }) { sources.append(clip) }
+            }
+        }
+        return sources
+
+        func source(_ layer: Layer, include: (CMYKRaster) -> Void) -> Layer? {
+            guard layer.contributesInks else { return nil }
             if let raster = layer.inkRaster, !raster.tiles.isEmpty {
                 include(raster)
                 return layer

@@ -362,7 +362,7 @@ decoded in a supported TIFF layout fail the open. Padding after a full block, or
 [`PSDInkChannels`](../../Sources/ChromaIO/PSDInkChannels.swift) converts between positive native codes and PSD’s complemented
 process channels. Layer transparency has its own channel. [`PSDWriter.writeCMYK`](../../Sources/ChromaIO/PSDWriter.swift) writes the
 merged image from process values with separate coverage. It preserves original ICC bytes in resources.
-Layer extents include hidden inks. [`PSDReader.read`](../../Sources/ChromaIO/PSDReader.swift) restores the embedded profile or assumes
+Layer extents include hidden inks. Layer and group clipping flags remain editable in PSD, PSB and Chroma. [`PSDReader.read`](../../Sources/ChromaIO/PSDReader.swift) restores the embedded profile or assumes
 Generic CMYK if absent. It rejects extra spot/saved-selection channels and unsupported ink-layer features.
 [`PSDReader.readMask`](../../Sources/ChromaIO/PSDReader.swift) keeps byte-expandable CMYK masks in the
 legacy byte storage and stores other 16-bit CMYK mask codes as words.

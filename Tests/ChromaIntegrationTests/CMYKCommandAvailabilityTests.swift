@@ -28,11 +28,10 @@ import Testing
 
     @Test(arguments: CMYKFormat.allCases)
     func nativeLayerCapabilities(format: CMYKFormat) {
-        for operation in [InkOperation.merge, .maskApplication] {
+        for operation in [InkOperation.merge, .maskApplication, .clipping] {
             #expect(operation.reason(mode: .cmyk, depth: format.depth) == nil)
             #expect(operation.reason(mode: .cmyk, depth: .thirtyTwo) == "Native CMYK requires 8 or 16 bits per channel.")
         }
-        #expect(InkOperation.clipping.reason(mode: .cmyk, depth: format.depth) == "Clipping masks are unavailable for native CMYK plates.")
     }
 
     @Test func quickExportAvailabilityMatchesNativeWriter() throws {

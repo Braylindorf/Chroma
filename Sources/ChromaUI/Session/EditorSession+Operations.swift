@@ -566,8 +566,22 @@ public extension EditorSession {
         endPendingToolEdits()
         if let reason = availability.mergeDown(for: id) { showMessage(reason); return }
         guard let sib = document.siblings(of: id), sib.index > 0 else { return }
-        let below = sib.layers[sib.index - 1].id
-        mergeLayers([below, id], into: below, name: "Merge Down")
+        let below = sib.index - 1
+        if document.inkFormat != nil {
+            let upperRun = Layer.clippingRun(in: sib.layers, containing: sib.index)
+            let lowerRun = Layer.clippingRun(in: sib.layers, containing: below)
+            let mergingClips = below > upperRun.lowerBound
+            // Two clips can merge into another clip above the same live base. When the
+            // merge crosses a base, bake any clips whose base coverage would change.
+            let range = upperRun == lowerRun ? below...sib.index : lowerRun.lowerBound...(upperRun.upperBound - 1)
+            let layers = sib.layers[range].filter(\.isVisible)
+            guard let target = layers.first?.id else { return }
+            mergeLayers(Set(layers.map(\.id)), into: target,
+                        name: "Merge Down", mergingInkClips: mergingClips)
+        } else {
+            let target = sib.layers[below].id
+            mergeLayers([target, id], into: target, name: "Merge Down")
+        }
     }
 
     func mergeVisible() {
@@ -621,13 +635,14 @@ public extension EditorSession {
     }
 
     /// Composites `ids` and replaces `target` with the result; other merged layers are removed.
-    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String) {
+    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String, mergingInkClips: Bool = false) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
         let content: LayerContent
         if document.colorMode == .cmyk {
             do {
-                content = .inks(try document.rasterizingInks(only: ids))
+                let raster = try mergingInkClips ? document.rasterizingInkClips(ids) : document.rasterizingInks(only: ids)
+                content = .inks(raster)
             } catch {
                 showMessage(error.localizedDescription)
                 return
@@ -657,7 +672,7 @@ public extension EditorSession {
                 l.content = content
                 // The flatten baked opacity, mask, clipping and effects into the pixels; reset them so
                 // nothing is applied twice.
-                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil; l.isClippingMask = false
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil; l.isClippingMask = mergingInkClips
                 l.style = nil
             }
             d.setActiveLayer(target)

@@ -38,12 +38,11 @@ public enum InkOperation: Sendable {
         case .adjustmentLayer: feature = "Adjustment and fill layers"
         case .pattern, .patternFill: feature = "Pattern editing"
         case .colorSelection: feature = "Color-based selection"
-        case .merge, .maskApplication: return nil
-        case .clipping: feature = "Clipping masks"
+        case .merge, .maskApplication, .clipping: return nil
         case .stroke: feature = "Stroking a selection"
         }
         let verb = switch self {
-        case .filter, .transform, .imageSize, .rotate, .layerEffects, .adjustmentLayer, .clipping: "are"
+        case .filter, .transform, .imageSize, .rotate, .layerEffects, .adjustmentLayer: "are"
         default: "is"
         }
         return "\(feature) \(verb) unavailable for native CMYK plates."

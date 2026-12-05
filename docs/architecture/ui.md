@@ -385,13 +385,16 @@ and `openLayerStyle` refuse it with `newPatternOverlayReason`. A layer that has 
 stays editable without a preset. Make Default saves the settings and the preset's ID, never its pixels. Reset to Default
 keeps the layer's pattern when the library lacks that preset.
 
-### Adjustment layer clipping
+### Layer clipping
 
 The Layers list toggles the upper sibling when Option is held at a boundary between layer rows
 ([`LayersListController.clippingLayer`](../../Sources/ChromaUI/Panels/LayersList.swift)).
-The row context menu and Layer ▸ Create/Release Clipping Mask (⌥⌘G) perform the same edit. An
-adjustment’s Properties header shows its clipping state and the reason when clipping is unavailable. Holding Option when choosing an adjustment in the Layer menu, Adjustments panel
-or Layers footer requests a clipped layer in the same history step as creation.
+The row context menu and Layer ▸ Create/Release Clipping Mask (⌥⌘G) perform the same edit,
+including in native CMYK documents. Arranging, duplicating or deleting layers preserves the clipping
+flags of surviving layers. A clipped layer follows the nearest unclipped sibling below it. The bottom
+sibling serves as a base even when flagged. An adjustment’s Properties header shows its clipping
+state and the reason when clipping is unavailable. Holding Option when choosing an adjustment in the
+Layer menu, Adjustments panel or Layers footer requests a clipped layer in the same history step as creation.
 [`EditorSession.addAdjustmentLayer`](../../Sources/ChromaUI/Session/EditorSession+Operations.swift) uses the
 new layer’s sibling scope after insertion. Without a usable base there, it creates an unclipped adjustment.
 [`EditorSession.clippingMaskUnavailableReason`](../../Sources/ChromaUI/Session/EditorSession+Availability.swift)
