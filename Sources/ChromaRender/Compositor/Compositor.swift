@@ -254,7 +254,7 @@ struct RenderLayer {
             let transformedVectorMask: VectorMask?
             if let preview, !preview.isIdentity, preview.source.selection == nil,
                let mask = layer.vectorMask, mask.affectsCoverage, mask.isLinked {
-                transformedVectorMask = mask.applying(preview.inverse.inverse)
+                transformedVectorMask = preview.warp.map { try? $0.bend(mask) } ?? mask.applying(preview.inverse.inverse)
             } else {
                 transformedVectorMask = nil
             }

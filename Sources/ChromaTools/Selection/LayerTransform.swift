@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// The default manipulation for a Free Transform gesture. Modifier chords still select their own manipulation.
 public enum TransformMode: String, CaseIterable, Sendable {
-    case scale, rotate, skew, distort, perspective
+    case scale, rotate, skew, distort, perspective, warp
 
     public var title: String { rawValue.capitalized }
 
@@ -72,6 +72,8 @@ public struct TransformRepeat: Sendable {
 
     let geometry: Geometry
     let interpolation: Interpolation
+    /// The bend before it.
+    private(set) var warp: Warp?
 
     public static func turn(_ turn: LayerTurn) -> Self {
         Self(geometry: .turn(turn), interpolation: .nearestNeighbor)
@@ -106,8 +108,18 @@ public struct TransformRepeat: Sendable {
     /// Whether it puts something in perspective, which not everything can take.
     public var isProjective: Bool { if case .projective = geometry { true } else { false } }
 
+    /// Whether it bends what it moves.
+    public var isWarp: Bool { warp != nil }
+
+    func bending(_ warp: Warp, interpolation: Interpolation) -> Self {
+        var result = Self(geometry: geometry, interpolation: interpolation)
+        result.warp = warp
+        return result
+    }
+
     var target: TransformTarget {
-        switch geometry {
+        if isWarp { return .warp }
+        return switch geometry {
         case .turn, .flip: .permutation
         case .affine: .interactive
         case .projective: .perspective
@@ -135,7 +147,11 @@ public struct TransformRepeat: Sendable {
 }
 
 enum TransformTarget {
-    case interactive, perspective, permutation, canvasFlip
+    case interactive, perspective, warp, permutation, canvasFlip
+
+    init(_ mode: TransformMode?) {
+        self = mode == .warp ? .warp : mode?.usesProjectiveCorners == true ? .perspective : .interactive
+    }
 
     /// Returns a reason using only layer metadata. Tight pixel bounds are read when a transform opens.
     func reason(in doc: Document, hardSelection: Bool? = nil) -> String? {

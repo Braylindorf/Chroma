@@ -66,6 +66,12 @@ use immutable preview sources. Large layer sets share a source-texture budget an
 viewport grid during the preview. The canvas presents the entire sample and its handles together and
 returns to the requested viewport grid after commit or cancel.
 
+A [bent](editing.md#warp) sample is drawn by `chroma_warp_preview` from the same captured textures. `WarpNet` holds the
+surface's triangles, as fine as the display grid needs and no finer for a larger layer, and lists for each 8-pixel square
+the cells that reach it. The kernel finds the covering triangles, the exact place in Float32 and the same sixteen samples on
+edges and folds as `WarpResampler`, so the preview has the commit's edges. Bent shapes are drawn from their captured pixels
+until the commit draws their outlines.
+
 The Metal 4 display queue is the default on supported GPUs, with the classic queue as fallback.
 See [`MetalContext.init`](../../Sources/ChromaRender/Metal/MetalContext.swift).
 

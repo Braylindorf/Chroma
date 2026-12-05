@@ -39,12 +39,12 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         if move != nil || boxResize != nil { commitPending(ctx) }
         ctx.finishReleasedPaint()
         let doc = ctx.document
-        let target: TransformTarget = mode?.usesProjectiveCorners == true ? .perspective : .interactive
+        let target = TransformTarget(mode)
         if let transform {
             if let reason = target.reason(in: doc) {
                 ctx.showMessage(reason)
             } else if let mode {
-                transform.setMode(mode)
+                transform.setMode(mode, in: ctx)
                 ctx.invalidateOverlay()
             }
             return
@@ -71,8 +71,13 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
             ctx.showMessage("The selected layers have no content to transform.")
             return
         }
-        transform = FreeTransform(base: doc, layers: layers, source: source, lifted: lifted,
-                                  regions: regions, mode: mode ?? .scale, readout: readout)
+        let box = FreeTransform(base: doc, layers: layers, source: source, lifted: lifted,
+                                regions: regions, mode: mode ?? .scale, readout: readout)
+        if mode == .warp, let refusal = box.warpRefusal {
+            ctx.showMessage(refusal.reason)
+            return
+        }
+        transform = box
         readout.box = Revision.next()
         pendingRevision = ctx.structureRevision
         ctx.invalidateOverlay()
@@ -245,7 +250,7 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
             let interpolation = ctx.options.selection.interpolation
             if transform.changed, let operation = transform.repeatOperation(interpolation: interpolation),
                transform.apply(ctx, interpolation: interpolation) {
-                ctx.commitTransform("Free Transform", repeating: operation, exact: transform.appliedPermutation)
+                ctx.commitTransform(transform.isBent ? "Warp" : "Free Transform", repeating: operation, exact: transform.appliedPermutation)
             }
         } else if let move {
             self.move = nil

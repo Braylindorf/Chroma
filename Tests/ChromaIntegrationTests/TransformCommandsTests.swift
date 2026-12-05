@@ -96,7 +96,7 @@ import Testing
         }
     }
 
-    @Test(arguments: TransformMode.allCases)
+    @Test(arguments: TransformMode.allCases.filter { $0 != .warp })
     func modeMatchesTheCorrespondingFreeTransformGesture(_ mode: TransformMode) throws {
         let rect = IntRect(origin: origin, size: IntSize(width: 40, height: 28))
         let first = rasterLayer(format: .rgba8, rect: rect)
@@ -111,7 +111,7 @@ import Testing
         let start = mode == .skew ? edge : mode == .rotate ? rotation : corner
         let end = CGPoint(x: start.x + 8, y: start.y + 3)
         let oldModifiers: ToolModifiers = switch mode {
-        case .scale, .rotate: []
+        case .scale, .rotate, .warp: []
         case .skew, .distort: .command
         case .perspective: [.command, .option, .shift]
         }

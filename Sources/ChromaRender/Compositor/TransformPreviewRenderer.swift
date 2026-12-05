@@ -20,7 +20,13 @@ final class TransformPreviewRenderer {
         var selection: Source?
         var vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?
         var preparedVector = false
+        var rasterNet: WarpNet?
+        var maskNet: WarpNet?
+        var selectionNet: WarpNet?
     }
+
+    /// What lies under a bent surface where it covers itself: a layer's own alpha, a mask's one value or a selection's.
+    private enum Covering: Float { case alpha = 0, mask = 1, selection = 2 }
 
     private var sourceID: UInt64?
     private var sources: [UInt64: Sources] = [:]
@@ -81,7 +87,7 @@ final class TransformPreviewRenderer {
                                               command: command, pyramid: pyramid)
                 }
                 plane = try warp(cached.raster, remainder: cached.remainder, using: preview, region: occupied,
-                                 grid: grid, context: context, command: command)
+                                 grid: grid, context: context, command: command, net: &cached.rasterNet)
             }
             cache.setTransformedRaster(plane, bounds: occupied, for: layer.id)
         }
@@ -95,7 +101,7 @@ final class TransformPreviewRenderer {
                     cached.maskRevision = linked.revision
                 }
                 plane = try warp(cached.mask, using: preview, region: rect, grid: grid, context: context,
-                                 command: command, outside: outside, wordMask: linked.is16Bit)
+                                 command: command, net: &cached.maskNet, covering: .mask, outside: outside, wordMask: linked.is16Bit)
             }
             if layer.vectorMask?.affectsCoverage == true, let vector = cache.masks[layer.id] {
                 if let combined = try multiplyMask(vector, by: plane, outside: outside, context: context, command: command) {
@@ -164,7 +170,7 @@ final class TransformPreviewRenderer {
         }
         let command = try context.makeFrameCommand(label: "Chroma transform selection")
         let coverage = try warp(cached.selection, using: preview, region: region, grid: grid, context: context,
-                                command: command, outside: 0)
+                                command: command, net: &cached.selectionNet, covering: .selection, outside: 0)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
             width: region.width, height: region.height, mipmapped: true)
         descriptor.storageMode = .private
@@ -298,8 +304,8 @@ final class TransformPreviewRenderer {
     }
 
     private func warp(_ source: Source?, remainder: Source? = nil, using preview: TransformPreview, region: IntRect,
-                      grid: DisplayGrid, context: MetalContext, command: FrameCommand,
-                      outside: Float? = nil, wordMask: Bool = false) throws -> CompositePlane {
+                      grid: DisplayGrid, context: MetalContext, command: FrameCommand, net: inout WarpNet?,
+                      covering: Covering = .alpha, outside: Float? = nil, wordMask: Bool = false) throws -> CompositePlane {
         let format: MTLPixelFormat = wordMask ? .r16Unorm : outside == nil ? .rgba16Float : .r8Unorm
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format,
             width: region.width, height: region.height, mipmapped: false)
@@ -310,8 +316,14 @@ final class TransformPreviewRenderer {
         }
         let plane = CompositePlane(texture: output, origin: region.origin,
                                   residency: context.registerDisplayResource(output))
-        let pipeline = try context.computePipeline(wordMask ? "chroma_transform_word_mask" : "chroma_transform_preview")
         let dummy = try context.compositeDummy()
+        if let surface = preview.warp {
+            try bend(source, remainder: remainder, by: surface, using: preview, into: plane, region: region, grid: grid,
+                     context: context, command: command, net: &net, covering: covering, outside: outside ?? 0,
+                     kernel: wordMask ? "chroma_warp_word_mask" : "chroma_warp_preview", dummy: dummy)
+            return plane
+        }
+        let pipeline = try context.computePipeline(wordMask ? "chroma_transform_word_mask" : "chroma_transform_preview")
         guard let encoder = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
         defer { encoder.endEncoding() }
         encoder.label = "Chroma Free Transform preview"
@@ -341,5 +353,55 @@ final class TransformPreviewRenderer {
         try encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
         dispatch(encoder, pipeline: pipeline, size: region.size)
         return plane
+    }
+
+    private struct WarpUniforms {
+        var x, y, w: simd_float4x4
+        var moving: SIMD4<Float>
+        var stationary: SIMD4<Float>
+        var bounds: SIMD4<Float>
+        var geometry: SIMD4<Float>
+        var options: SIMD4<Float>
+        var net: SIMD4<UInt32>
+    }
+
+    private func bend(_ source: Source?, remainder: Source?, by surface: WarpSurface, using preview: TransformPreview,
+                      into plane: CompositePlane, region: IntRect, grid: DisplayGrid, context: MetalContext, command: FrameCommand,
+                      net: inout WarpNet?, covering: Covering, outside: Float, kernel: String, dummy: any MTLTexture) throws {
+        let domain = source.map { surface.part(of: $0.bounds) } ?? .zero
+        if !domain.isEmpty, net?.revision != preview.revision || net?.domain != domain || net?.grid != grid {
+            net = try WarpNet(surface, revision: preview.revision, domain: domain, grid: grid, context: context)
+        }
+        let bent = domain.isEmpty ? nil : net
+        let bins = try bent?.bins(in: region, context: context)
+        let pipeline = try context.computePipeline(kernel)
+        let destination = grid.documentRect(region).origin, origin = source?.rect.origin ?? .zero
+        func rect(_ source: Source?, relativeTo origin: IntPoint) -> SIMD4<Float> {
+            guard let rect = source?.rect else { return .zero }
+            return SIMD4(Float(rect.x - origin.x), Float(rect.y - origin.y), Float(rect.width), Float(rect.height))
+        }
+        let place = destination - (bent?.origin ?? .zero), local = domain.offset(by: .zero - origin)
+        var uniforms = WarpUniforms(
+            x: bent?.x ?? .init(), y: bent?.y ?? .init(), w: bent?.w ?? .init(),
+            moving: rect(source, relativeTo: origin), stationary: rect(remainder, relativeTo: destination),
+            bounds: SIMD4(Float(local.minX), Float(local.minY), Float(local.maxX), Float(local.maxY)),
+            geometry: SIMD4(Float(place.x), Float(place.y), Float(grid.factor), outside),
+            options: SIMD4(preview.nearest ? 1 : 0, covering.rawValue, 0, 0),
+            net: bins == nil ? .zero : SIMD4(UInt32(bent?.mesh.columns ?? 0), UInt32(bent?.mesh.rows ?? 0),
+                                             UInt32(bins?.columns ?? 0), UInt32(WarpNet.binSize)))
+        // Every binding needs a buffer, also when nothing of the surface is in the region.
+        guard let cells = bins?.buffer ?? context.device.makeBuffer(length: 16, options: .storageModeShared),
+              let encoder = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        defer { encoder.endEncoding() }
+        encoder.label = "Chroma Warp preview"
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(source?.plane.texture ?? dummy, index: 0, residency: source?.plane.residency)
+        encoder.setTexture(remainder?.plane.texture ?? dummy, index: 1, residency: remainder?.plane.residency)
+        encoder.setTexture(plane.texture, index: 2, residency: plane.residency)
+        try encoder.setBytes(&uniforms, length: MemoryLayout<WarpUniforms>.stride, index: 0)
+        encoder.setBuffer(bent?.points ?? cells, offset: 0, index: 1)
+        encoder.setBuffer(cells, offset: 0, index: 2)
+        encoder.setBuffer(cells, offset: bins?.cells ?? 0, index: 3)
+        dispatch(encoder, pipeline: pipeline, size: region.size)
     }
 }

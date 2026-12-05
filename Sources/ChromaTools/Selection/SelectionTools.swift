@@ -80,6 +80,11 @@ public enum SelectionTools {
         transformHost(ctx)?.setReference(anchor, box: box, ctx)
     }
 
+    /// Bends the open box by a preset, puts its grid back to rest, or leaves the grid as it is to be dragged.
+    public static func setWarpStyle(_ style: WarpStyle, box: UInt64, in ctx: any ToolContext) {
+        transformHost(ctx)?.setWarpStyle(style, box: box, ctx)
+    }
+
     /// Edit ▸ Free Transform (⌘T) on layers switches to Move and starts a pending transform.
     public static func beginFreeTransform(_ ctx: any ToolContext) {
         beginFreeTransform(ctx, mode: nil)
@@ -98,8 +103,7 @@ public enum SelectionTools {
 
     /// Shared menu, dispatch and tool reasons that do not need to read pixels.
     public static func layerTransformReason(in doc: Document, mode: TransformMode? = nil) -> String? {
-        let target: TransformTarget = mode?.usesProjectiveCorners == true ? .perspective : .interactive
-        return target.reason(in: doc)
+        TransformTarget(mode).reason(in: doc)
     }
 
     /// Availability for a right-angle turn or the geometry of a previously committed transform.
@@ -145,8 +149,12 @@ public enum SelectionTools {
             ctx.showMessage("The transform does not fit these bounds.")
             return
         }
-        if mapping.integerTranslation == .zero { return }
-        let canPermute = PixelPermutation(mapping) != nil && selection?.isHardEdged != false
+        if operation.warp != nil, let refusal = layers.warpRefusal(selection == nil ? regions : [], in: source) {
+            ctx.showMessage(refusal.reason)
+            return
+        }
+        if mapping.integerTranslation == .zero, operation.warp == nil { return }
+        let canPermute = operation.warp == nil && PixelPermutation(mapping) != nil && selection?.isHardEdged != false
         var lifted: LiftedPixels?
         if let selection, let layer = layers.selectionLayer, !canPermute {
             let format = layer.raster?.surface.format ?? doc.pixelFormat
@@ -158,7 +166,7 @@ public enum SelectionTools {
         }
         let transform = FreeTransform(base: doc, layers: layers, source: source, lifted: lifted,
                                       regions: regions, preparePreview: false)
-        if transform.apply(quad, in: ctx, interpolation: operation.interpolation, selection: selection,
+        if transform.apply(quad, warp: operation.warp ?? Warp(), in: ctx, interpolation: operation.interpolation, selection: selection,
                            preferPermutation: canPermute) {
             ctx.commitTransform(name, repeating: operation, exact: transform.appliedPermutation)
         }

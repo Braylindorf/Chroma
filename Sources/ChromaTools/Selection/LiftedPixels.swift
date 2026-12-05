@@ -77,7 +77,24 @@ struct LiftedPixels: Sendable {
             mapSelection(in: &doc, mapping: mapping, interpolation: interpolation)
             return
         }
-        let moved = ImageOps.transform(floating, sourceRect: sourceRect, to: quad, interpolation: interpolation)
+        place(ImageOps.transform(floating, sourceRect: sourceRect, to: quad, interpolation: interpolation), in: &doc)
+        mapSelection(in: &doc, mapping: mapping, interpolation: interpolation)
+    }
+
+    func bend(in doc: inout Document, by surface: WarpSurface, interpolation: Interpolation) {
+        if let exactBaseline {
+            let moved = exactBaseline.bendingExact16(selection, by: surface, interpolation: interpolation)
+            doc.updateLayer(layerID) { $0.withPixels { $0 = moved } }
+        } else if let moved = WarpResampler.raster(floating, source: sourceRect, surface: surface, interpolation: interpolation,
+                                                   format: floating.surface.format) {
+            place(moved, in: &doc)
+        }
+        doc.selection = WarpResampler.selection(selection, in: sourceRect, canvas: doc.bounds, surface: surface,
+                                                interpolation: interpolation)
+    }
+
+    /// Puts the moved pixels over the ones that stayed.
+    private func place(_ moved: RasterContent, in doc: inout Document) {
         doc.updateLayer(layerID) { layer in
             layer.withPixels { raster in
                 raster = remainder
@@ -102,7 +119,6 @@ struct LiftedPixels: Sendable {
                 }
             }
         }
-        mapSelection(in: &doc, mapping: mapping, interpolation: interpolation)
     }
 
     private func mapSelection(in doc: inout Document, mapping: ImageMapping, interpolation: Interpolation) {

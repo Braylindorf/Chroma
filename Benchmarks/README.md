@@ -28,6 +28,9 @@ completed compositor frame time after the initial preview frame.
 scripts/bench-lock.sh env CHROMA_TRANSFORM_DRAG_LAYERS=20 swift test -c release --jobs 2 -Xswiftc -enable-testing --filter sizedTransformDrag
 ```
 
+With `CHROMA_TRANSFORM_DRAG_WARP=1` the layers are 6000 × 4000 pixels and the drag is of a warp grid that is already
+strongly bent. It also reports frames at 100% and the time of the commit.
+
 ## Oversized distortion filters
 
 `LargeDistortionBenchmark` times an RGB8 raster edit after Metal warmup. Select `twirl`,

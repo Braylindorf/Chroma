@@ -290,14 +290,14 @@ public extension EditorSession {
     }
 
     func layerTransformReason(_ mode: TransformMode? = nil) -> String? {
-        let projective = mode?.usesProjectiveCorners == true
-        if let path = pathTransform { return projective ? path.perspectiveReason : path.reason }
-        return projective ? menuFacts.perspectiveTransform : menuFacts.layerTransform
+        if let path = pathTransform { return path.reason(for: mode) }
+        if mode == .warp { return menuFacts.warpTransform }
+        return mode?.usesProjectiveCorners == true ? menuFacts.perspectiveTransform : menuFacts.layerTransform
     }
 
     var transformAgainReason: String? {
         guard let path = pathTransform, let operation = lastLayerTransform else { return menuFacts.transformAgain }
-        return operation.isProjective ? path.perspectiveReason : path.reason
+        return path.reason(for: operation)
     }
     var turnReason: String? { pathTransform.map(\.reason) ?? menuFacts.layerTurn }
     var flipReason: String? { pathTransform.map(\.reason) ?? menuFacts.layerFlip }
@@ -309,7 +309,7 @@ public extension EditorSession {
 
     /// Applies a command to the path in one step, after the box that is open and anything else unfinished.
     private func transformPath(_ path: PathTransformFacts, _ operation: TransformRepeat, named name: String) {
-        if let reason = operation.isProjective ? path.perspectiveReason : path.reason { showMessage(reason); return }
+        if let reason = path.reason(for: operation) { showMessage(reason); return }
         endPreviewIfNeeded()
         endPendingToolEdits()
         PathTools.applyTransform(operation, named: name, with: activeToolID, in: self)
@@ -318,7 +318,7 @@ public extension EditorSession {
     func beginLayerTransform(_ mode: TransformMode? = nil) {
         finishReleasedPaint()
         if let path = currentPathTransform {
-            if let reason = mode?.usesProjectiveCorners == true ? path.perspectiveReason : path.reason { showMessage(reason); return }
+            if let reason = path.reason(for: mode) { showMessage(reason); return }
             endPreviewIfNeeded()
             if !isFreeTransforming { endPendingToolEdits() }
             PathTools.beginTransform(with: activeToolID, mode: mode, in: self)

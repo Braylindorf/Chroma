@@ -17,6 +17,12 @@ final class FreeTransform: TransformBox {
     private var lastValidPreview = false
     private let members: [TransformContent]
     private var sample: TransformPreview?
+    private let layers: TransformLayers
+    private let regions: [IntRect?]
+    var warp = Warp()
+    var bending: Bending?
+    /// The grid on screen, when it trails the box.
+    private(set) var displayedGrid: WarpSurface?
 
     init(base: Document, layers: TransformLayers, source: IntRect, lifted: LiftedPixels?,
          regions: [IntRect?], mode: TransformMode = .scale, preparePreview: Bool = true,
@@ -25,6 +31,8 @@ final class FreeTransform: TransformBox {
         layerIDs = layers.members.map(\.id)
         snapExclusions = layers.selected.union(layerIDs)
         region = source
+        self.layers = layers
+        self.regions = regions
         self.lifted = lifted
         members = zip(layers.members, regions).map {
             TransformContent($0, bounds: $1, format: base.pixelFormat, lifted: lifted, preparePreview: preparePreview)
@@ -32,6 +40,30 @@ final class FreeTransform: TransformBox {
         hasVectorContent = members.contains(where: \.isVector)
         super.init(source: source.cgRect, projectiveRefusal: members.lazy.compactMap(\.projectiveRefusal).first,
                    mode: mode, readout: readout)
+    }
+
+    /// Why a grid over the box would lose a part of what it bends.
+    private(set) lazy var warpRefusal = lifted == nil ? layers.warpRefusal(regions, in: region) : nil
+
+    /// The box's grid where the box is.
+    var grid: WarpSurface? {
+        ImageMapping(source: source, quad: quad).flatMap { WarpSurface(warp.patch, over: source, through: $0.forward) }
+    }
+
+    var isBent: Bool { !warp.patch.isIdentity }
+    override var changed: Bool { super.changed || isBent }
+
+    override func setMode(_ mode: TransformMode, in ctx: any ToolContext) {
+        guard mode != self.mode else { return }
+        let grid = mode == .warp ? grid : nil
+        if mode == .warp, let refusal = warpRefusal ?? (grid == nil ? .warpHorizon : nil) {
+            ctx.showMessage(refusal.reason)
+            return
+        }
+        super.setMode(mode, in: ctx)
+        guard let shown = sample?.showing(grid: grid) else { return }
+        sample = shown
+        _ = ctx.setTransformPreview(shown)
     }
 
     override func referenceMoved(_ ctx: any ToolContext) {
@@ -44,42 +76,58 @@ final class FreeTransform: TransformBox {
     override func present(_ proposed: [CGPoint], wholePixels: Bool? = nil, in ctx: any ToolContext) -> Bool {
         let previous = preferPermutation
         if let wholePixels { preferPermutation = wholePixels }
-        if show(proposed, in: ctx) { return true }
+        if show(proposed, warp, in: ctx) { return true }
         if !matches(quad, proposed) { preferPermutation = previous }
         return false
     }
 
     override func refusal(of mapping: ImageMapping) -> String {
-        invalidMappingReason(mapping) ?? "The transform exceeds the supported raster dimensions."
+        let surface = WarpSurface(warp.patch, over: source, through: mapping.forward)
+        if surface == nil, mode == .warp || isBent { return TransformRefusal.warpHorizon.reason }
+        return invalidMappingReason(mapping, isBent ? surface : nil) ?? "The transform exceeds the supported raster dimensions."
     }
 
-    private func show(_ proposed: [CGPoint], in ctx: any ToolContext) -> Bool {
-        guard !matches(proposed, quad),
-              let mapping = ImageMapping(source: source, quad: proposed),
-              let bounds = mapping.bounds(of: region),
+    /// Puts the box at `proposed`, bent by `next`, and shows it.
+    func show(_ proposed: [CGPoint], _ next: Warp, in ctx: any ToolContext) -> Bool {
+        guard next != warp || !matches(proposed, quad),
+              let mapping = ImageMapping(source: source, quad: proposed) else { return false }
+        let grid = WarpSurface(next.patch, over: source, through: mapping.forward)
+        if grid == nil, mode == .warp || !next.patch.isIdentity {
+            ctx.showMessage(TransformRefusal.warpHorizon.reason)
+            return false
+        }
+        let surface = next.patch.isIdentity ? nil : grid
+        guard let bounds = surface?.bounds ?? mapping.bounds(of: region),
               Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4) else { return false }
-        if let reason = invalidMappingReason(mapping) {
+        if let reason = invalidMappingReason(mapping, surface) {
             ctx.showMessage(reason)
             return false
         }
         quad = proposed
+        warp = next
         let interpolation = ctx.options.selection.interpolation
-        let nearest = interpolation == .nearestNeighbor || (preferPermutation && mapping.isPixelPermutation)
+        let nearest = interpolation == .nearestNeighbor || (preferPermutation && surface == nil && mapping.isPixelPermutation)
         let identity = !changed
         func sample(_ member: TransformContent) -> TransformPreview? {
             guard let previewSource = member.previewSource else { return nil }
-            let destination = member.bounds == region ? bounds : mapping.bounds(of: member.bounds) ?? .zero
+            func placed(_ rect: IntRect) -> IntRect? {
+                guard let surface else { return mapping.bounds(of: rect) }
+                let part = surface.part(of: rect)
+                return part.isEmpty ? .zero : surface.restricted(to: part.cgRect).bounds
+            }
+            let destination = member.bounds == region ? bounds : placed(member.bounds) ?? .zero
             return TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse,
                                     bounds: previewSource.bounds.isEmpty ? .zero : destination,
-                                    linkedMaskBounds: member.mappedMaskBounds(mapping), nearest: nearest,
+                                    linkedMaskBounds: member.mappedMaskBounds(mapping, surface), nearest: nearest,
                                     isIdentity: identity,
-                                    vectorAffine: previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay
+                                    vectorAffine: surface == nil && (previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay)
                                         ? mapping.affine : nil)
-                .includingVectorMaskBounds(previewSource.linkedVectorMaskBounds.flatMap { mapping.bounds(of: $0) })
+                .includingVectorMaskBounds(previewSource.linkedVectorMaskBounds.flatMap(placed))
+                .warped(by: surface)
         }
         if let first = members.first.flatMap(sample) {
             let layers = members.count == 1 ? first : first.includingLayers(members.dropFirst().compactMap(sample))
-            let sample = layers.movingReferencePoint(to: reference.position(in: quad))
+            let sample = layers.movingReferencePoint(to: reference.position(in: quad)).showing(grid: mode == .warp ? grid : nil)
             if displayedQuad == nil { displayedQuad = source.corners }
             if ctx.setTransformPreview(sample) {
                 self.sample = sample
@@ -88,33 +136,36 @@ final class FreeTransform: TransformBox {
             displayedQuad = nil
         }
         // Reprojecting a shape belongs to commit even in contexts without a preview renderer.
-        if members.count > 1 || (mapping.affine == nil && hasVectorContent) {
+        if members.count > 1 || surface != nil || (mapping.affine == nil && hasVectorContent) {
             ctx.invalidateOverlay()
             return true
         }
         return apply(ctx, interpolation: interpolation == .bicubic ? .bilinear : interpolation)
     }
 
-    private func invalidMappingReason(_ mapping: ImageMapping, applyingSelection: Bool = false) -> String? {
+    private func invalidMappingReason(_ mapping: ImageMapping, _ surface: WarpSurface?, applyingSelection: Bool = false) -> String? {
         if mapping.affine == nil, let projectiveRefusal { return projectiveRefusal.reason }
         if applyingSelection { return nil }
         for member in members {
-            if let mask = member.linkedMask, !mask.bounds.isEmpty, member.mappedMaskBounds(mapping) == nil {
+            if let mask = member.linkedMask, !mask.bounds.isEmpty, member.mappedMaskBounds(mapping, surface) == nil {
                 return "The transform exceeds the supported layer-mask dimensions."
             }
         }
         return nil
     }
 
-    func apply(_ quad: [CGPoint], in ctx: any ToolContext, interpolation: Interpolation,
+    func apply(_ quad: [CGPoint], warp: Warp = Warp(), in ctx: any ToolContext, interpolation: Interpolation,
                selection: Selection? = nil, preferPermutation: Bool = false) -> Bool {
+        let warp = warp.fitted(to: source.size)
         guard let mapping = ImageMapping(source: source, quad: quad),
-              let bounds = mapping.bounds(of: region),
+              let bounds = warp.patch.isIdentity ? mapping.bounds(of: region)
+                : WarpSurface(warp.patch, over: source, through: mapping.forward)?.bounds,
               preferPermutation || Double(bounds.width) * Double(bounds.height) <= max(67_108_864, Double(base.size.area) * 4) else {
             ctx.showMessage("The transform exceeds the supported raster dimensions.")
             return false
         }
         self.quad = quad
+        self.warp = warp
         self.preferPermutation = preferPermutation
         return apply(ctx, interpolation: interpolation, selection: selection)
     }
@@ -131,11 +182,16 @@ final class FreeTransform: TransformBox {
             return false
         }
         guard let mapping = ImageMapping(source: source, quad: quad) else { return false }
-        if let reason = invalidMappingReason(mapping, applyingSelection: selection != nil) {
+        let surface = isBent ? grid : nil
+        if isBent, surface == nil {
+            ctx.showMessage(TransformRefusal.warpHorizon.reason)
+            return false
+        }
+        if let reason = invalidMappingReason(mapping, surface, applyingSelection: selection != nil) {
             ctx.showMessage(reason)
             return false
         }
-        let commit = TransformCommit(base: base, members: members, mapping: mapping, quad: quad, lifted: lifted,
+        let commit = TransformCommit(base: base, members: members, mapping: mapping, quad: quad, surface: surface, lifted: lifted,
                                      interpolation: interpolation, preferPermutation: preferPermutation,
                                      selection: selection ?? lifted?.selection)
         switch commit.finish() {
@@ -160,9 +216,76 @@ final class FreeTransform: TransformBox {
         ctx.invalidateOverlay()
     }
 
+    // MARK: The grid
+
+    override func mouseDown(_ point: CGPoint, zoom: Double, option: Bool = false, snapper: Snapper? = nil) {
+        if mode == .warp { pressGrid(point, zoom: zoom, snapper: snapper) } else {
+            super.mouseDown(point, zoom: zoom, option: option, snapper: snapper)
+        }
+    }
+
+    override func update(_ event: ToolEvent, _ ctx: any ToolContext) {
+        if mode == .warp { dragGrid(event, ctx) } else { super.update(event, ctx) }
+    }
+
+    override func endDrag() {
+        releaseGrid()
+        super.endDrag()
+    }
+
+    override func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
+        guard var event = bending?.lastEvent else { return super.modifiersChanged(modifiers, ctx) }
+        event.modifiers = modifiers
+        dragGrid(event, ctx)
+    }
+
+    override func overlay(zoom: Double) -> [OverlayItem] {
+        (mode == .warp ? gridOverlay() : nil) ?? super.overlay(zoom: zoom)
+    }
+
+    override var warpStyle: WarpStyle { warp.style }
+
+    override var numbers: TransformNumbers {
+        var numbers = super.numbers
+        numbers.bend = warp.bend
+        numbers.horizontalDistortion = warp.horizontal
+        numbers.verticalDistortion = warp.vertical
+        return numbers
+    }
+
+    override func set(_ field: TransformField, to entered: Double, in ctx: any ToolContext) {
+        guard field.bends else { return super.set(field, to: entered, in: ctx) }
+        guard entered.isFinite, warp.style.isPreset else { return }
+        var next = numbers
+        next[field] = clamp(TransformNumbers.shown(entered, field), -100, 100)
+        setWarp(Warp(warp.style, bend: next.bend, horizontal: next.horizontalDistortion, vertical: next.verticalDistortion,
+                     size: source.size), in: ctx)
+    }
+
+    override func setWarpStyle(_ style: WarpStyle, in ctx: any ToolContext) {
+        guard mode == .warp, style != warp.style else { return }
+        let next: Warp
+        switch style {
+        case .flat: next = Warp()
+        case .custom: next = Warp(dragged: warp.patch)
+        default:
+            let starts = !warp.style.isPreset
+            next = Warp(style, bend: starts ? WarpStyle.firstBend : warp.bend, horizontal: warp.horizontal, vertical: warp.vertical,
+                        size: source.size)
+        }
+        setWarp(next, in: ctx)
+    }
+
+    override func repeatOperation(interpolation: Interpolation) -> TransformRepeat? {
+        let placing = super.repeatOperation(interpolation: interpolation)
+        return isBent ? placing?.bending(warp, interpolation: interpolation) : placing
+    }
+
     func didPresent(_ preview: TransformPreview) -> Bool {
-        guard preview.source.id == members.first?.previewSource?.id, displayedQuad != preview.quad else { return false }
+        guard preview.source.id == members.first?.previewSource?.id,
+              displayedQuad != preview.quad || displayedGrid != preview.grid else { return false }
         displayedQuad = preview.quad
+        displayedGrid = preview.grid
         return true
     }
 }

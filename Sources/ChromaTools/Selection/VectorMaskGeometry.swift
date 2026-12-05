@@ -16,4 +16,12 @@ enum VectorMaskGeometry {
         layer.vectorMask = mapped
         return true
     }
+
+    /// Bends a linked mask.
+    static func bend(_ layer: inout Layer, by surface: WarpSurface) -> Bool {
+        guard let mask = layer.vectorMask, mask.isLinked else { return true }
+        guard let bent = try? surface.bend(mask) else { return false }
+        layer.vectorMask = bent
+        return true
+    }
 }

@@ -33,8 +33,8 @@ class TransformBox {
     private var quarterTurns: Int? = 0
     private(set) var drag: Drag?
     /// Snapping for the current drag (collected at mouse-down, without what is being transformed).
-    private var snapper: Snapper?
-    private(set) var snapFeedback: SnapFeedback?
+    var snapper: Snapper?
+    var snapFeedback: SnapFeedback?
     private(set) var reference = TransformReference.center
     /// The size, angle and skew of the box. `numbers` adds where the reference point is.
     private var shape = TransformNumbers()
@@ -68,7 +68,7 @@ class TransformBox {
 
     var changed: Bool { !matches(quad, source.corners) }
 
-    func setMode(_ mode: TransformMode) {
+    func setMode(_ mode: TransformMode, in ctx: any ToolContext) {
         guard mode != self.mode else { return }
         endDrag()
         self.mode = mode
@@ -250,14 +250,18 @@ class TransformBox {
     }
 
     /// Shows the numbers, or during a drag at most 30 times a second.
-    private func showNumbers(at time: Double? = nil) {
+    func showNumbers(at time: Double? = nil) {
         guard let readout else { return }
         if let time, let last = drag?.lastShown {
             guard time - last >= 1.0 / 30 else { return }
             drag?.lastShown = time
         }
-        readout.show(numbers, reference)
+        readout.show(numbers, reference, warpStyle)
     }
+
+    var warpStyle: WarpStyle { .flat }
+    /// Bends the box by a preset, where it can be bent.
+    func setWarpStyle(_ style: WarpStyle, in ctx: any ToolContext) {}
 
     /// Changes one number and leaves the others. The corners turn, scale and skew about the reference point, so a
     /// distorted box keeps its distortion. A number the transform can't have changes nothing and says why.

@@ -11,6 +11,16 @@ public struct PathTransformFacts: Equatable, Sendable {
     public let reason: String?
     /// The same for Perspective and Distort.
     public let perspectiveReason: String?
+
+    private static let warpReason = "Warp bends layers, not paths. Choose the Move tool first."
+
+    public func reason(for mode: TransformMode?) -> String? {
+        mode == .warp ? Self.warpReason : mode?.usesProjectiveCorners == true ? perspectiveReason : reason
+    }
+
+    public func reason(for operation: TransformRepeat) -> String? {
+        operation.isWarp ? Self.warpReason : operation.isProjective ? perspectiveReason : reason
+    }
 }
 
 extension PathEditingTool: TransformHost {
@@ -70,9 +80,9 @@ extension PathEditingTool: TransformHost {
         discardIfStale(ctx)
         if transform == nil { cancelPending(ctx) }
         guard let facts = transformFacts(ctx) else { ctx.showMessage("Draw or select a path first."); return }
-        if let reason = mode?.usesProjectiveCorners == true ? facts.perspectiveReason : facts.reason { ctx.showMessage(reason); return }
+        if let reason = facts.reason(for: mode) { ctx.showMessage(reason); return }
         if let transform {
-            if let mode { transform.setMode(mode) }
+            if let mode { transform.setMode(mode, in: ctx) }
         } else {
             transform = makeTransform(mode ?? .scale, readout, ctx)
             if transform != nil { readout.box = Revision.next() }
@@ -84,7 +94,7 @@ extension PathEditingTool: TransformHost {
     func applyTransform(_ operation: TransformRepeat, named name: String, _ ctx: any ToolContext) {
         cancelPending(ctx)
         guard let facts = transformFacts(ctx) else { ctx.showMessage("Draw or select a path first."); return }
-        if let reason = operation.isProjective ? facts.perspectiveReason : facts.reason { ctx.showMessage(reason); return }
+        if let reason = facts.reason(for: operation) { ctx.showMessage(reason); return }
         guard let transform = makeTransform(.scale, nil, ctx) else { return }
         let quad = operation.quad(in: transform.source) { $0.affine(around: transform.source.midpoint) }
         if !transform.present(quad, in: ctx), !transform.matches(quad, transform.quad),

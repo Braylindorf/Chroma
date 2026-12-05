@@ -45,6 +45,12 @@ extension TransformHost {
         open.setReference(anchor, in: ctx)
     }
 
+    func setWarpStyle(_ style: WarpStyle, box: UInt64, _ ctx: any ToolContext) {
+        guard let open = openBox(box, ctx) else { return }
+        takeTyped(ctx)
+        open.setWarpStyle(style, in: ctx)
+    }
+
     /// A number still in its field was typed for the box as it is, so it goes in before the box is dragged, turned or
     /// applied. The field enters it again when it is left.
     func takeTyped(_ ctx: any ToolContext) {

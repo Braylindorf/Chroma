@@ -5,10 +5,16 @@ import Foundation
 import Observation
 
 /// One number of the open box.
-public enum TransformField: CaseIterable, Sendable { case x, y, width, height, angle, horizontalSkew, verticalSkew }
+public enum TransformField: CaseIterable, Sendable {
+    case x, y, width, height, angle, horizontalSkew, verticalSkew
+    /// What a warp preset is made from.
+    case bend, horizontalDistortion, verticalDistortion
+
+    var bends: Bool { self == .bend || self == .horizontalDistortion || self == .verticalDistortion }
+}
 
 /// X and Y are the reference point in document pixels, width and height percentages of the original size (a negative
-/// one flips), and the rest degrees.
+/// one flips), and the angle and skews degrees. A warp preset's own three go from −100 to 100 percent.
 ///
 /// A box's sides come from its original ones by scaling, then skewing, then turning clockwise. A positive horizontal
 /// skew moves the bottom right, and a positive vertical skew moves the right side down. That is one number more than
@@ -18,6 +24,7 @@ public struct TransformNumbers: Equatable, Sendable {
     public var width = 100.0, height = 100.0
     public var angle = 0.0
     public var horizontalSkew = 0.0, verticalSkew = 0.0
+    public var bend = 0.0, horizontalDistortion = 0.0, verticalDistortion = 0.0
 
     /// Decimals the numbers are shown and entered with.
     public static let precision = 2
@@ -40,6 +47,9 @@ public struct TransformNumbers: Equatable, Sendable {
         case .angle: \.angle
         case .horizontalSkew: \.horizontalSkew
         case .verticalSkew: \.verticalSkew
+        case .bend: \.bend
+        case .horizontalDistortion: \.horizontalDistortion
+        case .verticalDistortion: \.verticalDistortion
         }
     }
 
@@ -174,6 +184,8 @@ public final class TransformReadout {
     public internal(set) var numbers = TransformNumbers()
     /// The anchor the reference point is on, or nil where it was dragged elsewhere.
     public internal(set) var anchor: Anchor? = .center
+    /// What bends the box.
+    public internal(set) var warpStyle = WarpStyle.flat
 
     /// A number typed into a field and not entered yet. It goes in before anything else happens to the box.
     @ObservationIgnored var typed: (field: TransformField, value: Double)?
@@ -182,8 +194,9 @@ public final class TransformReadout {
 
     init() {}
 
-    func show(_ next: TransformNumbers, _ reference: TransformReference) {
+    func show(_ next: TransformNumbers, _ reference: TransformReference, _ style: WarpStyle) {
         if next != numbers { numbers = next }
+        if style != warpStyle { warpStyle = style }
         var anchor: Anchor?
         if case .anchor(let a) = reference { anchor = a }
         if anchor != self.anchor { self.anchor = anchor }

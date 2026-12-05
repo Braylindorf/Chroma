@@ -401,6 +401,7 @@ public struct MenuFacts: Equatable, Sendable {
     var layerAlignment: LayerAlignment.Availability?
     var layerTransform: String?
     var perspectiveTransform: String?
+    var warpTransform: String?
     var layerTurn: String?
     var layerFlip: String?
     var transformAgain: String?
@@ -452,6 +453,7 @@ public struct MenuFacts: Equatable, Sendable {
         let hardSelection = session.hardInkTransformSelection()
         layerTransform = SelectionTools.layerTransformReason(in: doc)
         perspectiveTransform = SelectionTools.layerTransformReason(in: doc, mode: .perspective)
+        warpTransform = SelectionTools.layerTransformReason(in: doc, mode: .warp)
         layerTurn = SelectionTools.repeatTransformReason(.turn(.half), in: doc,
                                                          hardSelection: hardSelection)
         layerFlip = SelectionTools.flipLayerReason(in: doc)

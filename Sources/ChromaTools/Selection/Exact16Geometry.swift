@@ -148,20 +148,57 @@ extension RasterContent {
                         let a = source.w * (Float(selection.mask[x, y]) / 255)
                         return SIMD4(source.x * a, source.y * a, source.z * a, a)
                     } : .zero
-                let alpha = Float(baseline.w) / 65535
-                let behind = Self.retainedCoverage(alpha: alpha, selection: Float(outgoing) / 255)
-                if incoming.w <= 0 {
-                    if outgoing == 255 { return .zero }
-                    return SIMD4(baseline.x, baseline.y, baseline.z, Exact16.quantize(behind))
-                }
-                let a = behind * (1 - incoming.w)
-                let rgb = SIMD4<Float>(baseline) / 65535
-                let candidate = Exact16.encodeAssociated(incoming + SIMD4(rgb.x * a, rgb.y * a, rgb.z * a, a))
-                if candidate.w == 0 && outgoing != 255 { return SIMD4(baseline.x, baseline.y, baseline.z, 0) }
-                return candidate
+                return Self.placing(incoming, over: baseline, outgoing: outgoing)
             }
         }
         return result
+    }
+
+    /// Bends the selected words and puts them over the ones that stay.
+    func bendingExact16(_ selection: Selection, by surface: WarpSurface, interpolation: Interpolation) -> RasterContent {
+        guard let bounds = selection.bounds, let plane = planeBounds() else { return self }
+        let source = bounds.intersection(plane)
+        guard !source.isEmpty else { return self }
+        let resampler = WarpResampler(surface, of: source, interpolation: interpolation)
+        let leaving = Set(self.surface.tiles.keys.filter { TiledSurface.tileRect($0).offset(by: offset).intersects(source) })
+        let arriving = resampler.map { TiledSurface.tileCoords(covering: $0.output.offset(by: .zero - offset)) } ?? []
+        let tiles = Array(leaving.union(arriving))
+        var result = self
+        for first in stride(from: 0, to: tiles.count, by: 16) {
+            let batch = tiles[first..<min(first + 16, tiles.count)]
+            let areas = batch.map { TiledSurface.tileRect($0).offset(by: offset) }
+            let incoming = resampler?.samples(in: areas) { window in
+                var pixels = readFloatPixels(in: window)
+                for y in 0..<window.height {
+                    for x in 0..<window.width {
+                        pixels[y * window.width + x] *= Float(selection.mask[window.x + x, window.y + y]) / 255
+                    }
+                }
+                return pixels
+            } ?? areas.map { _ in nil }
+            for ((coord, area), pixels) in zip(zip(batch, areas), incoming) where pixels != nil || leaving.contains(coord) {
+                result.editExact16(in: area) { point, baseline in
+                    let sample = pixels?[(point.y - area.y) * area.width + point.x - area.x] ?? .zero
+                    return Self.placing(sample, over: baseline, outgoing: selection.mask[point.x, point.y])
+                }
+            }
+        }
+        return result
+    }
+
+    /// One word with what left it taken out and what comes in on top.
+    private static func placing(_ incoming: SIMD4<Float>, over baseline: SIMD4<UInt16>, outgoing: UInt8) -> SIMD4<UInt16> {
+        let alpha = Float(baseline.w) / 65535
+        let behind = retainedCoverage(alpha: alpha, selection: Float(outgoing) / 255)
+        if incoming.w <= 0 {
+            if outgoing == 255 { return .zero }
+            return SIMD4(baseline.x, baseline.y, baseline.z, Exact16.quantize(behind))
+        }
+        let a = behind * (1 - incoming.w)
+        let rgb = SIMD4<Float>(baseline) / 65535
+        let candidate = Exact16.encodeAssociated(incoming + SIMD4(rgb.x * a, rgb.y * a, rgb.z * a, a))
+        if candidate.w == 0 && outgoing != 255 { return SIMD4(baseline.x, baseline.y, baseline.z, 0) }
+        return candidate
     }
 
     static func retainedCoverage(alpha: Float, selection: Float) -> Float {

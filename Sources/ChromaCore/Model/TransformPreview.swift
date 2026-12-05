@@ -42,6 +42,10 @@ public struct TransformPreview: Sendable {
     package private(set) var additionalLayers: [TransformPreview] = []
     /// The point the box turns about, in the document. It is drawn with the handles.
     public private(set) var referencePoint: CGPoint?
+    /// Where the pixels go when the box is bent. `inverse` then only undoes what comes after the bend.
+    package private(set) var warp: WarpSurface?
+    /// The grid that is drawn for the box's frame while it is being bent.
+    package private(set) var grid: WarpSurface?
 
     public init(source: Source, quad: [CGPoint], inverse: simd_double3x3, bounds: IntRect,
                 linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil) {
@@ -66,6 +70,21 @@ public struct TransformPreview: Sendable {
     package func movingReferencePoint(to point: CGPoint) -> Self {
         var result = self
         result.referencePoint = point
+        result.revision = Revision.next()
+        return result
+    }
+
+    /// The same sample bent.
+    package func warped(by surface: WarpSurface?) -> Self {
+        var result = self
+        result.warp = surface
+        return result
+    }
+
+    /// The same sample showing a grid instead of the box.
+    package func showing(grid: WarpSurface?) -> Self {
+        var result = self
+        result.grid = grid
         result.revision = Revision.next()
         return result
     }

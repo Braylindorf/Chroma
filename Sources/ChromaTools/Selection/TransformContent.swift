@@ -12,7 +12,7 @@ struct TransformContent: Sendable {
     let isVector: Bool
     let movesPattern: Bool
     let movesPatternOverlay: Bool
-    let projectiveRefusal: TransformRefusal?
+    let projectiveRefusal, warpRefusal: TransformRefusal?
     let previewSource: TransformPreview.Source?
 
     init(_ member: TransformLayers.Member, bounds: IntRect?, format: PixelFormat,
@@ -25,6 +25,7 @@ struct TransformContent: Sendable {
         movesPattern = member.movesPattern
         movesPatternOverlay = member.movesPatternOverlay
         projectiveRefusal = member.projectiveRefusal
+        warpRefusal = member.warpRefusal
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
             let vector = member.isVector && lifted == nil && raster.surface.format != .rgba16u ? member.layer.content : nil
@@ -40,8 +41,14 @@ struct TransformContent: Sendable {
         }
     }
 
-    func mappedMaskBounds(_ mapping: ImageMapping) -> IntRect? {
+    func mappedMaskBounds(_ mapping: ImageMapping, _ surface: WarpSurface? = nil) -> IntRect? {
         guard let linkedMask else { return nil }
+        if let surface {
+            let part = surface.part(of: linkedMask.bounds.offset(by: linkedMask.origin))
+            if part.isEmpty { return .zero }
+            let bent = surface.restricted(to: part.cgRect).bounds
+            return Double(bent.width) * Double(bent.height) <= 67_108_864 ? bent : nil
+        }
         return Self.mappedMaskBounds(linkedMask, mapping: mapping)
     }
 
@@ -67,6 +74,8 @@ struct TransformCommit: Sendable {
     let members: [TransformContent]
     let mapping: ImageMapping
     let quad: [CGPoint]
+    /// Where everything goes when the box is bent.
+    let surface: WarpSurface?
     let lifted: LiftedPixels?
     let interpolation: Interpolation
     let preferPermutation: Bool
@@ -79,6 +88,7 @@ struct TransformCommit: Sendable {
     }
 
     private func apply() -> Outcome {
+        if let surface { return bend(by: surface) }
         var document = base
         if preferPermutation, let permutation = PixelPermutation(mapping), selection?.isHardEdged != false {
             for member in members {
@@ -115,10 +125,7 @@ struct TransformCommit: Sendable {
                 } else if case .shape(let shape, _) = layer.content {
                     do throws(ShapeProjection.Failure) {
                         let projected = try ShapeProjection.project(shape, through: mapping.forward)
-                        guard let cache = ShapeRenderer.checkedRender(projected, colorSpace: colorSpace,
-                                                                       format: base.pixelFormat,
-                                                                       maximumArea: max(67_108_864, base.size.area * 4))
-                        else { refusal = .rasterOrMaskLimit; return }
+                        guard let cache = render(projected) else { refusal = .rasterOrMaskLimit; return }
                         layer.content = .shape(projected, rendered: cache)
                     } catch {
                         refusal = .projectiveShape(layer.name, error)
@@ -126,10 +133,8 @@ struct TransformCommit: Sendable {
                     }
                 } else if !member.bounds.isEmpty {
                     layer.withPixels { raster in
-                        let format = raster.surface.format == .rgba16u || base.pixelFormat == .rgba16u
-                            ? raster.surface.format : base.pixelFormat
                         guard let mapped = ImageResampler.raster(raster, source: member.bounds, mapping: mapping,
-                                                                 interpolation: interpolation, format: format)
+                                                                 interpolation: interpolation, format: format(for: raster))
                         else { refusal = .rasterOrMaskLimit; return }
                         raster = mapped
                     }
@@ -146,6 +151,57 @@ struct TransformCommit: Sendable {
             if let refusal { return .failure(refusal) }
         }
         return .success((document, false))
+    }
+
+    private func bend(by surface: WarpSurface) -> Outcome {
+        var document = base
+        if let lifted {
+            lifted.bend(in: &document, by: surface, interpolation: interpolation)
+            return .success((document, false))
+        }
+        for member in members {
+            var refusal: TransformRefusal?
+            document.updateLayer(member.id) { layer in
+                if case .shape(let shape, _) = layer.content {
+                    do throws(WarpSurface.Failure) {
+                        let bent = try surface.bend(shape)
+                        guard let cache = render(bent) else { refusal = .rasterOrMaskLimit; return }
+                        layer.content = .shape(bent, rendered: cache)
+                    } catch {
+                        refusal = .warpedShape(layer.name, error)
+                        return
+                    }
+                } else if member.isVector || member.movesPattern {
+                    refusal = member.warpRefusal
+                    return
+                } else if !member.bounds.isEmpty {
+                    layer.withPixels { raster in
+                        guard let bent = WarpResampler.raster(raster, source: member.bounds, surface: surface,
+                                                              interpolation: interpolation, format: format(for: raster))
+                        else { refusal = .rasterOrMaskLimit; return }
+                        raster = bent
+                    }
+                }
+                guard refusal == nil, VectorMaskGeometry.bend(&layer, by: surface) else {
+                    refusal = refusal ?? .rasterOrMaskLimit
+                    return
+                }
+                if let mask = member.linkedMask {
+                    layer.mask = WarpResampler.mask(mask, surface: surface, interpolation: interpolation)
+                }
+            }
+            if let refusal { return .failure(refusal) }
+        }
+        return .success((document, false))
+    }
+
+    private func render(_ shape: ShapeContent) -> RasterContent? {
+        ShapeRenderer.checkedRender(shape, colorSpace: base.colorSpace, format: base.pixelFormat,
+                                    maximumArea: max(67_108_864, base.size.area * 4))
+    }
+
+    private func format(for raster: RasterContent) -> PixelFormat {
+        raster.surface.format == .rgba16u || base.pixelFormat == .rgba16u ? raster.surface.format : base.pixelFormat
     }
 }
 

@@ -19,16 +19,7 @@ package enum ShapeProjection {
 
         let contours = try project(source, transform: shape.transform, through: matrix)
         guard let outline = CubicOutline(subpaths: contours) else { throw .outlineLimit }
-        var result = shape
-        result.kind = .cubicPath(outline)
-        result.rect = .zero
-        result.transform = .identity
-        if case .line = shape.kind {
-            // The line tool paints the shaft and arrowheads as one filled silhouette.
-            result.fill = shape.stroke ?? shape.fill
-            result.stroke = nil
-        }
-        return result
+        return shape.replacingOutline(with: outline)
     }
 
     /// Contours that follow the mapped ones within `tolerance`.

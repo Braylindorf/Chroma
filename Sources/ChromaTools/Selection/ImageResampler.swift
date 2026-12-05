@@ -233,8 +233,8 @@ enum ImageResampler {
         return result
     }
 
-    private static func sample(_ p: SIMD2<Double>, source: IntRect, method: Interpolation, exact: Bool,
-                               read: (Int, Int) -> SIMD4<Float>) -> SIMD4<Float> {
+    static func sample(_ p: SIMD2<Double>, source: IntRect, method: Interpolation, exact: Bool,
+                       read: (Int, Int) -> SIMD4<Float>) -> SIMD4<Float> {
         func edge(_ x: Int, _ y: Int) -> SIMD4<Float> {
             read(clamp(x, source.minX, source.maxX - 1), clamp(y, source.minY, source.maxY - 1))
         }

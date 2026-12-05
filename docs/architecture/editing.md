@@ -242,7 +242,7 @@ or target raster’s format.
   clipping flags for the surrounding stack. The bake retains hidden RGB and unchanged tiles.
   The isolated bake evaluates effect blends against the layer and transparency. A live effect
   that blended with the surrounding stack can look different after baking.
-  A linked Pattern Overlay moves with the layer and follows its affine transforms. Perspective leaves the pattern as it is. Image Size scales its period
+  A linked Pattern Overlay moves with the layer and follows its affine transforms. Perspective and Warp leave the pattern as it is. Image Size scales its period
   and origin with the canvas, including when the overlay is unlinked.
 The [flat export contract](files.md#16-bit-flat-files) covers direct rows,
 recomposition and scaling.
@@ -612,8 +612,8 @@ and Edit ▸ Transform reach it through `SelectionTools`.
 `FreeTransform` sends one display-only sample for the set with `ctx.setTransformPreview(_:)`.
 `EditorSession.isFreeTransforming` drives the Move options bar's Free Transform checkbox. Turning it
 off applies the transform as Return does. Mode, the box's numbers and Interpolation appear while the box is open.
-Edit ▸ Transform opens that same box in Scale, Rotate, Skew, Distort or Perspective mode. Switching
-modes keeps the current quad and ends the current drag. Modifier chords still override the handle
+Edit ▸ Transform opens that same box in Scale, Rotate, Skew, Distort, Perspective or [Warp](#warp) mode. Switching
+modes keeps the current quad and bend and ends the current drag. Modifier chords still override the handle
 behavior. A context without a preview renderer can still display the handles and commit the edit.
 `TransformCommit` reads the original rasters and masks and publishes one document and history step.
 It processes a layer set serially on a worker so one member's scratch is live at a time. Projective
@@ -675,6 +675,37 @@ The GPU marks the spans that require CPU sampling. Those samples reuse the stage
 GPU can compute the next band during writeback. The synchronous transform drains its Metal
 temporaries before returning the result.
 The original tile grid is preserved, and equal output words keep the original storage and version.
+
+### Warp
+
+Warp bends what the box holds, before the box scales, turns or tilts it. `WarpPatch` is a bicubic Bézier patch of sixteen
+points in widths and heights of the box, and [`WarpSurface`](../../Sources/ChromaCore/Warp/WarpSurface.swift) is that
+patch taken through the box's own mapping. So the other modes, their numbers and turns work on a bent box as on any other,
+and its frame stays the one it had at rest. A grid that reaches the horizon of a perspective is refused.
+
+In Warp mode `FreeTransform` draws the grid instead of the box. The four corners and the eight points beside them are
+handles, and a corner takes the points beside it along. A press inside takes the surface at that place, which stays under
+the pointer while the points change as little as that needs (`WarpPatch.moveSurface`). Handles snap as the box's do.
+[`WarpStyle`](../../Sources/ChromaTools/Selection/WarpStyle.swift) makes a patch from a bend, a horizontal and a vertical
+distortion. At zero that is the patch at rest to the last bit, which leaves the ordinary transforms to run. Another preset
+keeps the numbers, Custom keeps the grid as it is, None puts it back, and dragging the grid makes it Custom.
+
+A bend can turn the surface over or lay it across itself. `WarpMesh` divides it into triangles that stray from it by at most
+a 32nd of a pixel, up to 256 cells along a side. A point belongs to one triangle of each sheet, so folds have no holes, and
+later rows and columns lie over earlier ones. `WarpSurface.solve` then finds the exact place from the triangle's. A pixel
+that an edge or a fold goes through is the average of sixteen samples, except with Nearest Neighbor. Any other pixel takes
+one sample with the chosen interpolation, as in the other transforms.
+
+[`WarpResampler`](../../Sources/ChromaTools/Selection/WarpResampler.swift) writes 16 tiles at a time from Float32 samples,
+and a block that would read more than half a million source pixels is split. RGBA16U layers keep their tile grid and
+extent. Linked masks and the coverage of selected pixels go through the same surface, a mask up to a 32nd of the box past
+its edge. Shapes and linked vector masks keep their outlines, which `WarpSurface.bend(_:)` fits with cubics to within 0.02
+pixels. A mask's feather grows by the surface's area scale at the middle of the mask.
+
+`TransformTarget.warp` refuses type, linked pattern fills and shapes with an initial fill boundary. Opening the grid also
+refuses anything the grid would silently cut off (`TransformLayers.warpRefusal`): hidden layers of a group outside the box,
+vector masks that reach past it, and masks that do so on fills, adjustments and groups with one. The bend is one “Warp”
+step. `TransformRepeat` keeps it for Again, which makes a preset anew for the size of the next box. Paths refuse Warp.
 
 ## Edit commands
 
@@ -1064,6 +1095,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/ToolInvariantSweepTests.swift` | The same invariants from an independent harness, across tools × targets × gestures × interleavings |
 | `Tests/ChromaIntegrationTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
 | `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
+| `Tests/ChromaCoreTests/WarpSurfaceTests.swift`, `Tests/ChromaToolsTests/WarpTests.swift`, `Tests/ChromaIntegrationTests/WarpWorkflowTests.swift` | The patch against one evaluated separately, its net, folds and outlines; each preset's shape and its identity at zero; samples at each depth, across tiles and in split blocks; canvas previews against their commits with masks, groups, selections and folds; dragging, snapping, modes, numbers, Again, interruptions, reasons and the options bar |
 | `Tests/ChromaIntegrationTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |

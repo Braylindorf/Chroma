@@ -1,6 +1,7 @@
 // CONTRACT.
 // The Move tool's options bar. Each part lives in its own file:
 // `OptionsBar+MoveTarget.swift` (Auto-Select and its Layer/Group menu), `MoveTransformControls` below,
+// `OptionsBar+MoveWarp.swift` (the bend of the open transform),
 // `OptionsBar+MoveNumbers.swift` (the open transform's reference point and numbers),
 // `OptionsBar+MoveAlign.swift` (align and distribute buttons and the ⋯ menu) and
 // `OptionsBar+MoveSettings.swift` (the gear menu of hover and Layers-panel settings).
@@ -71,6 +72,7 @@ struct OpenTransformControls: View {
         ), options: TransformMode.allCases, title: \.title,
                    reason: { session.layerTransformReason($0) },
                    help: session.pathTransform == nil ? "Choose how to transform selected layers" : "Choose how to transform the path")
+        if session.freeTransformMode == .warp { WarpControls() }
         TransformNumberControls()
     }
 }

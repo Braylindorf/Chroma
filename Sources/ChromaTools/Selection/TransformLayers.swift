@@ -18,6 +18,19 @@ struct TransformRefusal: Error {
         }
     }
 
+    static func warpedType(_ name: String) -> Self {
+        Self("Convert “\(name)” to a shape or rasterize it to warp it.")
+    }
+
+    static func warpedShape(_ name: String, _ failure: WarpSurface.Failure) -> Self {
+        switch failure {
+        case .initialFill: Self("Rasterize “\(name)” to warp a shape with an initial fill boundary.")
+        case .outside: Self("The outline of “\(name)” goes past the box, so it can’t be warped.")
+        case .outlineLimit: Self("The bent outline of “\(name)” exceeds the supported shape limits.")
+        }
+    }
+
+    static let warpHorizon = Self("The grid reaches the horizon of the perspective.")
     static let rasterOrMaskLimit = Self("The transform exceeds the supported raster or mask dimensions.")
 }
 
@@ -44,6 +57,44 @@ struct TransformLayers {
             case .shape(let shape, _) where shape.initialPathFillBounds != nil: .projectiveShape(layer.name, .initialFill)
             default: nil
             }
+        }
+
+        var warpRefusal: TransformRefusal? {
+            switch layer.content {
+            case .text: .warpedType(layer.name)
+            case .patternFill where movesPattern: TransformRefusal("Rasterize “\(layer.name)” to warp its pattern.")
+            case .shape(let shape, _) where shape.initialPathFillBounds != nil: .warpedShape(layer.name, .initialFill)
+            default: nil
+            }
+        }
+
+        /// Whether it can paint outside any box: a fill, an adjustment or a group with one.
+        private var coversCanvas: Bool {
+            func covers(_ layer: Layer) -> Bool {
+                switch layer.kind {
+                case .adjustment, .solidColor, .gradientFill, .patternFill: true
+                default: layer.children?.contains(where: covers) == true
+                }
+            }
+            return covers(layer)
+        }
+
+        /// Why the grid over `box` would lose a part of the layer. A bend says nothing about what is outside its grid.
+        func warpRefusal(bounds: IntRect?, in box: IntRect) -> TransformRefusal? {
+            if let bounds, box.intersection(bounds) != bounds {
+                return TransformRefusal("“\(layer.name)” is hidden and goes past the box. Show it to warp it too.")
+            }
+            let reachable = WarpSurface.reachable(around: box.cgRect)
+            if let outline = linkedVectorMask?.path, !outline.isEmpty {
+                let around = outline.cgPath.boundingBoxOfPath
+                if !around.isNull, !reachable.contains(around) {
+                    return TransformRefusal("The vector mask of “\(layer.name)” goes past the box. Unlink it or make it smaller to warp the layer.")
+                }
+            }
+            if coversCanvas, let mask = linkedMask, mask.hasContent(outside: reachable) {
+                return TransformRefusal("The mask of “\(layer.name)” goes past the box. Unlink it or make it smaller to warp the layer.")
+            }
+            return nil
         }
 
         var linkedMask: LayerMask? { layer.mask?.isLinked == true ? layer.mask : nil }
@@ -106,6 +157,7 @@ struct TransformLayers {
                     if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
                     if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
                     if target == .perspective, let refusal = member.projectiveRefusal { throw refusal }
+                    if target == .warp, let refusal = member.warpRefusal { throw refusal }
                     if !layer.isGroup || member.hasLinkedMask || member.movesPatternOverlay { members.append(member) }
                 }
                 if let children = layer.children {
@@ -138,6 +190,11 @@ struct TransformLayers {
         self.selectionLayer = selectionLayer
     }
 
+    /// Reads the members' masks, so it belongs to opening the grid and not to the menu.
+    func warpRefusal(_ regions: [IntRect?], in box: IntRect) -> TransformRefusal? {
+        zip(members, regions).lazy.compactMap { $0.warpRefusal(bounds: $1, in: box) }.first
+    }
+
     static func selected(in doc: Document) -> Set<LayerID> {
         doc.selectedLayerIDs.isEmpty ? Set(doc.activeLayerID.map { [$0] } ?? []) : doc.selectedLayerIDs
     }
@@ -150,5 +207,27 @@ struct TransformLayers {
             box.union(member.0.linkedMask.map { $0.bounds.offset(by: $0.origin) })
                 .union(member.0.linkedVectorMask?.bounds)
         }
+    }
+}
+
+private extension LayerMask {
+    /// Whether it differs from its default value anywhere outside `rect`.
+    func hasContent(outside rect: CGRect) -> Bool {
+        let area = bounds.offset(by: origin)
+        guard !area.isEmpty, !rect.contains(area.cgRect) else { return false }
+        func differs<Value: Equatable>(_ data: [Value], from value: Value) -> Bool {
+            data.withUnsafeBufferPointer { data in
+                (0..<area.height).contains { y in
+                    let row = Double(area.y + y), isInside = row >= rect.minY && row + 1 <= rect.maxY
+                    return (0..<area.width).contains { x in
+                        let column = Double(area.x + x)
+                        if isInside, column >= rect.minX, column + 1 <= rect.maxX { return false }
+                        return data[y * area.width + x] != value
+                    }
+                }
+            }
+        }
+        if let words = wordBuffer { return differs(words.data, from: UInt16(defaultValue) * 257) }
+        return differs(buffer.data, from: defaultValue)
     }
 }
