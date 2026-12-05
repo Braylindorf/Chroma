@@ -1,6 +1,7 @@
 import ChromaCore
 @testable import ChromaUI
 import Foundation
+import SwiftUI
 import Testing
 
 /// Layer Style UI: the dialog's editing model and the session operations behind the panel and menus.
@@ -361,5 +362,32 @@ import Testing
                 #expect(y >= 0 && y <= 1, "\(c) at \(x) = \(y)")
             }
         }
+    }
+}
+
+@MainActor @Test(arguments: [ColorScheme.light, .dark])
+func missingMasksDisableEffectCheckboxesWithReasons(scheme: ColorScheme) async throws {
+    let defaults = TestDefaults.make("layer-style-mask-options")
+    let app = AppModel(swatchDefaults: defaults)
+    app.preferences = GeneralPreferences(defaults: defaults)
+    app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: defaults), files: [])
+    let layer = Layer.pixels("Paint")
+    let doc = Document(size: IntSize(width: 80, height: 60), layers: [layer])
+    let session = EditorSession(document: doc, name: "Mask Options", app: app, viewDefaults: defaults)
+    let editor = LayerStyleEditor(session: session, layerID: layer.id, route: nil,
+                                  defaults: LayerStyleDefaults(store: defaults))
+    let panel = HostedPanel(BlendingOptionsEditor(editor: editor).environment(\.colorScheme, scheme),
+                            size: CGSize(width: 500, height: 350))
+    defer { panel.close() }
+    let labels = ["Layer Mask Hides Effects", "Vector Mask Hides Effects"]
+    #expect(await eventually(step: { panel.settle() }) {
+        labels.allSatisfy { label in panel.elements.contains { $0.label == label } }
+    })
+    for (label, reason) in zip(labels, ["This layer has no layer mask.", "This layer has no vector mask."]) {
+        let checkbox = try #require(panel.elements.first { $0.label == label })
+        let enabled = checkbox.isEnabled
+        let help = checkbox.help
+        #expect(!enabled, "\(label)")
+        #expect(help.contains(reason), "\(label)")
     }
 }

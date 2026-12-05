@@ -144,6 +144,80 @@ private func combinedStyle() -> LayerStyle {
     }
 }
 
+@Test func layerStyleMaskReplacementRefreshesCachedShadow() throws {
+    let origin = IntPoint(x: 8, y: 8)
+    let pixels = PixelBuffer(width: 12, height: 10, fill: .white)
+    var layer = Layer.pixels("Masked", buffer: pixels, at: origin)
+    layer.mask = LayerMask(size: pixels.size, fill: 0, origin: origin)
+    layer.style = LayerStyle()
+    layer.style?.dropShadow = rightwardShadow(distance: 16)
+    var document = Document(size: IntSize(width: 48, height: 32), layers: [layer])
+    let compositor = Compositor()
+    let before = try compositor.sample(document, in: document.bounds)
+
+    document.updateLayer(layer.id) {
+        $0.mask?.buffer = GrayBuffer(size: pixels.size, value: 255)
+        $0.mask?.touch()
+    }
+
+    let actual = try compositor.sample(document, in: document.bounds)
+    let fresh = try Compositor().sample(document, in: document.bounds)
+    #expect(before.pixel(25, 12).w == 0)
+    #expect(fresh.pixel(25, 12).w == 1)
+    #expect(actual == fresh)
+}
+
+@Test func layerStyleSoftShadowCropMatchesFreshFullRender() throws {
+    let origin = IntPoint(x: 28, y: 35)
+    let pixels = PixelBuffer(width: 64, height: 13, fill: .white)
+    var layer = Layer.pixels("Soft shadow", buffer: pixels, at: origin, format: .rgba32f)
+    var shadow = rightwardShadow(distance: 0)
+    shadow.size = 28
+    layer.style = LayerStyle()
+    layer.style?.dropShadow = shadow
+    let document = Document(size: IntSize(width: 120, height: 100), pixelFormat: .rgba32f, layers: [layer])
+    let crop = IntRect(x: 42, y: 50, width: 36, height: 12)
+
+    let actual = try Compositor().samplePrecise(document, in: crop).colors
+    let fresh = try Compositor().samplePrecise(document, in: document.bounds).colors
+    let shadowCrop = (crop.minY..<crop.maxY).flatMap { y in
+        fresh[(y * document.size.width + crop.minX)..<(y * document.size.width + crop.maxX)]
+    }
+    #expect(shadowCrop.first.map { $0.w > 0.1 } == true)
+    #expect(actual == shadowCrop)
+}
+
+@Test func layerStyleMaskedFillOutsideCanvasCastsShadowLikeRaster() throws {
+    let origin = IntPoint(x: -9, y: 8)
+    let size = IntSize(width: 5, height: 5)
+    var fill = Layer(name: "Masked fill", content: .solidColor(.white))
+    fill.mask = LayerMask(size: size, origin: origin)
+    fill.mask?.defaultValue = 0
+    fill.style = LayerStyle()
+    fill.style?.dropShadow = rightwardShadow(distance: 10)
+    let pixels = PixelBuffer(width: size.width, height: size.height, fill: .white)
+    var raster = Layer.pixels("Cutout", buffer: pixels, at: origin)
+    raster.style = fill.style
+    let canvas = IntSize(width: 24, height: 24)
+    let masked = Document(size: canvas, layers: [fill])
+    let cutout = Document(size: canvas, layers: [raster])
+
+    let actual = try Compositor().sample(masked, in: masked.bounds)
+    let expected = try Compositor().sample(cutout, in: cutout.bounds)
+    #expect(expected.pixel(3, 10).w == 1)
+    #expect(actual == expected)
+}
+
+private func rightwardShadow(distance: Double) -> DropShadowEffect {
+    var shadow = DropShadowEffect()
+    shadow.useGlobalLight = false
+    shadow.angle = 180
+    shadow.distance = distance
+    shadow.size = 0
+    shadow.opacity = 1
+    return shadow
+}
+
 @Test(arguments: ["legacy", "metal4"], [false, true])
 func layerStyleSoftShadowDabMatchesFreshViewport(backend: String, knockout: Bool) throws {
     let size = IntSize(width: 768, height: 164)

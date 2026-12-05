@@ -4,6 +4,28 @@ import Foundation
 import Testing
 
 @Suite struct WideMaskFeatherTests {
+    @Test func featheredDabOutsideCropChangesItsCoverageRevision() throws {
+        let crop = IntRect(x: 40, y: 12, width: 4, height: 8)
+        let dab = IntRect(x: 34, y: 8, width: 6, height: 16)
+        var mask = LayerMask(size: IntSize(width: 64, height: 32))
+        mask.adjustments = MaskAdjustments(feather: 12)
+        func codes() throws -> [UInt16] {
+            try LayerCoverage(pixel: mask, vector: nil).adjustedCodes(in: crop, factor: 1, word: true)
+        }
+        let original = try codes()
+        let previous = mask.coverageRevision(in: crop)
+        _ = mask.editPaintTile(TileCoord(x: 0, y: 0)) { samples in
+            for y in dab.minY..<dab.maxY {
+                for x in dab.minX..<dab.maxX { samples[y * Tile.size + x] = 0 }
+            }
+            return true
+        }
+        mask.touch(paintRect: dab)
+
+        #expect(try codes() != original)
+        #expect(mask.coverageRevision(in: crop) != previous)
+    }
+
     @Test(arguments: [false, true])
     func paintCropMatchesMaterializedMask(word: Bool) throws {
         var mask = LayerMask(size: IntSize(width: 32, height: 18), fill: 255, origin: IntPoint(x: 250, y: 3))
