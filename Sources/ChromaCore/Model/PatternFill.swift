@@ -130,11 +130,12 @@ public struct PatternFill: Hashable, Sendable {
         _ = raster.surface.editIndependentTiles(at: coords, lanes: min(4, max(1, coords.count / 4))) { coord, bytes in
             let tile = TiledSurface.tileRect(coord)
             let clipped = region.intersection(tile)
+            let mask = coverage.map { MaskBakeTile($0, in: clipped, word: format == .rgba16u || format == .rgba32f) }
             var hasPixels = false
             for y in clipped.minY..<clipped.maxY {
                 for x in clipped.minX..<clipped.maxX {
                     let point = IntPoint(x: x, y: y)
-                    let weight = coverage?.value(at: point, word: format == .rgba16u || format == .rgba32f) ?? 1
+                    let weight = mask?.value(at: point) ?? 1
                     let sample = sampler.pixel(at: point) * weight
                     if sample.w > 0 {
                         PixelConversion.write(sample, to: bytes, at: (y - tile.y) * Tile.size + x - tile.x, format: format)

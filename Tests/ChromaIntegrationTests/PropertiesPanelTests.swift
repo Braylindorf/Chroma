@@ -100,7 +100,8 @@ import Testing
         let (c, s, ids) = make()
         #expect(c.state.mask == nil)
         s.addMask(ids[0], .revealAll)
-        #expect(c.state.mask == .init(isEnabled: true, applyReason: nil, paintsMask: false))
+        #expect(c.state.mask == .init(isEnabled: true, applyReason: nil, paintsMask: false,
+                                     settings: .init(layer: ids[0], value: .standard, reason: nil)))
         s.paintTarget = .mask
         #expect(c.state.mask?.paintsMask == true)
         c.setMaskEnabled(false)

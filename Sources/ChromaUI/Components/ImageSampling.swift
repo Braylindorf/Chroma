@@ -80,6 +80,9 @@ nonisolated enum ImageSampling {
 
     /// Canvas-sized grayscale thumbnail of a layer mask.
     static func thumbnail(of mask: LayerMask, canvas: IntSize, maxSide: Int) -> CGImage? {
+        if mask.adjustments != .standard {
+            return maskThumbnail(LayerCoverage(pixel: mask, vector: nil), canvas: canvas, maxSide: maxSide)
+        }
         let t = fitted(canvas, maxSide: maxSide)
         var bytes = [UInt8](repeating: 0, count: t.width * t.height)
         let sx = Double(canvas.width) / Double(t.width), sy = Double(canvas.height) / Double(t.height)
@@ -97,6 +100,9 @@ nonisolated enum ImageSampling {
     /// Canvas-sized thumbnail of a vector mask: white inside the outline, gray outside. Drawn from the outline at this
     /// size, so the canvas size costs nothing.
     static func thumbnail(of mask: VectorMask, canvas: IntSize, maxSide: Int) -> CGImage? {
+        if mask.adjustments != .standard, !mask.path.isEmpty {
+            return maskThumbnail(LayerCoverage(pixel: nil, vector: mask), canvas: canvas, maxSide: maxSide, grayOutside: true)
+        }
         let t = fitted(canvas, maxSide: maxSide)
         guard let ctx = CGContext(data: nil, width: t.width, height: t.height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
@@ -111,6 +117,23 @@ nonisolated enum ImageSampling {
         ctx.addPath(mask.drawing)
         ctx.fillPath()
         return ctx.makeImage()
+    }
+
+    private static func maskThumbnail(_ coverage: LayerCoverage, canvas: IntSize, maxSide: Int,
+                                      grayOutside: Bool = false) -> CGImage? {
+        let size = fitted(canvas, maxSide: maxSide)
+        guard !size.isEmpty else { return nil }
+        let sx = Double(canvas.width) / Double(size.width), sy = Double(canvas.height) / Double(size.height)
+        var buffer = GrayBuffer(size: size)
+        for y in 0..<size.height {
+            if Task.isCancelled { return nil }
+            for x in 0..<size.width {
+                let point = IntPoint(x: Int((Double(x) + 0.5) * sx), y: Int((Double(y) + 0.5) * sy))
+                let value = coverage.thumbnailValue(at: point)
+                buffer[x, y] = UInt8(clamp(((grayOutside ? 0.5 + value * 0.5 : value) * 255).rounded(), 0, 255))
+            }
+        }
+        return grayImage(buffer)
     }
 
     /// Grayscale image of an 8-bit mask (white = 255).

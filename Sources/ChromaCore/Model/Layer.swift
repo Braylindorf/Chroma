@@ -74,49 +74,333 @@ public struct RasterContent: Sendable {
 public struct LayerMask: Sendable {
     /// Stable through painting and COW; a replacement mask has its own identity.
     public let identity = Revision.next()
+    private var bytes: GrayBuffer
+    private var words: GrayMask16?
+    private var planeRevision = Revision.next()
+    private var placement: IntPoint
+    // A live adjusted stroke forks only the tiles its dabs write. The committed
+    // mask is dense, and a storage reader can materialize a live plane on demand.
+    private var paintTiles: [TileCoord: [UInt16]] = [:]
+    private var paintExtent: PaintExtent?
+
+    private struct PaintExtent: Sendable {
+        let stored: IntRect
+        let expanded: IntRect
+    }
+
+    private var storedRect: IntRect {
+        paintExtent?.stored ?? IntRect(origin: origin, size: words?.size ?? bytes.size)
+    }
+
     /// The legacy byte plane. Word masks keep their samples in `wordBuffer`.
-    public var buffer: GrayBuffer
-    package var wordBuffer: GrayMask16?
-    public var origin: IntPoint
+    public var buffer: GrayBuffer {
+        get {
+            guard words == nil, paintExtent != nil || !paintTiles.isEmpty else { return bytes }
+            var result = bytes
+            if let paintExtent {
+                result = GrayBuffer(size: paintExtent.expanded.size, value: defaultValue)
+                result.paste(bytes, at: paintExtent.stored.origin - origin)
+            }
+            forEachPaintSample { result.data[$0] = UInt8((UInt32($1) + 128) / 257) }
+            return result
+        }
+        set {
+            bytes = newValue
+            paintTiles.removeAll()
+            paintExtent = nil
+            planeRevision = Revision.next()
+        }
+        _modify {
+            if words == nil { settlePaintTiles() }
+            defer { planeRevision = Revision.next() }
+            yield &bytes
+        }
+    }
+
+    package var wordBuffer: GrayMask16? {
+        get {
+            guard let words, paintExtent != nil || !paintTiles.isEmpty else { return words }
+            var result = words
+            if let paintExtent {
+                result = GrayMask16(size: paintExtent.expanded.size, value: UInt16(defaultValue) * 257)
+                result.paste(words, at: paintExtent.stored.origin - origin)
+            }
+            forEachPaintSample { result.data[$0] = $1 }
+            return result
+        }
+        set {
+            words = newValue
+            paintTiles.removeAll()
+            paintExtent = nil
+            planeRevision = Revision.next()
+        }
+        _modify {
+            if words != nil { settlePaintTiles() }
+            defer { planeRevision = Revision.next() }
+            yield &words
+        }
+    }
+    public var origin: IntPoint {
+        get { placement }
+        set {
+            guard newValue != placement else { return }
+            settlePaintTiles()
+            placement = newValue
+            paintChanges.removeAll()
+        }
+    }
     public var defaultValue: UInt8
     public var isEnabled: Bool
     /// Moves with the layer when true.
     public var isLinked: Bool
     /// The PSD this mask came from stores the complement of its effective coverage. Export writes it back that way.
     package var psdInverted = false
+    /// Controls effective coverage without changing the stored samples.
+    public var adjustments = MaskAdjustments() {
+        didSet {
+            if oldValue != adjustments {
+                revision = Revision.next()
+                paintChanges.removeAll()
+            }
+        }
+    }
+    package var effectiveBounds: IntRect { adjustments.expanded(bounds.offset(by: origin)) }
+    package var effectiveOutside: Double { adjustments.coverage(Double(defaultValue) / 255) }
+
+    private var paintChanges: [PaintChange] = []
+    private struct PaintChange: Sendable {
+        let previous: UInt64
+        let rect: IntRect
+    }
     public var revision: UInt64
 
     public init(size: IntSize, fill: UInt8 = 255, origin: IntPoint = .zero) {
-        buffer = GrayBuffer(size: size, value: fill)
-        self.origin = origin
+        bytes = GrayBuffer(size: size, value: fill)
+        placement = origin
         defaultValue = fill
         isEnabled = true
         isLinked = true
         revision = Revision.next()
     }
     /// Dimensions of the stored coverage plane.
-    public var size: IntSize { wordBuffer?.size ?? buffer.size }
+    public var size: IntSize { paintExtent?.expanded.size ?? words?.size ?? bytes.size }
     package var bounds: IntRect { IntRect(size: size) }
-    package var is16Bit: Bool { wordBuffer != nil }
+    package var is16Bit: Bool { words != nil }
 
-    /// Eight-bit coverage for selections and panel thumbnails.
+    /// Eight-bit coverage of stored samples.
     public func value(atDocument p: IntPoint) -> UInt8 {
-        if wordBuffer != nil { return UInt8((UInt32(code(atDocument: p)) + 128) / 257) }
-        let lp = p - origin
-        return buffer.bounds.contains(lp) ? buffer[lp.x, lp.y] : defaultValue
+        if words == nil, paintTiles.isEmpty, paintExtent == nil {
+            let local = p - origin
+            return bytes.bounds.contains(local) ? bytes[local.x, local.y] : defaultValue
+        }
+        return UInt8((UInt32(code(atDocument: p)) + 128) / 257)
     }
 
-    /// Full-range coverage. Byte samples expand by 257.
+    /// Full-range stored coverage. Byte samples expand by 257.
     public func code(atDocument p: IntPoint) -> UInt16 {
-        guard let wordBuffer else { return UInt16(value(atDocument: p)) * 257 }
-        let lp = p - origin
-        return bounds.contains(lp) ? wordBuffer.data[lp.y * wordBuffer.size.width + lp.x] : UInt16(defaultValue) * 257
+        let local = p - origin
+        guard bounds.contains(local) else { return UInt16(defaultValue) * 257 }
+        if !paintTiles.isEmpty {
+            let coord = Self.paintCoord(at: p)
+            if let tile = paintTiles[coord] {
+                let start = TiledSurface.tileRect(coord).origin
+                return tile[(p.y - start.y) * Tile.size + p.x - start.x]
+            }
+        }
+        let stored = storedRect
+        guard stored.contains(p) else { return UInt16(defaultValue) * 257 }
+        let index = (p.y - stored.y) * stored.width + p.x - stored.x
+        return words?.data[index] ?? UInt16(bytes.data[index]) * 257
     }
 
-    /// Normalized coverage used by compositors and painting.
+    /// Normalized coverage of the stored samples.
     public func coverage(atDocument p: IntPoint) -> Float {
-        if wordBuffer != nil { return Float(code(atDocument: p)) / 65535 }
+        if words != nil { return Float(code(atDocument: p)) / 65535 }
         return Float(value(atDocument: p)) / 255
+    }
+
+    /// Reads a feather input crop, filling outside the placed storage with its default.
+    func normalizedSamples(in input: IntRect) -> [Double] {
+        let stored = storedRect
+        let hit = input.intersection(stored)
+        var values = [Double](repeating: Double(defaultValue) / 255, count: input.area)
+        func copy<T: BinaryInteger>(_ source: [T], maximum: Double) {
+            source.withUnsafeBufferPointer { src in
+                values.withUnsafeMutableBufferPointer { dst in
+                    for row in hit.minY..<hit.maxY {
+                        let from = (row - stored.y) * stored.width + hit.x - stored.x
+                        let to = (row - input.y) * input.width + hit.x - input.x
+                        for x in 0..<hit.width { dst[to + x] = Double(src[from + x]) / maximum }
+                    }
+                }
+            }
+        }
+        if let words { copy(words.data, maximum: 65535) }
+        else { copy(bytes.data, maximum: 255) }
+        if !paintTiles.isEmpty {
+            let painted = input.intersection(bounds.offset(by: origin))
+            for coord in TiledSurface.tileCoords(covering: painted) {
+                guard let samples = paintTiles[coord] else { continue }
+                let tile = TiledSurface.tileRect(coord)
+                let rect = tile.intersection(painted)
+                for row in rect.minY..<rect.maxY {
+                    for column in rect.minX..<rect.maxX {
+                        let code = samples[(row - tile.y) * Tile.size + column - tile.x]
+                        values[(row - input.y) * input.width + column - input.x] = Double(code) / 65535
+                    }
+                }
+            }
+        }
+        return values
+    }
+
+    /// Box-average raw samples on the document-aligned feather grid. The dense plane's
+    /// cells survive slider changes and live paint snapshots; only live tiles override them.
+    func featherCells(in rect: IntRect, step: Int) -> [Double] {
+        let outside = Double(defaultValue) / 255
+        let stored = storedRect
+        let footprint = IntRect(x: rect.x * step, y: rect.y * step, width: rect.width * step, height: rect.height * step)
+        var values = [Double](repeating: outside, count: rect.area)
+        func copy(_ block: IntRect, _ entry: FeatherCellBlock) {
+            let hit = block.intersection(rect)
+            for row in hit.minY..<hit.maxY {
+                let from = (row - block.y) * block.width + hit.x - block.x
+                let to = (row - rect.y) * rect.width + hit.x - rect.x
+                for column in 0..<hit.width { values[to + column] = entry.samples[from + column] }
+            }
+        }
+        if footprint.intersects(stored) {
+            let side = 32
+            let x0 = floorDiv(rect.minX, side), x1 = floorDiv(rect.maxX - 1, side)
+            let y0 = floorDiv(rect.minY, side), y1 = floorDiv(rect.maxY - 1, side)
+            for y in y0...y1 { for x in x0...x1 {
+                let block = IntRect(x: x * side, y: y * side, width: side, height: side)
+                let key = FeatherCellKey(revision: planeRevision, stored: stored.origin, outside: defaultValue,
+                                         block: block.origin, step: step)
+                let entry: FeatherCellBlock
+                if let cached = Self.featherCellCache.object(forKey: key) {
+                    entry = cached
+                } else {
+                    var cells = [Double](repeating: outside, count: block.area)
+                    if let words { Self.reduce(words.data, maxCode: 65535, stored: stored, cells: block, step: step, outside: outside, into: &cells) }
+                    else { Self.reduce(bytes.data, maxCode: 255, stored: stored, cells: block, step: step, outside: outside, into: &cells) }
+                    entry = FeatherCellBlock(cells)
+                    Self.featherCellCache.setObject(entry, forKey: key, cost: block.area * MemoryLayout<Double>.stride)
+                }
+                copy(block, entry)
+            } }
+        }
+        if !paintTiles.isEmpty {
+            let logical = bounds.offset(by: origin)
+            let painted = footprint.intersection(logical)
+            for coord in TiledSurface.tileCoords(covering: painted) {
+                guard let tile = paintTiles[coord] else { continue }
+                let storage = TiledSurface.tileRect(coord)
+                let side = Tile.size / step
+                let block = IntRect(x: storage.x / step, y: storage.y / step, width: side, height: side)
+                let key = FeatherCellKey(revision: revision, stored: origin, outside: defaultValue,
+                                         block: block.origin, step: step)
+                let entry: FeatherCellBlock
+                if let cached = Self.featherCellCache.object(forKey: key) {
+                    entry = cached
+                } else {
+                    var cells = [Double](repeating: outside, count: block.area)
+                    Self.reduce(tile, maxCode: 65535, stored: storage, cells: block, step: step,
+                                outside: outside, overriding: storage.intersection(logical), into: &cells)
+                    entry = FeatherCellBlock(cells)
+                    Self.featherCellCache.setObject(entry, forKey: key, cost: block.area * MemoryLayout<Double>.stride)
+                }
+                copy(block, entry)
+            }
+        }
+        return values
+    }
+
+    private static func reduce<T: FixedWidthInteger & UnsignedInteger>(
+        _ samples: [T], maxCode: Double, stored: IntRect, cells: IntRect, step: Int,
+        outside: Double, overriding limit: IntRect? = nil, into values: inout [Double]
+    ) {
+        let footprint = IntRect(x: cells.x * step, y: cells.y * step, width: cells.width * step, height: cells.height * step)
+        let hit = footprint.intersection(limit ?? stored)
+        guard !hit.isEmpty else { return }
+        let scale = 1 / (maxCode * Double(step * step))
+        samples.withUnsafeBufferPointer { source in
+            for y in floorDiv(hit.minY, step)...floorDiv(hit.maxY - 1, step) {
+                let top = max(y * step, hit.minY), bottom = min((y + 1) * step, hit.maxY)
+                for x in floorDiv(hit.minX, step)...floorDiv(hit.maxX - 1, step) {
+                    let left = max(x * step, hit.minX), right = min((x + 1) * step, hit.maxX)
+                    var sum: UInt32 = 0
+                    for row in top..<bottom {
+                        let start = (row - stored.y) * stored.width + left - stored.x
+                        for column in 0..<(right - left) { sum += UInt32(source[start + column]) }
+                    }
+                    let count = (bottom - top) * (right - left)
+                    values[(y - cells.y) * cells.width + x - cells.x] =
+                        Double(sum) * scale + Double(step * step - count) * outside / Double(step * step)
+                }
+            }
+        }
+    }
+
+    nonisolated(unsafe) private static let featherCellCache: NSCache<FeatherCellKey, FeatherCellBlock> = {
+        let cache = NSCache<FeatherCellKey, FeatherCellBlock>()
+        cache.totalCostLimit = 16 << 20
+        return cache
+    }()
+
+    private static func paintCoord(at p: IntPoint) -> TileCoord {
+        TileCoord(x: floorDiv(p.x, Tile.size), y: floorDiv(p.y, Tile.size))
+    }
+
+    mutating func expandPaintTiles(to rect: IntRect) {
+        paintExtent = PaintExtent(stored: storedRect, expanded: rect)
+        placement = rect.origin
+    }
+
+    package mutating func editPaintTile(_ coord: TileCoord, _ paint: (inout [UInt16]) -> Bool) -> Bool {
+        let rect = TiledSurface.tileRect(coord)
+        var samples = paintTiles.removeValue(forKey: coord)
+        if samples == nil {
+            var initial = [UInt16](repeating: UInt16(defaultValue) * 257, count: Tile.size * Tile.size)
+            let stored = storedRect
+            let hit = rect.intersection(stored)
+            for y in hit.minY..<hit.maxY {
+                for x in hit.minX..<hit.maxX {
+                    let index = (y - stored.y) * stored.width + x - stored.x
+                    initial[(y - rect.y) * Tile.size + x - rect.x] = words?.data[index] ?? UInt16(bytes.data[index]) * 257
+                }
+            }
+            let changed = paint(&initial)
+            if changed { paintTiles[coord] = initial }
+            return changed
+        }
+        guard var tile = samples else { return false }
+        samples = nil
+        let changed = paint(&tile)
+        paintTiles[coord] = tile
+        return changed
+    }
+
+    package mutating func settlePaintTiles() {
+        guard paintExtent != nil || !paintTiles.isEmpty else { return }
+        if is16Bit { words = wordBuffer }
+        else { bytes = buffer }
+        paintTiles.removeAll()
+        paintExtent = nil
+        planeRevision = Revision.next()
+    }
+
+    private func forEachPaintSample(_ apply: (Int, UInt16) -> Void) {
+        let stored = bounds.offset(by: origin)
+        for (coord, samples) in paintTiles {
+            let tile = TiledSurface.tileRect(coord)
+            let rect = tile.intersection(stored)
+            for y in rect.minY..<rect.maxY {
+                for x in rect.minX..<rect.maxX {
+                    apply((y - origin.y) * size.width + x - origin.x, samples[(y - tile.y) * Tile.size + x - tile.x])
+                }
+            }
+        }
     }
 
     /// Replace the byte plane with immutable full-range storage.
@@ -147,7 +431,45 @@ public struct LayerMask: Sendable {
     }
 
     /// Call after editing coverage so GPU caches refresh.
-    public mutating func touch() { revision = Revision.next() }
+    public mutating func touch() {
+        revision = Revision.next()
+        paintChanges.removeAll()
+    }
+
+    /// Record bounded damage in document space for compositors following a live stroke.
+    package mutating func touch(paintRect: IntRect) {
+        if paintChanges.count == 32 { paintChanges.removeFirst() }
+        paintChanges.append(PaintChange(previous: revision, rect: paintRect))
+        revision = Revision.next()
+    }
+
+    package func paintDamage(since previous: UInt64) -> IntRect? {
+        guard let first = paintChanges.firstIndex(where: { $0.previous == previous }) else { return nil }
+        let dirty = paintChanges[first...].reduce(IntRect.zero) { $0.union($1.rect) }
+        return adjustments.expanded(dirty)
+    }
+}
+
+private final class FeatherCellBlock: NSObject {
+    let samples: [Double]
+    init(_ samples: [Double]) { self.samples = samples }
+}
+
+private final class FeatherCellKey: NSObject {
+    private struct Fields: Hashable {
+        let revision: UInt64
+        let stored: IntPoint
+        let outside: UInt8
+        let block: IntPoint
+        let step: Int
+    }
+
+    private let fields: Fields
+    init(revision: UInt64, stored: IntPoint, outside: UInt8, block: IntPoint, step: Int) {
+        fields = Fields(revision: revision, stored: stored, outside: outside, block: block, step: step)
+    }
+    override var hash: Int { fields.hashValue }
+    override func isEqual(_ object: Any?) -> Bool { (object as? Self)?.fields == fields }
 }
 
 public enum TextAlignment: String, Codable, Sendable, CaseIterable { case left, center, right, justified }

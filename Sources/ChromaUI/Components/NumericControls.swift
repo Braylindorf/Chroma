@@ -350,6 +350,7 @@ struct NumericSliderRow: View {
     var fieldWidth: CGFloat = 64
     /// What the value does, for the slider and the field.
     var help = ""
+    var accessibilityName: String? = nil
     var onCommit: () -> Void = {}
 
     var body: some View {
@@ -363,11 +364,11 @@ struct NumericSliderRow: View {
                            perPoint: max((range.upperBound - range.lowerBound) / 300, s), precision: precision, onCommit: onCommit)
                 Spacer(minLength: Theme.space2)
                 NumericField(value: quantized, range: range, precision: precision, unit: unit, step: s,
-                             width: fieldWidth, accessibilityName: label, onCommit: onCommit)
+                             width: fieldWidth, accessibilityName: accessibilityName ?? label, onCommit: onCommit)
                     .help(help)
             }
             ChromaSlider(value: quantized, range: range, step: s, scale: scale, track: track,
-                         accessibilityName: label) { editing in if !editing { onCommit() } }
+                         accessibilityName: accessibilityName ?? label) { editing in if !editing { onCommit() } }
                 .help(help)
         }
         .accessibilityElement(children: .contain)

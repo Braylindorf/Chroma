@@ -41,14 +41,14 @@ final class LayerTextureCache {
         masks[layer] = mask
     }
 
-    private func vectorBinding(_ coverage: LayerCoverage, in region: IntRect, word: Bool,
+    private func coverageBinding(_ coverage: LayerCoverage, in region: IntRect, word: Bool,
                                context: MetalContext, needsLinkedMask: Bool) throws -> Mask? {
-        guard let vector = coverage.vector else { return nil }
-        let rect = vector.isInverted && needsLinkedMask ? region : grid.covering(coverage.vectorCrop).intersection(region)
+        guard let revision = coverage.vector?.revision ?? coverage.pixel?.revision else { return nil }
+        let rect = needsLinkedMask && coverage.outside > 0 ? region : grid.covering(coverage.vectorCrop).intersection(region)
         let binding = try context.layerTextures.binding(for: coverage, rect: rect, factor: grid.factor,
                                                         word: word, context: context)
-        return Mask(revision: vector.revision, rect: rect, texture: binding?.texture,
-                    defaultValue: Float(coverage.vectorOutside) / 255, is16Bit: word, residency: binding?.residency)
+        return Mask(revision: revision, rect: rect, texture: binding?.texture,
+                    defaultValue: coverage.outside, is16Bit: word, residency: binding?.residency)
     }
 
     private(set) var rasters: [LayerID: Raster] = [:]
@@ -85,12 +85,13 @@ final class LayerTextureCache {
                     }
                     rasters[layer.id] = items
                 }
-                if layer.vectorMask?.affectsCoverage == true {
+                if layer.vectorMask?.affectsCoverage == true || (layer.mask?.isEnabled == true
+                    && layer.mask?.adjustments != .standard && node.transform?.linkedMaskBounds == nil) {
                     var maskedLayer = layer
                     if let transformed = node.transformedVectorMask { maskedLayer.vectorMask = transformed }
                     if node.transform?.linkedMaskBounds != nil { maskedLayer.mask = nil }
                     let coverage = LayerCoverage(maskedLayer)
-                    masks[layer.id] = try vectorBinding(coverage, in: region, word: node.vectorMaskWords, context: context,
+                    masks[layer.id] = try coverageBinding(coverage, in: region, word: node.vectorMaskWords, context: context,
                                                        needsLinkedMask: node.transform?.linkedMaskBounds != nil)
                 } else if let mask = layer.mask, mask.isEnabled, node.transform?.linkedMaskBounds == nil {
                     let rect = grid.covering(mask.bounds.offset(by: mask.origin)).intersection(region)
@@ -130,7 +131,7 @@ final class LayerTextureStore: @unchecked Sendable {
         case tile(PixelFormat, UInt64)
         case uniform(PixelFormat, UInt64, UInt64)
         case mask(UInt64, IntRect)
-        case vectorMask(UInt64, UInt64?, IntPoint?, UInt8?, IntRect, Int, Bool)
+        case coverage(UInt64?, UInt64?, IntPoint?, UInt8?, IntRect, Int, Bool)
     }
 
     private final class CacheKey: NSObject {
@@ -220,8 +221,8 @@ final class LayerTextureStore: @unchecked Sendable {
 
     func binding(for coverage: LayerCoverage, rect: IntRect, factor: Int, word: Bool,
                  context: MetalContext) throws -> Binding? {
-        guard let vector = coverage.vector, !rect.isEmpty else { return nil }
-        let key = Key.vectorMask(vector.revision, coverage.pixel?.revision, coverage.pixel?.origin,
+        guard !rect.isEmpty else { return nil }
+        let key = Key.coverage(coverage.vector?.revision, coverage.pixel?.revision, coverage.pixel?.origin,
                                  coverage.pixel?.defaultValue, rect, factor, word)
         return try lookup(key, context: context) {
             let mask = try coverage.rasterizedVector(in: rect, factor: factor, word: word)

@@ -2,6 +2,23 @@ import ChromaCore
 import Testing
 
 @Suite struct Exact16StorageTests {
+    @Test func uniqueMaskPlanesStayInPlaceDuringDenseEdits() throws {
+        func address<T>(_ samples: [T]) -> UInt {
+            samples.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+        }
+        var mask = LayerMask(size: IntSize(width: 32, height: 32), fill: 0)
+        let byteAddress = address(mask.buffer.data)
+        mask.buffer.data[0] = 1
+        #expect(address(mask.buffer.data) == byteAddress)
+        #expect(mask.code(atDocument: .zero) == 257)
+
+        mask.promoteTo16Bit()
+        let wordAddress = try #require(mask.wordBuffer.map { address($0.data) })
+        mask.wordBuffer?.data[0] = 12345
+        #expect(mask.wordBuffer.map { address($0.data) } == wordAddress)
+        #expect(mask.code(atDocument: .zero) == 12345)
+    }
+
     @Test func interningPruningAndNoOpEditsKeepHiddenWords() throws {
         let coord = TileCoord(x: -1, y: 2)
         let uniform = Array(repeating: SIMD4<UInt16>(0x1234, 0x1235, 0x1236, 0), count: Tile.size * Tile.size)

@@ -165,7 +165,7 @@ public final class Compositor: @unchecked Sendable {
         if lastCommand?.failed == true { purgeCaches() }
         do {
             let all = document.allLayers
-            let structure = all.map { LayerSignature($0, light: document.globalLight) }
+            let structure = all.map { LayerSignature($0, light: document.globalLight).compositeStructure }
             let plan = RenderLayer.plan(document)
             let alignmentChanged = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight,
                                                        scopeChanged: false)
@@ -297,8 +297,18 @@ struct LayerSignature: Equatable {
     var maskSize: IntSize?
     var maskDefault: UInt8?
     var maskEnabled: Bool?
+    var maskAdjustments: MaskAdjustments?
+    var vectorMaskAdjustments: MaskAdjustments?
     var style: LayerStyle?
     var globalLight: GlobalLight?
+
+    /// Placement and extent changes damage the previous and new mask rectangles.
+    var compositeStructure: Self {
+        var result = self
+        result.maskOrigin = nil
+        result.maskSize = nil
+        return result
+    }
 
     init(_ layer: Layer, light: GlobalLight? = nil) {
         id = layer.id
@@ -319,6 +329,8 @@ struct LayerSignature: Equatable {
         maskSize = layer.mask?.size
         maskDefault = layer.mask?.defaultValue
         maskEnabled = layer.mask?.isEnabled
+        maskAdjustments = layer.mask?.adjustments
+        vectorMaskAdjustments = layer.vectorMask.flatMap { $0.adjustments == .standard ? nil : $0.adjustments }
         if layer.kind != .adjustment {
             style = layer.style
             if style?.hasVisibleEffects == true { globalLight = light }

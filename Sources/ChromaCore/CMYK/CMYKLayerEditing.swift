@@ -171,15 +171,17 @@ public extension Document {
 
 private extension CMYKRaster {
     mutating func applyPixelMask(_ mask: LayerMask) {
-        let crop = mask.bounds.offset(by: mask.origin)
+        let coverage = LayerCoverage(pixel: mask, vector: nil)
+        let crop = mask.effectiveBounds
         let offset = offset
         let coords = tiles.keys.filter {
-            mask.defaultValue != 255 || crop.intersects(TiledSurface.tileRect($0).offset(by: offset))
+            mask.effectiveOutside != 1 || crop.intersects(TiledSurface.tileRect($0).offset(by: offset))
         }
         editIndependentTiles(at: coords) { _, rect, tile in
             guard var edited = tile else { return false }
             tile = nil
             let format = edited.format
+            let samples = MaskBakeTile(coverage, in: rect, word: true)
             edited.editPlanes { _, alphas in
                 func multiply<T: FixedWidthInteger & UnsignedInteger>(_: T.Type) {
                     let alpha = alphas.bindMemory(to: T.self)
@@ -187,7 +189,7 @@ private extension CMYKRaster {
                         for x in rect.minX..<rect.maxX {
                             let i = (y - rect.y) * Tile.size + x - rect.x
                             guard alpha[i] != 0 else { continue }
-                            let maskCode = UInt32(mask.code(atDocument: IntPoint(x: x, y: y)))
+                            let maskCode = UInt32(samples.wordCode(at: IntPoint(x: x, y: y)))
                             // The odd divisor has no half ties and the rounding bias fits in UInt32.
                             alpha[i] = T((UInt32(alpha[i]) * maskCode + 32767) / 65535)
                         }

@@ -218,6 +218,9 @@ public enum SelectionOps {
 
     /// Selection from a layer mask, including its origin and outside coverage.
     public static func fromMask(_ mask: LayerMask, canvas: IntSize) -> Selection {
+        if mask.adjustments != .standard {
+            return fromCoverage(LayerCoverage(pixel: mask, vector: nil), canvas: canvas)
+        }
         var coverage = GrayBuffer(size: canvas, value: mask.defaultValue)
         if mask.is16Bit {
             let stored = mask.bounds.offset(by: mask.origin).intersection(coverage.bounds)
@@ -238,8 +241,16 @@ public enum SelectionOps {
         layer.vectorMask = mask
         layer.vectorMask?.isEnabled = true
         let shape = LayerCoverage(layer)
-        let covered = mask.bounds.intersection(IntRect(size: canvas))
-        var coverage = GrayBuffer(size: canvas, value: mask.isInverted ? 255 : 0)
+        return try selection(from: shape, canvas: canvas)
+    }
+
+    private static func fromCoverage(_ coverage: LayerCoverage, canvas: IntSize) -> Selection {
+        (try? selection(from: coverage, canvas: canvas)) ?? Selection(mask: GrayBuffer(size: canvas))
+    }
+
+    private static func selection(from shape: LayerCoverage, canvas: IntSize) throws -> Selection {
+        let covered = shape.vectorCrop.intersection(IntRect(size: canvas))
+        var coverage = GrayBuffer(size: canvas, value: shape.vectorOutside)
         var top = covered.minY
         while top < covered.maxY {
             let rows = min(max(16_777_216 / covered.width, 1), covered.maxY - top)
@@ -269,14 +280,8 @@ public enum SelectionOps {
     }
 
     static func featherBoxWidths(radius: Double, canvas: IntSize) -> [Int] {
-        guard radius.isFinite, radius > 0 else { return [] }
-        let sigma = min(radius, Double(max(canvas.width, canvas.height))) / 2
-        let ideal = (4 * sigma * sigma + 1).squareRoot()
-        let lower = max(1, Int(ideal) - (Int(ideal).isMultiple(of: 2) ? 1 : 0))
-        let upper = lower + 2
-        let passesAtLower = clamp(Int(((12 * sigma * sigma - Double(3 * lower * lower + 12 * lower + 9))
-                                        / Double(-4 * lower - 4)).rounded()), 0, 3)
-        return (0..<3).map { $0 < passesAtLower ? lower : upper }.filter { $0 > 1 }
+        guard radius.isFinite else { return [] }
+        return FeatherBlur.widths(radius: min(radius, Double(max(canvas.width, canvas.height))))
     }
 
     /// Expand by a Euclidean radius, including around corners.

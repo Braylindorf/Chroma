@@ -14,6 +14,7 @@ enum NativeDocument {
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let patternOverlaysFeature = "pattern-overlays"
     fileprivate static let gradientFillsFeature = "gradient-fills"
@@ -36,7 +37,8 @@ enum NativeDocument {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
                              NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
-                             NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature]
+                             NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
+                             NativeDocument.maskAdjustmentsFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -94,6 +96,9 @@ enum NativeDocument {
             return false
         }) { features.append(textCapsScaleSpacingFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
+        if layers.contains(where: {
+            ($0.mask?.adjustments ?? .standard) != .standard || ($0.vectorMask?.adjustments ?? .standard) != .standard
+        }) { features.append(maskAdjustmentsFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
         if layers.contains(where: { $0.style?.patternOverlay != nil }) { features.append(patternOverlaysFeature) }
@@ -524,6 +529,11 @@ private struct StoredLayer: Codable {
         layer.fillOpacity = fillOpacity
         layer.blendMode = blendMode
         layer.locks = locks
+        if mask?.density != nil || mask?.feather != nil || (vectorMask?.adjustments ?? .standard) != .standard {
+            guard features.contains(NativeDocument.maskAdjustmentsFeature) else {
+                throw IOError.corrupt("mask settings require the mask-adjustments feature")
+            }
+        }
         layer.mask = try mask?.mask(read: read)
         guard vectorMask == nil || features.contains(NativeDocument.vectorMasksFeature) else {
             throw IOError.corrupt("vector masks require the vector-masks feature")
@@ -685,6 +695,8 @@ private struct StoredMask: Codable {
     let isEnabled: Bool
     let isLinked: Bool
     let psdInverted: Bool?
+    let density: Double?
+    let feather: Double?
 
     init(_ mask: LayerMask, write: NativeChunks.Writer) throws {
         buffer = mask.is16Bit ? nil : try StoredGray(mask.buffer, write: write)
@@ -694,6 +706,8 @@ private struct StoredMask: Codable {
         isEnabled = mask.isEnabled
         isLinked = mask.isLinked
         psdInverted = mask.psdInverted ? true : nil
+        density = mask.adjustments.density == 1 ? nil : mask.adjustments.density
+        feather = mask.adjustments.feather == 0 ? nil : mask.adjustments.feather
     }
 
     func mask(read: NativeChunks.Reader) throws -> LayerMask {
@@ -715,6 +729,7 @@ private struct StoredMask: Codable {
         mask.isEnabled = isEnabled
         mask.isLinked = isLinked
         mask.psdInverted = psdInverted ?? false
+        mask.adjustments = MaskAdjustments(density: density ?? 1, feather: feather ?? 0)
         return mask
     }
 }

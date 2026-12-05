@@ -528,6 +528,7 @@ public extension EditorSession {
             return
         }
         perform("Apply Layer Mask") { d in
+            let word = d.bitDepth != .eight
             if [.gradientFill, .patternFill].contains(l.kind) {
                 var pixelMaskOnly = l
                 pixelMaskOnly.vectorMask = nil
@@ -547,19 +548,7 @@ public extension EditorSession {
                 return
             }
             d.updateLayer(id) { layer in
-                layer.withPixels { r in
-                    if r.surface.format == .rgba16u {
-                        PixelOps.applyExact16Mask(m, to: &r)
-                        return
-                    }
-                    guard let b = r.contentBounds() else { return }
-                    r.modify(documentRect: b) { buf in
-                        for y in 0..<buf.height { for x in 0..<buf.width {
-                            let k = m.coverage(atDocument: IntPoint(x: x + b.x, y: y + b.y))
-                            buf.setPixel(x, y, buf.pixel(x, y) * k)
-                        } }
-                    }
-                }
+                layer.withPixels { PixelOps.applyMask(m, to: &$0, word: word) }
                 layer.mask = nil
             }
         }

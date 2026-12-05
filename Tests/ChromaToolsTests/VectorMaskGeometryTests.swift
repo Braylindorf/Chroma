@@ -135,6 +135,32 @@ import Testing
         }
     }
 
+    @Test func perspectiveCropScalesFeathers() throws {
+        var (document, layer) = try curvedFixture()
+        let mask = LayerMask(size: document.size, fill: 255)
+        document.updateLayer(layer.id) {
+            $0.mask = mask
+            $0.mask?.adjustments = MaskAdjustments(density: 0.75, feather: 4)
+            $0.vectorMask?.adjustments = MaskAdjustments(density: 0.25, feather: 6)
+        }
+        let corners = [CGPoint.zero, CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 10), CGPoint(x: 0, y: 10)]
+        let (result, _) = try ImageOps.perspectiveCrop(document, corners: corners, size: IntSize(width: 60, height: 30),
+                                                       resolution: 72, interpolation: .bilinear, shouldContinue: { true })
+        layer = try #require(result.layer(layer.id))
+        let pixel = try #require(layer.mask?.adjustments), vector = try #require(layer.vectorMask?.adjustments)
+        #expect(pixel.density == 0.75 && abs(pixel.feather - 12) < 1e-6)
+        #expect(vector.density == 0.25 && abs(vector.feather - 18) < 1e-6)
+    }
+
+    @Test func anotherOutlineKeepsDensityAndFeather() throws {
+        let (_, layer) = try curvedFixture()
+        var mask = try #require(layer.vectorMask)
+        mask.adjustments = MaskAdjustments(density: 0.25, feather: 6)
+        let outline = try #require(mask.outline)
+        let moved = outline.applying(CGAffineTransform(translationX: 1, y: 2))
+        #expect(mask.replacingOutline(with: moved)?.adjustments == mask.adjustments)
+    }
+
     private func curvedFixture() throws -> (Document, Layer) {
         let path = VectorPath(name: "Curve", subpaths: [Subpath(anchors: [
             PathAnchor(CGPoint(x: 6, y: 7), out: CGPoint(x: 7, y: 1)),

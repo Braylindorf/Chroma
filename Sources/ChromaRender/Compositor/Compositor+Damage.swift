@@ -8,7 +8,7 @@ struct CompositeDamage {
     }
 
     private var rasters: [LayerID: Raster] = [:]
-    private var masks: [LayerID: UInt64] = [:]
+    private var masks: [LayerID: (revision: UInt64, bounds: IntRect)] = [:]
     private var vectorMasks: [LayerID: (revision: UInt64, bounds: IntRect, inverted: Bool)] = [:]
 
     mutating func update(_ layers: [Layer], within bounds: IntRect) -> IntRect? {
@@ -31,17 +31,21 @@ struct CompositeDamage {
                 }
                 rasters[layer.id] = Raster(revision: raster.surface.storageRevision, tiles: next)
             }
-            if let mask = layer.mask, mask.isEnabled, masks[layer.id] != mask.revision {
-                masks[layer.id] = mask.revision
-                dirty = dirty.union(mask.bounds.offset(by: mask.origin))
+            if let mask = layer.mask, mask.isEnabled {
+                let effective = mask.effectiveBounds
+                let old = masks.updateValue((mask.revision, effective), forKey: layer.id)
+                if old?.revision != mask.revision || old?.bounds != effective {
+                    let painted = old.flatMap { effective.contains($0.bounds) ? mask.paintDamage(since: $0.revision) : nil }
+                    dirty = dirty.union(painted ?? (old?.bounds ?? .zero).union(effective))
+                }
             }
             let before = vectorMasks[layer.id]
             let current = layer.vectorMask.flatMap { $0.affectsCoverage ? $0 : nil }
             if before?.revision != current?.revision {
-                vectorMasks[layer.id] = current.map { ($0.revision, $0.bounds, $0.isInverted) }
+                vectorMasks[layer.id] = current.map { ($0.revision, $0.effectiveBounds, $0.isInverted) }
                 // Enabling or removing the clip changes the previously unbounded coverage.
                 if let before, let current, before.inverted == current.isInverted {
-                    dirty = dirty.union(before.bounds.union(current.bounds))
+                    dirty = dirty.union(before.bounds.union(current.effectiveBounds))
                 } else {
                     dirty = dirty.union(bounds)
                 }

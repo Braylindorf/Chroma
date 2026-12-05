@@ -136,7 +136,9 @@ split surrogate pairs, noncanonical lists, and invalid or unbounded attribute va
 and `verticalScale` and a text's `spaceBefore` and `spaceAfter` require `text-caps-scale-spacing`. The scales are 0.01 to
 10, and the spaces are omitted when zero. A layer’s optional `vectorMask`
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
-projective mapping. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+projective mapping. A pixel or vector mask with nondefault `density` or `feather` requires
+`mask-adjustments`. These optional fields are omitted at 100% and 0 px, leaving files that
+use the default settings in their normal base version and byte layout. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. Pattern Fill layers require `pattern-fills`
 and reference a shared `patterns` table. Layer styles with Pattern Overlay require `pattern-overlays`
 and reference the same table. The style stores the effect switch, blend mode, opacity and placement
@@ -147,7 +149,8 @@ initial fill overrides on document paths, cubic shapes and vector masks require 
 Boolean document paths use the same limits as cubic outlines. Shapes created from initially filled paths
 store the local canvas in `initialPathFillBounds`. Documents with no declared features use the corresponding
 base version and omit the feature fields. PSD exports editable text through its rendered layer pixels. Vector
-clipping uses a pixel mask combined with any enabled pixel mask, except for representable vector masks on editable Gradient Fill and Pattern Fill layers.
+clipping uses a pixel mask combined with any enabled pixel mask, except for representable vector masks on
+editable Gradient Fill and Pattern Fill layers or layers carrying live mask settings.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and
@@ -242,6 +245,10 @@ use the raw or PackBits layout. Lab layer conversion supplies both candidate enc
 when that is larger. It releases planar scratch after producing tiles or copying mask coverage. The ZIP inflater retains its state between bands and checks the zlib header, checksum,
 exact expanded size and end of input. When a multi-plane ZIP composite supplies pixels, the reader stages
 the decoded planes in a temporary file so it can read the corresponding rows from every plane in one band.
+
+PSD and PSB store Density as a byte and Feather as a big-endian double in the layer mask
+parameter fields. These apply separately to user and vector masks. `PSDMaskParameters`
+bounds feather to the supported range on import and the mask channel keeps its stored samples.
 
 | Feature | What survives |
 | --- | --- |

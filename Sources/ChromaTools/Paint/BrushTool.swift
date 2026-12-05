@@ -324,6 +324,9 @@ final class BrushTool: Tool {
                 if aligned { cloneOffset = strokeCloneOffset }
             }
         }
+        if shouldCommit, let destination, destination.isMask {
+            ctx.document.updateLayer(destination.id) { $0.mask?.settlePaintTiles() }
+        }
         let paint = strokePaint
         resetStroke()
         if shouldCommit {

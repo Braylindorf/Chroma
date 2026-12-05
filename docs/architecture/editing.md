@@ -250,10 +250,20 @@ Layer masks created on exact rasters or in an exact document use UInt16 coverage
 Eraser accumulate coverage against the original mask and quantize once per candidate. Apply Layer
 Mask multiplies the original alpha by coverage and rounds once to the nearest code. Disable and
 undo retain every stored word. Crop, flips and quarter turns move mask words without resampling.
-Selections stay 8-bit. Making a mask from a selection expands each byte by 257, loading a mask as
-a selection rounds each word to the nearest byte, and the selection weights used in mask painting
-remain multiples of 1/255. CMYK masks use the same brush engine as RGB masks, including blend
-mode, flow, pressure, tilt, smoothing and airbrush. The mask Eraser lays down the background swatch.
+Selections stay 8-bit. Making a mask from a selection expands each byte by 257. Loading
+a mask as a selection rounds its effective coverage to bytes. Selection weights for mask
+painting are multiples of 1/255. CMYK masks use the same brush engine as RGB masks,
+including blend mode, flow, pressure, tilt, smoothing and airbrush. The mask Eraser lays
+down the background swatch.
+
+Density and Feather apply to coverage during compositing, selection loading and mask
+application. Apply Layer Mask prepares adjusted coverage once per operation tile and
+reads the stored plane directly at the default settings. Painting, inverting and
+filtering edit the stored samples. While painting a
+mask with live settings, the brush publishes changed tiles over the stored plane and settles
+those tiles into the plane at commit. Scaling a mask scales its single feather radius by the
+square root of the local area scale. Translating or cropping without resampling
+retains its radius.
 
 ## From an event to a history step
 

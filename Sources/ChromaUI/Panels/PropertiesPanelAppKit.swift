@@ -47,12 +47,20 @@ struct PropertiesPanelState: Equatable {
         var isEnabled: Bool
         var applyReason: String?
         var paintsMask: Bool
+        var settings: MaskSettingsInfo
     }
 
     struct VectorMaskInfo: Equatable {
         var shown: LayerRowState.MaskState
         var editReason: String?
         var rasterizeReason: String?
+        var settings: MaskSettingsInfo
+    }
+
+    struct MaskSettingsInfo: Equatable {
+        var layer: LayerID
+        var value: MaskAdjustments
+        var reason: String?
     }
 
     /// The Canvas section.
@@ -161,11 +169,16 @@ final class PropertiesController {
         }
         if let m = layer.mask {
             let reason = session.availability.applyMask(for: layer.id)
-            s.mask = .init(isEnabled: m.isEnabled, applyReason: reason, paintsMask: session.paintTarget == .mask)
+            s.mask = .init(isEnabled: m.isEnabled, applyReason: reason, paintsMask: session.paintTarget == .mask,
+                           settings: .init(layer: layer.id, value: m.adjustments,
+                                           reason: d.maskAdjustmentsReason(for: layer.id, vector: false)))
         }
         if let m = layer.vectorMask {
             let a = session.availability
-            s.vectorMask = .init(shown: .init(m), editReason: a.editVectorMask(for: layer.id), rasterizeReason: a.rasterizeVectorMask(for: layer.id))
+            s.vectorMask = .init(shown: .init(m), editReason: a.editVectorMask(for: layer.id),
+                                 rasterizeReason: a.rasterizeVectorMask(for: layer.id),
+                                 settings: .init(layer: layer.id, value: m.adjustments,
+                                                 reason: d.maskAdjustmentsReason(for: layer.id, vector: true)))
         }
         return s
     }
@@ -324,6 +337,11 @@ final class PropertiesContentView: NSView {
     private let vectorRasterize = ChromaButtonView("Rasterize")
     private let vectorDelete = ChromaButtonView("Delete Mask", kind: .ghost)
 
+    private let pixelSettings = MaskSettingsPanelState(vector: false)
+    private let vectorSettings = MaskSettingsPanelState(vector: true)
+    private lazy var pixelSettingsHost = NSHostingView(rootView: MaskSettingsPanel(state: pixelSettings))
+    private lazy var vectorSettingsHost = NSHostingView(rootView: MaskSettingsPanel(state: vectorSettings))
+
     // Canvas
     private let widthLabel = NSTextField.panelLabel("W", font: Theme.NS.textLabel, color: Theme.NS.muted)
     private let heightLabel = NSTextField.panelLabel("H", font: Theme.NS.textLabel, color: Theme.NS.muted)
@@ -369,8 +387,8 @@ final class PropertiesContentView: NSView {
     private var rulerViews: [NSView] { [rulersButton, gridButton, gridPrefsButton, unitPopup] }
     private var guideViews: [NSView] { [guidesButton, lockGuidesButton, smartGuidesButton, guideStylePopup] }
     private var layerViews: [NSView] { [pixelPosition, pixelSize, pixelEmpty, groupChildren, groupBlend] }
-    private var maskViews: [NSView] { [maskOn, maskInvert, maskSelect, maskApply, maskDelete, maskHint] + vectorMaskViews }
-    private var vectorMaskViews: [NSView] { [vectorOn, vectorLinked, vectorSelect, vectorRasterize, vectorDelete] }
+    private var maskViews: [NSView] { [maskOn, maskInvert, maskSelect, maskApply, maskDelete, maskHint, pixelSettingsHost] + vectorMaskViews }
+    private var vectorMaskViews: [NSView] { [vectorOn, vectorLinked, vectorSelect, vectorRasterize, vectorDelete, vectorSettingsHost] }
 
     /// The SwiftUI editor for adjustment, text, shape, color-fill, gradient-fill, pattern-fill and artboard layers (only while one is active).
     private var editor: NSHostingController<AnyView>?
@@ -445,6 +463,12 @@ final class PropertiesContentView: NSView {
             h?.onToggle = { [weak self, weak c] open in
                 c?.prefs.setSectionOpen(s.rawValue, open)
                 self?.sectionsChanged()
+            }
+        }
+        for controls in [pixelSettings, vectorSettings] {
+            let vector = controls.vector
+            controls.edit = { [weak c] field, value, layer, commit in
+                c?.session.setMaskAdjustment(field, value: value, for: layer, vector: vector, commit: commit)
             }
         }
         maskOn.onToggle = { [weak c] on in c?.setMaskEnabled(on) }
@@ -529,6 +553,12 @@ final class PropertiesContentView: NSView {
             removeEditor()
         case .editor(let id, _):
             showEditor(id, controller: controller)
+        }
+        if old?.mask?.settings != s.mask?.settings {
+            pixelSettings.update(s.mask?.settings)
+        }
+        if old?.vectorMask?.settings != s.vectorMask?.settings {
+            vectorSettings.update(s.vectorMask?.settings)
         }
         if let m = s.mask {
             maskOn.setOn(m.isEnabled, animated: old?.mask != nil)
@@ -639,7 +669,7 @@ final class PropertiesContentView: NSView {
         if let m = state.mask {
             on([headers[.mask]!])
             if isOpen(.mask) {
-                on([maskOn, maskInvert, maskSelect, maskApply, maskDelete])
+                on([maskOn, maskInvert, maskSelect, maskApply, maskDelete, pixelSettingsHost])
                 if m.paintsMask { on([maskHint]) }
             }
         }
@@ -780,10 +810,16 @@ final class PropertiesContentView: NSView {
             }
             y += Theme.hitMin
         }
+        func maskSliders(_ host: NSHostingView<MaskSettingsPanel>) {
+            let height = ceil(host.fittingSize.height)
+            put(host, h: height)
+            y += height + Theme.space2
+        }
         func maskSection() {
             guard state.mask != nil else { return }
             section(.mask) {
                 put(maskOn, w: maskOn.intrinsicContentSize.width, h: Theme.hitMin); y += Theme.hitMin + Theme.space2
+                maskSliders(pixelSettingsHost)
                 buttons([maskInvert, maskSelect, maskApply]); y += Theme.space2
                 put(maskDelete, w: maskDelete.intrinsicContentSize.width, h: Theme.hitMin); y += Theme.hitMin
                 if !maskHint.isHidden {
@@ -825,6 +861,7 @@ final class PropertiesContentView: NSView {
             section(.vectorMask) {
                 for box in [vectorOn, vectorLinked] { put(box, w: box.intrinsicContentSize.width, h: Theme.hitMin); y += Theme.hitMin }
                 y += Theme.space2
+                maskSliders(vectorSettingsHost)
                 buttons([vectorSelect, vectorRasterize]); y += Theme.space2
                 put(vectorDelete, w: vectorDelete.intrinsicContentSize.width, h: Theme.hitMin); y += Theme.hitMin
             }
@@ -1019,5 +1056,13 @@ final class ProfilePullDownView: NSPopUpButton {
 
     @objc private func chose(_ item: NSMenuItem) {
         if item === assign { onAssign?() } else if item === convert { onConvert?() } else if item === settings { onSettings?() }
+    }
+}
+
+private extension MaskSettingsPanelState {
+    func update(_ state: PropertiesPanelState.MaskSettingsInfo?) {
+        layer = state?.layer
+        settings = state?.value ?? .standard
+        reason = state?.reason
     }
 }

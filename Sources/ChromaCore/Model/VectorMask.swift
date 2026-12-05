@@ -12,6 +12,12 @@ public struct VectorMask: Codable, Sendable, Equatable {
     public let transform: CGAffineTransform
     public var isEnabled: Bool { didSet { if oldValue != isEnabled { revision = Revision.next() } } }
     public var isLinked: Bool { didSet { if oldValue != isLinked { revision = Revision.next() } } }
+    /// Controls effective coverage without changing the outline.
+    public var adjustments = MaskAdjustments() {
+        didSet { if oldValue != adjustments { revision = Revision.next() } }
+    }
+    package var effectiveBounds: IntRect { adjustments.expanded(bounds) }
+    package var effectiveOutside: Double { adjustments.coverage(isInverted ? 1 : 0) }
     public private(set) var revision = Revision.next()
 
     private let projection: VectorMaskProjection?
@@ -93,18 +99,24 @@ public struct VectorMask: Codable, Sendable, Equatable {
         var path = outline
         path.id = self.path.id
         path.name = self.path.name
-        return Self(path: path, isEnabled: isEnabled, isLinked: isLinked)
+        var replaced = Self(path: path, isEnabled: isEnabled, isLinked: isLinked)
+        replaced?.adjustments = adjustments
+        return replaced
     }
 
     package func applying(_ affine: CGAffineTransform) -> Self? {
         if affine.isIdentity { return self }
+        var mapped: Self?
         if let projection, affine.a != 1 || affine.b != 0 || affine.c != 0 || affine.d != 1 {
             let matrix = VectorMaskProjection(transform.concatenating(affine)).matrix * projection.matrix
-            return Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: VectorMaskProjection(matrix),
-                        transform: .identity, sourceArea: sourceArea)
+            mapped = Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: VectorMaskProjection(matrix),
+                          transform: .identity, sourceArea: sourceArea)
+        } else {
+            mapped = Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: projection,
+                          transform: transform.concatenating(affine), sourceArea: sourceArea, drawing: drawing, drawingBounds: drawingBounds)
         }
-        return Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: projection,
-                    transform: transform.concatenating(affine), sourceArea: sourceArea, drawing: drawing, drawingBounds: drawingBounds)
+        mapped?.adjustments = adjustments.scaled(by: affine)
+        return mapped
     }
 
     package func applying(_ mapping: simd_double3x3) -> Self? {
@@ -114,16 +126,25 @@ public struct VectorMask: Codable, Sendable, Equatable {
                                               tx: c.x / c.z, ty: c.y / c.z))
         }
         let matrix = mapping * VectorMaskProjection(transform).matrix * (projection?.matrix ?? matrix_identity_double3x3)
-        return Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: VectorMaskProjection(matrix),
-                    transform: .identity, sourceArea: sourceArea)
+        var mapped = Self(path: path, isEnabled: isEnabled, isLinked: isLinked, projection: VectorMaskProjection(matrix),
+                          transform: .identity, sourceArea: sourceArea)
+        mapped?.adjustments = adjustments.scaled(by: Self.featherScale(of: mapping, at: bounds))
+        return mapped
+    }
+
+    /// Isotropic feather follows the local area scale at the center of a projectively mapped mask.
+    package static func featherScale(of mapping: simd_double3x3, at bounds: IntRect) -> Double {
+        let center = bounds.cgRect
+        let w = (mapping * SIMD3(center.midX, center.midY, 1)).z
+        return abs(simd_determinant(mapping) / (w * w * w)).squareRoot()
     }
 
     public static func == (a: Self, b: Self) -> Bool {
         a.path == b.path && a.isEnabled == b.isEnabled && a.isLinked == b.isLinked && a.projection == b.projection
-            && a.transform == b.transform
+            && a.transform == b.transform && a.adjustments == b.adjustments
     }
 
-    private enum Key: String, CodingKey { case id, name, subpaths, isEnabled, isLinked, projection, transform, initialFill }
+    private enum Key: String, CodingKey { case id, name, subpaths, isEnabled, isLinked, projection, transform, initialFill, density, feather }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Key.self)
@@ -140,6 +161,8 @@ public struct VectorMask: Codable, Sendable, Equatable {
                                                     debugDescription: "invalid vector mask geometry"))
         }
         self = mask
+        adjustments = try MaskAdjustments(density: fields.decodeIfPresent(Double.self, forKey: .density) ?? 1,
+                                          feather: fields.decodeIfPresent(Double.self, forKey: .feather) ?? 0)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -152,6 +175,8 @@ public struct VectorMask: Codable, Sendable, Equatable {
         try fields.encode(isLinked, forKey: .isLinked)
         try fields.encodeIfPresent(projection, forKey: .projection)
         if !transform.isIdentity { try fields.encode(transform, forKey: .transform) }
+        if adjustments.density != 1 { try fields.encode(adjustments.density, forKey: .density) }
+        if adjustments.feather != 0 { try fields.encode(adjustments.feather, forKey: .feather) }
     }
 }
 

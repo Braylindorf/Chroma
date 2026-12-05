@@ -38,7 +38,7 @@ final class ViewportComposite {
                     }
                 }
                 let mask = layer.mask.flatMap {
-                    $0.isEnabled && $0.bounds.offset(by: $0.origin).intersects(region) ? $0.revision : nil
+                    $0.isEnabled && $0.effectiveBounds.intersects(region) ? $0.revision : nil
                 }
                 return [Self(signature: LayerSignature(layer, light: light), versions: versions,
                              mask: mask, vectorMask: layer.vectorMask.flatMap { $0.affectsCoverage ? $0.revision : nil },
@@ -157,7 +157,7 @@ final class ViewportComposite {
             || previousFormat != document.pixelFormat
         let sameLayers = state == next
         let structureChanged = canvasChanged || (!sameLayers &&
-            state.flatMap { $0.map(\.signature) } != next.flatMap { $0.map(\.signature) })
+            state.flatMap { $0.map { $0.signature.compositeStructure } } != next.flatMap { $0.map { $0.signature.compositeStructure } })
         if let frame, frame.target == target, frame.pending.isEmpty, !canvasChanged, sameLayers,
            previousActive == document.activeLayerID, dirty?.isEmpty != false, !transformChanged {
             return (frame.plane.texture, true)

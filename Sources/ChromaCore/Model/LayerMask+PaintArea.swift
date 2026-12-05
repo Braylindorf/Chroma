@@ -15,6 +15,10 @@ extension LayerMask {
         guard !existing.contains(area) else { return nil }
         let before = self
         let expanded = existing.union(canvas)
+        if adjustments != .standard {
+            expandPaintTiles(to: expanded)
+            return before
+        }
         if let wordBuffer {
             var replacement = GrayMask16(size: expanded.size, value: UInt16(defaultValue) * 257)
             replacement.paste(wordBuffer, at: origin - expanded.origin)

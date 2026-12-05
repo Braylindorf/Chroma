@@ -11,12 +11,18 @@ final class CMYKCanvas {
         let opacity, fill: Float
         let offset: IntPoint
         let maskVersion: UInt64?
+        let maskAdjustments: MaskAdjustments?
         let vectorMaskVersion: UInt64?
         let vectorCropOrigin: IntPoint?
         let maskOrigin: IntPoint?
         let outside: UInt8?
         let versions: [UInt64]
     }
+    private struct MaskState {
+        let revision: UInt64
+        let bounds: IntRect
+    }
+
     private struct Key: Hashable {
         let size: IntSize
         let layers: [Dependency]
@@ -32,6 +38,7 @@ final class CMYKCanvas {
     private var lastTarget: CanvasTarget?
     private var lastTexture: (any MTLTexture)?
     private var lastLayout: [Dependency] = []
+    private var lastMasks: [LayerID: MaskState] = [:]
     private var lastRasters: [CMYKRaster] = []
     private var lastSize = IntSize.zero
     private var lastKeys: [TileCoord: Key] = [:]
@@ -81,7 +88,12 @@ final class CMYKCanvas {
         // Placement is part of the visible layout. A move rechecks the viewport, and hidden rasters
         // never participate in damage detection, even when they move with selected layers.
         let visible = Set(layout.map(\.layer))
-        let rasters = doc.allLayers.compactMap { visible.contains($0.id) ? $0.inkRaster : nil }
+        let layers = doc.allLayers.filter { visible.contains($0.id) }
+        let rasters = layers.compactMap(\.inkRaster)
+        let masks = Dictionary(uniqueKeysWithValues: layers.compactMap { layer -> (LayerID, MaskState)? in
+            guard let mask = layer.mask, mask.isEnabled else { return nil }
+            return (layer.id, MaskState(revision: mask.revision, bounds: mask.effectiveBounds))
+        })
         var keys = compatible ? lastKeys : [:]
         let coords: [TileCoord]
         if compatible, lastLayout == layout, rasters.count == lastRasters.count {
@@ -98,6 +110,14 @@ final class CMYKCanvas {
                     include(c, offset: new.offset)
                 }
             }
+            for layer in layers {
+                guard let mask = layer.mask, let current = masks[layer.id], let previous = lastMasks[layer.id],
+                      previous.revision != current.revision || previous.bounds != current.bounds else { continue }
+                let painted = current.bounds.contains(previous.bounds) ? mask.paintDamage(since: previous.revision) : nil
+                let bounds = painted ?? previous.bounds.union(current.bounds)
+                let affected = bounds.intersection(target.rect)
+                if !affected.isEmpty { dirty.formUnion(TiledSurface.tileCoords(covering: affected)) }
+            }
             coords = Array(dirty)
         } else {
             coords = Array(TiledSurface.tileCoords(covering: target.rect))
@@ -113,6 +133,7 @@ final class CMYKCanvas {
         }
         if changed.isEmpty, compatible, let lastTexture {
             lastRasters = rasters
+            lastMasks = masks
             lastLayout = layout
             return lastTexture
         }
@@ -186,6 +207,7 @@ final class CMYKCanvas {
         lastTexture = output
         lastLayout = layout
         lastRasters = rasters
+        lastMasks = masks
         lastSize = doc.size
         lastKeys = keys
         lastTarget = target
@@ -208,8 +230,9 @@ final class CMYKCanvas {
             let mask = l.mask.flatMap { $0.isEnabled ? $0 : nil }
             let phase = layoutOnly ? offset : IntPoint(x: offset.x & (Tile.size-1), y: offset.y & (Tile.size-1))
             result.append(Dependency(layer: l.id, depth: depth, opacity: l.opacity, fill: l.fillOpacity, offset: phase,
-                                     maskVersion: mask?.revision, vectorMaskVersion: l.vectorMask?.revision,
-                                     vectorCropOrigin: l.vectorMask?.affectsCoverage == true ? rect.origin : nil, maskOrigin: mask.map { $0.origin - rect.origin },
+                                     maskVersion: layoutOnly ? mask?.identity : mask?.revision, maskAdjustments: mask?.adjustments,
+                                     vectorMaskVersion: l.vectorMask?.revision,
+                                     vectorCropOrigin: l.vectorMask?.affectsCoverage == true ? rect.origin : nil, maskOrigin: layoutOnly ? nil : mask.map { $0.origin - rect.origin },
                                      outside: mask?.defaultValue, versions: versions))
             if let children { result += children }
         }
@@ -224,13 +247,13 @@ final class CMYKCanvas {
             let maskRect: IntRect?
             let maskTex: (any MTLTexture)?
             let outside: Float
-            if coverage.vector != nil {
+            if coverage.vector != nil || coverage.isAdjusted {
                 let crop = coverage.vectorCrop.intersection(region)
                 maskRect = crop
                 let binding = try context.layerTextures.binding(for: coverage, rect: crop, factor: 1,
                                                                 word: word, context: context)
                 maskTex = binding?.texture
-                outside = Float(coverage.vectorOutside) / 255
+                outside = coverage.outside
             } else {
                 maskRect = mask.map { $0.bounds.offset(by: $0.origin).intersection(region) }
                 if let mask, let maskRect, !maskRect.isEmpty {

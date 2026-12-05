@@ -162,7 +162,7 @@ final class BrushStroke {
                     guard !failedToKeepCoverage, shouldContinue() else { break }
                     dirty = dirty.union(stampMask(dab, mask: &mask, shouldContinue: shouldContinue))
                 }
-                if dirty != nil { mask.touch() }
+                if let dirty { mask.touch(paintRect: dirty) }
                 layer.mask = mask
             }
         } else {
@@ -431,6 +431,26 @@ final class BrushStroke {
         let mode = settings.blendMode
         let dab = DabRasterizer(destination: destination, footprint: footprint, ink: ink, cap: cap,
                                 mode: mode, flow: flow, hasVariableInk: hasVariableInk)
+        if mask.adjustments != .standard {
+            let word = mask.is16Bit
+            var dirty: IntRect?
+            forEachTile(in: area) { coord in
+                guard let coverage = coverageTile(at: coord) else { return }
+                let tile = TiledSurface.tileRect(coord)
+                let overlap = area.intersection(tile)
+                let changed = mask.editPaintTile(coord) { samples in
+                    samples.withUnsafeMutableBufferPointer { pixels in
+                        dab.paintMask(pixels, stride: Tile.size, origin: tile.origin, original: original,
+                                      overlap: overlap, tileRect: tile, coverage: coverage) {
+                            word ? Exact16.quantize(RGBA(premultiplied: $0).luma) : UInt16(maskValue($0)) * 257
+                        }
+                    }
+                }
+                if changed { dirty = dirty.union(overlap) }
+            }
+            if dirty == nil, let unexpanded { mask = unexpanded }
+            return dirty
+        }
         func paint<T: FixedWidthInteger & UnsignedInteger & Sendable>(
             _ pixels: UnsafeMutableBufferPointer<T>, quantize: @escaping @Sendable (SIMD4<Float>) -> T
         ) -> IntRect? {

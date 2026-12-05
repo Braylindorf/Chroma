@@ -37,6 +37,54 @@ import Testing
         }
     }
 
+    @Test(arguments: ["legacy", "metal4"], configurations)
+    func featherAcrossStoredEdgesAndDisplayChunks(backend: String, configuration: (ColorMode, BitDepth)) throws {
+        let (mode, depth) = configuration
+        let context = try MetalContext(frameBackend: backend)
+        let size = IntSize(width: 530, height: 17)
+        let origin = IntPoint(x: 512, y: 2)
+        var layer = Layer(name: "Subject", content: .solidColor(.white))
+        var mask = LayerMask(size: IntSize(width: 12, height: 12), fill: 0, origin: origin)
+        mask.buffer.data = [UInt8](repeating: 255, count: mask.size.area)
+        mask.adjustments = MaskAdjustments(density: 0.75, feather: 3)
+        layer.mask = mask
+        var document = Document(size: size, layers: [layer])
+        document.convertColorMode(to: mode, depth: depth)
+        let compositor = Compositor(context: context)
+        let image = try display(document, compositor: compositor)
+        let cpu = CPUComposite(document)
+        // A 3 px feather is three 3×3 box passes. At this row the vertical sums are full.
+        let weights = [1, 3, 6, 7, 6, 3, 1]
+        func expected(_ x: Int) -> Float {
+            let sum = zip(-3...3, weights).reduce(0) { sum, entry in
+                (512..<524).contains(x + entry.0) ? sum + entry.1 : sum
+            }
+            return 0.25 + 0.75 * Float(sum) / 27
+        }
+        for x in 508...527 {
+            #expect(abs(image.pixel(x, 8).w - expected(x)) < 0.005, "GPU at \(x)")
+            #expect(abs(cpu.pixel(at: IntPoint(x: x, y: 8)).w - expected(x)) < 0.005, "CPU at \(x)")
+        }
+        let coarse = try display(document, compositor: compositor, grid: DisplayGrid(factor: 2))
+        for x in 254...263 {
+            #expect(abs(coarse.pixel(x, 4).w - (expected(x * 2) + expected(x * 2 + 1)) / 2) < 0.006)
+        }
+
+        // Simulate publication of one painted sample, with the same damage provenance as the brush.
+        let point = IntPoint(x: 512, y: 8)
+        document.updateLayer(layer.id) { layer in
+            guard var edited = layer.mask else { return }
+            if edited.is16Bit { edited.wordBuffer?.data[6 * 12] = 0 }
+            else { edited.buffer[0, 6] = 0 }
+            edited.touch(paintRect: IntRect(origin: point, size: IntSize(width: 1, height: 1)))
+            layer.mask = edited
+        }
+        let incremental = try display(document, compositor: compositor, grid: DisplayGrid(factor: 2))
+        let fresh = try display(document, compositor: Compositor(context: context), grid: DisplayGrid(factor: 2))
+        for x in 253...264 { #expect(incremental.pixel(x, 4) == fresh.pixel(x, 4)) }
+        #expect(incremental.pixel(256, 4).w < coarse.pixel(256, 4).w)
+    }
+
     @Test(arguments: ["legacy", "metal4"])
     func viewportUpdatesClippingBaseAndAdjustment(backend: String) throws {
         let context = try MetalContext(frameBackend: backend)

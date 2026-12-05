@@ -323,13 +323,18 @@ enum PSDWriter {
             } else {
                 patternDescriptor = nil
             }
-            if layer.kind == .gradientFill || patternDescriptor != nil, let vector = layer.vectorMask {
+            if let vector = layer.vectorMask,
+               layer.kind == .gradientFill || patternDescriptor != nil || vector.adjustments != .standard
+                   || (layer.mask?.adjustments ?? .standard) != .standard {
                 vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size)
             } else {
                 vectorBlock = nil
             }
-            if vectorBlock == nil, layer.vectorMask?.affectsCoverage == true {
-                layer.mask = try LayerCoverage(layer).rasterized(word: layout.depth >= 16)
+            if vectorBlock == nil {
+                if layer.vectorMask?.affectsCoverage == true {
+                    layer.mask = try LayerCoverage(layer).rasterized(word: layout.depth >= 16)
+                }
+                layer.vectorMask = nil
             }
             let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
             let blocks: [(String, Data)]
@@ -345,14 +350,15 @@ enum PSDWriter {
                 guard fill.isValid else { throw IOError.writeFailed("invalid gradient fill") }
                 let encoded = layout.gray == nil ? fill : fill.mappingColors(layout.descriptorColor)
                 let gradientBlock = ("GdFl", PSDEffects.writeGradientFill(encoded))
-                blocks = vectorBlock.map { [gradientBlock, ("vmsk", $0)] } ?? [gradientBlock]
+                blocks = [gradientBlock]
             } else if let patternDescriptor {
                 let block = ("PtFl", patternDescriptor)
-                blocks = vectorBlock.map { [block, ("vmsk", $0)] } ?? [block]
+                blocks = [block]
             } else {
                 blocks = []
             }
 
+            let vectorBlocks = vectorBlock.map { [("vmsk", $0)] } ?? []
             if case .group(let group) = layer.content {
                 let end = Layer.pixels("</Layer group>")
                 records.append(try record(end, layout: layout, large: large, divider: 3))
@@ -362,9 +368,9 @@ enum PSDWriter {
                     var isolated = layer
                     if isolated.blendMode == .passThrough { isolated.blendMode = .normal }
                     let block = PSDArtboardDescriptor.write(board, layout: layout)
-                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)], stylePattern: stylePattern))
+                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)] + vectorBlocks, stylePattern: stylePattern))
                 } else {
-                    records.append(try record(layer, layout: layout, large: large, divider: divider, stylePattern: stylePattern))
+                    records.append(try record(layer, layout: layout, large: large, divider: divider, blocks: vectorBlocks, stylePattern: stylePattern))
                 }
             } else {
                 let bounds: IntRect
@@ -392,7 +398,7 @@ enum PSDWriter {
                 }
                 if !bounds.isEmpty { try checkRaster(bounds) }
                 records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
-                                          layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks, stylePattern: stylePattern))
+                                          layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
         }
     }
@@ -409,12 +415,27 @@ enum PSDWriter {
                                blocks: [(String, Data)] = [], stylePattern: [PSDEffects.Entry]? = nil) throws -> Record {
         var channels = layout.layerChannels
         var maskData = Data()
-        if let mask = layer.mask {
-            try PSDStructure.appendRect(IntRect(origin: mask.origin, size: mask.size), to: &maskData)
-            maskData.append(mask.psdInverted ? 255 - mask.defaultValue : mask.defaultValue)
-            maskData.append((mask.isLinked ? 1 : 0) | (mask.isEnabled ? 0 : 2) | (mask.psdInverted ? 4 : 0))
-            maskData.appendBE(UInt16(0))
-            channels.append(-2)
+        let parameters = PSDMaskParameters(pixel: layer.mask?.adjustments ?? .standard,
+                                           vector: layer.vectorMask?.adjustments ?? .standard).encoded
+        if layer.mask != nil || !parameters.isEmpty {
+            let mask = layer.mask
+            let rect = mask.map { IntRect(origin: $0.origin, size: $0.size) } ?? .zero
+            let outside = mask.map { $0.psdInverted ? 255 - $0.defaultValue : $0.defaultValue } ?? 255
+            let flags: UInt8 = if let mask {
+                (mask.isLinked ? 1 : 0) | (mask.isEnabled ? 0 : 2) | (mask.psdInverted ? 4 : 0)
+            } else { 8 } // Metadata for a vector clip without a user-mask channel.
+            try PSDStructure.appendRect(rect, to: &maskData)
+            maskData.append(outside)
+            maskData.append(flags | (parameters.isEmpty ? 0 : 16))
+            if parameters.isEmpty {
+                maskData.appendBE(UInt16(0))
+            } else {
+                maskData.append(parameters)
+                maskData.append(flags)
+                maskData.append(outside)
+                try PSDStructure.appendRect(rect, to: &maskData)
+            }
+            if mask != nil { channels.append(-2) }
         }
 
         var extra = Data()

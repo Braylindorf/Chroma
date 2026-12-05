@@ -113,7 +113,7 @@ package struct CPUComposite: Sendable {
         }
 
         func weight(at point: IntPoint) -> Float {
-            if coverage.vector != nil { return opacity * coverage.value(at: point, word: wordMask) }
+            if coverage.vector != nil || coverage.isAdjusted { return opacity * coverage.value(at: point, word: wordMask) }
             guard let mask = coverage.pixel else { return opacity }
             if mask.is16Bit { return opacity * mask.coverage(atDocument: point) }
             return opacity * Float(mask.value(atDocument: point)) / 255

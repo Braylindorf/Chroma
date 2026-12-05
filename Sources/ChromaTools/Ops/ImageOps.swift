@@ -272,6 +272,7 @@ public enum ImageOps {
             }
             if var mask = layer.mask {
                 let stored = mask.bounds.offset(by: mask.origin)
+                mask.adjustments = mask.adjustments.scaled(by: VectorMask.featherScale(of: mapping.forward, at: stored))
                 let bounds = mapping.rectifiedBounds(of: stored, in: plane).intersection(output)
                 guard bounds.area <= 67_108_864 else {
                     throw PerspectiveCropError(reason: "The crop output is too large to transform a layer mask.")
@@ -504,17 +505,20 @@ public enum ImageOps {
             mask.origin = mask.origin + delta
         } else if let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)),
                   Double(output.width) * Double(output.height) <= 67_108_864 {
+            let scale = VectorMask.featherScale(of: mapping.forward, at: mask.bounds.offset(by: mask.origin))
+            let settings = mask.adjustments.scaled(by: scale)
             if let words = mask.wordBuffer {
                 let resampled = ImageResampler.gray16(words, origin: mask.origin, output: output, mapping: mapping,
                                                      interpolation: interpolation, area: area,
                                                      outside: UInt16(mask.defaultValue) * 257)
-                guard output.origin != mask.origin || resampled != words else { return }
+                guard output.origin != mask.origin || resampled != words || settings != mask.adjustments else { return }
                 mask.setWordBuffer(resampled)
             } else {
                 mask.buffer = ImageResampler.gray(mask.buffer, origin: mask.origin, output: output, mapping: mapping,
                                                    interpolation: interpolation, area: area, outside: mask.defaultValue)
             }
             mask.origin = output.origin
+            mask.adjustments = settings
         } else {
             return
         }

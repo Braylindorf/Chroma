@@ -331,6 +331,10 @@ A mask made from a path holds its own copy, so editing the path later leaves the
 panel gives its outline to the path tools ([Editing](editing.md#vector-masks-and-the-path-tools)). Rasterize
 replaces both masks with one layer mask, so it is refused while either is off: what that one holds would be lost.
 
+Properties shows Density and Feather in each mask section. Density controls how strongly
+the mask hides the layer. Feather softens the edge on both sides in document pixels. Each
+slider or numeric edit previews live and settles into one history step.
+
 A row shows the layer mask's thumbnail, then the vector mask's: white inside the outline, gray outside. ⌘-click loads the
 shape as the selection, ⇧-click turns the mask off or on, and a plain click selects the layer, because a vector mask
 takes no paint. A row with both masks narrows their thumbnails, then drops the link symbol, to leave room for the name

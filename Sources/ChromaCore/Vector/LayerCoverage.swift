@@ -6,13 +6,35 @@ import Foundation
 package struct LayerCoverage: Sendable {
     package let pixel: LayerMask?
     package let vector: VectorMask?
+    package let isAdjusted: Bool
+    let adjustedCrop: IntRect
+    let adjustedOutside: Double
+
+    package init(pixel: LayerMask?, vector: VectorMask?) {
+        self.pixel = pixel
+        self.vector = vector
+        isAdjusted = (pixel?.adjustments ?? .standard) != .standard || (vector?.adjustments ?? .standard) != .standard
+        adjustedOutside = (pixel?.effectiveOutside ?? 1) * (vector?.effectiveOutside ?? 1)
+        if isAdjusted {
+            let pixels = pixel?.effectiveBounds ?? .zero
+            let outline = vector?.effectiveBounds ?? .zero
+            if pixel?.effectiveOutside == 0 {
+                adjustedCrop = vector?.effectiveOutside == 0 ? pixels.intersection(outline) : pixels
+            } else {
+                adjustedCrop = vector?.effectiveOutside == 0 ? outline : pixels.union(outline)
+            }
+        } else {
+            adjustedCrop = .zero
+        }
+    }
 
     package init(_ layer: Layer) {
-        pixel = layer.mask.flatMap { $0.isEnabled ? $0 : nil }
-        vector = layer.vectorMask.flatMap { $0.affectsCoverage ? $0 : nil }
+        self.init(pixel: layer.mask.flatMap { $0.isEnabled ? $0 : nil },
+                  vector: layer.vectorMask.flatMap { $0.affectsCoverage ? $0 : nil })
     }
 
     package func value(at point: IntPoint, word: Bool) -> Float {
+        if isAdjusted { return adjustedValue(at: point, word: word) }
         let base = pixel?.coverage(atDocument: point) ?? 1
         guard base > 0, let vector else { return base }
         let mask = vector.sample(at: point, word: word)
@@ -23,17 +45,25 @@ package struct LayerCoverage: Sendable {
 
     /// Bounds of nondefault coverage and the code outside those bounds.
     package var vectorCrop: IntRect {
+        if isAdjusted { return adjustedCrop }
         guard let vector else { return .zero }
         if vector.isInverted, let pixel { return vector.bounds.union(pixel.bounds.offset(by: pixel.origin)) }
         return vector.bounds
     }
 
+    package var outside: Float {
+        if isAdjusted { return Float(adjustedOutside) }
+        return Float(vectorOutside) / 255
+    }
+
     package var vectorOutside: UInt8 {
-        vector?.isInverted == true ? pixel?.defaultValue ?? 255 : 0
+        if isAdjusted { return UInt8((adjustedOutside * 255).rounded()) }
+        return vector?.isInverted == true ? pixel?.defaultValue ?? 255 : 0
     }
 
     /// Tests whether the masks reveal any coverage at a pointer pixel.
     package func revealsPixel(at point: IntPoint) -> Bool {
+        if isAdjusted { return value(at: point, word: true) > 0 }
         guard pixel?.code(atDocument: point) != 0 else { return false }
         guard let vector else { return true }
         if vector.isInverted { return vector.sample(at: point, word: false) > 0 }
@@ -47,11 +77,11 @@ package struct LayerCoverage: Sendable {
 
     /// A stored mask for an explicit bake or exchange. The outside code includes both masks.
     package func rasterized(within domain: IntRect? = nil, word: Bool) throws -> LayerMask? {
-        guard let vector else { return pixel }
+        guard vector != nil || isAdjusted else { return pixel }
         let rect = domain.map { vectorCrop.intersection($0) } ?? vectorCrop
         guard Self.canRasterize(rect) else { throw VectorMaskError.rasterTooLarge }
         var result = try rasterizedVector(in: rect, factor: 1, word: word)
-        result.isLinked = (pixel?.isLinked ?? true) && vector.isLinked
+        result.isLinked = (pixel?.isLinked ?? true) && (vector?.isLinked ?? true)
         return result
     }
 
@@ -63,7 +93,24 @@ package struct LayerCoverage: Sendable {
     /// and rounds once. Reduced previews box-sample the pixel mask over the same grid.
     package func rasterizedVector(in rect: IntRect, factor: Int, word: Bool) throws -> LayerMask {
         var output = LayerMask(size: .zero, fill: vectorOutside, origin: rect.origin)
-        guard let vector, !rect.isEmpty else { return output }
+        guard !rect.isEmpty, vector != nil || isAdjusted else { return output }
+        let codes: [UInt16]
+        if isAdjusted {
+            codes = try adjustedCodes(in: rect, factor: factor, word: word)
+        } else if let vector {
+            codes = try legacyCodes(vector, in: rect, factor: factor, word: word)
+        } else {
+            return output
+        }
+        if word {
+            output.setWordBuffer(GrayMask16(size: rect.size, data: codes))
+        } else {
+            output.buffer = GrayBuffer(width: rect.width, height: rect.height, data: codes.map(UInt8.init))
+        }
+        return output
+    }
+
+    private func legacyCodes(_ vector: VectorMask, in rect: IntRect, factor: Int, word: Bool) throws -> [UInt16] {
         var codes = try vector.codes(in: rect, factor: factor, word: word)
         if let pixel {
             let stored = pixel.bounds.offset(by: pixel.origin)
@@ -120,12 +167,7 @@ package struct LayerCoverage: Sendable {
                 }
             }
         }
-        if word {
-            output.setWordBuffer(GrayMask16(size: rect.size, data: codes))
-        } else {
-            output.buffer = GrayBuffer(width: rect.width, height: rect.height, data: codes.map(UInt8.init))
-        }
-        return output
+        return codes
     }
 }
 
@@ -205,7 +247,7 @@ extension VectorMask {
         return Float(tile.codes[i]) / (word ? 65535 : 255)
     }
 
-    fileprivate func codes(in rect: IntRect, factor: Int, word: Bool) throws -> [UInt16] {
+    func codes(in rect: IntRect, factor: Int, word: Bool) throws -> [UInt16] {
         let space = CGColorSpaceCreateDeviceGray()
         func draw<T>(_ data: inout [T], bits: Int, flags: UInt32) throws {
             let success = data.withUnsafeMutableBytes { bytes in

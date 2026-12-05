@@ -111,6 +111,15 @@ or at document resolution for readback. `LayerTextureStore` keys these uploads b
 pixel-mask placement and default, grid, crop and precision. The composite samples the product through
 its existing mask input, including for clipping bases, adjustment layers, groups and styles. CPU
 sampling uses bounded vector tiles. Native ink rendering uses the same combined coverage.
+For adjusted masks, `LayerCoverage` feathers each mask in document-space crops with a
+complete kernel halo, applies density, and multiplies the results before averaging into
+the display grid. Feather radii from 32 px use a document-aligned power-of-two cell
+size of at most one sixteenth of the radius. Pixel masks box-average into those
+cells, while vector masks draw into the same grid. Bilinear reconstruction uses the
+cell centers and remains independent of the crop and display scale. Each crop reads the
+same outside value, so an edge can cross stored mask, composite and export boundaries
+without seams. Brush publications carry the recent document-space edits, and damage
+includes the feather and interpolation support. A move damages both mask positions.
 A mask resolves its Boolean boundary before placement or perspective subdivision. For an inverted area,
 `LayerCoverage` samples outside the boundary and preserves the pixel mask's outside code. Projective placement
 and affine translation reuse the source boundary.

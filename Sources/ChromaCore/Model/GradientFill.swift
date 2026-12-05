@@ -120,11 +120,12 @@ public struct GradientFill: Codable, Hashable, Sendable {
         _ = raster.surface.editIndependentTiles(at: coords, lanes: min(4, max(1, coords.count / 4))) { coord, bytes in
             let tile = TiledSurface.tileRect(coord)
             let region = region.intersection(tile)
+            let mask = coverage.map { MaskBakeTile($0, in: region, word: format == .rgba16u || format == .rgba32f) }
             var hasPixels = false
             for y in region.minY..<region.maxY {
                 for x in region.minX..<region.maxX {
                     let point = IntPoint(x: x, y: y)
-                    let weight = coverage?.value(at: point, word: format == .rgba16u || format == .rgba32f) ?? 1
+                    let weight = mask?.value(at: point) ?? 1
                     let color = sampler.color(at: point)
                     let alpha = color.a * weight
                     let index = (y - tile.y) * Tile.size + x - tile.x

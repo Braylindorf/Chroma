@@ -206,15 +206,61 @@ public enum PixelOps {
         try apply(effectArea, coverage)
     }
 
-    /// Applies a layer mask to native alpha using integer rounding and keeps all color words.
-    package static func applyExact16Mask(_ mask: LayerMask, to raster: inout RasterContent) {
-        guard raster.surface.format == .rgba16u, let area = raster.surface.allocatedBounds?.offset(by: raster.offset) else { return }
-        raster.editExact16(in: area, allocatedOnly: true) { point, original in
-            var result = original
-            // A divisor of 65535 has no half ties. The multiply and rounding bias fit in UInt32.
-            result.w = UInt16((UInt32(original.w) * UInt32(mask.code(atDocument: point)) + 32767) / 65535)
-            return result
+    /// Applies coverage in each raster tile's own storage format.
+    package static func applyMask(_ mask: LayerMask, to raster: inout RasterContent, word: Bool) {
+        let coverage = LayerCoverage(pixel: mask, vector: nil)
+        let offset = raster.offset
+        let format = raster.surface.format
+        let coords = raster.surface.tiles.keys.filter {
+            mask.effectiveOutside != 1 || mask.effectiveBounds.intersects(TiledSurface.tileRect($0).offset(by: offset))
         }
+        if format == .rgba16u {
+            _ = raster.surface.editIndependentTiles(at: coords, lanes: 2) { coord, storage in
+                let rect = TiledSurface.tileRect(coord).offset(by: offset)
+                let samples = MaskBakeTile(coverage, in: rect, word: true)
+                let pixels = storage.assumingMemoryBound(to: SIMD4<UInt16>.self)
+                var changed = false
+                for row in 0..<Tile.size {
+                    for column in 0..<Tile.size {
+                        let index = row * Tile.size + column
+                        let old = pixels[index].w
+                        guard old != 0 else { continue }
+                        let code = UInt32(samples.wordCode(at: IntPoint(x: rect.x + column, y: rect.y + row)))
+                        let alpha = UInt16((UInt32(old) * code + 32767) / 65535)
+                        if alpha != old { pixels[index].w = alpha; changed = true }
+                    }
+                }
+                return changed
+            }
+            return
+        }
+        for coord in coords {
+            let rect = TiledSurface.tileRect(coord).offset(by: offset)
+            let samples = MaskBakeTile(coverage, in: rect, word: word)
+            _ = raster.editPaintTile(coord) { pixels in
+                var changed = false
+                for row in 0..<Tile.size {
+                    for column in 0..<Tile.size {
+                        let index = row * Tile.size + column
+                        let old = pixels.read(index)
+                        guard old.w > 0 else { continue }
+                        let value = samples.value(at: IntPoint(x: rect.x + column, y: rect.y + row))
+                        if value != 1, pixels.write(old * value, at: index) { changed = true }
+                    }
+                }
+                return changed
+            }
+        }
+    }
+
+    package static func applyFloatMask(_ mask: LayerMask, to raster: inout RasterContent) {
+        guard raster.surface.format == .rgba32f else { return }
+        applyMask(mask, to: &raster, word: true)
+    }
+
+    package static func applyExact16Mask(_ mask: LayerMask, to raster: inout RasterContent) {
+        guard raster.surface.format == .rgba16u else { return }
+        applyMask(mask, to: &raster, word: true)
     }
 
     static func selectionArea(_ selection: Selection?, canvas: IntSize) -> IntRect {

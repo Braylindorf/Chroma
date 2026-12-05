@@ -79,7 +79,7 @@ public enum ArtboardTools {
     }
 
     private static func overlaps(_ layer: Layer, _ rect: IntRect, canvas: IntRect) -> Bool {
-        if let clip = LayerCoverage(layer).vector, !clip.bounds.intersects(rect) { return false }
+        if let clip = LayerCoverage(layer).vector, clip.effectiveOutside == 0, !clip.effectiveBounds.intersects(rect) { return false }
         if let raster = layer.raster {
             let local = rect.offset(by: .zero - raster.offset)
             guard raster.surface.allocatedBounds?.intersects(local) == true else { return false }

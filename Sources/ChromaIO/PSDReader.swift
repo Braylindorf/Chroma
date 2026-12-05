@@ -156,23 +156,18 @@ enum PSDReader {
         var enabled: Bool { flags & 2 == 0 }
         var inverted: Bool { flags & 4 != 0 }
 
-        static func read(_ body: inout ByteReader) throws -> (MaskInfo?, MaskInfo?) {
-            guard body.remaining > 0 else { return (nil, nil) }
+        static func read(_ body: inout ByteReader) throws -> (MaskInfo?, MaskInfo?, PSDMaskParameters) {
+            guard body.remaining > 0 else { return (nil, nil, PSDMaskParameters()) }
             let bounds = try PSDStructure.rect(&body)
             let outside = try body.u8(), flags = try body.u8()
             let primary = MaskInfo(bounds: bounds, outside: outside, flags: flags)
-            if flags & 16 != 0 {
-                let parameters = try body.u8()
-                for (bit, length) in [(1, 1), (2, 8), (4, 1), (8, 8)] where Int(parameters) & bit != 0 {
-                    try body.skip(length)
-                }
-            }
+            let parameters = flags & 16 != 0 ? try PSDMaskParameters.read(&body) : PSDMaskParameters()
             if body.remaining >= 18 {
                 let flags = try body.u8(), outside = try body.u8()
                 let bounds = try PSDStructure.rect(&body)
-                return (primary, MaskInfo(bounds: bounds, outside: outside, flags: flags))
+                return (primary, MaskInfo(bounds: bounds, outside: outside, flags: flags), parameters)
             }
-            return (primary, nil)
+            return (primary, nil, parameters)
         }
     }
 
@@ -185,6 +180,7 @@ enum PSDReader {
         let flags: UInt8
         let mask: MaskInfo?
         let realMask: MaskInfo?
+        let maskParameters: PSDMaskParameters
         var name: String
         var fillOpacity: Float = 1
         var divider = 0
@@ -213,7 +209,7 @@ enum PSDReader {
             try source.skip(1)
             var extra = try source.section(source.u32())
             var maskData = try extra.section(extra.u32())
-            (mask, realMask) = try MaskInfo.read(&maskData)
+            (mask, realMask, maskParameters) = try MaskInfo.read(&maskData)
             let rangeSize = try extra.u32()
             let ranges = try extra.bytes(rangeSize)
             if nativeInks, !ranges.isEmpty {
@@ -232,7 +228,7 @@ enum PSDReader {
             while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
                 var block = block
                 if nativeInks, !["luni", "iOpa", "lsct", "lsdk", "lspf", "lyid", "lclr", "fxrp", "lyvr",
-                                 "clbl", "infx", "knko", "shmd", "lnsr", "lmgm", "vmgm"].contains(key) {
+                                 "clbl", "infx", "knko", "shmd", "lnsr", "lmgm", "vmgm", "vmsk", "vsms"].contains(key) {
                     throw IOError.unsupportedFormat("editable CMYK layer feature “\(key)”")
                 }
                 if nativeInks, ["knko","infx"].contains(key), block.remaining > 0, try block.u8() != 0 {
@@ -282,8 +278,9 @@ enum PSDReader {
             }
             // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
             if var block = vectorMaskBlock {
-                if hasPatternDescriptor || content.isGradientFill {
+                if hasPatternDescriptor || content.isGradientFill || maskParameters.hasParameters || nativeInks {
                     vectorMask = try? PSDPathResources.vectorMask(&block, size: size)
+                    vectorMask?.adjustments = maskParameters.vector
                     if vectorMask == nil { usesCachedShape = true; content = nil }
                 } else if case .solidColor = content {
                     usesCachedShape = true
@@ -545,8 +542,9 @@ enum PSDReader {
                                   legacyMaskCoordinates: Bool) throws -> Layer {
         if header.mode == .cmyk {
             let ids = record.channels.map(\.id)
-            guard Set(ids).count == ids.count, ids.allSatisfy({ (-2...3).contains($0) }),
-                  (record.mask?.flags ?? 0) < 8, record.realMask == nil else {
+            guard Set(ids).count == ids.count, ids.allSatisfy({ (-3...3).contains($0) }),
+                  !ids.contains(-3) || record.vectorMask != nil,
+                  (record.mask?.flags ?? 0) & 8 == 0 || record.vectorMask != nil else {
                 throw IOError.unsupportedFormat("additional CMYK layer channels or mask features")
             }
         }
@@ -608,6 +606,7 @@ enum PSDReader {
         } else if !generatedShapeMask, let mask = primary {
             layer.mask = emptyMask(mask, wordCoverage: header.format == .rgba16u)
         }
+        layer.mask?.adjustments = record.maskParameters.pixel
         return layer
     }
 

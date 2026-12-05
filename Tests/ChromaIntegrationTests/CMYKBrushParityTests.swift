@@ -243,6 +243,24 @@ import Testing
         #expect(inks[2] != inks[3] && masks[2] == masks[3])
     }
 
+    /// Feather and density change how the mask covers, not what a stroke writes into it.
+    @Test(arguments: CMYKFormat.allCases, [5.0, 250])
+    func strokesOnAFeatheredMaskWriteTheSameSamples(format: CMYKFormat, feather: Double) throws {
+        func painted(_ settings: MaskAdjustments) throws -> [UInt16] {
+            let editor = try session(format, mask: true)
+            let id = try #require(editor.document.activeLayerID)
+            editor.perform("Mask settings") { $0.updateLayer(id) { $0.mask?.adjustments = settings } }
+            configure(editor, .brush, BrushSettings(diameter: 24, hardness: 0.5))
+            stroke(editor, from: event(10, 20), through: [event(50, 40)], to: event(70, 20))
+            stroke(editor, from: event(110, 20, .shift))
+            editor.endPendingToolEdits()
+            #expect(editor.history.entries.count == 4)
+            return try maskCodes(editor)
+        }
+        let same = try painted(MaskAdjustments(density: 0.6, feather: feather)) == painted(MaskAdjustments())
+        #expect(same)
+    }
+
     /// Escape gives up the stroke the pointer is drawing. One that was already let go stays.
     @Test func escapeKeepsTheReleasedMaskStroke() throws {
         let editor = try session(.cmyk8, mask: true)
