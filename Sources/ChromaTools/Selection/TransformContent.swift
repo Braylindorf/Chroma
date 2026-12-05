@@ -34,11 +34,22 @@ struct TransformContent: Sendable {
                                                     remainder: lifted?.remainder, selection: lifted?.selection,
                                                     vectorContent: vector,
                                                     linkedMaskBounds: linkedMask.map { $0.bounds.offset(by: $0.origin) })
-            source.linkedVectorMaskBounds = lifted == nil ? member.linkedVectorMask?.bounds : nil
+            source.linkedMaskAdjustments = linkedMask?.adjustments ?? .standard
+            if lifted == nil, let vector = member.linkedVectorMask {
+                source.linkedVectorMaskOutline = (vector.bounds, vector.adjustments)
+            }
             previewSource = source
         } else {
             previewSource = nil
         }
+    }
+
+    /// The commit scales feather isotropically, using the same center even when the mask extends beyond the box.
+    func previewMaskAdjustments(_ mapping: ImageMapping, _ surface: WarpSurface?) -> MaskAdjustments {
+        guard let mask = linkedMask, mask.adjustments.feather > 0 else { return linkedMask?.adjustments ?? .standard }
+        let bounds = mask.bounds.offset(by: mask.origin)
+        let scale = surface?.featherScale(at: bounds) ?? VectorMask.featherScale(of: mapping.forward, at: bounds)
+        return mask.adjustments.scaled(by: scale)
     }
 
     func mappedMaskBounds(_ mapping: ImageMapping, _ surface: WarpSurface? = nil) -> IntRect? {

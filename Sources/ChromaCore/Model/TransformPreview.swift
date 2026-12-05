@@ -14,7 +14,12 @@ public struct TransformPreview: Sendable {
         /// Vector geometry from the same snapshot as the raster cache.
         public let vectorContent: LayerContent?
         public let linkedMaskBounds: IntRect?
-        package var linkedVectorMaskBounds: IntRect?
+        package var linkedMaskAdjustments = MaskAdjustments.standard
+        fileprivate var linkedMaskDrawingBounds: IntRect? { linkedMaskBounds.map(linkedMaskAdjustments.expanded) }
+        package var linkedVectorMaskOutline: (bounds: IntRect, adjustments: MaskAdjustments)?
+        fileprivate var linkedVectorMaskBounds: IntRect? {
+            linkedVectorMaskOutline.map { $0.adjustments.expanded($0.bounds) }
+        }
 
         public init(layerID: LayerID, raster: RasterContent, bounds: IntRect,
                     remainder: RasterContent?, selection: Selection?, vectorContent: LayerContent? = nil,
@@ -37,6 +42,9 @@ public struct TransformPreview: Sendable {
     public let vectorAffine: CGAffineTransform?
     public private(set) var bounds: IntRect
     public let linkedMaskBounds: IntRect?
+    /// Settings after placement. The raw destination remains available for fill alignment.
+    package private(set) var linkedMaskAdjustments = MaskAdjustments.standard
+    package var linkedMaskDrawingBounds: IntRect? { linkedMaskBounds.map(linkedMaskAdjustments.expanded) }
     public let nearest: Bool
     public let isIdentity: Bool
     package private(set) var additionalLayers: [TransformPreview] = []
@@ -89,6 +97,12 @@ public struct TransformPreview: Sendable {
         return result
     }
 
+    package func adjustingLinkedMask(_ settings: MaskAdjustments) -> Self {
+        var result = self
+        result.linkedMaskAdjustments = settings
+        return result
+    }
+
     package private(set) var vectorMaskDrawingBounds: IntRect?
 
     package func includingVectorMaskBounds(_ rect: IntRect?) -> Self {
@@ -98,8 +112,8 @@ public struct TransformPreview: Sendable {
     }
 
     package var displayBounds: IntRect {
-        additionalLayers.reduce(bounds.union(linkedMaskBounds ?? .zero).union(vectorMaskDrawingBounds ?? .zero)) {
-            $0.union($1.bounds).union($1.linkedMaskBounds ?? .zero).union($1.vectorMaskDrawingBounds ?? .zero)
+        additionalLayers.reduce(bounds.union(linkedMaskDrawingBounds ?? .zero).union(vectorMaskDrawingBounds ?? .zero)) {
+            $0.union($1.bounds).union($1.linkedMaskDrawingBounds ?? .zero).union($1.vectorMaskDrawingBounds ?? .zero)
         }
     }
 
@@ -124,8 +138,8 @@ public struct TransformPreview: Sendable {
     /// The stationary remainder is identical across drag samples. On entering or leaving
     /// preview, the source region must also be replaced to show or remove the lifted hole.
     public var damage: IntRect {
-        additionalLayers.reduce(source.bounds.union(source.linkedMaskBounds ?? .zero).union(source.linkedVectorMaskBounds ?? .zero).union(displayBounds)) {
-            $0.union($1.source.bounds).union($1.source.linkedMaskBounds ?? .zero).union($1.source.linkedVectorMaskBounds ?? .zero)
+        additionalLayers.reduce(source.bounds.union(source.linkedMaskDrawingBounds ?? .zero).union(source.linkedVectorMaskBounds ?? .zero).union(displayBounds)) {
+            $0.union($1.source.bounds).union($1.source.linkedMaskDrawingBounds ?? .zero).union($1.source.linkedVectorMaskBounds ?? .zero)
         }
     }
 }

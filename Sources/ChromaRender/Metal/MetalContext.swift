@@ -126,7 +126,13 @@ public final class MetalContext: @unchecked Sendable {
     /// Private-storage-free texture usable from CPU and GPU (Apple silicon unified memory).
     public func makeTexture(width: Int, height: Int, format: MTLPixelFormat = .rgba16Float,
                             usage: MTLTextureUsage = [.shaderRead, .shaderWrite, .renderTarget]) throws -> any MTLTexture {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1, width), height: max(1, height), mipmapped: false)
+        try makeTexture(width: width, height: height, format: format, usage: usage, mipmapped: false)
+    }
+
+    private func makeTexture(width: Int, height: Int, format: MTLPixelFormat, usage: MTLTextureUsage,
+                             mipmapped: Bool) throws -> any MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1, width),
+                                                        height: max(1, height), mipmapped: mipmapped)
         d.usage = usage
         d.storageMode = .shared
         guard let t = device.makeTexture(descriptor: d) else { throw RenderError.textureAllocation(IntSize(width: width, height: height)) }
@@ -185,9 +191,10 @@ public final class MetalContext: @unchecked Sendable {
 
 extension MetalContext {
     /// Uploads an immutable single-channel image or a crop of it.
-    func makeGrayTexture(_ buffer: GrayBuffer, rect: IntRect) throws -> (any MTLTexture)? {
+    func makeGrayTexture(_ buffer: GrayBuffer, rect: IntRect, mipmapped: Bool = false) throws -> (any MTLTexture)? {
         guard !rect.isEmpty else { return nil }
-        let texture = try makeTexture(width: rect.width, height: rect.height, format: .r8Unorm, usage: .shaderRead)
+        let texture = try makeTexture(width: rect.width, height: rect.height, format: .r8Unorm, usage: .shaderRead,
+                                      mipmapped: mipmapped)
         buffer.data.withUnsafeBytes { raw in
             guard let start = raw.baseAddress else { return }
             texture.replace(region: MTLRegionMake2D(0, 0, rect.width, rect.height), mipmapLevel: 0,
@@ -197,10 +204,11 @@ extension MetalContext {
     }
 
     /// Uploads mask coverage at its stored precision.
-    func makeMaskTexture(_ mask: LayerMask, rect: IntRect) throws -> (any MTLTexture)? {
-        guard let words = mask.wordBuffer else { return try makeGrayTexture(mask.buffer, rect: rect) }
+    func makeMaskTexture(_ mask: LayerMask, rect: IntRect, mipmapped: Bool = false) throws -> (any MTLTexture)? {
+        guard let words = mask.wordBuffer else { return try makeGrayTexture(mask.buffer, rect: rect, mipmapped: mipmapped) }
         guard !rect.isEmpty else { return nil }
-        let texture = try makeTexture(width: rect.width, height: rect.height, format: .r16Unorm, usage: .shaderRead)
+        let texture = try makeTexture(width: rect.width, height: rect.height, format: .r16Unorm, usage: .shaderRead,
+                                      mipmapped: mipmapped)
         words.data.withUnsafeBufferPointer { raw in
             guard let start = raw.baseAddress else { return }
             texture.replace(region: MTLRegionMake2D(0, 0, rect.width, rect.height), mipmapLevel: 0,

@@ -28,6 +28,7 @@ final class LayerTextureCache {
         let layer: Layer
         let content: IntRect
         let region: IntRect
+        let wordCoverage: Bool
     }
 
     private(set) var transformRequests: [TransformRequest] = []
@@ -65,7 +66,8 @@ final class LayerTextureCache {
             let content = styleBounds?.contentRegion(for: layer.id, drawnIn: region) ?? region
             if node.includesLayer {
                 if let preview = node.transform {
-                    transformRequests.append(TransformRequest(preview: preview, layer: layer, content: content, region: region))
+                    transformRequests.append(TransformRequest(preview: preview, layer: layer, content: content, region: region,
+                                                              wordCoverage: node.vectorMaskWords))
                 } else if let raster = layer.raster {
                     let local = grid.documentRect(content).offsetBy(dx: -raster.offset.x, dy: -raster.offset.y)
                     let source = raster.surface.tiles
@@ -91,8 +93,10 @@ final class LayerTextureCache {
                     if let transformed = node.transformedVectorMask { maskedLayer.vectorMask = transformed }
                     if node.transform?.linkedMaskBounds != nil { maskedLayer.mask = nil }
                     let coverage = LayerCoverage(maskedLayer)
-                    masks[layer.id] = try coverageBinding(coverage, in: region, word: node.vectorMaskWords, context: context,
-                                                       needsLinkedMask: node.transform?.linkedMaskBounds != nil)
+                    let adjusted = coverage.isAdjusted ||
+                        (node.transform?.linkedMaskAdjustments ?? .standard) != .standard
+                    masks[layer.id] = try coverageBinding(coverage, in: adjusted ? content : region,
+                        word: node.vectorMaskWords, context: context, needsLinkedMask: node.transform?.linkedMaskBounds != nil)
                 } else if let mask = layer.mask, mask.isEnabled, node.transform?.linkedMaskBounds == nil {
                     let rect = grid.covering(mask.bounds.offset(by: mask.origin)).intersection(region)
                     let binding: LayerTextureStore.Binding?

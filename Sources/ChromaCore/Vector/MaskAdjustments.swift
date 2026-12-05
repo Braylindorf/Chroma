@@ -4,8 +4,8 @@ import CoreGraphics
 public struct MaskAdjustments: Hashable, Sendable {
     public let density: Double
     public let feather: Double
-    let step: Int
-    let boxWidths: [Int]
+    package let step: Int
+    package let boxWidths: [Int]
     package let padding: Int
 
     public init(density: Double = 1, feather: Double = 0) {

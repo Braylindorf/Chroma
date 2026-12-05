@@ -116,13 +116,21 @@ final class FreeTransform: TransformBox {
                 return part.isEmpty ? .zero : surface.restricted(to: part.cgRect).bounds
             }
             let destination = member.bounds == region ? bounds : placed(member.bounds) ?? .zero
+            let vectorMaskBounds = previewSource.linkedVectorMaskOutline.flatMap { outline in
+                placed(outline.bounds).map { rect in
+                    let scale = surface?.featherScale(at: outline.bounds)
+                        ?? VectorMask.featherScale(of: mapping.forward, at: outline.bounds)
+                    return outline.adjustments.scaled(by: scale).expanded(rect)
+                }
+            }
             return TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse,
                                     bounds: previewSource.bounds.isEmpty ? .zero : destination,
                                     linkedMaskBounds: member.mappedMaskBounds(mapping, surface), nearest: nearest,
                                     isIdentity: identity,
                                     vectorAffine: surface == nil && (previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay)
                                         ? mapping.affine : nil)
-                .includingVectorMaskBounds(previewSource.linkedVectorMaskBounds.flatMap(placed))
+                .adjustingLinkedMask(member.previewMaskAdjustments(mapping, surface))
+                .includingVectorMaskBounds(vectorMaskBounds)
                 .warped(by: surface)
         }
         if let first = members.first.flatMap(sample) {

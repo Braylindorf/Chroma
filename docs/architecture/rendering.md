@@ -66,6 +66,15 @@ use immutable preview sources. Large layer sets share a source-texture budget an
 viewport grid during the preview. The canvas presents the entire sample and its handles together and
 returns to the requested viewport grid after commit or cancel.
 
+An adjusted linked pixel mask is resampled before feathering. The preview scales its radius by the
+same local area factor as the commit, samples a document-aligned crop with a complete halo, applies
+the settled mask's separable box kernels on the GPU, and applies density as it returns to the
+display grid. The immutable mask source has mip levels for coarse cells. At strong minification the
+preview can use a coarser feather grid to bound work by the viewport. The mask's default coverage
+supplies the halo beyond its stored plane. The transformed vector outline keeps its own feather;
+the two preview planes combine in the display grid. Damage includes the old and new feather support,
+and styled layers sample coverage across their effect halos.
+
 A [bent](editing.md#warp) sample is drawn by `chroma_warp_preview` from the same captured textures. `WarpNet` holds the
 surface's triangles, as fine as the display grid needs and no finer for a larger layer, and lists for each 8-pixel square
 the cells that reach it. The kernel finds the covering triangles, the exact place in Float32 and the same sixteen samples on

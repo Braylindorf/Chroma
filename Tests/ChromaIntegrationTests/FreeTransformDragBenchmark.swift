@@ -1,5 +1,5 @@
 import ChromaCore
-import ChromaRender
+@testable import ChromaRender
 import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
@@ -69,5 +69,79 @@ import Testing
         }
         Bench.reportFrames("\(name)_\(count)_frame_100", closeFrames)
         Bench.report("\(name)_\(count)_commit_ms", Bench.time { tool.commitPending(session) })
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CHROMA_FEATHER_DRAG"] == "1"))
+    func measureLinkedMaskDrag() throws {
+        let size = IntSize(width: 6000, height: 4000)
+        let defaults = TestDefaults.make("feather-measure")
+        let app = AppModel(swatchDefaults: defaults)
+        app.openWindow = nil
+        app.toolOptions.selection.interpolation = .bilinear
+        var raster = RasterContent(format: .rgba8)
+        raster.surface.fill(premultiplied: SIMD4(0.2, 0.3, 0.4, 1), in: IntRect(size: size))
+        var picture = Layer(name: "Picture", content: .pixels(raster))
+        var mask = LayerMask(size: size)
+        var bytes = GrayBuffer(size: size)
+        bytes.data.withUnsafeMutableBufferPointer { data in
+            for y in 0..<size.height {
+                for x in 0..<size.width {
+                    data[y * size.width + x] = UInt8(truncatingIfNeeded: (x &* 57) ^ (y &* 101) ^ (x / 19 &* (y / 37)))
+                }
+            }
+        }
+        mask.buffer = bytes
+        picture.mask = mask
+        let view = CGSize(width: 1280, height: 800)
+        let pivot = CGPoint(x: size.width / 2, y: size.height / 2)
+        func drag(radius: Double, zoom: Double) throws -> () throws -> (frames: [Double], events: [Double]) {
+            var layer = picture
+            layer.mask?.adjustments = MaskAdjustments(feather: radius)
+            var document = ChromaCore.Document(size: size, pixelFormat: .rgba8, layers: [layer])
+            document.setActiveLayer(layer.id)
+            let session = EditorSession(document: document, name: "Mask drag", app: app, viewDefaults: defaults)
+            let viewport = Viewport(zoom: zoom, center: pivot)
+            session.viewport = viewport
+            SelectionTools.beginFreeTransform(session)
+            let tool = session.activeTool
+            tool.mouseDown(ToolEvent(location: pivot, modifiers: .control, timestamp: 0), session)
+            let canvas = Compositor()
+            var serial = 0
+            return {
+                try autoreleasepool {
+                    var frames: [Double] = [], events: [Double] = []
+                    for index in 1...13 {
+                        serial += 1
+                        let point = pivot + CGPoint(x: Double(index) * 2.25, y: Double(index) * 0.75)
+                        let event = ToolEvent(location: point, modifiers: .control, timestamp: Double(serial) / 60)
+                        let eventTime = Bench.time { tool.mouseDragged(event, session) }
+                        let frameTime = try Bench.time {
+                            try canvas.renderViewportFrame(session.document, viewport: viewport, viewSize: view,
+                                backingScale: 1, dirty: .zero, transform: session.transformPreview)
+                        }
+                        if index > 3 { frames.append(frameTime); events.append(eventTime) }
+                    }
+                    try #require(canvas.benchmarkFrameIsFinal && session.transformPreview?.isIdentity == false)
+                    return (frames, events)
+                }
+            }
+        }
+        for zoom in [Viewport.fit(size, in: view).zoom, 1.0] {
+            for radius in [5.0, 50.0, 250.0, 1000.0] {
+                let standard = try drag(radius: 0, zoom: zoom)
+                let feather = try drag(radius: radius, zoom: zoom)
+                // Balanced seeded order distributes thermal and scheduler drift between the variants.
+                let featherFirst = [false, true, true, false, true, false, false, true, true, false, false, true]
+                for (pair, first) in featherFirst.enumerated() {
+                    let runs = first ? [("feather", feather), ("standard", standard)] : [("standard", standard), ("feather", feather)]
+                    for (name, run) in runs {
+                        let results = try run()
+                        print("FEATHER_DRAG", zoom, radius, pair, name, Bench.percentile(results.frames, 0.5),
+                              Bench.percentile(results.frames, 0.95), Bench.percentile(results.events, 0.5),
+                              Bench.percentile(results.events, 0.95))
+                    }
+                }
+            }
+        }
     }
 }

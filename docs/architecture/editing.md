@@ -615,6 +615,8 @@ off applies the transform as Return does. Mode, the box's numbers and Interpolat
 Edit ▸ Transform opens that same box in Scale, Rotate, Skew, Distort, Perspective or [Warp](#warp) mode. Switching
 modes keeps the current quad and bend and ends the current drag. Modifier chords still override the handle
 behavior. A context without a preview renderer can still display the handles and commit the edit.
+A linked pixel mask previews its density and feather with the same scaled radius as the commit.
+A lifted selection leaves the layer masks in their original positions.
 `TransformCommit` reads the original rasters and masks and publishes one document and history step.
 It processes a layer set serially on a worker so one member's scratch is live at a time. Projective
 shape previews use the captured raster, just as pixel previews do. At commit, `ShapeProjection` applies

@@ -67,7 +67,7 @@ final class TransformPreviewRenderer {
 
     func prepare(_ preview: TransformPreview, layer: Layer, content: IntRect, region: IntRect,
                  cache: LayerTextureCache, context: MetalContext, command: FrameCommand,
-                 pyramid: LayerPyramid) throws {
+                 pyramid: LayerPyramid, wordCoverage: Bool? = nil) throws {
         let cached = sources(for: preview)
         let grid = cache.grid
         let source = preview.source
@@ -92,24 +92,41 @@ final class TransformPreviewRenderer {
             cache.setTransformedRaster(plane, bounds: occupied, for: layer.id)
         }
         if let linked = layer.mask, linked.isEnabled, let destination = preview.linkedMaskBounds {
-            let rect = grid.covering(destination).intersection(region)
-            let outside = Float(linked.defaultValue) / 255
+            let settings = preview.linkedMaskAdjustments
+            let adjusted = settings != .standard
+            let expanded = preview.linkedMaskDrawingBounds ?? destination
+            let adjustedCoverage = adjusted || (layer.vectorMask?.adjustments ?? .standard) != .standard
+            let rect = grid.covering(expanded).intersection(adjustedCoverage ? content : region)
+            let rawOutside = Float(linked.defaultValue) / 255
+            let outside = adjusted ? Float(settings.coverage(Double(linked.defaultValue) / 255)) : rawOutside
+            let vector = layer.vectorMask?.affectsCoverage == true ? cache.masks[layer.id] : nil
+            let words = adjusted ? wordCoverage ?? linked.is16Bit : linked.is16Bit
             var plane: CompositePlane?
             if !rect.isEmpty {
                 if cached.maskRevision != linked.revision {
-                    cached.mask = try maskSource(linked, context: context)
+                    cached.mask = try maskSource(linked, context: context,
+                                                 mipmaps: linked.adjustments == .standard ? nil : command)
                     cached.maskRevision = linked.revision
                 }
-                plane = try warp(cached.mask, using: preview, region: rect, grid: grid, context: context,
-                                 command: command, net: &cached.maskNet, covering: .mask, outside: outside, wordMask: linked.is16Bit)
+                if adjusted {
+                    let feather = TransformMaskFeather(settings, destination: rect, maskBounds: expanded, display: grid)
+                    let raw = try warp(cached.mask, using: preview, region: feather.input, grid: feather.grid,
+                                       context: context, command: command, net: &cached.maskNet, covering: .mask,
+                                       outside: rawOutside, wordMask: linked.is16Bit)
+                    let format: MTLPixelFormat = vector != nil ? .r16Float : words ? .r16Unorm : .r8Unorm
+                    plane = try feather.encode(raw, format: format, context: context, command: command)
+                } else {
+                    plane = try warp(cached.mask, using: preview, region: rect, grid: grid, context: context,
+                                     command: command, net: &cached.maskNet, covering: .mask, outside: rawOutside, wordMask: words)
+                }
             }
-            if layer.vectorMask?.affectsCoverage == true, let vector = cache.masks[layer.id] {
+            if let vector {
                 if let combined = try multiplyMask(vector, by: plane, outside: outside, context: context, command: command) {
                     cache.setTransformedMask(combined, for: layer.id)
                 }
             } else {
                 cache.setTransformedMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
-                                               defaultValue: outside, is16Bit: linked.is16Bit, residency: plane?.residency), for: layer.id)
+                                               defaultValue: outside, is16Bit: words, residency: plane?.residency), for: layer.id)
             }
         }
     }
@@ -166,7 +183,8 @@ final class TransformPreviewRenderer {
         retainSource(for: preview)
         let cached = sources(for: preview)
         if cached.selection == nil {
-            cached.selection = try graySource(picked.mask, crop: bounds, origin: .zero, context: context)
+            let sourceGrid = Self.sourceGrid(for: bounds, areaLimit: sourceAreaLimit)
+            cached.selection = try graySource(picked.mask, crop: bounds, origin: .zero, context: context, grid: sourceGrid)
         }
         let command = try context.makeFrameCommand(label: "Chroma transform selection")
         let coverage = try warp(cached.selection, using: preview, region: region, grid: grid, context: context,
@@ -229,13 +247,12 @@ final class TransformPreviewRenderer {
     }
 
     private func graySource(_ buffer: GrayBuffer, crop: IntRect, origin: IntPoint,
-                            context: MetalContext) throws -> Source? {
+                            context: MetalContext, grid: DisplayGrid, mipmaps command: FrameCommand? = nil) throws -> Source? {
         guard !crop.isEmpty else { return nil }
-        let grid = Self.sourceGrid(for: crop, areaLimit: sourceAreaLimit)
         let rect = grid.documentRect(grid.covering(crop))
         let texture: (any MTLTexture)?
         if grid == .full {
-            texture = try context.makeGrayTexture(buffer, rect: crop)
+            texture = try context.makeGrayTexture(buffer, rect: crop, mipmapped: command != nil)
         } else {
             // Keep exceptionally large masks within the same memory bound as raster sources.
             let region = grid.covering(crop)
@@ -248,24 +265,25 @@ final class TransformPreviewRenderer {
                     reduced.data[y * region.width + x] = buffer.data[sy * buffer.width + sx]
                 }
             }
-            texture = try context.makeGrayTexture(reduced, rect: reduced.bounds)
+            texture = try context.makeGrayTexture(reduced, rect: reduced.bounds, mipmapped: command != nil)
         }
-        guard let texture else { return nil }
-        let plane = CompositePlane(texture: texture, origin: .zero, residency: context.registerDisplayResource(texture))
-        return Source(plane: plane, rect: rect.offset(by: origin), bounds: crop.offset(by: origin))
+        return try graySource(texture, crop: crop, rect: rect, origin: origin, context: context, mipmaps: command)
     }
 
-    private func maskSource(_ mask: LayerMask, context: MetalContext) throws -> Source? {
+    private func maskSource(_ mask: LayerMask, context: MetalContext, mipmaps command: FrameCommand?) throws -> Source? {
         let crop = mask.bounds
-        guard let words = mask.wordBuffer else {
-            return try graySource(mask.buffer, crop: crop, origin: mask.origin, context: context)
+        // A single captured mask can keep a full document-sized plane for the feather cells.
+        // Larger sets share the raster budget, including the mip chain.
+        let areaLimit = command == nil ? sourceAreaLimit : min(33_554_432, sourceAreaLimit * 2)
+        let grid = Self.sourceGrid(for: crop, areaLimit: areaLimit)
+        if !mask.is16Bit {
+            return try graySource(mask.buffer, crop: crop, origin: mask.origin, context: context, grid: grid, mipmaps: command)
         }
         guard !crop.isEmpty else { return nil }
-        let grid = Self.sourceGrid(for: crop, areaLimit: sourceAreaLimit)
         let region = grid.covering(crop)
         let rect = grid.documentRect(region)
         var input = mask
-        if grid != .full {
+        if grid != .full, let words = mask.wordBuffer {
             var reduced = GrayMask16(size: region.size, value: 0)
             let half = grid.factor / 2
             for y in 0..<region.height {
@@ -277,9 +295,20 @@ final class TransformPreviewRenderer {
             }
             input.setWordBuffer(reduced)
         }
-        guard let texture = try context.makeMaskTexture(input, rect: input.bounds) else { return nil }
+        let texture = try context.makeMaskTexture(input, rect: input.bounds, mipmapped: command != nil)
+        return try graySource(texture, crop: crop, rect: rect, origin: mask.origin, context: context, mipmaps: command)
+    }
+
+    private func graySource(_ texture: (any MTLTexture)?, crop: IntRect, rect: IntRect, origin: IntPoint,
+                            context: MetalContext, mipmaps command: FrameCommand?) throws -> Source? {
+        guard let texture else { return nil }
         let plane = CompositePlane(texture: texture, origin: .zero, residency: context.registerDisplayResource(texture))
-        return Source(plane: plane, rect: rect.offset(by: mask.origin), bounds: crop.offset(by: mask.origin))
+        if let command, texture.mipmapLevelCount > 1 {
+            guard let blit = command.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }
+            blit.generateMipmaps(for: texture)
+            blit.endEncoding()
+        }
+        return Source(plane: plane, rect: rect.offset(by: origin), bounds: crop.offset(by: origin))
     }
 
     private static func sourceGrid(for rect: IntRect, areaLimit: Int) -> DisplayGrid {

@@ -24,12 +24,15 @@ import Testing
     }
 
     private func session(_ layer: Layer, selection: Selection? = nil,
-                         interpolation: Interpolation = .bilinear, canvasSize: IntSize? = nil) -> EditorSession {
+                         interpolation: Interpolation = .bilinear, canvasSize: IntSize? = nil,
+                         pixelFormat: PixelFormat? = nil, colorMode: ColorMode = .rgb) -> EditorSession {
         let defaults = TestDefaults.make("free-transform-preview")
         let app = AppModel(swatchDefaults: defaults)
         app.openWindow = nil
         app.toolOptions.selection.interpolation = interpolation
-        var document = Document(size: canvasSize ?? size, pixelFormat: layer.raster?.surface.format ?? .rgba8, layers: [layer])
+        let format = pixelFormat ?? layer.raster?.surface.format ?? .rgba8
+        var document = Document(size: canvasSize ?? size, pixelFormat: format, layers: [layer])
+        document.colorMode = colorMode
         document.setActiveLayer(layer.id)
         document.selection = selection
         let session = EditorSession(document: document, name: "Free Transform", app: app, viewDefaults: defaults)
@@ -44,9 +47,10 @@ import Testing
         tool.mouseUp(ToolEvent(location: to, modifiers: modifiers, timestamp: 2), session)
     }
 
-    private func frame(_ session: EditorSession, using worker: CanvasPreparation) throws -> CanvasFrame {
+    private func frame(_ session: EditorSession, using worker: CanvasPreparation,
+                       grid: DisplayGrid = .full) throws -> CanvasFrame {
         try #require(try worker.prepare(session.document, dirty: .zero, selection: session.document.selection,
-                                        pixelFormat: .rgba16Float, target: CanvasTarget(rect: session.document.bounds, grid: .full),
+                                        pixelFormat: .rgba16Float, target: CanvasTarget(rect: session.document.bounds, grid: grid),
                                         transform: session.transformPreview))
     }
 
@@ -64,8 +68,9 @@ import Testing
         return context.readback(texture)
     }
 
-    private func compare(_ preview: PixelBuffer, _ committed: PixelBuffer, tolerance: Float = 0.025) {
-        #expect(preview.size == committed.size)
+    private func compare(_ preview: PixelBuffer, _ committed: PixelBuffer, tolerance: Float = 0.025,
+                         _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(preview.size == committed.size, comment, sourceLocation: sourceLocation)
         var largestError: Float = 0
         for y in 0..<min(preview.height, committed.height) {
             for x in 0..<min(preview.width, committed.width) {
@@ -73,7 +78,7 @@ import Testing
                 largestError = max(largestError, d.x, d.y, d.z, d.w)
             }
         }
-        #expect(largestError <= tolerance)
+        #expect(largestError <= tolerance, comment, sourceLocation: sourceLocation)
     }
 
     enum Mode: CaseIterable {
@@ -301,8 +306,8 @@ import Testing
         #expect((preview.pixel(70, 70).w < 0.3) == linked)
     }
 
-    @Test(arguments: [false, true])
-    func nestedGroupAndClippingStayInStackDuringPreview(inArtboard: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func nestedGroupAndClippingStayInStackDuringPreview(inArtboard: Bool, adjusted: Bool) throws {
         var base = pixels()
         var style = LayerStyle()
         style.dropShadow = DropShadowEffect()
@@ -317,6 +322,7 @@ import Testing
         mask.defaultValue = 0
         mask.buffer[0, 0] = 0
         mask.touch()
+        if adjusted { mask.adjustments = MaskAdjustments(density: 0.8, feather: 12) }
         adjustment.mask = mask
         var group = Layer.group("Nested", children: [base, clip, adjustment])
         group.mask = mask
@@ -506,6 +512,268 @@ import Testing
         #expect(tool.overlay(session).contains { if case .handles(let points) = $0 { points.first == sample.quad.first } else { false } })
         tool.cancelPending(session)
         #expect(!SelectionTools.didPresentTransform(sample, in: session))
+    }
+
+    enum MaskMotion: CaseIterable {
+        case move, turn, scale, skew, perspective, warp
+    }
+
+    private func transformMask(_ editor: EditorSession, by motion: MaskMotion) throws {
+        let mode: TransformMode
+        switch motion {
+        case .move, .scale: mode = .scale
+        case .turn: mode = .rotate
+        case .skew: mode = .skew
+        case .perspective: mode = .perspective
+        case .warp: mode = .warp
+        }
+        SelectionTools.beginFreeTransform(editor, mode: mode)
+        let tool = editor.activeTool
+        let readout = try #require(SelectionTools.transformReadout(editor))
+        let boxID = try #require(readout.box)
+        switch motion {
+        case .move: SelectionTools.enterTransformNumber(readout.numbers.x + 31, for: .x, box: boxID, in: editor)
+        case .turn: SelectionTools.enterTransformNumber(23, for: .angle, box: boxID, in: editor)
+        case .scale:
+            SelectionTools.enterTransformNumber(145, for: .width, box: boxID, in: editor)
+            SelectionTools.enterTransformNumber(74, for: .height, box: boxID, in: editor)
+        case .skew: SelectionTools.enterTransformNumber(18, for: .horizontalSkew, box: boxID, in: editor)
+        case .perspective:
+            let box = try #require(tool.overlay(editor).compactMap { item -> [CGPoint]? in
+                if case .handles(let points) = item { return points }
+                return nil
+            }.first)
+            drag(tool, editor, from: box[1], to: box[1] + CGPoint(x: 15, y: 5))
+        case .warp: SelectionTools.setWarpStyle(.arc, box: boxID, in: editor)
+        }
+        #expect(editor.transformPreview?.isIdentity == false)
+    }
+
+    private func adjustableMask(word: Bool, outside: UInt8, feather: Double, density: Double = 0.73) -> LayerMask {
+        let size = IntSize(width: 103, height: 81)
+        var mask = LayerMask(size: size, fill: outside, origin: IntPoint(x: 98, y: 97))
+        mask.defaultValue = outside
+        func code(_ x: Int, _ y: Int) -> UInt16 {
+            let stripe = (x / 7 + y / 11).isMultiple(of: 2)
+            return stripe ? 56000 : 18000
+        }
+        if word {
+            var words = GrayMask16(size: size, value: UInt16(outside) * 257)
+            for y in 5..<76 { for x in 4..<99 { words.data[y * size.width + x] = code(x, y) } }
+            mask.setWordBuffer(words)
+        } else {
+            for y in 5..<76 { for x in 4..<99 { mask.buffer[x, y] = UInt8(code(x, y) / 257) } }
+        }
+        mask.adjustments = MaskAdjustments(density: density, feather: feather)
+        return mask
+    }
+
+    @Test(arguments: MaskMotion.allCases, [3.0, 40.0, 300.0])
+    func adjustedPixelMaskPreviewsTheCommit(_ motion: MaskMotion, feather: Double) throws {
+        for word in [false, true] {
+            var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+            fill.mask = adjustableMask(word: word, outside: word ? 255 : 0, feather: feather)
+            let editor = session(fill, canvasSize: IntSize(width: 312, height: 284), pixelFormat: word ? .rgba16u : .rgba8)
+            let full = CanvasPreparation(compositor: Compositor()), fit = CanvasPreparation(compositor: Compositor())
+            try transformMask(editor, by: motion)
+            let before = try read(frame(editor, using: full))
+            let reduced = try read(frame(editor, using: fit, grid: DisplayGrid(factor: 4)))
+            #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+            compare(before, try read(frame(editor, using: full)), "word mask: \(word), 100%")
+            compare(reduced, try read(frame(editor, using: fit, grid: DisplayGrid(factor: 4))), "word mask: \(word), fit")
+        }
+    }
+
+    @Test func largeMinifiedMasksKeepTheirWideFeather() throws {
+        let size = IntSize(width: 1600, height: 1500)
+        // Stripes finer than a display pixel: sampled without their smaller copies they turn into one of their two grays.
+        var mask = LayerMask(size: size, fill: 0)
+        mask.adjustments = MaskAdjustments(density: 0.73, feather: 50)
+        mask.buffer.data.withUnsafeMutableBufferPointer { samples in
+            for y in 100..<1400 {
+                for x in 100..<1500 {
+                    samples[y * size.width + x] = x % 4 >= 2 ? 230 : 45
+                }
+            }
+        }
+        var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+        fill.mask = mask
+        let editor = session(fill, canvasSize: size)
+        let worker = CanvasPreparation(compositor: Compositor())
+        let grid = DisplayGrid(factor: 4)
+        try transformMask(editor, by: .move)
+        let preview = try read(frame(editor, using: worker, grid: grid))
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        compare(preview, try read(frame(editor, using: worker, grid: grid)))
+    }
+
+    @Test(arguments: [MaskMotion.perspective, .warp], [false, true])
+    func featheredVectorMaskPreviewsTheCommit(_ motion: MaskMotion, combined: Bool) throws {
+        var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+        let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: [
+            CGPoint(x: 106, y: 103), CGPoint(x: 195, y: 105), CGPoint(x: 171, y: 171), CGPoint(x: 110, y: 164)
+        ].map { PathAnchor($0) }, isClosed: true)])
+        var vector = try #require(VectorMask(path: path))
+        vector.adjustments = MaskAdjustments(density: 0.86, feather: 17)
+        fill.vectorMask = vector
+        if combined { fill.mask = adjustableMask(word: true, outside: 0, feather: 40) }
+        let editor = session(fill, canvasSize: IntSize(width: 312, height: 284), pixelFormat: combined ? .rgba16u : .rgba8)
+        let worker = CanvasPreparation(compositor: Compositor()), fit = CanvasPreparation(compositor: Compositor())
+        let grid = DisplayGrid(factor: 4)
+        try transformMask(editor, by: motion)
+        let before = try read(frame(editor, using: worker))
+        let reduced = try read(frame(editor, using: fit, grid: grid))
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        compare(before, try read(frame(editor, using: worker)))
+        compare(reduced, try read(frame(editor, using: fit, grid: grid)))
+    }
+
+    @Test func movingMaskClearsItsOldFeather() throws {
+        var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+        fill.mask = adjustableMask(word: false, outside: 0, feather: 40)
+        let editor = session(fill, canvasSize: IntSize(width: 660, height: 360))
+        let worker = CanvasPreparation(compositor: Compositor())
+        let settled = try read(frame(editor, using: worker))
+        try transformMask(editor, by: .move)
+        let first = try read(frame(editor, using: worker))
+        let point = IntPoint(x: 113, y: 132)
+        #expect(first.pixel(point.x, point.y).w > 0.29)
+        let readout = try #require(SelectionTools.transformReadout(editor))
+        let boxID = try #require(readout.box)
+        SelectionTools.enterTransformNumber(readout.numbers.x + 360, for: .x, box: boxID, in: editor)
+        let moved = try read(frame(editor, using: worker))
+        #expect(abs(moved.pixel(point.x, point.y).w - moved.pixel(30, point.y).w) < 0.001)
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        compare(moved, try read(frame(editor, using: worker)))
+        editor.undo()
+        #expect(try read(frame(editor, using: worker)) == settled)
+        editor.redo()
+        compare(moved, try read(frame(editor, using: worker)))
+    }
+
+    /// The soft edge reaches past the mask, where it was and where it goes.
+    @Test(arguments: [false, true])
+    func oneLongMoveRedrawsBothSoftEdges(vector: Bool) throws {
+        var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+        if vector {
+            let corners = [CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 180), CGPoint(x: 100, y: 180)]
+            let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)])
+            fill.vectorMask = try #require(VectorMask(path: path))
+            fill.vectorMask?.adjustments = MaskAdjustments(feather: 40)
+        } else {
+            fill.mask = adjustableMask(word: false, outside: 0, feather: 40, density: 1)
+        }
+        let editor = session(fill, canvasSize: IntSize(width: 660, height: 360))
+        let worker = CanvasPreparation(compositor: Compositor())
+        let settled = try read(frame(editor, using: worker))
+        #expect(settled.pixel(88, 140).w > 0.1)
+        SelectionTools.beginFreeTransform(editor, mode: .scale)
+        let readout = try #require(SelectionTools.transformReadout(editor))
+        SelectionTools.enterTransformNumber(readout.numbers.x + 360, for: .x, box: try #require(readout.box), in: editor)
+        let moved = try read(frame(editor, using: worker))
+        #expect(moved.pixel(88, 140).w < 0.01 && moved.pixel(448, 140).w > 0.1)
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        compare(moved, try read(frame(editor, using: CanvasPreparation(compositor: Compositor()))))
+    }
+
+    /// Coverage past the canvas edge casts its shadow into the picture.
+    @Test(arguments: [false, true])
+    func softEdgesPastTheCanvasCastTheirShadow(vector: Bool) throws {
+        func picture(shift: Int, transformed: Bool) throws -> PixelBuffer {
+            var fill = Layer(name: "Styled fill", content: .solidColor(.white))
+            let x = CGFloat(shift - 131)
+            if vector {
+                let corners = [CGPoint(x: x, y: 100), CGPoint(x: x + 100, y: 100), CGPoint(x: x + 100, y: 180), CGPoint(x: x, y: 180)]
+                let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)])
+                fill.vectorMask = try #require(VectorMask(path: path))
+                fill.vectorMask?.adjustments = MaskAdjustments(feather: 20)
+            } else {
+                var mask = adjustableMask(word: false, outside: 0, feather: 20, density: 1)
+                mask.origin = IntPoint(x: shift - 131, y: 105)
+                fill.mask = mask
+            }
+            var style = LayerStyle()
+            var shadow = DropShadowEffect()
+            shadow.distance = 30
+            shadow.size = 10
+            style.dropShadow = shadow
+            fill.style = style
+            let editor = session(fill, canvasSize: IntSize(width: 260 + shift, height: 284))
+            let worker = CanvasPreparation(compositor: Compositor())
+            _ = try frame(editor, using: worker)
+            try transformMask(editor, by: .move)
+            if !transformed { #expect(editor.activeTool.keyDown(.return, modifiers: [], editor)) }
+            return try read(frame(editor, using: worker)).cropped(to: IntRect(x: shift, y: 0, width: 260, height: 284))
+        }
+        let whole = try picture(shift: 256, transformed: false)
+        #expect(whole.pixel(5, 150).w > 0.1)
+        compare(try picture(shift: 0, transformed: false), whole, "settled")
+        compare(try picture(shift: 0, transformed: true), whole, "preview")
+    }
+
+    @Test func styledMaskPreviewIncludesTheHaloAcrossChunks() throws {
+        var fill = Layer(name: "Styled fill", content: .solidColor(.white))
+        var mask = adjustableMask(word: false, outside: 0, feather: 40, density: 1)
+        mask.origin = IntPoint(x: 430, y: 105)
+        fill.mask = mask
+        var style = LayerStyle()
+        var shadow = DropShadowEffect()
+        shadow.distance = 25
+        shadow.size = 21
+        style.dropShadow = shadow
+        fill.style = style
+        let editor = session(fill, canvasSize: IntSize(width: 660, height: 360))
+        let worker = CanvasPreparation(compositor: Compositor())
+        _ = try frame(editor, using: worker)
+        try transformMask(editor, by: .move)
+        let preview = try read(frame(editor, using: worker))
+        #expect(preview.pixel(512, 135).w > 0.2)
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        let fresh = CanvasPreparation(compositor: Compositor())
+        compare(preview, try read(frame(editor, using: fresh)))
+        compare(preview, try read(frame(editor, using: worker)))
+    }
+
+    @Test(arguments: [ColorMode.rgb, .grayscale, .lab])
+    func liftedSelectionKeepsItsAdjustedMaskStationary(_ mode: ColorMode) throws {
+        let format: PixelFormat = mode == .lab ? .rgba16u : .rgba32f
+        var layer = Layer.pixels("Picture", buffer: PixelBuffer(width: 216, height: 170, fill: .white),
+                                 at: IntPoint(x: 30, y: 44), format: format)
+        let mask = adjustableMask(word: mode == .lab, outside: mode == .lab ? 0 : 255, feather: 40)
+        layer.mask = mask
+        let canvas = IntSize(width: 312, height: 284)
+        let selection = Selection(rect: IntRect(x: 65, y: 95, width: 64, height: 64), canvas: canvas)
+        let editor = session(layer, selection: selection, canvasSize: canvas, colorMode: mode)
+        let worker = CanvasPreparation(compositor: Compositor())
+        try transformMask(editor, by: .move)
+        let preview = try read(frame(editor, using: worker))
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        #expect(editor.document.activeLayer?.mask?.origin == mask.origin)
+        compare(preview, try read(frame(editor, using: worker)))
+    }
+
+    @Test(arguments: [0.0, 0.37])
+    func densityRemapsStoredAndOutsideValues(_ density: Double) throws {
+        var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+        fill.mask = adjustableMask(word: false, outside: 0, feather: density == 0 ? 300 : 0, density: density)
+        let editor = session(fill, canvasSize: IntSize(width: 312, height: 284))
+        let worker = CanvasPreparation(compositor: Compositor())
+        try transformMask(editor, by: .move)
+        let preview = try read(frame(editor, using: worker))
+        #expect(abs(preview.pixel(15, 15).w - Float(1 - density)) < 0.001)
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        compare(preview, try read(frame(editor, using: worker)))
+    }
+
+    @Test func standardMaskTranslationMatchesByteForByte() throws {
+        var fill = Layer(name: "Masked fill", content: .solidColor(.black))
+        fill.mask = adjustableMask(word: false, outside: 0, feather: 0, density: 1)
+        let editor = session(fill, canvasSize: IntSize(width: 312, height: 284))
+        let worker = CanvasPreparation(compositor: Compositor())
+        try transformMask(editor, by: .move)
+        let before = try read(frame(editor, using: worker))
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        #expect(before == (try read(frame(editor, using: worker))))
     }
 
     @Test func dragBenchmarkSmoke() throws {

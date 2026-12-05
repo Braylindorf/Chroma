@@ -423,7 +423,7 @@ final class ViewportComposite {
         for request in cache.transformRequests {
             try transformRenderer.prepare(request.preview, layer: request.layer, content: request.content,
                                           region: request.region, cache: cache, context: context,
-                                          command: command, pyramid: pyramid)
+                                          command: command, pyramid: pyramid, wordCoverage: request.wordCoverage)
         }
         let pass = try CompositePass(context: context, command: command, cache: cache, styles: styles)
         defer { pass.finish() }

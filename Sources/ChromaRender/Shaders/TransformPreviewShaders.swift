@@ -114,6 +114,41 @@ extension ShaderSources {
                                            uint2 tid [[thread_position_in_grid]]) {
         chroma_sample_transform(moving, stationary, output, u, tid);
     }
+    // Valid samples only. The input extends beyond the visible crop by every pass's radius.
+    kernel void chroma_transform_mask_box(
+        texture2d<float, access::sample> input [[texture(0)]],
+        texture2d<float, access::write> output [[texture(1)]],
+        constant int4 &args [[buffer(0)]], uint2 tid [[thread_position_in_grid]]) {
+        if (any(tid >= uint2(output.get_width(), output.get_height()))) return;
+        constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
+        float2 axis = float2(args.xy);
+        float2 first = float2(tid) + 0.5f;
+        float sum = input.sample(linear, first).r;
+        // A half-texel tap gives the average of two adjacent box taps.
+        for (int tap = 1; tap < args.z; tap += 2) {
+            sum += 2.0f * input.sample(linear, first + axis * (float(tap) + 0.5f)).r;
+        }
+        output.write(float4(sum / float(args.z)), tid);
+    }
+
+    kernel void chroma_transform_mask_resolve(
+        texture2d<float, access::sample> input [[texture(0)]],
+        texture2d<float, access::write> output [[texture(1)]],
+        constant float4 &geometry [[buffer(0)]], constant uint &count [[buffer(1)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        if (any(tid >= uint2(output.get_width(), output.get_height()))) return;
+        constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
+        float spacing = geometry.z / float(count);
+        float2 first = geometry.xy + float2(tid) * geometry.z + spacing * 0.5f;
+        float sum = 0.0f;
+        for (uint y = 0; y < count; ++y) {
+            for (uint x = 0; x < count; ++x) {
+                sum += input.sample(linear, first + float2(x, y) * spacing).r;
+            }
+        }
+        output.write(float4(1.0f - geometry.w * (1.0f - sum / float(count * count))), tid);
+    }
+
     kernel void chroma_multiply_preview_masks(
         texture2d<float, access::read> vectorMask [[texture(0)]],
         texture2d<float, access::read> pixelMask [[texture(1)]],
