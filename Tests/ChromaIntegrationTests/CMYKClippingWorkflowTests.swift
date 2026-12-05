@@ -92,7 +92,7 @@ import Testing
     }
 
     enum ClipMergeCase: CaseIterable {
-        case twoClips, baseWithClipsAbove, layerOntoClip
+        case twoClips, multiplyAbove, multiplyBelow, adjustmentAbove, baseWithClipsAbove, layerOntoClip
     }
 
     private nonisolated static let mergeModes = [ColorMode.rgb, .grayscale, .lab, .cmyk].flatMap { mode in
@@ -138,7 +138,7 @@ import Testing
         mask.buffer[1, 0] = 128
         mask.touch()
         base.mask = mask
-        let first = paint("First clip", 0..<1, white: true, clipped: true)
+        var first = paint("First clip", 0..<1, white: true, clipped: true)
         var second = paint("Second clip", 1..<4, white: true, clipped: true)
         second.opacity = 0.5
         var hidden = paint("Hidden clip", 0..<4, white: false, clipped: true)
@@ -155,6 +155,23 @@ import Testing
             active = second.id
             target = first.id
             expected = [lower, base, first]
+        case .multiplyAbove, .multiplyBelow, .adjustmentAbove:
+            switch example {
+            case .multiplyAbove: second.blendMode = .multiply
+            case .multiplyBelow: first.blendMode = .multiply
+            default: second.content = .adjustment(.invert)
+            }
+            var above = paint("Clip above the pair", 0..<1, white: true, clipped: true)
+            above.opacity = 0.25
+            doc.layers = [lower, base, first, second, hidden, above]
+            if inkFormat != nil {
+                // The native stack supports Normal ink layers and has no adjustment layers.
+                #expect(throws: CMYKDocumentError.self) { try doc.validateInkStack() }
+                return
+            }
+            active = second.id
+            target = base.id
+            expected = [lower, base, hidden]
         case .baseWithClipsAbove:
             doc.layers = [lower, base, first, hidden, second]
             active = base.id
@@ -179,6 +196,8 @@ import Testing
         expectStack(session, expected.map(\.name), expected.map(\.isClippingMask))
         #expect(session.document.layers.map(\.id) == expected.map(\.id))
         #expect(session.document.layers.map(\.isVisible) == expected.map(\.isVisible))
+        #expect(session.document.layer(target)?.blendMode == .normal)
+        #expect(session.document.layer(target)?.mask == nil)
         if example == .baseWithClipsAbove {
             #expect(session.document.layer(hidden.id)?.locks == [.pixels])
             session.mergeDown(hidden.id)
@@ -200,6 +219,8 @@ import Testing
         expectStack(session, doc.layers.map(\.name), doc.layers.map(\.isClippingMask))
         #expect(session.document.layers.map(\.id) == doc.layers.map(\.id))
         #expect(session.document.layers.map(\.isVisible) == doc.layers.map(\.isVisible))
+        #expect(session.document.layers.map(\.blendMode) == doc.layers.map(\.blendMode))
+        #expect(session.document.layers.map(\.kind) == doc.layers.map(\.kind))
         #expect(session.document.layer(base.id)?.mask?.identity == mask.identity)
         #expect(try composite(session) == original)
         session.redo()

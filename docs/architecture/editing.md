@@ -391,10 +391,12 @@ Rules that follow:
 
 Merge Down, Merge Visible, Flatten Image and Apply Layer Mask settle pending tool edits and set one
 history entry per command. Merge Down uses the same clipping rules in each color mode. It
-composites two clips on a shared base over transparency and keeps the result clipped to that live
-base. When it crosses between clipping runs, it bakes the visible layers of both runs against
-their original bases and leaves hidden siblings in the stack. Native CMYK edits the plates
-directly in either depth. See the [native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
+composites two Normal, non-adjustment clips over transparency and keeps the result clipped to
+their shared base. If either clip is an adjustment or uses another blend mode, Merge Down bakes
+the visible clipping run with its base. When it crosses between clipping runs, it bakes the
+visible layers of both runs against their original bases. Hidden siblings stay in the stack.
+Native CMYK edits the plates directly in either depth. See the
+[native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
 
 `assignRGBProfile` and `convertRGBProfile` live in
 [`EditorSession+RGBProfile.swift`](../../Sources/ChromaUI/Session/EditorSession+RGBProfile.swift).

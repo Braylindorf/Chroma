@@ -569,10 +569,14 @@ public extension EditorSession {
         let below = sib.index - 1
         let upperRun = Layer.clippingRun(in: sib.layers, containing: sib.index)
         let lowerRun = Layer.clippingRun(in: sib.layers, containing: below)
-        let keepsClippingMask = below > upperRun.lowerBound
-        // Two clips can merge above the same live base. Across runs, bake the
-        // visible clips against their original bases before replacing either base.
-        let range = upperRun == lowerRun ? below...sib.index : lowerRun.lowerBound...(upperRun.upperBound - 1)
+        let pair = below...sib.index
+        let clipsShareBase = below > upperRun.lowerBound
+        let keepsClippingMask = clipsShareBase && sib.layers[pair].allSatisfy {
+            $0.blendMode == .normal && $0.kind != .adjustment
+        }
+        // Backdrop-dependent clips must be baked with their base and the rest of the run.
+        let bakesRuns = upperRun != lowerRun || (clipsShareBase && !keepsClippingMask)
+        let range = bakesRuns ? lowerRun.lowerBound...(upperRun.upperBound - 1) : pair
         let layers = sib.layers[range].filter(\.isVisible)
         guard let target = layers.first?.id else { return }
         mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down", keepsClippingMask: keepsClippingMask)
