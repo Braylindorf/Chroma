@@ -200,6 +200,9 @@ final class Interleaving {
     static let publishesInBackground: Set<ToolID> = [.brush, .pencil, .eraser, .cloneStamp, .spotHealing, .gradient,
                                                      .paintBucket, .blur, .sharpen, .smudge, .dodge, .burn, .sponge]
 
+    /// Tools whose released stroke commits before Redo if its result is ready by then, and is cancelled otherwise.
+    static let commitsWhenReady: Set<ToolID> = [.healingBrush, .patternStamp, .colorReplacement, .backgroundEraser, .redEye, .magicEraser]
+
     /// History names a tool records for its own gesture ("Brush Tool", "Rectangle Tool", "Type Layer"…).
     static func isToolStep(_ name: String, of tool: TortureTool) -> Bool {
         let base = tool.id.displayName
@@ -309,8 +312,11 @@ final class Interleaving {
                 if !wasPending, !undidToolStep, self.hasMarker { self.run.fail("the undone step came back") }
             }
         case .redo:
+            let before = s.history.current.id
             s.redo()
-            if !toolCommittedBeforeOp {
+            let strokeWasReady = wasPending && Self.commitsWhenReady.contains(tool.id)
+                && s.history.current.id != before && Self.isToolStep(s.history.current.name, of: tool)
+            if !toolCommittedBeforeOp, !strokeWasReady {
                 verify = { [unowned self] in if !self.hasMarker { self.run.fail("the redone step was lost") } }
             }
         case .historyJump:
