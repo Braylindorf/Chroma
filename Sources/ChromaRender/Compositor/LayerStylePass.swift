@@ -55,6 +55,7 @@ final class LayerStylePass {
     private let context: MetalContext
     private let command: FrameCommand
     private let float32: Bool
+    private let capture: ViewportFrameCapture?
     private var scratch: [ScratchKey: any MTLTexture] = [:]
     private var gradients: [LayerID: any MTLBuffer] = [:]
     private var fillRamps: [LayerID: any MTLBuffer] = [:]
@@ -62,10 +63,11 @@ final class LayerStylePass {
     private var dummyMasks: (any MTLTexture)?
     private var blurTaps: [Float: [SIMD2<Float>]] = [:]
 
-    init(context: MetalContext, command: FrameCommand, float32: Bool = false) {
+    init(context: MetalContext, command: FrameCommand, float32: Bool = false, capture: ViewportFrameCapture? = nil) {
         self.context = context
         self.command = command
         self.float32 = float32
+        self.capture = capture
     }
 
     func sourceTexture(_ size: IntSize) throws -> any MTLTexture {
@@ -304,6 +306,7 @@ final class LayerStylePass {
         let key = ScratchKey(size: size, format: format, slot: slot)
         if let existing = scratch[key] { return existing }
         let texture = try makeTexture(size, format: format, usage: .scratch)
+        capture?.scratchTextureBytes += texture.allocatedSize
         scratch[key] = texture
         return texture
     }

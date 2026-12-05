@@ -278,6 +278,9 @@ final class ViewportComposite {
         let dependencies = Array(next.prefix(split).joined())
         let lower = Array(plan.prefix(split))
         let upper = Array(plan.dropFirst(split))
+        // Reuse temporaries only within this submission. Each chunk keeps its own
+        // source bindings, and ending its encoders orders the next use of scratch.
+        var compositePass: CompositePass?
         func composite(_ update: IntRect, chunkSide: Int) throws {
             try Self.forEachChunk(in: update, canvas: canvas, side: chunkSide) { chunk, damaged in
                 var backdrop: CompositePlane?
@@ -299,7 +302,8 @@ final class ViewportComposite {
                             plane = CompositePlane(texture: texture, origin: chunk.origin,
                                                    residency: context.registerDisplayResource(texture))
                             try encode(lower, into: plane, region: chunk, command: command, context: context,
-                                       grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer)
+                                       grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
+                                       capture: compositor.benchmarkCapture, reusing: &compositePass)
                         }
                         checkpoints.store(Checkpoint(dependencies: dependencies, localDependencies: local, plane: plane),
                                           for: key, bytes: plane.texture.allocatedSize)
@@ -308,6 +312,7 @@ final class ViewportComposite {
                 }
                 try encode(upper, into: output, region: damaged, command: command, context: context,
                            grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
+                           capture: compositor.benchmarkCapture, reusing: &compositePass,
                            backdrop: backdrop, outputMode: document.colorMode)
             }
         }
@@ -410,6 +415,7 @@ final class ViewportComposite {
     private func encode(_ plan: [RenderLayer], into output: CompositePlane, region: IntRect,
                         command: FrameCommand, context: MetalContext, grid: DisplayGrid,
                         pyramid: LayerPyramid, transformRenderer: TransformPreviewRenderer,
+                        capture: ViewportFrameCapture?, reusing compositePass: inout CompositePass?,
                         backdrop: CompositePlane? = nil, outputMode: ColorMode = .rgb) throws {
         let cache = LayerTextureCache(grid: grid)
         if grid.factor > 1 {
@@ -425,9 +431,11 @@ final class ViewportComposite {
                                           region: request.region, cache: cache, context: context,
                                           command: command, pyramid: pyramid, wordCoverage: request.wordCoverage)
         }
-        let pass = try CompositePass(context: context, command: command, cache: cache, styles: styles)
+        let pass = try compositePass ?? CompositePass(context: context, command: command, cache: cache,
+                                                      styles: styles, capture: capture)
+        compositePass = pass
         defer { pass.finish() }
-        try pass.encode(plan, into: output, region: region, backdrop: backdrop, outputMode: outputMode)
+        try pass.encode(plan, into: output, region: region, backdrop: backdrop, outputMode: outputMode, regionCache: cache)
     }
 
     private static func priority(_ rect: IntRect, in visible: IntRect) -> (Int, Double) {

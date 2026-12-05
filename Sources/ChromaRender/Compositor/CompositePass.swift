@@ -11,18 +11,20 @@ struct CompositePlane {
     var residency: Metal4Residency.Lease? = nil
 }
 
-/// Encodes one dirty region at a time. Temporary group and adjustment textures are bounded
-/// to a chunk of that region and returned to the pool as their sibling scopes complete.
+/// Encodes dirty regions on one command. Temporary compositing textures are returned to
+/// the pass as their sibling scopes complete and can serve subsequent regions on the command.
 final class CompositePass {
     private let context: MetalContext
     private let command: FrameCommand
-    private let cache: LayerTextureCache
+    private var cache: LayerTextureCache
     private let pipeline: any MTLComputePipelineState
     private let dummy: any MTLTexture
     private let adjustments: AdjustmentGPU
     private let styles: LayerStyleCache
     private let stylePass: LayerStylePass
-    private lazy var floatStylePass = LayerStylePass(context: context, command: command, float32: true)
+    private lazy var floatStylePass = LayerStylePass(context: context, command: command, float32: true,
+                                                    capture: capture)
+    private let capture: ViewportFrameCapture?
     private let exactOutput: Bool
     private let float32Readback: Bool
     private let preciseReadback: Bool
@@ -35,22 +37,26 @@ final class CompositePass {
     private var scratch: [ScratchKey: [any MTLTexture]] = [:]
 
     init(context: MetalContext, command: FrameCommand, cache: LayerTextureCache,
-         styles: LayerStyleCache, exactOutput: Bool = false, float32Readback: Bool = false) throws {
+         styles: LayerStyleCache, exactOutput: Bool = false, float32Readback: Bool = false,
+         capture: ViewportFrameCapture? = nil) throws {
         self.context = context
         self.command = command
         self.cache = cache
         self.styles = styles
         self.exactOutput = exactOutput
         self.float32Readback = float32Readback
+        self.capture = capture
         preciseReadback = exactOutput || float32Readback
-        stylePass = LayerStylePass(context: context, command: command, float32: preciseReadback)
+        stylePass = LayerStylePass(context: context, command: command, float32: preciseReadback, capture: capture)
         pipeline = try context.computePipeline("chroma_composite")
         dummy = try context.compositeDummy()
         adjustments = AdjustmentGPU(context: context)
     }
 
     func encode(_ plan: [RenderLayer], into output: CompositePlane, region: IntRect,
-                backdrop: CompositePlane? = nil, outputMode: ColorMode = .rgb) throws {
+                backdrop: CompositePlane? = nil, outputMode: ColorMode = .rgb,
+                regionCache: LayerTextureCache? = nil) throws {
+        if let regionCache { cache = regionCache }
         if output.texture.pixelFormat != scratchFormat {
             scratchFormat = output.texture.pixelFormat
             scratch.removeAll()
@@ -367,6 +373,7 @@ final class CompositePass {
             else { output = context.device.makeTexture(descriptor: descriptor) }
             guard let created = output else { throw RenderError.textureAllocation(size) }
             texture = created
+            capture?.scratchTextureBytes += created.allocatedSize
         }
         defer { scratch[key, default: []].append(texture) }
         try body(CompositePlane(texture: texture, origin: region.origin))

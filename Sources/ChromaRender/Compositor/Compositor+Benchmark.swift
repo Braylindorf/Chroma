@@ -112,6 +112,8 @@ public struct ViewportFrameMeasurement {
     public let residentBytes: UInt64
     public let isFinal: Bool
     public let residency: ResidencyTiming
+    /// Texture bytes allocated for transient composite and effect work in this frame.
+    let scratchTextureBytes: Int
 }
 
 final class ViewportFrameCapture {
@@ -119,6 +121,7 @@ final class ViewportFrameCapture {
     let profilesResidency: Bool
     var submitted: ContinuousClock.Instant?
     var commands: [FrameCommand] = []
+    var scratchTextureBytes = 0
 
     init(profilesResidency: Bool) { self.profilesResidency = profilesResidency }
 
@@ -148,6 +151,7 @@ extension Compositor {
         let elapsed = capture.start.duration(to: capture.submitted ?? .now).components
         return ViewportFrameMeasurement(
             encodeSubmitMilliseconds: Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15,
-            gpuMilliseconds: gpuMilliseconds, residentBytes: bytes, isFinal: benchmarkFrameIsFinal, residency: residency)
+            gpuMilliseconds: gpuMilliseconds, residentBytes: bytes, isFinal: benchmarkFrameIsFinal, residency: residency,
+            scratchTextureBytes: capture.scratchTextureBytes)
     }
 }
