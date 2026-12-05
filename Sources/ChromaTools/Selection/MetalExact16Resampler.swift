@@ -50,7 +50,7 @@ final class MetalExact16Resampler: @unchecked Sendable {
         var flagsPerRow: UInt32
     }
 
-    typealias BandWriter = (IntRect, UnsafePointer<SIMD4<UInt16>>, UnsafePointer<SIMD4<UInt16>>,
+    typealias BandWriter = (IntRect, UnsafePointer<SIMD4<UInt16>>, UnsafeMutablePointer<SIMD4<UInt16>>,
                             UnsafePointer<UInt32>, Int) -> Void
 
     func render(_ raster: RasterContent, source: IntRect, output: IntRect, mapping: ImageMapping,

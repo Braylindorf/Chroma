@@ -663,20 +663,23 @@ Again (⇧⌘T) applies the session's last committed transform to the current la
 bounds. `TransformRepeat` keeps affine scale and rotation and the document-pixel center offset, or
 normalizes a projective quad to the source bounds. Discrete turns and flips repeat around the new
 bounds. The session holds no saved transform state.
-For raster transforms, [`ImageResampler.raster`](../../Sources/ChromaTools/Selection/ImageResampler.swift) checks
-source density and extent before using [`MetalImageResampler.renderRaster`](../../Sources/ChromaTools/Selection/MetalImageResampler.swift).
-The GPU writes large outputs in bands to bound scratch memory. Float32 rasters use premultiplied
-`rgba32Float` textures in `MetalImageResampler.renderFloatRaster` and keep native precision when the CPU
-fallback visits affected tiles or an integer translation clips pixels. `LiftedPixels` also keeps Float32
-precision when it splits and composites a selected portion of a layer.
-For dense affine bilinear and bicubic transforms, `MetalExact16Resampler` reads straight UInt16
-texels by index and returns native words in tile-row bands. Mapping uses Double on the CPU to split
-each coordinate into integer and fractional contributions. The GPU interpolates the fractional
-parts and delegates boundary coverage and numerically sensitive samples to the Double CPU sampler.
-The GPU marks the spans that require CPU sampling. Those samples reuse the staged input, and the
-GPU can compute the next band during writeback. The synchronous transform drains its Metal
-temporaries before returning the result.
-The original tile grid is preserved, and equal output words keep the original storage and version.
+[`ImageResampler`](../../Sources/ChromaTools/Selection/ImageResampler.swift) resamples rasters and masks in
+tile-aligned output blocks. It projects occupied source tiles to find candidate blocks and uses the
+inverse mapping to bound each block's source window, including the filter's taps and area footprint.
+Small jobs fit in one block with the same sampler. The planner subdivides a block when its window
+exceeds the staging limit. Each Metal job rebases the mapping to its output and source origins in
+Double before using Float32 on the GPU. The Double sampler resolves ambiguous boundary coverage
+and nearest-neighbor positions. The CPU samples in parallel when Metal is unavailable, the
+coordinates require more precision, or the window cannot be staged. Cancellation is checked
+between blocks.
+
+Float32 rasters use premultiplied `rgba32Float` textures and convert to the destination format at
+writeback. `LiftedPixels` also keeps Float32 precision when it splits and composites a selection.
+For affine bilinear and bicubic transforms, `MetalExact16Resampler` reads straight UInt16 texels.
+The CPU splits each coordinate into integer and fractional contributions in Double. The GPU marks
+boundary and numerically sensitive samples for the Double sampler, which reads the same staged window.
+Word masks retain their native precision and composite partial coverage over the mask default.
+Exact rasters keep their tile grid. Equal output words keep the original storage and version.
 
 ### Warp
 

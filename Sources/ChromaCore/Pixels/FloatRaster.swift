@@ -3,7 +3,6 @@ import Darwin
 /// Native-precision regions used by Float32 GPU filters.
 package extension RasterContent {
     func readFloatPixels(in rect: IntRect) -> [SIMD4<Float>] {
-        precondition(surface.format == .rgba32f || surface.format == .rgba16u)
         let format = surface.format
         let region = rect.offsetBy(dx: -offset.x, dy: -offset.y)
         var pixels = [SIMD4<Float>](repeating: .zero, count: region.area)

@@ -6,25 +6,18 @@ enum ImageResampler {
     static func raster(_ raster: RasterContent, source: IntRect, mapping: ImageMapping,
                        interpolation: Interpolation, area: Bool = false, clip: IntRect? = nil,
                        format: PixelFormat? = nil, sourcePlane: CGPath? = nil,
-                       shouldContinue: () -> Bool = { true }) -> RasterContent? {
+                       limits: ResampleLimits = .standard, shouldContinue: () -> Bool = { true }) -> RasterContent? {
+        guard shouldContinue() else { return nil }
         let format = format ?? raster.surface.format
         if raster.surface.format == .rgba16u {
             guard format == .rgba16u else { return nil }
             return exactRaster(raster, source: source, mapping: mapping, interpolation: interpolation,
-                               area: area, clip: clip, sourcePlane: sourcePlane, shouldContinue: shouldContinue)
+                               area: area, clip: clip, sourcePlane: sourcePlane, limits: limits,
+                               shouldContinue: shouldContinue)
         }
         guard format != .rgba16u else { return nil }
-        // Delay conversion of a Float32 source until the resampled pixels reach the final format.
-        if raster.surface.format == .rgba32f, format != .rgba32f {
-            return Self.raster(raster, source: source, mapping: mapping, interpolation: interpolation,
-                               area: area, clip: clip, format: .rgba32f, sourcePlane: sourcePlane,
-                               shouldContinue: shouldContinue).map {
-                RasterContent(surface: $0.surface.converted(to: format), offset: $0.offset)
-            }
-        }
-        let raster = format == .rgba32f && raster.surface.format != format
-            ? RasterContent(surface: raster.surface.converted(to: format), offset: raster.offset)
-            : raster
+        // Sample from the native Float32 values if either side needs that precision.
+        let floatSampling = raster.surface.format == .rgba32f || format == .rgba32f
         guard let content = raster.contentBounds() else { return RasterContent(format: format) }
         let input = source.intersection(content)
         guard !input.isEmpty else { return RasterContent(format: format) }
@@ -42,8 +35,10 @@ enum ImageResampler {
                 let old = TiledSurface.tileRect(tile).offset(by: raster.offset)
                     .intersection(region.offsetBy(dx: -delta.x, dy: -delta.y))
                 guard !old.isEmpty else { continue }
-                if raster.surface.format == .rgba32f {
-                    result.writeFloatPixels(raster.readFloatPixels(in: old), in: old.offset(by: delta), selection: nil)
+                if floatSampling {
+                    raster.readFloatPixels(in: old).withUnsafeBufferPointer {
+                        result.writeResampledFloats($0, stride: old.width, in: old.offset(by: delta))
+                    }
                 } else {
                     result.write(raster.read(documentRect: old), atDocument: old.origin + delta)
                 }
@@ -56,117 +51,136 @@ enum ImageResampler {
         }
         let output = clip.map { full.intersection($0) } ?? full
         guard !output.isEmpty else { return RasterContent(format: format) }
-        let sourceArea = Double(input.width) * Double(input.height)
-        let destinationArea = Double(output.width) * Double(output.height)
-        // Bound contiguous input. Sparse and very large projective transforms keep the CPU tile path.
-        let contiguousLimit = Double(MetalImageResampler.contiguousPixelLimit)
-        let contiguous = sourceArea <= contiguousLimit
-            && sourceArea <= Double(raster.surface.tiles.count * Tile.size * Tile.size) * 4
-        let boundedOutput = destinationArea <= contiguousLimit
-            || ((sourcePlane != nil || mapping.affine != nil) && destinationArea <= sourceArea * 4
-                && max(output.width, output.height) <= 16_384)
-        if contiguous && boundedOutput {
-            if format == .rgba32f {
-                if let result = MetalImageResampler.shared?.renderFloatRaster(raster, source: input, output: output,
-                                                                               mapping: mapping, interpolation: interpolation,
-                                                                               area: area, shouldContinue: shouldContinue) {
-                    return result
-                }
-            } else if let result = MetalImageResampler.shared?.renderRaster(raster.read(documentRect: input),
-                                                                             source: input, output: output, mapping: mapping,
-                                                                             interpolation: interpolation, area: area, format: format) {
-                return result
-            }
-        }
-
-        var affected = Set<TileCoord>()
-        for tile in raster.surface.tiles.keys {
-            let region = TiledSurface.tileRect(tile).offset(by: raster.offset).insetBy(dx: -2, dy: -2)
-                .intersection(input)
-            guard shouldContinue() else { return nil }
-            guard !region.isEmpty,
-                  let warped = sourcePlane.map({ mapping.rectifiedBounds(of: region, in: $0) }) ?? mapping.bounds(of: region)
-            else { continue }
-            let local = warped.intersection(output).offsetBy(dx: -output.x, dy: -output.y)
-            guard local.width <= Tile.size * 4096, local.height <= Tile.size * 4096,
-                  Double(local.width) * Double(local.height) <= Double(Tile.size * Tile.size) * 262_144 else { return nil }
-            affected.formUnion(TiledSurface.tileCoords(covering: local))
-        }
+        let blocks = ResampleBlocks(source: input, output: output, mapping: mapping, limits: limits)
         var result = RasterContent(format: format, at: output.origin)
         let method = mapping.isPixelPermutation ? .nearestNeighbor : interpolation
-        for tile in affected {
-            guard shouldContinue() else { return nil }
-            let block = TiledSurface.tileRect(tile).offset(by: output.origin).intersection(output)
-            func sample(_ x: Int, _ y: Int) -> SIMD4<Float> {
-                let dx = Double(x + block.x) + 0.5, dy = Double(y + block.y) + 0.5
-                return resampled(x: dx, y: dy, source: input, mapping: mapping, method: method, area: area) {
-                    raster.pixel(atDocument: IntPoint(x: $0, y: $1))
-                }
+        let metal = blocks.usesMetal ? MetalImageResampler.shared : nil
+        let sample: @Sendable (Int, Int) -> SIMD4<Float> = { x, y in
+            resampled(x: Double(x) + 0.5, y: Double(y) + 0.5, source: input,
+                      mapping: mapping, method: method, area: area) {
+                raster.pixel(atDocument: IntPoint(x: $0, y: $1))
             }
-            if format == .rgba32f {
-                let pixels = [SIMD4<Float>](unsafeUninitializedCapacity: block.area) { dest, count in
-                    for y in 0..<block.height {
-                        for x in 0..<block.width {
-                            dest.initializeElement(at: y * block.width + x, to: sample(x, y))
+        }
+        let complete = blocks.visitAffected(by: raster, origin: output.origin, sourcePlane: sourcePlane,
+                                            exact: false, shouldContinue: shouldContinue) { block in
+            blocks.visit(block, shouldContinue: shouldContinue) { destination, window in
+                if let window {
+                    guard !window.isEmpty, blocks.hasTiles(in: window, raster: raster) else { return }
+                    if let metal {
+                        if floatSampling {
+                            if metal.renderFloats(raster, source: window, output: destination, mapping: mapping,
+                                                  interpolation: interpolation, area: area,
+                                                  into: &result, repair: sample) { return }
+                        } else if let pixels = metal.render(raster.read(documentRect: window), source: window,
+                                                            output: destination, mapping: mapping,
+                                                            interpolation: interpolation, area: area,
+                                                            repair: sample) {
+                            result.write(pixels, atDocument: destination.origin)
+                            return
                         }
                     }
-                    count = block.area
                 }
-                result.writeFloatPixels(pixels, in: block, selection: nil)
-                continue
-            }
-            var pixels = PixelBuffer(size: block.size)
-            pixels.data.withUnsafeMutableBufferPointer { dest in
-                for y in 0..<block.height {
-                    for x in 0..<block.width {
-                        let pixel = sample(x, y)
-                        let i = (y * block.width + x) * 4
-                        dest[i] = Float16(pixel.x)
-                        dest[i + 1] = Float16(pixel.y)
-                        dest[i + 2] = Float16(pixel.z)
-                        dest[i + 3] = Float16(pixel.w)
+                let sampled: [SIMD4<Float>]
+                if let window {
+                    sampled = raster.readFloatPixels(in: window).withUnsafeBufferPointer { buffer in
+                        nonisolated(unsafe) let pixels = buffer.baseAddress!
+                        return ResampleBlocks.samples(in: destination) { x, y in
+                            resampled(x: Double(x) + 0.5, y: Double(y) + 0.5, source: input,
+                                      mapping: mapping, method: method, area: area) { sx, sy in
+                                pixels[(sy - window.y) * window.width + sx - window.x]
+                            }
+                        }
                     }
+                } else {
+                    sampled = ResampleBlocks.samples(in: destination, sample)
+                }
+                if floatSampling {
+                    sampled.withUnsafeBufferPointer { result.writeResampledFloats($0, stride: destination.width, in: destination) }
+                } else {
+                    let data = [Float16](unsafeUninitializedCapacity: destination.area * 4) { dest, count in
+                        for (i, pixel) in sampled.enumerated() {
+                            dest.initializeElement(at: i * 4, to: Float16(pixel.x))
+                            dest.initializeElement(at: i * 4 + 1, to: Float16(pixel.y))
+                            dest.initializeElement(at: i * 4 + 2, to: Float16(pixel.z))
+                            dest.initializeElement(at: i * 4 + 3, to: Float16(pixel.w))
+                        }
+                        count = destination.area * 4
+                    }
+                    let pixels = PixelBuffer(width: destination.width, height: destination.height, data: data)
+                    result.write(pixels, atDocument: destination.origin)
                 }
             }
-            result.write(pixels, atDocument: block.origin)
         }
-        return result
+        return complete && shouldContinue() ? result : nil
     }
 
     static func gray(_ input: GrayBuffer, origin: IntPoint, output: IntRect, mapping: ImageMapping,
                      interpolation: Interpolation, area: Bool = false, outside: UInt8 = 0,
-                     sourcePlane: CGPath? = nil) -> GrayBuffer {
+                     sourcePlane: CGPath? = nil, limits: ResampleLimits = .standard) -> GrayBuffer {
         if let delta = mapping.integerTranslation {
             let offset = origin + delta
-            return input.coverage(in: output.offsetBy(dx: -offset.x, dy: -offset.y), outside: outside)
+            return input.coverage(in: output.offset(by: .zero - offset), outside: outside)
         }
         let source = input.bounds.offset(by: origin)
-        var result = GrayBuffer(size: output.size, value: outside)
-        guard !source.isEmpty,
-              let bounds = sourcePlane.map({ mapping.rectifiedBounds(of: source, in: $0) }) ?? mapping.bounds(of: source)
-        else { return result }
-        let rect = output.intersection(bounds)
-        guard !rect.isEmpty else { return result }
-        if source.area <= 16_777_216, rect.area <= 16_777_216,
-           let warped = MetalImageResampler.shared?.renderGray(input, source: source, output: rect, mapping: mapping,
-                                                                interpolation: interpolation, area: area, outside: outside) {
-            if rect == output { return warped }
-            result.placeCoverage(warped, at: rect.origin - output.origin)
-            return result
+        let data = resampleMask(input.data, source: source, output: output, mapping: mapping,
+                                interpolation: interpolation, area: area, outside: outside,
+                                sourcePlane: sourcePlane, limits: limits)
+        return GrayBuffer(width: output.width, height: output.height, data: data)
+    }
+
+    static func resampleMask<Code: FixedWidthInteger & UnsignedInteger & Sendable>(
+        _ input: [Code], source: IntRect, output: IntRect, mapping: ImageMapping, interpolation: Interpolation,
+        area: Bool, outside: Code, sourcePlane: CGPath? = nil, cropToBounds: Bool = true, limits: ResampleLimits
+    ) -> [Code] {
+        var result = [Code](repeating: outside, count: output.area)
+        guard !source.isEmpty else { return result }
+        let rect: IntRect
+        if cropToBounds {
+            guard let bounds = sourcePlane.map({ mapping.rectifiedBounds(of: source, in: $0) })
+                ?? mapping.bounds(of: source) else { return result }
+            rect = output.intersection(bounds)
+        } else {
+            rect = output
         }
+        guard !rect.isEmpty else { return result }
+        let blocks = ResampleBlocks(source: source, output: rect, mapping: mapping, limits: limits)
         let method = mapping.isPixelPermutation ? .nearestNeighbor : interpolation
-        // A nonzero outside value is the baseline, with the transformed mask over it.
-        let baseline = Float(outside) / 255
-        input.data.withUnsafeBufferPointer { src in
-            result.data.withUnsafeMutableBufferPointer { dst in
-                for y in rect.minY..<rect.maxY {
-                    for x in rect.minX..<rect.maxX {
-                        let value = resampled(x: Double(x) + 0.5, y: Double(y) + 0.5, source: source,
-                                              mapping: mapping, method: method, area: area) { sx, sy in
-                            let value = Float(src[(sy - origin.y) * input.width + sx - origin.x]) / 255
-                            return SIMD4(value, 0, 0, 1)
+        let maximum = Float(Code.max)
+        let baseline = Float(outside) / maximum
+        let metal = blocks.usesMetal ? MetalImageResampler.shared : nil
+        input.withUnsafeBufferPointer { buffer in
+            nonisolated(unsafe) let src = buffer.baseAddress!
+            let sample: @Sendable (Int, Int) -> Code = { x, y in
+                let value = resampled(x: Double(x) + 0.5, y: Double(y) + 0.5, source: source,
+                                      mapping: mapping, method: method, area: area,
+                                      exact: Code.self == UInt16.self) { sx, sy in
+                    let code = src[(sy - source.y) * source.width + sx - source.x]
+                    return SIMD4(Float(code) / maximum, 0, 0, 1)
+                }
+                let gray = clamp(value.x + baseline * (1 - value.w), 0, 1)
+                return Code((gray * maximum).rounded())
+            }
+            result.withUnsafeMutableBufferPointer { dst in
+                let side = blocks.blockSide
+                for y in stride(from: rect.minY, to: rect.maxY, by: side) {
+                    for x in stride(from: rect.minX, to: rect.maxX, by: side) {
+                        let block = IntRect(x: x, y: y, width: min(side, rect.maxX - x),
+                                            height: min(side, rect.maxY - y))
+                        _ = blocks.visit(block) { destination, window in
+                            if window?.isEmpty == true { return }
+                            let samples = window.flatMap { window in
+                                metal?.renderMask(src, source: source, window: window, output: destination,
+                                                  mapping: mapping, interpolation: interpolation, area: area,
+                                                  outside: outside, repair: sample)
+                            } ?? ResampleBlocks.samples(in: destination, sample)
+                            samples.withUnsafeBufferPointer { pixels in
+                                for row in 0..<destination.height {
+                                    let i = (destination.y - output.y + row) * output.width + destination.x - output.x
+                                    (dst.baseAddress! + i).update(from: pixels.baseAddress! + row * destination.width,
+                                                                 count: destination.width)
+                                }
+                            }
                         }
-                        dst[(y - output.y) * output.width + x - output.x] = coverageByte(value.x + baseline * (1 - value.w))
                     }
                 }
             }
@@ -205,10 +219,10 @@ enum ImageResampler {
         }
         // Interior pixels need one sample. Near the transformed boundary, estimate box
         // coverage from subpixels and sample the covered portion of the footprint.
-        let nearEdge = [mapping.sourcePoint(x - 0.5, y - 0.5), mapping.sourcePoint(x + 0.5, y - 0.5),
-                        mapping.sourcePoint(x + 0.5, y + 0.5), mapping.sourcePoint(x - 0.5, y + 0.5)]
-            .contains { !inside($0) }
-        if !nearEdge { return (p, 1) }
+        if inside(mapping.sourcePoint(x - 0.5, y - 0.5)), inside(mapping.sourcePoint(x + 0.5, y - 0.5)),
+           inside(mapping.sourcePoint(x + 0.5, y + 0.5)), inside(mapping.sourcePoint(x - 0.5, y + 0.5)) {
+            return (p, 1)
+        }
         var centroid = SIMD2<Double>.zero
         var hits = 0
         for sy in 0..<4 {
@@ -280,5 +294,47 @@ enum ImageResampler {
         if x <= 1 { return ((1.5 * x - 2.5) * x) * x + 1 }
         if x < 2 { return ((-0.5 * x + 2.5) * x - 4) * x + 2 }
         return 0
+    }
+}
+
+extension RasterContent {
+    /// Convert Float32 samples only as they reach the destination tiles.
+    mutating func writeResampledFloats(_ pixels: UnsafeBufferPointer<SIMD4<Float>>, stride: Int, in rect: IntRect) {
+        if surface.format == .rgba32f {
+            writeFloatPixels(pixels, stride: stride, in: rect)
+            return
+        }
+        let format = surface.format
+        let local = rect.offset(by: .zero - offset)
+        let coords = TiledSurface.tileCoords(covering: local)
+        nonisolated(unsafe) let source = pixels.baseAddress!
+        _ = surface.editIndependentTiles(at: coords, lanes: min(8, max(1, coords.count / 4))) { coord, bytes in
+            let tile = TiledSurface.tileRect(coord)
+            let hit = tile.intersection(local)
+            var changed = false
+            for y in hit.minY..<hit.maxY {
+                let row = source + (y - local.y) * stride + hit.x - local.x
+                var index = (y - tile.y) * Tile.size + hit.x - tile.x
+                for x in 0..<hit.width {
+                    var bits: UInt64 = 0
+                    withUnsafeMutableBytes(of: &bits) {
+                        PixelConversion.write(row[x], to: $0.baseAddress!, at: 0, format: format)
+                    }
+                    let destination = bytes + index * format.bytesPerPixel
+                    if format == .rgba8 {
+                        let code = UInt32(truncatingIfNeeded: bits)
+                        if destination.load(as: UInt32.self) != code {
+                            destination.storeBytes(of: code, as: UInt32.self)
+                            changed = true
+                        }
+                    } else if destination.load(as: UInt64.self) != bits {
+                        destination.storeBytes(of: bits, as: UInt64.self)
+                        changed = true
+                    }
+                    index += 1
+                }
+            }
+            return changed
+        }
     }
 }

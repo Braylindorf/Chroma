@@ -1,15 +1,23 @@
 import ChromaCore
+import Dispatch
 import Metal
 import simd
 
-/// GPU path for dense image operations. The CPU sampler handles sparse surfaces and Metal failures.
+/// Samples bounded source windows on the GPU.
 final class MetalImageResampler: @unchecked Sendable {
     static let shared = MetalImageResampler()
-    static let contiguousPixelLimit = 16_777_216
     private static let floatPipeline: (any MTLComputePipelineState)? = {
         guard let resampler = shared, let function = resampler.library.makeFunction(name: "warpFloatRGBA") else { return nil }
         return try? resampler.device.makeComputePipelineState(function: function)
     }()
+
+    private static let wordMaskPipeline = makePipeline("warpWordMask")
+    private static let wordAreaPipeline = makePipeline("warpWordArea")
+
+    private static func makePipeline(_ name: String) -> (any MTLComputePipelineState)? {
+        guard let resampler = shared, let function = resampler.library.makeFunction(name: name) else { return nil }
+        return try? resampler.device.makeComputePipelineState(function: function)
+    }
 
     private let device: any MTLDevice
     private let queue: any MTLCommandQueue
@@ -40,90 +48,55 @@ final class MetalImageResampler: @unchecked Sendable {
         var area: UInt32
         var permutation: UInt32
         var outside: UInt32
-        var firstRow: UInt32
+        var flagsPerRow: UInt32
     }
 
     func render(_ pixels: PixelBuffer, source: IntRect, output: IntRect, mapping: ImageMapping,
-                interpolation: Interpolation, area: Bool) -> PixelBuffer? {
+                interpolation: Interpolation, area: Bool,
+                repair: @Sendable (Int, Int) -> SIMD4<Float>) -> PixelBuffer? {
         guard let input = upload(pixels.data),
               let result = device.makeBuffer(length: output.area * PixelBuffer.bytesPerPixel, options: .storageModeShared),
-              dispatch(source: source, output: output, mapping: mapping,
+              let flags = dispatch(source: source, output: output, mapping: mapping,
                        interpolation: interpolation, area: area, outside: 0, pipeline: rgbaPipeline,
-                       firstRow: 0, rows: output.height, bind: { encoder in
+                       bind: { encoder in
                            encoder.setBuffer(input, offset: 0, index: 0)
                            encoder.setBuffer(result, offset: 0, index: 1)
                        }) else { return nil }
+        let pixels = result.contents().assumingMemoryBound(to: SIMD4<Float16>.self)
+        repairSamples(flags, pixels: pixels, output: output, stride: output.width) { simd_half(repair($0, $1)) }
         return readPixels(result, width: output.width, height: output.height)
     }
 
-    func renderRaster(_ pixels: PixelBuffer, source: IntRect, output: IntRect, mapping: ImageMapping,
-                      interpolation: Interpolation, area: Bool, format: PixelFormat) -> RasterContent? {
-        if output.area <= Self.contiguousPixelLimit {
-            return render(pixels, source: source, output: output, mapping: mapping, interpolation: interpolation,
-                          area: area).map { RasterContent(buffer: $0, at: output.origin, format: format) }
-        }
-        // Reuse about 16 MiB of scratch, rounded to whole tile rows. Keep the last partial band
-        // inside the original output bounds and sample with the same mapping across band edges.
-        let rowsPerBand = max(1, 2_097_152 / (output.width * Tile.size)) * Tile.size
-        guard let input = upload(pixels.data),
-              let result = device.makeBuffer(length: output.width * rowsPerBand * PixelBuffer.bytesPerPixel,
-                                             options: .storageModeShared) else { return nil }
-        var raster = RasterContent(format: format, at: output.origin)
-        for firstRow in stride(from: 0, to: output.height, by: rowsPerBand) {
-            let rows = min(rowsPerBand, output.height - firstRow)
-            guard dispatch(source: source, output: output, mapping: mapping,
-                           interpolation: interpolation, area: area, outside: 0, pipeline: rgbaPipeline,
-                           firstRow: firstRow, rows: rows, bind: { encoder in
-                               encoder.setBuffer(input, offset: 0, index: 0)
-                               encoder.setBuffer(result, offset: 0, index: 1)
-                           }) else { return nil }
-            let band = readPixels(result, width: output.width, height: rows)
-            raster.write(band, atDocument: IntPoint(x: output.x, y: output.y + firstRow))
-        }
-        return raster
-    }
-
-    func renderFloatRaster(_ raster: RasterContent, source: IntRect, output: IntRect, mapping: ImageMapping,
-                           interpolation: Interpolation, area: Bool, shouldContinue: () -> Bool) -> RasterContent? {
-        let textureLimit = 16_384
-        guard shouldContinue(), max(source.width, source.height, output.width) <= textureLimit,
-              let pipeline = Self.floatPipeline,
+    func renderFloats(_ raster: RasterContent, source: IntRect, output: IntRect, mapping: ImageMapping,
+                      interpolation: Interpolation, area: Bool, into result: inout RasterContent,
+                      repair: @Sendable (Int, Int) -> SIMD4<Float>) -> Bool {
+        guard let pipeline = Self.floatPipeline,
               let input = device.makeTexture(descriptor: floatTextureDescriptor(width: source.width, height: source.height,
-                                                                                usage: .shaderRead)) else { return nil }
+                                                                                usage: .shaderRead)) else { return false }
         let bytesPerPixel = MemoryLayout<SIMD4<Float>>.stride
         raster.readFloatPixels(in: source).withUnsafeBytes { pixels in
-            if let base = pixels.baseAddress {
-                input.replace(region: MTLRegionMake2D(0, 0, source.width, source.height), mipmapLevel: 0,
-                              withBytes: base, bytesPerRow: source.width * bytesPerPixel)
-            }
+            input.replace(region: MTLRegionMake2D(0, 0, source.width, source.height), mipmapLevel: 0,
+                          withBytes: pixels.baseAddress!, bytesPerRow: source.width * bytesPerPixel)
         }
-
-        // Reuse a bounded Float32 output texture, keeping tile boundaries aligned across bands.
         let alignment = device.minimumLinearTextureAlignment(for: .rgba32Float)
-        guard alignment > 0 else { return nil }
+        guard alignment > 0 else { return false }
         let rowBytes = (output.width * bytesPerPixel + alignment - 1) / alignment * alignment
-        let rowsPerBand = min(output.height, textureLimit, max(1, (16 << 20) / (rowBytes * Tile.size)) * Tile.size)
-        let descriptor = floatTextureDescriptor(width: output.width, height: rowsPerBand, usage: .shaderWrite)
+        let descriptor = floatTextureDescriptor(width: output.width, height: output.height, usage: .shaderWrite)
         descriptor.allowGPUOptimizedContents = false
-        guard let buffer = device.makeBuffer(length: rowBytes * rowsPerBand, options: .storageModeShared),
-              let band = buffer.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: rowBytes) else { return nil }
-        let rowStride = rowBytes / bytesPerPixel
-        let base = buffer.contents().assumingMemoryBound(to: SIMD4<Float>.self)
-        var result = RasterContent(format: .rgba32f, at: output.origin)
-        for firstRow in stride(from: 0, to: output.height, by: rowsPerBand) {
-            let rows = min(rowsPerBand, output.height - firstRow)
-            guard shouldContinue(),
-                  dispatch(source: source, output: output, mapping: mapping, interpolation: interpolation,
-                           area: area, outside: 0, pipeline: pipeline, firstRow: firstRow, rows: rows, bind: { encoder in
-                               encoder.setTexture(input, index: 0)
-                               encoder.setTexture(band, index: 1)
-                           }),
-                  shouldContinue() else { return nil }
-            let rect = IntRect(x: output.x, y: output.y + firstRow, width: output.width, height: rows)
-            let pixels = UnsafeBufferPointer(start: base, count: rowStride * rows)
-            result.writeFloatPixels(pixels, stride: rowStride, in: rect)
-        }
-        return result
+        guard let buffer = device.makeBuffer(length: rowBytes * output.height, options: .storageModeShared),
+              let target = buffer.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: rowBytes),
+              let flags = dispatch(source: source, output: output, mapping: mapping,
+                       interpolation: interpolation, area: area, outside: 0, pipeline: pipeline,
+                       bind: { encoder in
+                           encoder.setTexture(input, index: 0)
+                           encoder.setTexture(target, index: 1)
+                       }) else { return false }
+        let stride = rowBytes / bytesPerPixel
+        let pointer = buffer.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        repairSamples(flags, pixels: pointer, output: output, stride: stride, sample: repair)
+        let pixels = UnsafeBufferPointer(start: pointer, count: stride * output.height)
+        result.writeResampledFloats(pixels, stride: stride, in: output)
+        return true
     }
 
     private func floatTextureDescriptor(width: Int, height: Int, usage: MTLTextureUsage) -> MTLTextureDescriptor {
@@ -140,18 +113,69 @@ final class MetalImageResampler: @unchecked Sendable {
         return PixelBuffer(width: width, height: height, data: Array(components))
     }
 
-    func renderGray(_ mask: GrayBuffer, source: IntRect, output: IntRect, mapping: ImageMapping,
-                    interpolation: Interpolation, area: Bool, outside: UInt8) -> GrayBuffer? {
-        guard let input = upload(mask.data),
-              let result = device.makeBuffer(length: output.area, options: .storageModeShared),
-              dispatch(source: source, output: output, mapping: mapping,
-                       interpolation: interpolation, area: area, outside: outside, pipeline: grayPipeline,
-                       firstRow: 0, rows: output.height, bind: { encoder in
-                           encoder.setBuffer(input, offset: 0, index: 0)
-                           encoder.setBuffer(result, offset: 0, index: 1)
+    func renderMask<Code: FixedWidthInteger & UnsignedInteger>(
+        _ mask: UnsafePointer<Code>, source: IntRect, window: IntRect, output: IntRect, mapping: ImageMapping,
+        interpolation: Interpolation, area: Bool, outside: Code, repair: @Sendable (Int, Int) -> Code
+    ) -> [Code]? {
+        let byteCount = MemoryLayout<Code>.stride
+        guard let pipeline = byteCount == 1 ? grayPipeline : Self.wordMaskPipeline,
+              let input = device.makeBuffer(length: window.area * byteCount, options: .storageModeShared),
+              let target = device.makeBuffer(length: output.area * byteCount, options: .storageModeShared)
+        else { return nil }
+        let packed = input.contents().assumingMemoryBound(to: Code.self)
+        for y in 0..<window.height {
+            let start = (window.y - source.y + y) * source.width + window.x - source.x
+            (packed + y * window.width).initialize(from: mask + start, count: window.width)
+        }
+        guard let flags = dispatch(source: window, output: output, mapping: mapping, interpolation: interpolation,
+                       area: area, outside: UInt32(outside), pipeline: pipeline, bind: {
+                           $0.setBuffer(input, offset: 0, index: 0)
+                           $0.setBuffer(target, offset: 0, index: 1)
                        }) else { return nil }
-        let data = UnsafeBufferPointer(start: result.contents().assumingMemoryBound(to: UInt8.self), count: output.area)
-        return GrayBuffer(width: output.width, height: output.height, data: Array(data))
+        let pixels = target.contents().assumingMemoryBound(to: Code.self)
+        repairSamples(flags, pixels: pixels, output: output, stride: output.width, sample: repair)
+        let data = UnsafeBufferPointer(start: pixels, count: output.area)
+        return Array(data)
+    }
+
+    func renderExactArea(_ raster: RasterContent, source: IntRect, output: IntRect, mapping: ImageMapping,
+                         interpolation: Interpolation, repair: @Sendable (Int, Int) -> SIMD4<UInt16>,
+                         write: (UnsafeRawPointer) -> Void) -> Bool {
+        let bytes = MemoryLayout<SIMD4<UInt16>>.stride
+        guard let pipeline = Self.wordAreaPipeline,
+              let input = device.makeBuffer(length: source.area * bytes, options: .storageModeShared),
+              let target = device.makeBuffer(length: output.area * bytes, options: .storageModeShared) else { return false }
+        _ = raster.copyExact16Words(in: source, to: input.contents(), detectVisibility: false)
+        guard let flags = dispatch(source: source, output: output, mapping: mapping, interpolation: interpolation,
+                       area: true, outside: 0, pipeline: pipeline, bind: {
+                           $0.setBuffer(input, offset: 0, index: 0)
+                           $0.setBuffer(target, offset: 0, index: 1)
+                       }) else { return false }
+        let words = target.contents().assumingMemoryBound(to: SIMD4<UInt16>.self)
+        repairSamples(flags, pixels: words, output: output, stride: output.width, sample: repair)
+        write(words)
+        return true
+    }
+
+    /// A scale by a whole fraction puts every Nearest Neighbor sample on a boundary, so there can be as many as pixels.
+    private func repairSamples<Pixel>(_ flags: any MTLBuffer, pixels: UnsafeMutablePointer<Pixel>,
+                                      output: IntRect, stride pitch: Int, sample: @Sendable (Int, Int) -> Pixel) {
+        // Each lane writes rows of its own.
+        nonisolated(unsafe) let pixels = pixels
+        nonisolated(unsafe) let words = flags.contents().assumingMemoryBound(to: UInt32.self)
+        let wordsPerRow = (output.width + 31) / 32, lanes = min(8, max(1, output.height / 32))
+        DispatchQueue.concurrentPerform(iterations: lanes) { lane in
+            for y in stride(from: lane, to: output.height, by: lanes) {
+                for i in 0..<wordsPerRow {
+                    var bits = words[y * wordsPerRow + i]
+                    while bits != 0 {
+                        let x = i * 32 + bits.trailingZeroBitCount
+                        pixels[y * pitch + x] = sample(output.x + x, output.y + y)
+                        bits &= bits - 1
+                    }
+                }
+            }
+        }
     }
 
     private func upload<Element>(_ values: [Element]) -> (any MTLBuffer)? {
@@ -161,10 +185,15 @@ final class MetalImageResampler: @unchecked Sendable {
     }
 
     private func dispatch(source: IntRect, output: IntRect,
-                          mapping: ImageMapping, interpolation: Interpolation, area: Bool, outside: UInt8,
-                          pipeline: any MTLComputePipelineState, firstRow: Int, rows: Int,
-                          bind: (any MTLComputeCommandEncoder) -> Void) -> Bool {
-        guard let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else { return false }
+                          mapping: ImageMapping, interpolation: Interpolation, area: Bool, outside: UInt32,
+                          pipeline: any MTLComputePipelineState,
+                          bind: (any MTLComputeCommandEncoder) -> Void) -> (any MTLBuffer)? {
+        let flagsPerRow = (output.width + 31) / 32
+        let flagBytes = flagsPerRow * output.height * MemoryLayout<UInt32>.stride
+        guard let flags = device.makeBuffer(length: flagBytes, options: .storageModeShared),
+              let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder()
+        else { return nil }
+        memset(flags.contents(), 0, flagBytes)
         let toDocument = ImageMapping(CGAffineTransform(translationX: Double(output.x), y: Double(output.y))).forward
         let toSource = ImageMapping(CGAffineTransform(translationX: -Double(source.x), y: -Double(source.y))).forward
         let local = toSource * mapping.inverse * toDocument
@@ -177,20 +206,21 @@ final class MetalImageResampler: @unchecked Sendable {
         var params = Parameters(column0: floatColumn(local.columns.0), column1: floatColumn(local.columns.1),
                                 column2: floatColumn(local.columns.2),
                                 sizes: SIMD4(UInt32(source.width), UInt32(source.height),
-                                             UInt32(output.width), UInt32(rows)),
+                                             UInt32(output.width), UInt32(output.height)),
                                 method: method, area: area ? 1 : 0, permutation: mapping.isPixelPermutation ? 1 : 0,
-                                outside: UInt32(outside), firstRow: UInt32(firstRow))
+                                outside: outside, flagsPerRow: UInt32(flagsPerRow))
         encoder.setComputePipelineState(pipeline)
         bind(encoder)
         encoder.setBytes(&params, length: MemoryLayout<Parameters>.stride, index: 2)
+        encoder.setBuffer(flags, offset: 0, index: 3)
         let width = pipeline.threadExecutionWidth
         let height = max(1, min(8, pipeline.maxTotalThreadsPerThreadgroup / width))
-        encoder.dispatchThreads(MTLSize(width: output.width, height: rows, depth: 1),
+        encoder.dispatchThreads(MTLSize(width: output.width, height: output.height, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: width, height: height, depth: 1))
         encoder.endEncoding()
         command.commit()
         command.waitUntilCompleted()
-        return command.status == .completed
+        return command.status == .completed ? flags : nil
     }
 
     private static let source = """
@@ -200,7 +230,7 @@ final class MetalImageResampler: @unchecked Sendable {
     struct Parameters {
         float4 column0, column1, column2;
         uint4 sizes;
-        uint method, area, permutation, outside, firstRow;
+        uint method, area, permutation, outside, flagsPerRow;
     };
 
     float2 sourcePoint(float2 p, constant Parameters &u) {
@@ -214,6 +244,12 @@ final class MetalImageResampler: @unchecked Sendable {
 
     float4 decoded(half4 value) { return float4(value); }
     float4 decoded(uchar value) { return float4(float(value) / 255.0f, 0.0f, 0.0f, 1.0f); }
+
+    float4 decoded(ushort value) { return float4(float(value) / 65535.0f, 0.0f, 0.0f, 1.0f); }
+    float4 decoded(ushort4 value) {
+        float4 straight = float4(value) / 65535.0f;
+        return straight * float4(straight.aaa, 1.0f);
+    }
 
     template<typename Pixel>
     float4 texel(device const Pixel *pixels, int2 p, uint2 size) {
@@ -232,8 +268,14 @@ final class MetalImageResampler: @unchecked Sendable {
         return 0.0f;
     }
 
+    float4 cubicWeights(float t) {
+        float u = 1.0f - t;
+        return float4(-0.5f * t * u * u, u * (1.0f + t - 1.5f * t * t),
+                       t * (1.0f + u - 1.5f * u * u), -0.5f * u * t * t);
+    }
+
     template<typename Pixels>
-    float4 sampleAt(Pixels pixels, float2 p, uint2 size, uint method) {
+    float4 sampleAt(Pixels pixels, float2 p, uint2 size, uint method, bool exact) {
         if (method == 0) return texel(pixels, int2(floor(p)), size);
         float2 centered = p - 0.5f;
         int2 base = int2(floor(centered));
@@ -244,10 +286,12 @@ final class MetalImageResampler: @unchecked Sendable {
             return mix(a, b, f.y);
         }
         float4 value = 0.0f, lo = INFINITY, hi = -INFINITY;
+        float4 wx = cubicWeights(f.x), wy = cubicWeights(f.y);
         for (int y = -1; y <= 2; ++y) {
             for (int x = -1; x <= 2; ++x) {
                 float4 c = texel(pixels, base + int2(x, y), size);
-                value += c * cubic(float(x) - f.x) * cubic(float(y) - f.y);
+                if (exact) value = fma(c, wx[x + 1] * wy[y + 1], value);
+                else value += c * cubic(float(x) - f.x) * cubic(float(y) - f.y);
                 lo = min(lo, c);
                 hi = max(hi, c);
             }
@@ -273,54 +317,103 @@ final class MetalImageResampler: @unchecked Sendable {
         return color;
     }
 
+    // A probe on a boundary can change coverage by 1/16 if its coordinate
+    // rounds across the boundary in Float32. Re-evaluate these probes in Double.
+    bool ambiguousEdge(float2 p, float2 size, float margin) {
+        return all(p >= -margin) && all(p <= size + margin)
+            && any(min(abs(p), abs(size - p)) <= margin);
+    }
+
+    bool ambiguousNearest(float2 p) {
+        return any(abs(p - rint(p)) < 0.002f);
+    }
+
+    void requestRepair(device atomic_uint *flags, constant Parameters &u, uint2 tid) {
+        atomic_fetch_or_explicit(flags + tid.y * u.flagsPerRow + tid.x / 32,
+                                 1u << (tid.x % 32), memory_order_relaxed);
+    }
+
     template<typename Pixels>
-    float4 warp(Pixels pixels, constant Parameters &u, uint2 tid) {
+    float4 warp(Pixels pixels, constant Parameters &u, uint2 tid, device atomic_uint *flags, bool exact = false) {
         float2 p = float2(tid) + 0.5f;
         float2 source = sourcePoint(p, u);
         float2 size = float2(u.sizes.xy);
         if (u.permutation) {
-            return inside(source, size) ? sampleAt(pixels, source, u.sizes.xy, 0) : float4(0);
+            return inside(source, size) ? sampleAt(pixels, source, u.sizes.xy, 0, exact) : float4(0);
         }
         float2 tl = sourcePoint(p - 0.5f, u), br = sourcePoint(p + 0.5f, u);
         if (u.area && any((br - tl) > 1.00001f)) {
             return areaSample(pixels, tl, br, u.sizes.xy);
         }
-        if (inside(tl, size) && inside(br, size)
-            && inside(sourcePoint(p + float2(-0.5f, 0.5f), u), size)
-            && inside(sourcePoint(p + float2(0.5f, -0.5f), u), size)) {
-            return sampleAt(pixels, source, u.sizes.xy, u.method);
+        float2 bl = sourcePoint(p + float2(-0.5f, 0.5f), u);
+        float2 tr = sourcePoint(p + float2(0.5f, -0.5f), u);
+        const float margin = 0.002f;
+        float2 low = min(min(tl, br), min(bl, tr));
+        float2 high = max(max(tl, br), max(bl, tr));
+        if (any(high < -margin) || any(low > size + margin)) return float4(0);
+        if (all(low > margin) && all(high < size - margin)) {
+            if (u.method == 0 && ambiguousNearest(source)) requestRepair(flags, u, tid);
+            return sampleAt(pixels, source, u.sizes.xy, u.method, exact);
         }
         float2 sum = 0.0f;
+        bool repair = false;
         uint hits = 0;
         for (uint y = 0; y < 4; ++y) {
             for (uint x = 0; x < 4; ++x) {
                 float2 q = sourcePoint(p + (float2(x, y) - 1.5f) / 4.0f, u);
                 if (inside(q, size)) { sum += q; ++hits; }
+                repair |= ambiguousEdge(q, size, margin);
             }
         }
-        return hits ? sampleAt(pixels, sum / float(hits), u.sizes.xy, u.method) * (float(hits) / 16.0f)
+        if (repair || (hits && u.method == 0 && ambiguousNearest(sum / float(hits)))) {
+            requestRepair(flags, u, tid);
+        }
+        return hits ? sampleAt(pixels, sum / float(hits), u.sizes.xy, u.method, exact) * (float(hits) / 16.0f)
                     : float4(0);
     }
 
     kernel void warpRGBA(device const half4 *pixels [[buffer(0)]], device half4 *output [[buffer(1)]],
-                         constant Parameters &u [[buffer(2)]], uint2 tid [[thread_position_in_grid]]) {
+                         constant Parameters &u [[buffer(2)]], device atomic_uint *flags [[buffer(3)]],
+                         uint2 tid [[thread_position_in_grid]]) {
         if (any(tid >= u.sizes.zw)) return;
-        output[tid.y * u.sizes.z + tid.x] = half4(warp(pixels, u, tid + uint2(0, u.firstRow)));
+        output[tid.y * u.sizes.z + tid.x] = half4(warp(pixels, u, tid, flags));
     }
 
     kernel void warpFloatRGBA(texture2d<float, access::read> pixels [[texture(0)]],
                               texture2d<float, access::write> output [[texture(1)]],
-                              constant Parameters &u [[buffer(2)]], uint2 tid [[thread_position_in_grid]]) {
+                              constant Parameters &u [[buffer(2)]], device atomic_uint *flags [[buffer(3)]],
+                         uint2 tid [[thread_position_in_grid]]) {
         if (any(tid >= u.sizes.zw)) return;
-        output.write(warp(pixels, u, tid + uint2(0, u.firstRow)), tid);
+        output.write(warp(pixels, u, tid, flags), tid);
     }
 
     kernel void warpGray(device const uchar *pixels [[buffer(0)]], device uchar *output [[buffer(1)]],
-                         constant Parameters &u [[buffer(2)]], uint2 tid [[thread_position_in_grid]]) {
+                         constant Parameters &u [[buffer(2)]], device atomic_uint *flags [[buffer(3)]],
+                         uint2 tid [[thread_position_in_grid]]) {
         if (any(tid >= u.sizes.zw)) return;
-        float4 value = warp(pixels, u, tid);
+        float4 value = warp(pixels, u, tid, flags);
         float gray = saturate(value.x + (float(u.outside) / 255.0f) * (1.0f - value.w));
         output[tid.y * u.sizes.z + tid.x] = uchar(gray * 255.0f + 0.5f);
+    }
+
+    kernel void warpWordMask(device const ushort *pixels [[buffer(0)]], device ushort *output [[buffer(1)]],
+                             constant Parameters &u [[buffer(2)]], device atomic_uint *flags [[buffer(3)]],
+                         uint2 tid [[thread_position_in_grid]]) {
+        if (any(tid >= u.sizes.zw)) return;
+        float4 value = warp(pixels, u, tid, flags, true);
+        float gray = saturate(value.x + (float(u.outside) / 65535.0f) * (1.0f - value.w));
+        output[tid.y * u.sizes.z + tid.x] = ushort(gray * 65535.0f + 0.5f);
+    }
+
+    kernel void warpWordArea(device const ushort4 *pixels [[buffer(0)]], device ushort4 *output [[buffer(1)]],
+                             constant Parameters &u [[buffer(2)]], device atomic_uint *flags [[buffer(3)]],
+                         uint2 tid [[thread_position_in_grid]]) {
+        if (any(tid >= u.sizes.zw)) return;
+        float4 value = warp(pixels, u, tid, flags, true);
+        ushort alpha = ushort(saturate(value.a) * 65535.0f + 0.5f);
+        output[tid.y * u.sizes.z + tid.x] = alpha
+            ? ushort4(ushort3(saturate(value.rgb / value.a) * 65535.0f + 0.5f), alpha)
+            : ushort4(0);
     }
     """
 }

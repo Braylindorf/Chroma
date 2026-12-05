@@ -8,17 +8,18 @@ struct ImageResamplerPrecisionTests {
     private let precise = SIMD4<Float>(0.5003, -0.032003, 2.0005, 0.81257)
     private let alternate = SIMD4<Float>(0.10002, -0.015601, 90_001.25, 0.50017)
 
-    @Test func metalFloat32TexturesPreserveNativeValuesAcrossBands() throws {
+    @Test func metalFloat32TexturesPreserveNativeValuesAcrossBlocks() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
-        let gpu = try #require(MetalImageResampler.shared)
+        _ = try #require(MetalImageResampler.shared)
         let input = IntRect(x: -12, y: 17, width: 2, height: 2)
         let output = IntRect(x: 0, y: 0, width: 4097, height: 301)
         var raster = RasterContent(format: .rgba32f, at: input.origin)
         raster.writeFloatPixels([precise, alternate, precise, alternate], in: input, selection: nil)
         let scale = CGAffineTransform(translationX: 12, y: -17)
             .concatenating(CGAffineTransform(scaleX: 2048.5, y: 150.5))
-        let warped = try #require(gpu.renderFloatRaster(raster, source: input, output: output, mapping: ImageMapping(scale),
-                                                       interpolation: .nearestNeighbor, area: false, shouldContinue: { true }))
+        let warped = try #require(ImageResampler.raster(raster, source: input, mapping: ImageMapping(scale),
+                                                        interpolation: .nearestNeighbor, clip: output,
+                                                        limits: ResampleLimits(tilesPerSide: 1)))
         #expect(warped.surface.format == .rgba32f)
         #expect(warped.pixel(atDocument: IntPoint(x: 2047, y: 255)) == precise)
         #expect(warped.pixel(atDocument: IntPoint(x: 2049, y: 256)) == alternate)
@@ -35,9 +36,10 @@ struct ImageResamplerPrecisionTests {
         let source = try #require(raster.contentBounds())
         let clip = IntRect(x: origin.x, y: origin.y, width: 3, height: 1)
         let mapping = ImageMapping(CGAffineTransform(translationX: 0.25, y: 0))
-        // The off-canvas tile makes the layer too sparse for the contiguous Metal path.
+        // The clip covers only one of the two far-separated tiles.
         let moved = try #require(ImageResampler.raster(raster, source: source, mapping: mapping,
-                                                       interpolation: .bilinear, clip: clip))
+                                                       interpolation: .bilinear, clip: clip,
+                                                       limits: ResampleLimits(usesMetal: false)))
         let expected = precise * 0.25 + alternate * 0.75
         #expect(moved.pixel(atDocument: IntPoint(x: origin.x + 1, y: origin.y)) == expected)
         #expect(moved.surface.tiles.count == 1)

@@ -195,9 +195,14 @@ import Testing
         let gpu = try #require(MetalImageResampler.shared)
         let input = PixelBuffer(width: 2, height: 2, fill: selectionRed)
         let output = IntRect(x: 0, y: 0, width: 4, height: 4)
+        let repair: @Sendable (Int, Int) -> SIMD4<Float> = { _, _ in
+            Issue.record("This scale should sample entirely on Metal.")
+            return .zero
+        }
         let rendered = try #require(gpu.render(input, source: input.bounds, output: output,
                                                mapping: ImageMapping(CGAffineTransform(scaleX: 2, y: 2)),
-                                               interpolation: .bicubic, area: false))
+                                               interpolation: .bicubic, area: false,
+                                               repair: repair))
         #expect(rendered == PixelBuffer(width: 4, height: 4, fill: selectionRed))
     }
 }
