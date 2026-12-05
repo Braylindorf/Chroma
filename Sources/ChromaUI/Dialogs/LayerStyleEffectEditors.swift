@@ -1,4 +1,4 @@
-// The settings pane for Blending Options and each of the nine effects. Sizes are
+// The settings pane for Blending Options and each effect. Sizes are
 // in px, percentages show as 0…100 and angles are in degrees.
 import ChromaCore
 import SwiftUI
@@ -30,6 +30,8 @@ private struct StyleSlider: View {
     var precision = 0
     var unit = ""
     var scale: SliderScale = .linear
+    /// What the value does, for the slider and the field.
+    var help = ""
 
     var body: some View {
         let step = pow(10, -Double(precision))
@@ -42,7 +44,9 @@ private struct StyleSlider: View {
                        precision: precision)
                 .frame(width: labelWidth, alignment: .leading)
             ChromaSlider(value: q, range: range, step: step, scale: scale, accessibilityName: label)
+                .help(help)
             NumericField(value: q, range: range, precision: precision, unit: unit, step: step, width: 72, accessibilityName: label)
+                .help(help)
         }
         .frame(minHeight: Theme.hitMin)
         .accessibilityElement(children: .contain)
@@ -129,6 +133,12 @@ struct EffectSettingsEditor: View {
             case .satin: SatinEditor(e: editor.effect(\.satin, SatinEffect()))
             case .colorOverlay: ColorOverlayEditor(e: editor.effect(\.colorOverlay, ColorOverlayEffect()))
             case .gradientOverlay: GradientOverlayEditor(e: editor.effect(\.gradientOverlay, GradientOverlayEffect()))
+            case .patternOverlay:
+                if let overlay = editor.patternOverlay {
+                    PatternOverlayEditor(e: overlay)
+                } else if let reason = editor.patternProblem {
+                    EmptyNote(text: reason)
+                }
             case .stroke: StrokeEditor(e: editor.effect(\.stroke, StrokeEffect()))
             }
         }
@@ -360,6 +370,19 @@ private struct GradientOverlayEditor: View {
             }
             AngleRow(angle: $e.angle, labelWidth: labelWidth)
             StyleSlider(label: "Scale", value: percent($e.scale), range: 10...150, unit: "%")
+        }
+    }
+}
+
+private struct PatternOverlayEditor: View {
+    @Binding var e: PatternOverlayEffect
+    var body: some View {
+        StyleGroup(title: "Pattern") {
+            blendRow($e.blendMode)
+            StyleSlider(label: "Opacity", value: percent($e.opacity), range: 0...100, unit: "%", help: "How strongly the pattern covers the layer")
+            PatternFillControls(fill: $e.fill, labelWidth: labelWidth, indent: labelWidth + Theme.space3) { scale in
+                StyleSlider(label: "Scale", value: scale, range: PatternScale.range, unit: "%", scale: PatternScale.slider, help: PatternScale.help)
+            }
         }
     }
 }

@@ -45,7 +45,9 @@ the same viewport, and the same brush gesture.
 
 `--filter FillSliderDrag` with the same setting drags the Scale slider of a Gradient Fill and of a Pattern Fill in
 Properties on a 1-megapixel and a 12-megapixel document. Each `GRADIENT_DRAG` and `PATTERN_DRAG` row reports the canvas size, then the median and 95th percentile of the main
-thread's time per event and the median viewport frame, in milliseconds.
+thread's time per event and the median viewport frame, in milliseconds. `--filter patternOverlaySliderDrag` drags Scale
+in the Layer Style dialog on a 12-megapixel layer, in turns for Gradient Overlay and for Pattern Overlay with a 1-megapixel
+pattern. Its `OVERLAY_DRAG` rows report the effect, then the same three times.
 
 ## PSD and Lab files
 

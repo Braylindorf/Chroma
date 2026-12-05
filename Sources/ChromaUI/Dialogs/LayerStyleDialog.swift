@@ -46,7 +46,7 @@ struct LayerStyleDialog: View {
 
 // MARK: - Effect list
 
-/// Blending Options and the nine effects. One focus stop: ↑/↓ move, Space switches the selected effect.
+/// Blending Options and the effects. One focus stop: ↑/↓ move, Space switches the selected effect.
 struct LayerStyleEffectList: View {
     @Bindable var editor: LayerStyleEditor
     @FocusState private var focused: Bool
@@ -65,7 +65,7 @@ struct LayerStyleEffectList: View {
                                   if on { editor.page = .effect(k) }
                               }),
                               isSelected: editor.page == .effect(k)) { editor.page = .effect(k) }
-                    .disabled(because: editor.effectsProblem)
+                    .disabled(because: editor.problem(with: k))
             }
             Spacer(minLength: 0)
         }
@@ -133,7 +133,7 @@ private struct EffectCheckbox: View {
     @Binding var isOn: Bool
     var name: String
     @State private var hovering = false
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.disabledReason) private var disabledReason
 
     var body: some View {
         Toggle(name, isOn: $isOn)
@@ -141,7 +141,7 @@ private struct EffectCheckbox: View {
             .labelsHidden()
             .onHover { hovering = $0 }
             .accessibilityLabel(name)
-            .help(isOn ? "Turn \(name) off" : "Turn \(name) on")
+            .help(disabledReason ?? (isOn ? "Turn \(name) off" : "Turn \(name) on"))
     }
 }
 
@@ -216,6 +216,7 @@ struct LayerStylePane: View {
                         .help("Go back to the saved default settings for \(k.displayName)")
                     Spacer()
                 }
+                .disabled(because: k == .patternOverlay ? editor.patternProblem : editor.problem(with: k))
                 .padding(.top, Theme.space2)
             }
         }

@@ -980,6 +980,35 @@ import Testing
         }
     }
 
+    /// Layer ▸ Layer Style ▸ Pattern Overlay follows the library and the active layer, which needs no preset for one it has.
+    @Test func patternOverlayNeedsAPatternOrALayerThatHasOne() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let app = AppModel.shared, store = PatternPresetStore(defaults: TestDefaults.make("menu-overlays")), path = "Layer ▸ Layer Style ▸ Pattern Overlay…"
+                app.patternStore = store
+                let s = app.createDocument(.init(size: .init(width: 4, height: 4)))
+                app.activeSession = s
+                await bar.expect("with a pattern") { bar.item(path)?.isEnabled == true && bar.item(path)?.toolTip?.isEmpty != false }
+                for pattern in store.patterns { store.delete(id: pattern.id) }
+                await bar.expect("without one it says why") {
+                    bar.item(path)?.isEnabled == false && bar.item(path)?.toolTip == "Define a pattern first." && bar.isEnabled("Layer", "Layer Style", "Gradient Overlay…")
+                }
+                guard let id = s.document.activeLayerID else { Issue.record("no layer"); return }
+                var style = LayerStyle()
+                style.patternOverlay = PatternOverlayEffect(pattern: Pattern.builtInPresets[0])
+                s.setLayerStyle(id, style, commit: "Layer Style")
+                await bar.expect("the layer has one") { bar.item(path)?.isEnabled == true }
+                bar.choose(path)
+                #expect(s.activeDialog == .layerStyle(id))
+                s.activeDialog = nil
+                s.clearLayerStyle()
+                await bar.expect("it has none again") { bar.item(path)?.isEnabled == false }
+                store.restoreDefaults()
+                await bar.expect("and is back with a pattern") { bar.item(path)?.isEnabled == true }
+            }
+        }
+    }
+
     /// Keystrokes change none of the menus' answers once the first one can be undone, so they refresh and rebuild nothing.
     @Test func typingInTheInlineEditorLeavesTheMenusAlone() async {
         await #expect(processExitsWith: .success) {

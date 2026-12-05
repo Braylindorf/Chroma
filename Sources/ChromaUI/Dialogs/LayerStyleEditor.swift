@@ -14,6 +14,7 @@ extension BevelEmbossEffect: LayerEffectSettings {}
 extension SatinEffect: LayerEffectSettings {}
 extension ColorOverlayEffect: LayerEffectSettings {}
 extension GradientOverlayEffect: LayerEffectSettings {}
+extension PatternOverlayEffect: LayerEffectSettings {}
 extension StrokeEffect: LayerEffectSettings {}
 
 @Observable
@@ -69,6 +70,8 @@ final class LayerStyleEditor {
     private let originalLight: GlobalLight
     private let originalBlending: Blending
     private var pendingRoute: LayerStyleRouting.Route?
+    /// The last preset's pixels as the document keeps them. An effect that is absent asks for its defaults on every read.
+    @ObservationIgnored private var presetPixels: PatternFillPixels?
 
     /// Pure: reads the layer, changes nothing. `start()` applies the requested route.
     init(session: EditorSession, layerID: LayerID, route: LayerStyleRouting.Route?, defaults: LayerStyleDefaults = .shared) {
@@ -92,6 +95,13 @@ final class LayerStyleEditor {
         if effectsProblem != nil { page = .blending }
     }
 
+    /// What an absent effect starts from, in the document's colors.
+    private func documentDefaults(for k: LayerEffectKind) -> LayerStyle {
+        var style = documentDefaults
+        if k == .patternOverlay { style.patternOverlay = defaultPatternOverlay() }
+        return style
+    }
+
     private var documentDefaults: LayerStyle {
         guard let session, session.document.usesGrayProfile else { return defaults.style }
         return defaults.style.mappingColors(session.document.grayCodeFromInterface)
@@ -108,9 +118,7 @@ final class LayerStyleEditor {
         guard !started else { return }
         started = true
         if let session { LayerStyleRouting.pending[session.id] = nil }
-        if let r = pendingRoute, r.enable, case .effect(let k) = r.page, effectsProblem == nil, !k.isEnabled(in: style) {
-            k.setEnabled(true, in: &style, defaults: documentDefaults)
-        }
+        if let r = pendingRoute, r.enable, case .effect(let k) = r.page, !k.isEnabled(in: style) { setEnabled(k, true) }
         pendingRoute = nil
     }
 
@@ -167,9 +175,16 @@ final class LayerStyleEditor {
 
     func isEnabled(_ k: LayerEffectKind) -> Bool { k.isEnabled(in: style) }
 
+    /// Why `k` can't be switched on (nil: it can). A layer with a Pattern Overlay holds its own pattern, so only a new one
+    /// needs the library.
+    func problem(with k: LayerEffectKind) -> String? {
+        effectsProblem ?? (k == .patternOverlay && style.patternOverlay == nil ? session?.newPatternOverlayReason : nil)
+    }
+
     func setEnabled(_ k: LayerEffectKind, _ on: Bool) {
         guard effectsProblem == nil else { return }
-        k.setEnabled(on, in: &style, defaults: documentDefaults)
+        k.setEnabled(on, in: &style, defaults: documentDefaults(for: k))
+        if on, !k.isPresent(in: style), let reason = patternProblem { session?.showMessage(reason) }
     }
 
     /// Settings of one effect. Reading an absent effect shows its defaults; changing anything switches it on.
@@ -185,6 +200,36 @@ final class LayerStyleEditor {
             })
     }
 
+    /// Pattern Overlay's settings, or its defaults while it is absent. Nil when there is no pattern for it.
+    var patternOverlay: Binding<PatternOverlayEffect>? {
+        (style.patternOverlay ?? defaultPatternOverlay()).map { effect(\.patternOverlay, $0) }
+    }
+
+    /// Why `patternOverlay` is nil (nil: it isn't). A preset with damaged pixels is found only when it is used.
+    var patternProblem: String? {
+        guard patternOverlay == nil else { return nil }
+        return problem(with: .patternOverlay) ?? session?.newOverlayPattern(preferring: defaults.patternOverlay?.pattern.id).map(EditorSession.unusableFillPattern)
+            ?? "Define a pattern first."
+    }
+
+    /// The default settings on the preset they were saved with, if the library still has it. Otherwise on `own`, or
+    /// without one on the library's choice for a new effect.
+    private func defaultPatternOverlay(keeping own: PatternFill? = nil) -> PatternOverlayEffect? {
+        guard let session else { return nil }
+        let saved = defaults.patternOverlay, id = saved?.pattern.id, preset = session.newOverlayPattern(preferring: id)
+        var pixels = own?.storage
+        if let preset, own == nil || preset.id == id {
+            if presetPixels?.pattern.id != preset.id {
+                presetPixels = session.document.constrainPatternFill(PatternFill(pattern: preset)).storage
+            }
+            if let presetPixels, presetPixels.isValid { pixels = presetPixels }
+        }
+        guard let pixels else { return nil }
+        var overlay = saved ?? PatternOverlayEffect(fill: PatternFill(storage: pixels, placement: .init(scale: 1, angle: 0, offset: .zero, linkWithLayer: true)))
+        overlay.fill = PatternFill(storage: pixels, placement: overlay.fill.placement)
+        return overlay
+    }
+
     /// Angle that follows the global light when `useGlobal` is on (and moves it for every layer).
     func angle(local: Binding<Double>, useGlobal: Bool) -> Binding<Double> {
         guard useGlobal else { return local }
@@ -198,7 +243,7 @@ final class LayerStyleEditor {
 
     func makeDefault(_ k: LayerEffectKind) {
         var s = style
-        if !k.isPresent(in: s) { k.copy(from: documentDefaults, into: &s, fallbackToFactory: true) }
+        if !k.isPresent(in: s) { k.copy(from: documentDefaults(for: k), into: &s, fallbackToFactory: true) }
         if let session, session.document.usesGrayProfile {
             s = s.mappingColors { session.document.previewInterfaceColor(session.document.constrainColor($0)) }
         }
@@ -206,15 +251,18 @@ final class LayerStyleEditor {
     }
 
     func resetToDefault(_ k: LayerEffectKind) {
-        defaults.resetToDefault(k, in: &style, using: documentDefaults)
+        var start = documentDefaults
+        if k == .patternOverlay { start.patternOverlay = defaultPatternOverlay(keeping: style.patternOverlay?.fill) }
+        defaults.resetToDefault(k, in: &style, using: start)
     }
 
     // MARK: List navigation
 
-    var pages: [LayerStylePage] { [.blending] + LayerEffectKind.allCases.map { .effect($0) } }
+    /// The pages the list can select.
+    var pages: [LayerStylePage] { [.blending] + LayerEffectKind.allCases.filter { problem(with: $0) == nil }.map { .effect($0) } }
 
     func movePage(by delta: Int) {
-        let all = effectsProblem == nil ? pages : [.blending]
+        let all = pages
         guard let i = all.firstIndex(of: page) else { page = .blending; return }
         page = all[clamp(i + delta, 0, all.count - 1)]
     }

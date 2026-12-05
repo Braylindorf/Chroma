@@ -436,7 +436,7 @@ public extension EditorSession {
 
     /// Live style edit (Layer Style dialog). `commit` records one history step.
     func setLayerStyle(_ id: LayerID, _ style: LayerStyle?, commit name: String?) {
-        guard allows(.layerEffects) else { return }
+        guard allows(.layerEffects), style?.patternOverlay?.isValid != false else { return }
         endPendingToolEdits()
         document.updateLayer(id) { $0.style = (style?.isEmpty ?? true) ? nil : style }
         onInvalidate?(nil)

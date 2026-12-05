@@ -23,6 +23,7 @@ struct MenuState: Equatable {
     var paintTarget = PaintTarget.pixels
     var hasLastSelection = false
     var newPatternFillReason: String?
+    var patternOverlayReason: String?
     var canZoomIn = false
     var canZoomOut = false
     var rotated = false
@@ -79,6 +80,7 @@ struct MenuState: Equatable {
         pathTransform = s.pathTransform
         hasLastSelection = s.lastSelection != nil
         newPatternFillReason = s.newPatternFillReason
+        patternOverlayReason = s.activePatternOverlayReason
         canZoomIn = s.viewSummary.canZoomIn
         canZoomOut = s.viewSummary.canZoomOut
         rotated = s.viewSummary.isRotated

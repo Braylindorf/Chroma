@@ -5,9 +5,9 @@ import Foundation
 
 // MARK: - Effect kinds
 
-/// The nine effects, in the order the Layer Style dialog and Layers panel list them.
+/// The effects, in the order the Layer Style dialog and Layers panel list them.
 enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
-    case bevelEmboss, stroke, innerShadow, innerGlow, satin, colorOverlay, gradientOverlay, outerGlow, dropShadow
+    case bevelEmboss, stroke, innerShadow, innerGlow, satin, colorOverlay, gradientOverlay, patternOverlay, outerGlow, dropShadow
 
     var id: String { rawValue }
 
@@ -20,6 +20,7 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .satin: "Satin"
         case .colorOverlay: "Color Overlay"
         case .gradientOverlay: "Gradient Overlay"
+        case .patternOverlay: "Pattern Overlay"
         case .outerGlow: "Outer Glow"
         case .dropShadow: "Drop Shadow"
         }
@@ -34,6 +35,7 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .satin: s.satin != nil
         case .colorOverlay: s.colorOverlay != nil
         case .gradientOverlay: s.gradientOverlay != nil
+        case .patternOverlay: s.patternOverlay != nil
         case .outerGlow: s.outerGlow != nil
         case .dropShadow: s.dropShadow != nil
         }
@@ -49,12 +51,14 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .satin: s.satin?.isEnabled == true
         case .colorOverlay: s.colorOverlay?.isEnabled == true
         case .gradientOverlay: s.gradientOverlay?.isEnabled == true
+        case .patternOverlay: s.patternOverlay?.isEnabled == true
         case .outerGlow: s.outerGlow?.isEnabled == true
         case .dropShadow: s.dropShadow?.isEnabled == true
         }
     }
 
-    /// Switches the effect on or off. Turning on an absent effect adds it with `defaults`' settings.
+    /// Switches the effect on or off. Turning on an absent effect adds it with `defaults`' settings. A Pattern Overlay
+    /// has no factory pattern, so it stays absent unless `defaults` has one.
     func setEnabled(_ on: Bool, in s: inout LayerStyle, defaults: LayerStyle = LayerStyleDefaults.shared.style) {
         if on, !isPresent(in: s) { copy(from: defaults, into: &s, fallbackToFactory: true) }
         switch self {
@@ -65,6 +69,7 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .satin: s.satin?.isEnabled = on
         case .colorOverlay: s.colorOverlay?.isEnabled = on
         case .gradientOverlay: s.gradientOverlay?.isEnabled = on
+        case .patternOverlay: s.patternOverlay?.isEnabled = on
         case .outerGlow: s.outerGlow?.isEnabled = on
         case .dropShadow: s.dropShadow?.isEnabled = on
         }
@@ -79,13 +84,14 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .satin: s.satin = nil
         case .colorOverlay: s.colorOverlay = nil
         case .gradientOverlay: s.gradientOverlay = nil
+        case .patternOverlay: s.patternOverlay = nil
         case .outerGlow: s.outerGlow = nil
         case .dropShadow: s.dropShadow = nil
         }
     }
 
     /// Copies this effect from `src` into `dst` (replacing it). When `src` lacks it, `dst` loses it too,
-    /// unless `fallbackToFactory` is set, in which case the factory settings are used.
+    /// unless `fallbackToFactory` is set, in which case the factory settings are used. Pattern Overlay has none.
     func copy(from src: LayerStyle, into dst: inout LayerStyle, fallbackToFactory: Bool = false) {
         let f = fallbackToFactory
         switch self {
@@ -96,6 +102,7 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .satin: dst.satin = src.satin ?? (f ? SatinEffect() : nil)
         case .colorOverlay: dst.colorOverlay = src.colorOverlay ?? (f ? ColorOverlayEffect() : nil)
         case .gradientOverlay: dst.gradientOverlay = src.gradientOverlay ?? (f ? GradientOverlayEffect() : nil)
+        case .patternOverlay: dst.patternOverlay = src.patternOverlay
         case .outerGlow: dst.outerGlow = src.outerGlow ?? (f ? OuterGlowEffect() : nil)
         case .dropShadow: dst.dropShadow = src.dropShadow ?? (f ? DropShadowEffect() : nil)
         }
@@ -129,12 +136,17 @@ final class LayerStyleDefaults {
 
     init(store: UserDefaults) { self.store = store }
 
-    /// Every effect present, with the saved settings where there are any and factory settings otherwise.
+    /// Every effect present, with the saved settings where there are any and factory settings otherwise. Pattern Overlay
+    /// is left out: it needs a pattern, which `LayerStyleEditor` takes from the library for the settings in `patternOverlay`.
     var style: LayerStyle {
         var s = saved
+        s.patternOverlay = nil
         for k in LayerEffectKind.allCases where !k.isPresent(in: s) { k.copy(from: LayerStyle(), into: &s, fallbackToFactory: true) }
         return s
     }
+
+    /// Pattern Overlay's saved settings. Its pattern is only the preset's ID and name on a clear pixel.
+    var patternOverlay: PatternOverlayEffect? { saved.patternOverlay }
 
     private var saved: LayerStyle {
         guard let data = store.data(forKey: key), let s = try? JSONDecoder().decode(LayerStyle.self, from: data) else { return LayerStyle() }
@@ -145,6 +157,12 @@ final class LayerStyleDefaults {
     func makeDefault(_ kind: LayerEffectKind, from style: LayerStyle) {
         var s = saved
         kind.copy(from: style, into: &s)
+        if kind == .patternOverlay, let overlay = s.patternOverlay {
+            // The preferences never hold a pattern's pixels. What edits of one document did to the pattern stays behind too.
+            let preset = ChromaCore.Pattern(id: overlay.pattern.id, name: overlay.pattern.name, width: 1, height: 1, rgba8: Data(count: 4))
+            s.patternOverlay?.fill = PatternFill(pattern: preset, scale: overlay.scale, angle: overlay.angle, offset: overlay.offset,
+                                                 linkWithLayer: overlay.linkWithLayer)
+        }
         kind.setEnabled(true, in: &s, defaults: s)
         if let data = try? JSONEncoder().encode(s) { store.set(data, forKey: key) }
     }
@@ -183,6 +201,8 @@ extension EditorSession {
     /// (as a live edit, so Cancel takes it away again).
     func openLayerStyle(_ id: LayerID, page: LayerStylePage = .blending, enable: Bool = false) {
         guard activeDialog == nil else { return }
+        if enable, page == .effect(.patternOverlay), let layer = document.layer(id), layer.style?.patternOverlay == nil,
+           styleProblem(layer) == nil, let reason = newPatternOverlayReason { showMessage(reason); return }
         LayerStyleRouting.pending[self.id] = .init(page: page, enable: enable)
         activeDialog = .layerStyle(id)
     }

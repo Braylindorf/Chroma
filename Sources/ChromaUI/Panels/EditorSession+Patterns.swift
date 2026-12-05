@@ -9,6 +9,22 @@ extension EditorSession {
     /// Why a Pattern Fill layer can't be added (nil: it can).
     var newPatternFillReason: String? { inkReason(.adjustmentLayer) ?? Self.fillLayerReason(patternStore.selectedPattern) }
 
+    /// The pattern a new Pattern Overlay gets: the preset its saved default names, then the selected one, then any. Nil
+    /// when none can fill a layer.
+    func newOverlayPattern(preferring id: UUID? = nil) -> ChromaCore.Pattern? {
+        let store = patternStore
+        let candidates = [id.flatMap { id in store.patterns.first { $0.id == id } }, store.selectedPattern].compactMap(\.self)
+        return (candidates + store.patterns).first { Self.fillLayerReason($0) == nil }
+    }
+
+    /// Why a layer without a Pattern Overlay can't get one (nil: it can).
+    var newPatternOverlayReason: String? {
+        inkReason(.layerEffects) ?? (newOverlayPattern() == nil ? Self.fillLayerReason(patternStore.selectedPattern) : nil)
+    }
+
+    /// Why the menus can't open Layer Style on the active layer's Pattern Overlay. One it has already needs no preset.
+    var activePatternOverlayReason: String? { menuFacts.style.activeHasPatternOverlay ? nil : newPatternOverlayReason }
+
     /// Why a pattern can't fill a layer (nil: it can).
     static func fillLayerReason(_ pattern: ChromaCore.Pattern?) -> String? {
         guard let pattern, !pattern.isEmpty else { return "Define a pattern first." }

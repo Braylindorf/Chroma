@@ -373,6 +373,18 @@ storage the caches know. Choosing another pattern converts its pixels and keeps 
 the layer's own pattern, which stays when its preset is renamed or deleted. `PatternPicker` is the menu in Fill's dialog
 too. An edit first ends a transform or drag on the canvas, then changes only its own setting, so the move stays.
 
+### Pattern Overlay
+
+Layer Style's Pattern Overlay page and a Pattern Fill layer's Properties show the same `PatternFillControls`, each with its
+own Scale row. The dialog edits one layer live through `LayerStyleEditor`, as it does every effect, and a drag keeps the
+overlay's pixel storage. Choosing a pattern gives its pixels the document's colors and depth at once.
+
+This effect has no factory settings, because it needs a pattern. A new one gets the preset its saved default names, then
+the selected one, then any that can fill a layer (`EditorSession.newOverlayPattern`). With none, the menu items, the list
+and `openLayerStyle` refuse it with `newPatternOverlayReason`. A layer that has an overlay holds its own pattern, so it
+stays editable without a preset. Make Default saves the settings and the preset's ID, never its pixels. Reset to Default
+keeps the layer's pattern when the library lacks that preset.
+
 ### Adjustment layer clipping
 
 The Layers list toggles the upper sibling when Option is held at a boundary between layer rows
@@ -604,6 +616,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `VectorMaskCommandsTests.swift`, `VectorMaskPanelTests.swift` | Vector mask commands in every menu and button, layer kind and mode: pixels, undo, refusals; the thumbnail's clicks, shape and redraws; narrow rows; Properties; accessible names |
 | `GradientFillLayerTests.swift`, `GradientFillDispatchTests.swift`, `GradientFillRowTests.swift` | Gradient Fill layers from the footer and Properties in every mode: pixels, one step per drag, undo, typed numbers, presets, stop colors, locks, refusals; the row's picture and when it is drawn again; the Layer Style dialog's Gradient Overlay |
 | `PatternFillLayerTests.swift`, `PatternFillDispatchTests.swift`, `PatternFillWorkflowTests.swift` | Pattern Fill layers from the footer and Properties in every mode: the canvas against the engine's sampler and Fill with Pattern, one step per drag, undo, typed numbers, another pattern, a move still open, masks, the row's picture, files, locks, refusals |
+| `PatternOverlayDialogTests.swift` | Pattern Overlay in the Layer Style dialog, opened from the menus, in RGB, Grayscale and Lab: the canvas against the engine's sampler, live drags, OK, Cancel, Preview, an empty library, a deleted or damaged preset, saved defaults, files, refusals |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `VectorMaskPathEditingTests.swift` | Each path tool and contour operation on a vector mask against an outline drawn from scratch, through transforms, in every mode and kind of layer; interrupted drags, undo, locks, files; its row, names and buttons as VoiceOver reads them |

@@ -422,6 +422,7 @@ public struct MenuFacts: Equatable, Sendable {
         /// Why effects can't be added to the active layer (nil: they can).
         public var problem: String? = "Select a layer first."
         public var activeHasStyle = false
+        var activeHasPatternOverlay = false
         public var selectionHasStyle = false
         public var hasStyledLayers = false
         public var allEffectsHidden = false
@@ -473,7 +474,7 @@ public struct MenuFacts: Equatable, Sendable {
         pixelAspectRatio = doc.pixelAspectRatio
         let census = doc.styleCensus
         style = StyleFacts(hasActiveLayer: active != nil, problem: session.styleProblem(active), activeHasStyle: active?.style != nil,
-                           selectionHasStyle: doc.selectionHasStyle, hasStyledLayers: census.styled > 0,
+                           activeHasPatternOverlay: active?.style?.patternOverlay != nil, selectionHasStyle: doc.selectionHasStyle, hasStyledLayers: census.styled > 0,
                            allEffectsHidden: census.styled > 0 && census.enabled == 0)
     }
 }

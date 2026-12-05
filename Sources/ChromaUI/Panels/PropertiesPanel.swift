@@ -580,27 +580,12 @@ private struct GradientFillProperties: View {
     }
 }
 
-private extension Binding {
-    func committing(_ commit: @escaping () -> Void) -> Binding {
-        Binding(get: { wrappedValue }, set: { wrappedValue = $0; commit() })
-    }
-}
-
-private extension Binding<Double> {
-    /// A number the controls show whole. Entering the one they show leaves the fraction behind it alone.
-    func whole(shows: @escaping (Double) -> Double = { $0 }) -> Binding<Double> {
-        Binding(get: { shows(wrappedValue.rounded()) }, set: { if $0 != shows(wrappedValue.rounded()) { wrappedValue = $0 } })
-    }
-}
-
 // MARK: - Pattern fill layer
 
 private struct PatternFillProperties: View {
     var layerID: LayerID
     var fill: PatternFill
     @Environment(EditorSession.self) private var session
-
-    private static let labelWidth: CGFloat = 44
 
     var body: some View {
         PanelSection(title: "Pattern Fill") {
@@ -613,52 +598,14 @@ private struct PatternFillProperties: View {
                 session.updatePatternFill(layerID, v, commit: commit)
             } content: { b, commit in
                 VStack(alignment: .leading, spacing: Theme.space3) {
-                    HStack(spacing: Theme.space3) {
-                        Text("Pattern").font(Theme.textLabel).foregroundStyle(Theme.muted)
-                            .frame(width: Self.labelWidth, alignment: .leading)
-                        picker(b, commit)
+                    PatternFillControls(fill: b, labelWidth: 44, onCommit: commit) { scale in
+                        NumericSliderRow(label: "Scale", value: scale, range: PatternScale.range, unit: "%", scale: PatternScale.slider,
+                                         help: PatternScale.help, onCommit: commit)
                     }
-                    AngleRow(angle: b.angle.whole(shows: normalizedAngle), labelWidth: Self.labelWidth,
-                             help: "Turn the pattern", onCommit: commit)
-                    NumericSliderRow(label: "Scale", value: Binding(get: { b.wrappedValue.scale * 100 }, set: { b.wrappedValue.scale = $0 / 100 }).whole(),
-                                     range: 1...1000, unit: "%", scale: .power(3), help: "The pattern's size against its original", onCommit: commit)
-                    HStack(spacing: Theme.space4) {
-                        offset("X", b.offset.x, help: "How far the pattern starts from the left edge of the canvas", commit)
-                        offset("Y", b.offset.y, help: "How far the pattern starts from the top edge of the canvas", commit)
-                    }
-                    Toggle("Link with layer", isOn: b.linkWithLayer.committing(commit))
-                        .toggleStyle(.chroma)
-                        .help("Move and transform the pattern with the layer")
-                    Button("Snap to origin") {
-                        b.wrappedValue.offset = .zero
-                        commit()
-                    }
-                    .buttonStyle(ChromaButtonStyle())
-                    .help("Start the pattern at the top left corner of the canvas")
-                    .disabled(because: b.wrappedValue.offset == .zero ? "The pattern starts at the top left corner of the canvas." : nil)
                 }
             }
             .id(layerID)
         }
-    }
-
-    private func picker(_ b: Binding<PatternFill>, _ commit: @escaping () -> Void) -> some View {
-        let store = session.patternStore, colors = session.layerRows.document.profile.interface.stored
-        return PatternPicker(store: store, name: b.wrappedValue.pattern.name, thumbnail: store.thumbnail(for: b.wrappedValue, colors: colors),
-                             colors: colors, help: "Choose the pattern that fills the layer", problem: EditorSession.fillLayerReason) { preset in
-            // The panel shows the pixels the document keeps, not the preset's.
-            let chosen = session.document.constrainPatternFill(PatternFill(pattern: preset))
-            guard chosen.isValid else { session.showMessage(EditorSession.unusableFillPattern(preset)); return }
-            b.wrappedValue = PatternFill(storage: chosen.storage, placement: b.wrappedValue.placement)
-            commit()
-        }
-    }
-
-    private func offset(_ label: String, _ value: Binding<Double>, help: String, _ commit: @escaping () -> Void) -> some View {
-        // As far as the pattern already goes: moves and resizing can take it past the canvas sizes.
-        let shown = value.wrappedValue.rounded()
-        return FrameField(label: label, name: label, owner: "Pattern", help: help, value: value.whole(),
-                          range: min(-maxDocumentSide, shown)...max(maxDocumentSide, shown), perPoint: 1, precision: 0, unit: .pixels, step: 1, onCommit: commit)
     }
 }
 

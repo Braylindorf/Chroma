@@ -50,6 +50,8 @@ struct AddEffectItems: View {
             Button(k.displayName + "…") {
                 if let s = session, let id = activeLayerID() { s.openLayerStyle(id, page: .effect(k), enable: true) }
             }
+            .disabledMenuItem(because: k == .patternOverlay ? session?.activePatternOverlayReason : nil)
+            .keepsHelpInMenuWithHelp()
         }
     }
 }
