@@ -49,6 +49,27 @@ enum NativeDocument {
     }
 
     static func write(_ document: Document, flattened: PixelBuffer? = nil, to url: URL) throws {
+        let prepared = try prepare(document, flattened: flattened)
+        try FileIO.atomically(to: url) { file in
+            let header = try prepared.write {
+                try file.write(contentsOf: $0)
+            }
+            try file.seek(toOffset: 0)
+            try file.write(contentsOf: header)
+        }
+    }
+
+    /// Encodes a private clipboard image with the native layout and an empty preview chunk.
+    static func encodeClipboardImage(_ document: Document) throws -> Data {
+        let prepared = try prepare(document, includePreview: false)
+        var data = Data()
+        let header = try prepared.write { data.append($0) }
+        data.replaceSubrange(0..<headerSize, with: header)
+        return data
+    }
+
+    private static func prepare(_ document: Document, flattened: PixelBuffer? = nil,
+                                includePreview: Bool = true) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
         try validateArtboards(document.layers)
         if document.colorMode == .cmyk { try document.validateInkStack() }
@@ -71,7 +92,7 @@ enum NativeDocument {
         let wordMasks = layers.contains { $0.mask?.is16Bit == true }
         let storesGrayICC = document.usesGrayProfile
         // The reader expects a working ICC in every 1.5–1.8 file without native inks.
-        let storesWorkingICC = storesGrayICC || document.colorMode == .rgb || (exact && document.colorMode == .lab)
+        let storesWorkingICC = !includePreview || storesGrayICC || document.colorMode == .rgb || (exact && document.colorMode == .lab)
             || (document.colorMode != .cmyk && (wordMasks || document.colorProfile.legacyName == nil))
         if storesGrayICC { try document.colorProfile.requireGray(.openPreserving, depth: document.bitDepth) }
         else if storesWorkingICC { try document.colorProfile.requireRGB(.openPreserving, depth: document.bitDepth) }
@@ -118,26 +139,36 @@ enum NativeDocument {
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
-        let preview = try chunks.preview(NativePreview.png(document, flattened: flattened))
+        let version = features.isEmpty ? baseVersion : 9
+        let preview = try chunks.preview(includePreview ? NativePreview.png(document, flattened: flattened) : Data())
+        if !includePreview {
+            try manifest.validateClipboardImage(chunkCount: chunks.count, preview: preview, version: version)
+        }
         let encoder = JSONEncoder()
         encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
-        let json = try encoder.encode(manifest)
+        return PreparedDocument(chunks: chunks, json: try encoder.encode(manifest), version: version, preview: preview)
+    }
 
-        try FileIO.atomically(to: url) { file in
-            try file.write(contentsOf: Data(count: headerSize))
-            let (manifestOffset, directory) = try chunks.write(to: file, offset: headerSize)
-            try file.write(contentsOf: json)
-            try file.write(contentsOf: directory)
+    private struct PreparedDocument {
+        let chunks: NativeChunks.Writer
+        let json: Data
+        let version: Int
+        let preview: Int
+
+        func write(append: (Data) throws -> Void) throws -> Data {
+            try append(Data(count: headerSize))
+            let (manifestOffset, directory) = try chunks.write(offset: headerSize, append: append)
+            try append(json)
+            try append(directory)
 
             var header = magic
             header.appendBE(UInt16(1))
-            header.appendBE(UInt16(features.isEmpty ? baseVersion : 9))
+            header.appendBE(UInt16(version))
             header.appendBE(UInt64(manifestOffset))
             header.appendBE(UInt64(json.count))
             header.appendBE(UInt32(chunks.count))
             header.appendBE(UInt32(preview))
-            try file.seek(toOffset: 0)
-            try file.write(contentsOf: header)
+            return header
         }
     }
 
@@ -173,7 +204,7 @@ enum NativeDocument {
         }
     }
 
-    static func read(_ data: Data) throws -> Document {
+    static func read(_ data: Data, clipboardImage: Bool = false) throws -> Document {
         var reader = ByteReader(data)
         guard try reader.bytes(magic.count) == magic else { throw IOError.corrupt("missing Chroma signature") }
         let major = try reader.u16()
@@ -212,6 +243,9 @@ enum NativeDocument {
             ? (manifest.workingICC != nil && manifest.colorProfile == nil) || (version == 8 && manifest.colorMode == .lab && namesProfile)
             : namesProfile else {
             throw IOError.corrupt("invalid working ICC version")
+        }
+        if clipboardImage {
+            try manifest.validateClipboardImage(chunkCount: count, preview: preview, version: minor)
         }
         let chunks = try NativeChunks.Reader(directory: &reader, count: count, preview: preview,
                                              payloads: headerSize..<manifestOffset, version: version,
@@ -290,6 +324,34 @@ private struct Manifest: Codable {
     private var storedDepth: BitDepth { bitDepth ?? storedFormat.bitDepth }
     fileprivate var promotesAdditiveSixteen: Bool {
         storedDepth == .sixteen && (colorMode == nil || colorMode == .rgb || colorMode == .grayscale)
+    }
+
+    /// Restrict private clipboard data to one cropped raster before expanding any tiles.
+    func validateClipboardImage(chunkCount: Int, preview: Int, version: Int) throws {
+        guard version == 5, colorMode == .rgb || colorMode == .grayscale,
+              storedDepth == .thirtyTwo, storedFormat == .rgba32f,
+              workingICC?.graySpace == nil, selection == nil, patterns == nil,
+              layers.count == 1, let layer = layers.first, case .pixels(let raster) = layer.content,
+              layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
+              !layer.isClippingMask, layer.mask == nil, layer.vectorMask == nil,
+              layer.style == nil, layer.patternOverlay == nil, layer.artboard == nil,
+              raster.format == .rgba32f, raster.offset == .zero, raster.declaredExtent == nil else {
+            throw IOError.unsupportedFormat("this Float32 clipboard layout")
+        }
+        guard !size.isEmpty else { throw IOError.corrupt("invalid Float32 clipboard dimensions") }
+        // The public representation uses a dense RGBA half-float buffer.
+        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: PixelFormat.rgba16f.bytesPerPixel)
+        let width = (size.width - 1) / Tile.size
+        let height = (size.height - 1) / Tile.size
+        let bytesPerTile = Tile.size * Tile.size * PixelFormat.rgba32f.bytesPerPixel
+        guard raster.tiles.count <= FileIO.maximumRasterBytes / bytesPerTile,
+              chunkCount <= raster.tiles.count + 1, preview == chunkCount - 1,
+              raster.tiles.allSatisfy({
+                  (0...width).contains($0.coordinate.x) && (0...height).contains($0.coordinate.y)
+                      && (0..<preview).contains($0.chunk)
+              }), Set(raster.tiles.map(\.chunk)).count == chunkCount - 1 else {
+            throw IOError.corrupt("invalid Float32 clipboard tile layout")
+        }
     }
 
     func document(read: NativeChunks.Reader, version: Int, features: Set<String>) throws -> Document {

@@ -802,8 +802,8 @@ public extension EditorSession {
         }
     }
 
-    private func clearActivePixelRaster() {
-        editActivePixels("Clear", allowsExact16: true) { r, d in
+    private func clearActivePixelRaster(action: String = "Clear") {
+        editActivePixels(action, allowsExact16: true) { r, d in
             PixelOps.clear(&r, canvas: d.size, selection: d.selection)
         }
     }
@@ -928,7 +928,7 @@ public extension EditorSession {
         }
         if document.activeLayer?.raster?.surface.format == .rgba32f {
             guard copyFloat32(merged: false, to: pasteboard) else { return }
-            clearActivePixelRaster()
+            clearActivePixelRaster(action: "Cut")
         } else {
             copy(to: pasteboard)
             clearActivePixelRaster()

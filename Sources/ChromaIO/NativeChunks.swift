@@ -213,7 +213,7 @@ enum NativeChunks {
 
         func preview(_ bytes: Data) throws -> Int { try add(.preview(bytes)) }
 
-        func write(to file: FileHandle, offset: Int) throws -> (Int, Data) {
+        func write(offset: Int, append: (Data) throws -> Void) throws -> (Int, Data) {
             let inputs = self.inputs
             var offset = offset
             var directory = Data(capacity: inputs.count * entrySize)
@@ -224,7 +224,7 @@ enum NativeChunks {
                 for (codec, format, expanded, bytes) in outputs {
                     Entry(offset: offset, stored: bytes.count, expanded: expanded, format: format, codec: codec)
                         .append(to: &directory)
-                    try file.write(contentsOf: bytes)
+                    try append(bytes)
                     offset += bytes.count
                 }
             }

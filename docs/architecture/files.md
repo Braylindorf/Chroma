@@ -68,7 +68,7 @@ profile in associated Float32 and reverses ImageIO's CIELab chroma bias for phot
 [Lab TIFF Open](#lab-interchange) stores integer carrier codes.
 
 Copy publishes a tagged PNG. Paste prefers the private CMYK image, then the private Float32 image, PNG
-and TIFF. [The CMYK clipboard codec](../../Sources/ChromaIO/DocumentIO+InkClipboard.swift) stores a versioned
+and TIFF. If the private Float32 image cannot be decoded, Paste tries the accompanying PNG and TIFF. [The CMYK clipboard codec](../../Sources/ChromaIO/DocumentIO+InkClipboard.swift) stores a versioned
 header, the original ICC bytes and sparse native tiles with separate coverage at source depth. It validates
 dimensions, section lengths and tile coordinates before allocating the tiles. The accompanying PNG is a
 tagged sRGB proof. CMYK Copy and Cut encode on the transfer worker. Cut commits only after the clipboard
@@ -76,9 +76,12 @@ write succeeds.
 `DocumentIO.encodeExact16Clipboard` writes a marked UInt16 PNG for RGB or managed Gray. The PNG retains straight
 words and compresses bounded row bands in parallel when large enough. `decodeExact16Clipboard` uses `Exact16PNG`.
 Unmarked RGB or Gray input can keep associated provider samples in Float32 through `RasterIO.readTransferImage`
-until storage in the destination format. `EditorSession.copyFloat32` publishes a clipped tagged PNG alongside a
-private lossless one-layer image encoded by [`DocumentIO.encodeFloat32Clipboard`](../../Sources/ChromaIO/DocumentIO+Float32Clipboard.swift)
-as `.chroma`. The private image preserves extended values and Float32 coverage for Copy and Copy Merged.
+until storage in the destination format. `EditorSession.copyFloat32` publishes a clipped PNG tagged with
+the RGB working profile alongside the private Float32 image. [`DocumentIO.encodeFloat32Clipboard`](../../Sources/ChromaIO/DocumentIO+Float32Clipboard.swift)
+writes the lossless one-layer native image to memory with an empty preview chunk. It carries RGB or
+Grayscale mode and the exact working ICC. Copy, Cut and Copy Merged preserve extended samples and
+Float32 coverage, including selection weighting and layer placement. A matching Gray carrier keeps the
+samples on Paste. Transfers between modes follow Place's profile conversion and destination mode projection.
 
 ## Photo metadata
 

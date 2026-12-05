@@ -36,35 +36,8 @@ extension EditorSession {
             guard clipboard.changeCount == revision else {
                 throw IOError.corrupt("the clipboard changed before the image could be read")
             }
-            let types = clipboard.types ?? []
-            let type: NSPasteboard.PasteboardType
-            if types.contains(Self.inkClipboardType) {
-                type = Self.inkClipboardType
-            } else if types.contains(Self.float32ClipboardType) {
-                type = Self.float32ClipboardType
-            } else if types.contains(.png) {
-                type = .png
-            } else if types.contains(.tiff) {
-                type = .tiff
-            } else {
-                throw IOError.unsupportedFormat("clipboard contents without a PNG or TIFF image")
-            }
-            guard let data = clipboard.data(forType: type), clipboard.changeCount == revision else {
-                throw IOError.corrupt("the clipboard image changed or was unavailable")
-            }
-            let source: Document
-            if type == Self.inkClipboardType {
-                source = try DocumentIO.decodeInkClipboard(data)
-            } else if type == Self.float32ClipboardType {
-                source = try DocumentIO.decodeFloat32Clipboard(data)
-            } else if types.contains(Self.exact16ClipboardType) {
-                guard let decoded = try DocumentIO.decodeExact16Clipboard(data) else {
-                    throw IOError.unsupportedFormat("this exact 16-bit clipboard layout")
-                }
-                source = decoded
-            } else {
-                source = try DocumentIO.decodeExternalClipboardImage(data, into: destination, settings: settings)
-            }
+            let source = try Self.clipboardSource(from: clipboard, revision: revision,
+                                                   destination: destination, settings: settings)
             let origin: IntPoint
             if let selection = destination.selection?.bounds {
                 origin = IntPoint(x: selection.x + (selection.width - source.size.width) / 2,
@@ -77,6 +50,48 @@ extension EditorSession {
                                             name: destination.nextLayerName(), settings: settings)
             return (result, message)
         })
+    }
+
+    private nonisolated static func clipboardSource(from clipboard: NSPasteboard, revision: Int,
+                                                     destination: Document, settings: InkConversionSettings) throws -> Document {
+        let types = clipboard.types ?? []
+        func read(_ type: NSPasteboard.PasteboardType) throws -> Data {
+            try Task.checkCancellation()
+            guard let data = clipboard.data(forType: type), clipboard.changeCount == revision else {
+                throw IOError.corrupt("the clipboard image changed or was unavailable")
+            }
+            return data
+        }
+        func readPublicImage(_ type: NSPasteboard.PasteboardType) throws -> Document {
+            let data = try read(type)
+            if types.contains(Self.exact16ClipboardType) {
+                guard let decoded = try DocumentIO.decodeExact16Clipboard(data) else {
+                    throw IOError.unsupportedFormat("this exact 16-bit clipboard layout")
+                }
+                return decoded
+            }
+            return try DocumentIO.decodeExternalClipboardImage(data, into: destination, settings: settings)
+        }
+
+        if types.contains(Self.inkClipboardType) {
+            return try DocumentIO.decodeInkClipboard(read(Self.inkClipboardType))
+        }
+        let publicTypes = [NSPasteboard.PasteboardType.png, .tiff].filter { types.contains($0) }
+        if types.contains(Self.float32ClipboardType) {
+            do {
+                return try DocumentIO.decodeFloat32Clipboard(read(Self.float32ClipboardType))
+            } catch {
+                for type in publicTypes {
+                    try Task.checkCancellation()
+                    if let source = try? readPublicImage(type) { return source }
+                }
+                throw error
+            }
+        }
+        guard let type = publicTypes.first else {
+            throw IOError.unsupportedFormat("clipboard contents without a PNG or TIFF image")
+        }
+        return try readPublicImage(type)
     }
 
     /// Places an opened image through the same worker as Paste.
@@ -249,7 +264,8 @@ extension EditorSession {
             }
             // Translate tile-local coordinates so the clipboard image starts at zero.
             normalized.offset = .zero
-            let data = try DocumentIO.encodeFloat32Clipboard(normalized, size: area.size, profile: source.colorProfile)
+            let data = try DocumentIO.encodeFloat32Clipboard(normalized, size: area.size,
+                                                              profile: source.colorProfile, mode: source.colorMode)
             let clipped = normalized.surface.mapPixels(to: .rgba8) { p in
                 SIMD4(clamp(p.x, 0, p.w), clamp(p.y, 0, p.w), clamp(p.z, 0, p.w), p.w)
             }

@@ -111,7 +111,10 @@ public extension EditorSession {
             }
             if let reason = InkOperation.clipboard.reason(mode: doc.colorMode, depth: doc.bitDepth)
                 ?? EditorSession.pixelCutReason(doc) { return reason }
-            return activeLayer?.raster?.surface.format == .rgba16u ? nil : needsSelection
+            switch activeLayer?.raster?.surface.format {
+            case .rgba16u, .rgba32f: return nil
+            default: return needsSelection
+            }
         }
 
         public var copy: String? {
