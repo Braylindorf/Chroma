@@ -105,8 +105,8 @@ enum PSDPathResources {
         return VectorMask(path: path, isEnabled: flags & 4 == 0, isLinked: flags & 2 == 0)
     }
 
-    static func writeVectorMask(_ mask: VectorMask, size: IntSize) throws -> Data? {
-        guard let path = mask.affinePath, !path.isEmpty else { return nil }
+    static func writeVectorMask(_ mask: VectorMask, size: IntSize, allowingProjectedOutline: Bool = false) throws -> Data? {
+        guard let path = mask.affinePath ?? (allowingProjectedOutline ? mask.outline : nil), !path.isEmpty else { return nil }
         var data = Data()
         data.appendBE(UInt32(3))
         let flags: UInt32 = (mask.isLinked ? 0 : 2) | (mask.isEnabled ? 0 : 4)

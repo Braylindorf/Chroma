@@ -176,7 +176,10 @@ final class LayerStylePass {
                 try run("chroma_style_matte", compute, size: size, textures: [source.texture, field, matte]) {
                     try $0.setBytes(&spread, length: MemoryLayout<Float>.stride, index: 0)
                 }
-                matte = try blur(matte, size: size, radius: effect.blurRadius, compute: compute)
+                let shift = Int(ceil(max(abs(effect.offset.x), abs(effect.offset.y))))
+                let footprint = region.offsetBy(dx: -source.origin.x, dy: -source.origin.y)
+                    .insetBy(dx: -shift, dy: -shift)
+                matte = try blur(matte, size: size, radius: effect.blurRadius, footprint: footprint, compute: compute)
             }
             var offset = Self.vector(region.origin - source.origin)
             let kernel = float32 ? "chroma_style_mask_float" : "chroma_style_mask"
@@ -256,22 +259,28 @@ final class LayerStylePass {
         compute.textureBarrier()
     }
 
-    private func blur(_ source: any MTLTexture, size: IntSize, radius: Float,
+    private func blur(_ source: any MTLTexture, size: IntSize, radius: Float, footprint: IntRect? = nil,
                       compute: FrameComputeEncoder) throws -> any MTLTexture {
         guard radius > 0 else { return source }
         let taps = gaussianTaps(radius: radius)
         let horizontal = try temporary(size, format: matteFormat, slot: 1)
         let output = try temporary(size, format: matteFormat, slot: 2)
         var count = Int32(taps.count)
-        for (input, target, direction) in [(source, horizontal, SIMD2<Float>(1, 0)),
-                                            (horizontal, output, SIMD2<Float>(0, 1))] {
+        let bounds = IntRect(size: size)
+        let vertical = footprint?.intersection(bounds) ?? bounds
+        // The horizontal pass produces the columns and the vertical halo read by the second pass.
+        let horizontalRegion = vertical.insetBy(dx: 0, dy: -Int(ceil(radius))).intersection(bounds)
+        for (input, target, direction, rect) in [(source, horizontal, SIMD2<Float>(1, 0), horizontalRegion),
+                                                 (horizontal, output, SIMD2<Float>(0, 1), vertical)] {
             var axis = direction
-            try run("chroma_style_blur", compute, size: size, textures: [input, target]) { encoder in
+            var origin = Self.vector(rect.origin)
+            try run("chroma_style_blur", compute, size: rect.size, textures: [input, target]) { encoder in
                 try encoder.setBytes(&axis, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
                 try taps.withUnsafeBytes { data in
                     if let base = data.baseAddress { try encoder.setBytes(base, length: data.count, index: 1) }
                 }
                 try encoder.setBytes(&count, length: MemoryLayout<Int32>.stride, index: 2)
+                try encoder.setBytes(&origin, length: MemoryLayout<SIMD2<Int32>>.stride, index: 3)
             }
         }
         return output

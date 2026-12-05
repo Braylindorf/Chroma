@@ -67,7 +67,7 @@ final class TransformPreviewRenderer {
 
     func prepare(_ preview: TransformPreview, layer: Layer, content: IntRect, region: IntRect,
                  cache: LayerTextureCache, context: MetalContext, command: FrameCommand,
-                 pyramid: LayerPyramid, wordCoverage: Bool? = nil) throws {
+                 pyramid: LayerPyramid, wordCoverage: Bool? = nil, maskShapesEffects: Bool = false) throws {
         let cached = sources(for: preview)
         let grid = cache.grid
         let source = preview.source
@@ -95,11 +95,10 @@ final class TransformPreviewRenderer {
             let settings = preview.linkedMaskAdjustments
             let adjusted = settings != .standard
             let expanded = preview.linkedMaskDrawingBounds ?? destination
-            let adjustedCoverage = adjusted || (layer.vectorMask?.adjustments ?? .standard) != .standard
-            let rect = grid.covering(expanded).intersection(adjustedCoverage ? content : region)
+            let rect = grid.covering(expanded).intersection(maskShapesEffects ? content : region)
             let rawOutside = Float(linked.defaultValue) / 255
             let outside = adjusted ? Float(settings.coverage(Double(linked.defaultValue) / 255)) : rawOutside
-            let vector = layer.vectorMask?.affectsCoverage == true ? cache.masks[layer.id] : nil
+            let vector = cache.mask(for: layer.id, shapesEffects: maskShapesEffects)
             let words = adjusted ? wordCoverage ?? linked.is16Bit : linked.is16Bit
             var plane: CompositePlane?
             if !rect.isEmpty {
@@ -122,11 +121,12 @@ final class TransformPreviewRenderer {
             }
             if let vector {
                 if let combined = try multiplyMask(vector, by: plane, outside: outside, context: context, command: command) {
-                    cache.setTransformedMask(combined, for: layer.id)
+                    cache.setMask(combined, for: layer.id, shapesEffects: maskShapesEffects)
                 }
             } else {
-                cache.setTransformedMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
-                                               defaultValue: outside, is16Bit: words, residency: plane?.residency), for: layer.id)
+                cache.setMask(.init(revision: linked.revision, rect: rect, texture: plane?.texture,
+                                    defaultValue: outside, is16Bit: words, residency: plane?.residency),
+                              for: layer.id, shapesEffects: maskShapesEffects)
             }
         }
     }

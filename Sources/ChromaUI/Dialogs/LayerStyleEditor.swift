@@ -26,6 +26,8 @@ final class LayerStyleEditor {
         var opacity: Double
         /// 0…100.
         var fill: Double
+        var layerMaskHidesEffects: Bool
+        var vectorMaskHidesEffects: Bool
     }
 
     /// What the dialog edits, as the document holds it.
@@ -34,6 +36,8 @@ final class LayerStyleEditor {
         var blendMode: ChromaCore.BlendMode
         var opacity: Float
         var fillOpacity: Float
+        var layerMaskHidesEffects: Bool
+        var vectorMaskHidesEffects: Bool
         var light: GlobalLight
 
         init(_ layer: Layer?, light: GlobalLight) {
@@ -41,6 +45,8 @@ final class LayerStyleEditor {
             blendMode = layer?.blendMode ?? .normal
             opacity = layer?.opacity ?? 1
             fillOpacity = layer?.fillOpacity ?? 1
+            layerMaskHidesEffects = layer?.layerMaskHidesEffects ?? false
+            vectorMaskHidesEffects = layer?.vectorMaskHidesEffects ?? false
             self.light = light
         }
     }
@@ -50,6 +56,8 @@ final class LayerStyleEditor {
     let layerKind: LayerKind?
     /// Why the layer can't take effects (adjustment layers), or nil.
     let effectsProblem: String?
+    let layerMaskProblem: String?
+    let vectorMaskProblem: String?
     @ObservationIgnored private weak var session: EditorSession?
     @ObservationIgnored private let defaults: LayerStyleDefaults
     @ObservationIgnored private var started = false
@@ -83,10 +91,14 @@ final class LayerStyleEditor {
         layerName = layer?.name ?? ""
         layerKind = layer?.kind
         effectsProblem = layer == nil ? "That layer no longer exists." : session.styleProblem(layer)
+        layerMaskProblem = effectsProblem ?? (layer?.mask == nil ? "This layer has no layer mask." : nil)
+        vectorMaskProblem = effectsProblem ?? (layer?.vectorMask == nil ? "This layer has no vector mask." : nil)
         originalStyle = layer?.style
         originalLight = doc.globalLight
         originalBlending = Blending(mode: layer?.blendMode ?? .normal, opacity: Double((layer?.opacity ?? 1) * 100),
-                                    fill: Double((layer?.fillOpacity ?? 1) * 100))
+                                    fill: Double((layer?.fillOpacity ?? 1) * 100),
+                                    layerMaskHidesEffects: layer?.layerMaskHidesEffects ?? false,
+                                    vectorMaskHidesEffects: layer?.vectorMaskHidesEffects ?? false)
         style = layer?.style ?? LayerStyle()
         light = doc.globalLight
         blending = originalBlending
@@ -131,7 +143,9 @@ final class LayerStyleEditor {
         let b = preview ? blending : originalBlending
         session.setLayerStyle(layerID, s, commit: nil)
         session.setGlobalLight(l, commit: nil)
-        session.setLayerBlendingLive(layerID, blendMode: b.mode, opacity: Float(b.opacity / 100), fillOpacity: Float(b.fill / 100))
+        session.setLayerBlendingLive(layerID, blendMode: b.mode, opacity: Float(b.opacity / 100), fillOpacity: Float(b.fill / 100),
+            layerMaskHidesEffects: layerMaskProblem == nil ? b.layerMaskHidesEffects : nil,
+            vectorMaskHidesEffects: vectorMaskProblem == nil ? b.vectorMaskHidesEffects : nil)
         pushed = LiveValues(session.document.layer(layerID), light: session.document.globalLight)
     }
 
@@ -166,6 +180,12 @@ final class LayerStyleEditor {
             if layer.blendMode == pushed.blendMode { layer.blendMode = saved.blendMode }
             if layer.opacity == pushed.opacity { layer.opacity = saved.opacity }
             if layer.fillOpacity == pushed.fillOpacity { layer.fillOpacity = saved.fillOpacity }
+            if layer.layerMaskHidesEffects == pushed.layerMaskHidesEffects {
+                layer.layerMaskHidesEffects = saved.layerMaskHidesEffects
+            }
+            if layer.vectorMaskHidesEffects == pushed.vectorMaskHidesEffects {
+                layer.vectorMaskHidesEffects = saved.vectorMaskHidesEffects
+            }
         }
         if session.document.globalLight == pushed.light { session.document.globalLight = saved.light }
         session.invalidate(nil)

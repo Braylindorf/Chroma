@@ -130,6 +130,9 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 | 1.4 | Native CMYK carries its `inkICC`, origin, swatches and process rasters. Optional `prefersExactInkProof` preserves the direct-proof preference for conversion to RGB or Grayscale. |
 | 1.3 | The extended legacy layout records mode, depth and pixel aspect for modes using a legacy RGB space, such as 32-bit Grayscale, Bitmap and Lab. |
 
+For app saves and exports with masked effects, the embedded PNG samples the Metal composite in working
+codes before preview color conversion. The preview is at most 256 pixels on a side.
+
 The writer’s extended-format predicate is separate from validity. [`Manifest.document`](../../Sources/ChromaIO/NativeDocument.swift)
 rejects an unsupported mode/depth or a document pixel format inconsistent with the declared depth.
 Each RGB raster records its own format, so a valid document can include mixed layer storage.
@@ -161,7 +164,9 @@ and `verticalScale` and a text's `spaceBefore` and `spaceAfter` require `text-ca
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
 projective mapping. A pixel or vector mask with nondefault `density` or `feather` requires
 `mask-adjustments`. These optional fields are omitted at 100% and 0 px, leaving files that
-use the default settings in their normal base version and byte layout. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+use the default settings in their normal base version and byte layout. Layer effect clipping uses optional
+`layerMaskHidesEffects` and `vectorMaskHidesEffects` fields and requires `mask-effect-clipping` when stored.
+The writer omits false values. Missing fields decode as false. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. Pattern Fill layers require `pattern-fills`
 and reference a shared `patterns` table. Layer styles with Pattern Overlay require `pattern-overlays`
 and reference the same table. The style stores the effect switch, blend mode, opacity and placement
@@ -173,7 +178,9 @@ Boolean document paths use the same limits as cubic outlines. Shapes created fro
 store the local canvas in `initialPathFillBounds`. Documents with no declared features use the corresponding
 base version and omit the feature fields. PSD exports editable text through its rendered layer pixels. Vector
 clipping uses a pixel mask combined with any enabled pixel mask, except for representable vector masks on
-editable Gradient Fill and Pattern Fill layers or layers carrying live mask settings.
+editable Gradient Fill and Pattern Fill layers or layers carrying styles or live mask settings.
+PSD and PSB store independent effect clipping in the one-byte `lmgm` and `vmgm` blocks, with absence
+or zero meaning the mask shapes effects and one meaning it clips the finished result.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and

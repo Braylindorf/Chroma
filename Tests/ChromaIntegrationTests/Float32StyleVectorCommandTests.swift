@@ -55,7 +55,10 @@ import Testing
         }
         let coverage = mask.coverage(atDocument: point)
         let id = try #require(session.document.activeLayerID)
-        session.document.updateLayer(id) { $0.mask = mask }
+        session.document.updateLayer(id) {
+            $0.mask = mask
+            $0.layerMaskHidesEffects = true
+        }
         let associated = precise * coverage
         let expected = command == "Flatten Image" ? associated + SIMD4(repeating: 1 - coverage) : associated
         let actual: SIMD4<Float>

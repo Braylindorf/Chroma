@@ -101,7 +101,9 @@ public struct LayerMask: Sendable {
                 result = GrayBuffer(size: paintExtent.expanded.size, value: defaultValue)
                 result.paste(bytes, at: paintExtent.stored.origin - origin)
             }
-            forEachPaintSample { result.data[$0] = UInt8((UInt32($1) + 128) / 257) }
+            forEachPaintSample(in: bounds.offset(by: origin), tiles: paintTiles.keys) {
+                result.data[$0] = Self.byteCoverage($1)
+            }
             return result
         }
         set {
@@ -125,7 +127,7 @@ public struct LayerMask: Sendable {
                 result = GrayMask16(size: paintExtent.expanded.size, value: UInt16(defaultValue) * 257)
                 result.paste(words, at: paintExtent.stored.origin - origin)
             }
-            forEachPaintSample { result.data[$0] = $1 }
+            forEachPaintSample(in: bounds.offset(by: origin), tiles: paintTiles.keys) { result.data[$0] = $1 }
             return result
         }
         set {
@@ -390,14 +392,38 @@ public struct LayerMask: Sendable {
         planeRevision = Revision.next()
     }
 
-    private func forEachPaintSample(_ apply: (Int, UInt16) -> Void) {
-        let stored = bounds.offset(by: origin)
-        for (coord, samples) in paintTiles {
+    /// A dense plane can upload from its original stride. A live paint snapshot only
+    /// materializes the requested crop and the intersecting paint tiles.
+    package func bytePlane(for crop: IntRect) -> (buffer: GrayBuffer, rect: IntRect) {
+        guard paintExtent != nil || !paintTiles.isEmpty else { return (bytes, crop) }
+        let output = crop.offset(by: origin)
+        var result = bytes.cropped(to: output.offset(by: .zero - storedRect.origin), outside: defaultValue)
+        forEachPaintSample(in: output, tiles: TiledSurface.tileCoords(covering: output)) {
+            result.data[$0] = Self.byteCoverage($1)
+        }
+        return (result, IntRect(size: crop.size))
+    }
+
+    package func wordPlane(for crop: IntRect) -> (buffer: GrayMask16, rect: IntRect)? {
+        guard let words else { return nil }
+        guard paintExtent != nil || !paintTiles.isEmpty else { return (words, crop) }
+        let output = crop.offset(by: origin)
+        var result = words.cropped(to: output.offset(by: .zero - storedRect.origin), outside: UInt16(defaultValue) * 257)
+        forEachPaintSample(in: output, tiles: TiledSurface.tileCoords(covering: output)) { result.data[$0] = $1 }
+        return (result, IntRect(size: crop.size))
+    }
+
+    private static func byteCoverage(_ code: UInt16) -> UInt8 { UInt8((UInt32(code) + 128) / 257) }
+
+    private func forEachPaintSample(in output: IntRect, tiles: some Sequence<TileCoord>, _ apply: (Int, UInt16) -> Void) {
+        let covered = bounds.offset(by: origin).intersection(output)
+        for coord in tiles {
+            guard let samples = paintTiles[coord] else { continue }
             let tile = TiledSurface.tileRect(coord)
-            let rect = tile.intersection(stored)
+            let rect = tile.intersection(covered)
             for y in rect.minY..<rect.maxY {
                 for x in rect.minX..<rect.maxX {
-                    apply((y - origin.y) * size.width + x - origin.x, samples[(y - tile.y) * Tile.size + x - tile.x])
+                    apply((y - output.y) * output.width + x - output.x, samples[(y - tile.y) * Tile.size + x - tile.x])
                 }
             }
         }
@@ -430,6 +456,27 @@ public struct LayerMask: Sendable {
         touch()
     }
 
+    /// Publish the worker's coverage snapshot and its damage history. The live layer owns
+    /// the mask's identity, outside value, and settings.
+    package mutating func replacePaintCoverage(with edited: LayerMask) {
+        guard identity == edited.identity, defaultValue == edited.defaultValue, adjustments == edited.adjustments else {
+            buffer = edited.buffer
+            wordBuffer = edited.wordBuffer
+            origin = edited.origin
+            revision = edited.revision
+            paintChanges.removeAll()
+            return
+        }
+        bytes = edited.bytes
+        words = edited.words
+        planeRevision = edited.planeRevision
+        placement = edited.placement
+        paintTiles = edited.paintTiles
+        paintExtent = edited.paintExtent
+        revision = edited.revision
+        paintChanges = edited.paintChanges
+    }
+
     /// Call after editing coverage so GPU caches refresh.
     public mutating func touch() {
         revision = Revision.next()
@@ -441,6 +488,18 @@ public struct LayerMask: Sendable {
         if paintChanges.count == 32 { paintChanges.removeFirst() }
         paintChanges.append(PaintChange(previous: revision, rect: paintRect))
         revision = Revision.next()
+    }
+
+    package var hasPaintDamage: Bool { !paintChanges.isEmpty }
+
+    /// A dab changes only the samples within its effective reach, even though it revises the mask.
+    package func coverageRevision(in rect: IntRect) -> UInt64 {
+        var result = revision
+        for change in paintChanges.reversed() {
+            if adjustments.expanded(change.rect).intersects(rect) { break }
+            result = change.previous
+        }
+        return result
     }
 
     package func paintDamage(since previous: UInt64) -> IntRect? {
@@ -606,6 +665,10 @@ public struct Layer: Identifiable, Sendable {
     public var mask: LayerMask?
     /// A document-space path that clips this layer independently of its pixel mask.
     public var vectorMask: VectorMask?
+    /// Applies the pixel mask to the finished appearance instead of shaping the effects with it.
+    public var layerMaskHidesEffects = false
+    /// Applies the vector mask to the finished appearance instead of shaping the effects with it.
+    public var vectorMaskHidesEffects = false
     /// Joins the clipping chain of the sibling below. The bottom sibling renders as a base.
     public var isClippingMask: Bool
     /// Layer effects (drop shadow, stroke, …). nil = none. Not applied to adjustment layers.

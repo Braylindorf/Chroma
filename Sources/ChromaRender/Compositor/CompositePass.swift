@@ -222,11 +222,18 @@ final class CompositePass {
         var appearance = layer
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
         let region = region.intersection(styles.domain)
-        for coord in TiledSurface.tileCoords(covering: styles.effectTiles.documentRect(region)) {
-            // Precise readback consumes this rectangle once. Keep the source halo but
-            // build effect geometry only for the portion the readback will use.
-            let core = styles.effectTiles.covering(TiledSurface.tileRect(coord))
-                .intersection(preciseReadback ? region : styles.domain)
+        guard !region.isEmpty else { return }
+        let paintingShape = styles.usesPaintRegion(for: layer.id, region: region)
+        let cores: [IntRect]
+        if paintingShape {
+            cores = [region]
+        } else {
+            let tiles = styles.effectTiles
+            cores = TiledSurface.tileCoords(covering: tiles.documentRect(region)).map {
+                tiles.covering(TiledSurface.tileRect($0)).intersection(preciseReadback ? region : styles.domain)
+            }
+        }
+        for core in cores {
             let pad = style.padding
             let sampled = core.insetBy(dx: -pad, dy: -pad)
             let key = LayerStyleCache.TileKey(layer: layer.id, rect: core)
@@ -245,7 +252,11 @@ final class CompositePass {
                 let source = CompositePlane(texture: try pass.sourceTexture(core.size), origin: core.origin)
                 var masks: (any MTLTexture)?
                 try withScratch(sampled, format: format) { raw in
-                    try drawContent(node, into: raw, region: sampled)
+                    try drawContent(node, into: raw, region: sampled, shapingEffects: true)
+                    if let mask = cache.mask(for: layer.id, shapesEffects: true),
+                       mask.texture != nil || mask.defaultValue != 1 {
+                        try apply(.multiplyCoverage, to: raw, region: sampled, mask: mask)
+                    }
                     try apply(.replace, from: raw, to: source, region: core)
                     finish()
                     masks = try pass.masks(source: raw, region: core, style: style)
@@ -269,7 +280,7 @@ final class CompositePass {
     }
 
     private func drawContent(_ node: RenderLayer, into target: CompositePlane, region: IntRect,
-                             styled: Bool = false) throws {
+                             styled: Bool = false, shapingEffects: Bool = false) throws {
         let layer = node.layer
         switch layer.content {
         case .group(let group):
@@ -285,22 +296,24 @@ final class CompositePass {
                 try composite(node.children, into: target, region: region)
             }
         case .solidColor(let color):
-            if !styled && !styles.canvas.contains(region) { try apply(.replace, to: target, region: region) }
-            let fill = region.intersection(styles.canvas)
+            let domain = fillDomain(node, shapingEffects: shapingEffects)
+            if !styled && !domain.contains(region) { try apply(.replace, to: target, region: region) }
+            let fill = region.intersection(domain)
             if !fill.isEmpty {
                 try apply(styled ? .blend : .replace, to: target, region: fill,
                           color: color.premultiplied, layer: styled ? layer : nil)
             }
         case .gradientFill, .patternFill:
-            if !styled && !styles.canvas.contains(region) { try apply(.replace, to: target, region: region) }
+            let domain = fillDomain(node, shapingEffects: shapingEffects)
+            if !styled && !domain.contains(region) { try apply(.replace, to: target, region: region) }
             let gradient = styles.fills[layer.id], pattern = styles.patterns[layer.id]
             guard gradient != nil || pattern != nil else { return }
-            let visible = region.intersection(styles.canvas)
+            let visible = region.intersection(domain)
             guard !visible.isEmpty else { return }
             // Tiles are independent of siblings, masks, and partial composite regions.
             let tileGrid = styles.effectTiles
             for coord in TiledSurface.tileCoords(covering: tileGrid.documentRect(visible)) {
-                let tile = tileGrid.covering(TiledSurface.tileRect(coord)).intersection(styles.canvas)
+                let tile = tileGrid.covering(TiledSurface.tileRect(coord)).intersection(domain)
                 let key = LayerStyleCache.TileKey(layer: layer.id, rect: tile, isFill: true)
                 let source: CompositePlane
                 if let cached = styles.lookup(key, dependencies: []) {
@@ -351,6 +364,14 @@ final class CompositePass {
         }
     }
 
+    private func fillDomain(_ node: RenderLayer, shapingEffects: Bool) -> IntRect {
+        // A finite shaping mask gives procedural paint a source extent even beyond the canvas.
+        if shapingEffects, let bounds = styles.finiteMaskBounds(for: node, shaping: true) {
+            return cache.grid.covering(bounds)
+        }
+        return styles.canvas
+    }
+
     private func artboardRegion(_ board: Artboard, in region: IntRect) -> IntRect {
         cache.grid.covering(board.rect.intersection(styles.documentBounds)).intersection(region)
     }
@@ -379,12 +400,13 @@ final class CompositePass {
         try body(CompositePlane(texture: texture, origin: region.origin))
     }
 
-    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix }
+    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix, multiplyCoverage }
 
     private func apply(_ operation: Operation, from source: CompositePlane? = nil,
                        to target: CompositePlane, region: IntRect, color: SIMD4<Float> = .zero,
-                       layer: Layer? = nil, coverage: CompositePlane? = nil, barrier: Bool = true) throws {
-        let mask = layer.flatMap { cache.masks[$0.id] }
+                       layer: Layer? = nil, coverage: CompositePlane? = nil, mask explicitMask: LayerTextureCache.Mask? = nil,
+                       barrier: Bool = true) throws {
+        let mask = explicitMask ?? layer.flatMap { cache.masks[$0.id] }
         let mode = layer?.blendMode ?? .normal
         let byteSource = source?.tileFormat == .rgba8
         let roundByteSource = byteSource && !preciseReadback
@@ -405,7 +427,7 @@ final class CompositePass {
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
-            && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix)
+            && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix || operation == .multiplyCoverage)
         if floatMask {
             dispatchPipeline = try context.computePipeline("chroma_composite_float_mask")
             compute.setComputePipelineState(dispatchPipeline)

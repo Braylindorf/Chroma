@@ -291,8 +291,16 @@ public enum DocumentActions {
             options.labConversion = labConversion
             options.includeLocation = true
             try exportDocument(doc, format: .psd, options: options, to: url)
-        case .chroma: try DocumentIO.writeNative(doc, to: url)
+        case .chroma: try DocumentIO.writeNative(doc, workingPreview: styledNativePreview(doc), to: url)
         }
+    }
+
+    nonisolated private static func styledNativePreview(_ document: Document) throws -> PixelBuffer? {
+        guard document.colorMode != .cmyk, document.allLayers.contains(where: {
+            $0.isVisible && $0.kind != .adjustment && $0.style?.hasVisibleEffects == true
+                && ($0.mask?.isEnabled == true || $0.vectorMask?.affectsCoverage == true)
+        }) else { return nil }
+        return try Compositor().workingThumbnail(document, maxDimension: 256)
     }
 
     // MARK: Export
@@ -360,7 +368,7 @@ public enum DocumentActions {
         }
         switch format {
         case .chroma:
-            try DocumentIO.exportNative(document, options: options, to: url)
+            try DocumentIO.exportNative(document, workingPreview: styledNativePreview(document), options: options, to: url)
         case .psd:
             let composite = try Compositor.exportSource(for: document)
             try DocumentIO.writePSD(document, composite: composite, options: options, to: url)

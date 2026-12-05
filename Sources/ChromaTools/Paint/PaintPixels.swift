@@ -154,12 +154,7 @@ enum PaintImage: Sendable {
         case .raster(let edited):
             layer.withPixels { $0 = edited }
         case .mask(let edited):
-            guard var mask = layer.mask else { return }
-            mask.buffer = edited.buffer
-            mask.wordBuffer = edited.wordBuffer
-            mask.origin = edited.origin
-            mask.revision = edited.revision
-            layer.mask = mask
+            layer.mask?.replacePaintCoverage(with: edited)
         default:
             break
         }

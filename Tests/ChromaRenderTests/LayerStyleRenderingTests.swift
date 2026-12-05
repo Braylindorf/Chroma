@@ -233,7 +233,7 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
     let doc = document(group)
     let compositor = Compositor()
     let result = compositor.flatten(doc)
-    expectPixel(result.pixel(7, 11), .zero)
+    expectPixel(result.pixel(7, 11), red.premultiplied * 0.5)
     expectPixel(result.pixel(6, 11), red.premultiplied * 0.5)
     expectPixel(result.pixel(9, 11), RGBA.white.premultiplied * 0.5)
     #expect(result == compositor.flatten(doc, only: [group.id]))

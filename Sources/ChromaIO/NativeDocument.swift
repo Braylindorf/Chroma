@@ -14,6 +14,7 @@ enum NativeDocument {
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let maskEffectClippingFeature = "mask-effect-clipping"
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let patternOverlaysFeature = "pattern-overlays"
@@ -38,7 +39,7 @@ enum NativeDocument {
                              NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
-                             NativeDocument.maskAdjustmentsFeature]
+                             NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -48,8 +49,9 @@ enum NativeDocument {
         }
     }
 
-    static func write(_ document: Document, flattened: PixelBuffer? = nil, to url: URL) throws {
-        let prepared = try prepare(document, flattened: flattened)
+    static func write(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
+                      to url: URL) throws {
+        let prepared = try prepare(document, flattened: flattened, workingPreview: workingPreview)
         try FileIO.atomically(to: url) { file in
             let header = try prepared.write {
                 try file.write(contentsOf: $0)
@@ -68,7 +70,7 @@ enum NativeDocument {
         return data
     }
 
-    private static func prepare(_ document: Document, flattened: PixelBuffer? = nil,
+    private static func prepare(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
                                 includePreview: Bool = true) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
         try validateArtboards(document.layers)
@@ -120,6 +122,9 @@ enum NativeDocument {
         if layers.contains(where: {
             ($0.mask?.adjustments ?? .standard) != .standard || ($0.vectorMask?.adjustments ?? .standard) != .standard
         }) { features.append(maskAdjustmentsFeature) }
+        if layers.contains(where: { $0.layerMaskHidesEffects || $0.vectorMaskHidesEffects }) {
+            features.append(maskEffectClippingFeature)
+        }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
         if layers.contains(where: { $0.style?.patternOverlay != nil }) { features.append(patternOverlaysFeature) }
@@ -140,7 +145,7 @@ enum NativeDocument {
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
         let version = features.isEmpty ? baseVersion : 9
-        let preview = try chunks.preview(includePreview ? NativePreview.png(document, flattened: flattened) : Data())
+        let preview = try chunks.preview(includePreview ? NativePreview.png(document, flattened: flattened, workingPreview: workingPreview) : Data())
         if !includePreview {
             try manifest.validateClipboardImage(chunkCount: chunks.count, preview: preview, version: version)
         }
@@ -555,6 +560,8 @@ private struct StoredLayer: Codable {
     let locks: LayerLocks
     let mask: StoredMask?
     let vectorMask: VectorMask?
+    let layerMaskHidesEffects: Bool?
+    let vectorMaskHidesEffects: Bool?
     let isClippingMask: Bool
     let style: LayerStyle?
     let patternOverlay: StoredPatternOverlay?
@@ -571,6 +578,8 @@ private struct StoredLayer: Codable {
         locks = layer.locks
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
+        layerMaskHidesEffects = layer.layerMaskHidesEffects ? true : nil
+        vectorMaskHidesEffects = layer.vectorMaskHidesEffects ? true : nil
         isClippingMask = layer.isClippingMask
         if let effect = layer.style?.patternOverlay {
             patternOverlay = try StoredPatternOverlay(effect, write: write)
@@ -602,6 +611,13 @@ private struct StoredLayer: Codable {
         }
         try NativeDocument.requirePathOperations(vectorMask?.path.usesBooleanGeometry == true, in: features)
         layer.vectorMask = vectorMask
+        if layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil {
+            guard features.contains(NativeDocument.maskEffectClippingFeature) else {
+                throw IOError.corrupt("mask effect clipping requires the mask-effect-clipping feature")
+            }
+        }
+        layer.layerMaskHidesEffects = layerMaskHidesEffects ?? false
+        layer.vectorMaskHidesEffects = vectorMaskHidesEffects ?? false
         layer.isClippingMask = isClippingMask
         guard style?.patternOverlay == nil else { throw IOError.corrupt("Pattern Overlay must reference shared pixels") }
         layer.style = style

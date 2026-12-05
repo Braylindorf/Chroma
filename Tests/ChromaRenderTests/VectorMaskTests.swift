@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import Foundation
 import Metal
 import simd
 import Testing
@@ -136,6 +137,126 @@ import Testing
         let first = try display(vector, compositor: Compositor(context: context))
         let second = try display(raster, compositor: Compositor(context: context))
         #expect(first.data == second.data)
+    }
+
+    @Test(arguments: ["legacy", "metal4"], [BitDepth.eight, .sixteen, .thirtyTwo])
+    func styledMaskCutoutMatchesTransparentPixels(backend: String, depth: BitDepth) throws {
+        let context = try MetalContext(frameBackend: backend)
+        if backend == "metal4" { try #require(context.metal4Frames != nil) }
+        let size = IntSize(width: 64, height: 48)
+        let cutout = IntRect(x: 16, y: 12, width: 24, height: 24)
+        var pixel = LayerMask(size: cutout.size, fill: 255, origin: cutout.origin)
+        pixel.defaultValue = 0
+        let vector = try mask(in: cutout.cgRect)
+        let raw = PixelBuffer(width: size.width, height: size.height, fill: .white)
+        let baked = PixelBuffer(width: cutout.width, height: cutout.height, fill: .white)
+        let effects: [(String, (inout LayerStyle) -> Void)] = [
+            ("Drop Shadow", { $0.dropShadow = DropShadowEffect() }),
+            ("Inner Shadow", { $0.innerShadow = InnerShadowEffect() }),
+            ("Outer Glow", { $0.outerGlow = OuterGlowEffect() }),
+            ("Inner Glow", { $0.innerGlow = InnerGlowEffect() }),
+            ("Bevel & Emboss", { $0.bevelEmboss = BevelEmbossEffect() }),
+            ("Satin", { $0.satin = SatinEffect() }),
+            ("Color Overlay", { $0.colorOverlay = ColorOverlayEffect() }),
+            ("Gradient Overlay", { $0.gradientOverlay = GradientOverlayEffect() }),
+            ("Pattern Overlay", { $0.patternOverlay = PatternOverlayEffect(pattern:
+                Pattern(name: "Red", width: 1, height: 1, rgba8: Data([255, 0, 0, 255]))) }),
+            ("Stroke", { $0.stroke = StrokeEffect() })
+        ]
+        let compositor = Compositor(context: context)
+        for (name, effect) in effects {
+            var style = LayerStyle()
+            effect(&style)
+            var layer = Layer.pixels("Subject", buffer: raw)
+            layer.style = style
+            var clipped = layer
+            clipped.content = .pixels(RasterContent(buffer: baked, at: cutout.origin))
+            var expected = Document(size: size, layers: [clipped])
+            expected.convertColorMode(to: .rgb, depth: depth)
+            for vectorOnly in [false, true] {
+                layer.mask = vectorOnly ? nil : pixel
+                layer.vectorMask = vectorOnly ? vector : nil
+                var document = Document(size: size, layers: [layer])
+                document.convertColorMode(to: .rgb, depth: depth)
+                for grid in [DisplayGrid.full, .init(factor: 2)] {
+                    let first = try display(document, compositor: compositor, grid: grid)
+                    let reference = try display(expected, compositor: compositor, grid: grid)
+                    let peakError = zip(first.data, reference.data).map { abs(Float($0) - Float($1)) }.max() ?? 0
+                    #expect(peakError < 0.006, "\(name), vector \(vectorOnly), grid \(grid.factor)")
+                }
+            }
+        }
+    }
+
+    @Test(arguments: ["legacy", "metal4"])
+    func maskEffectFlagsPartitionCoverageIndependently(backend: String) throws {
+        let context = try MetalContext(frameBackend: backend)
+        let size = IntSize(width: 32, height: 24)
+        var layer = Layer(name: "Fill", content: .solidColor(.white))
+        layer.fillOpacity = 0
+        layer.mask = LayerMask(size: IntSize(width: 12, height: 24), fill: 255, origin: IntPoint(x: 8, y: 0))
+        layer.mask?.defaultValue = 0
+        layer.vectorMask = try mask(in: CGRect(x: 0, y: 0, width: 16, height: 24))
+        var shadow = DropShadowEffect()
+        shadow.size = 0
+        shadow.distance = 6
+        shadow.useGlobalLight = false
+        shadow.angle = 180
+        shadow.layerKnocksOut = false
+        shadow.opacity = 1
+        layer.style = LayerStyle()
+        layer.style?.dropShadow = shadow
+        let cases: [(Bool, Bool, [Float])] = [
+            (false, false, [0, 1, 1, 1]),
+            (true, false, [1, 1, 1, 0]),
+            (false, true, [0, 1, 0, 0]),
+            (true, true, [1, 1, 0, 0])
+        ]
+        let compositor = Compositor(context: context)
+        for (pixelHides, vectorHides, alpha) in cases {
+            layer.layerMaskHidesEffects = pixelHides
+            layer.vectorMaskHidesEffects = vectorHides
+            let result = try display(Document(size: size, layers: [layer]), compositor: compositor)
+            for (x, expected) in zip([11, 14, 17, 21], alpha) {
+                #expect(abs(result.pixel(x, 12).w - expected) < 0.006)
+            }
+        }
+    }
+
+    @Test(arguments: ["legacy", "metal4"])
+    func adjustedMasksShapeEffectsBeforeLayerOpacity(backend: String) throws {
+        let context = try MetalContext(frameBackend: backend)
+        let compositor = Compositor(context: context)
+        let size = IntSize(width: 64, height: 48)
+        for vectorOnly in [false, true] {
+            var layer = Layer(name: "Fill", content: .solidColor(.white))
+            let rect = IntRect(x: 16, y: 12, width: 24, height: 24)
+            let settings = MaskAdjustments(density: 0.65, feather: 3)
+            if vectorOnly {
+                layer.vectorMask = try mask(in: rect.cgRect)
+                layer.vectorMask?.adjustments = settings
+            } else {
+                layer.mask = LayerMask(size: rect.size, fill: 255, origin: rect.origin)
+                layer.mask?.defaultValue = 0
+                layer.mask?.adjustments = settings
+            }
+            let pixels = try display(Document(size: size, layers: [layer]), compositor: compositor)
+            var baked = layer
+            baked.mask = nil
+            baked.vectorMask = nil
+            baked.content = .pixels(RasterContent(buffer: pixels))
+            var style = LayerStyle()
+            style.dropShadow = DropShadowEffect()
+            style.outerGlow = OuterGlowEffect()
+            layer.style = style
+            baked.style = style
+            layer.opacity = 0.75
+            baked.opacity = layer.opacity
+            let masked = try display(Document(size: size, layers: [layer]), compositor: compositor)
+            let expected = try display(Document(size: size, layers: [baked]), compositor: compositor)
+            let peakError = zip(masked.data, expected.data).map { abs(Float($0) - Float($1)) }.max() ?? 0
+            #expect(peakError < 0.006)
+        }
     }
 
     @Test(arguments: ["legacy", "metal4"], CMYKFormat.allCases)

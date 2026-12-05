@@ -53,6 +53,32 @@ import Testing
         #expect(a.buffer == b.buffer)
     }
 
+    @Test(arguments: [false, true])
+    func publishedMaskDabRetainsDamageAndSettings(word: Bool) throws {
+        let size = IntSize(width: 256, height: 128)
+        let dab = IntRect(x: 41, y: 59, width: 1, height: 1)
+        var layer = Layer.pixels("Paint")
+        var original = LayerMask(size: size)
+        if word { original.promoteTo16Bit() }
+        original.adjustments = MaskAdjustments(feather: 3)
+        layer.mask = original
+        layer.mask?.isLinked = false
+
+        var edited = original
+        _ = edited.editPaintTile(.init(x: 0, y: 0)) {
+            $0[dab.y * Tile.size + dab.x] = 0
+            return true
+        }
+        edited.touch(paintRect: dab)
+        BrushWorker.Batch(dirty: dab, mask: edited).apply(to: &layer)
+
+        let published = try #require(layer.mask)
+        #expect(published.value(atDocument: dab.origin) == 0)
+        #expect(published.paintDamage(since: original.revision) == original.adjustments.expanded(dab))
+        #expect(published.coverageRevision(in: IntRect(x: 100, y: 100, width: 2, height: 2)) == original.revision)
+        #expect(published.identity == original.identity && !published.isLinked && published.is16Bit == word)
+    }
+
     @Test func automaticSixteenBitMaskPublishesDuringTheEvent() throws {
         let ctx = context(fixture(.rgba16f))
         ctx.paintTarget = .mask

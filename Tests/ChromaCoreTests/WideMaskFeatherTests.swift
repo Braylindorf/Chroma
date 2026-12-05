@@ -4,6 +4,29 @@ import Foundation
 import Testing
 
 @Suite struct WideMaskFeatherTests {
+    @Test(arguments: [false, true])
+    func paintCropMatchesMaterializedMask(word: Bool) throws {
+        var mask = LayerMask(size: IntSize(width: 32, height: 18), fill: 255, origin: IntPoint(x: 250, y: 3))
+        mask.defaultValue = 64
+        if word { mask.promoteTo16Bit() }
+        mask.expandPaintTiles(to: IntRect(x: 245, y: 2, width: 48, height: 24))
+        _ = mask.editPaintTile(TileCoord(x: 1, y: 0)) {
+            $0[6 * Tile.size] = 12345
+            return true
+        }
+        let crop = IntRect(x: 2, y: 1, width: 16, height: 9)
+        if word {
+            let (samples, rect) = try #require(mask.wordPlane(for: crop))
+            let materialized = try #require(mask.wordBuffer)
+            #expect(rect == IntRect(size: crop.size))
+            #expect(samples.data == materialized.cropped(to: crop, outside: 64 * 257).data)
+        } else {
+            let (samples, rect) = mask.bytePlane(for: crop)
+            #expect(rect == IntRect(size: crop.size))
+            #expect(samples == mask.buffer.cropped(to: crop, outside: 64))
+        }
+    }
+
     @Test func movingAPaintedMaskInvalidatesPaintProvenance() {
         var mask = LayerMask(size: IntSize(width: 16, height: 20))
         mask.adjustments = MaskAdjustments(feather: 64)

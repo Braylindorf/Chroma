@@ -205,14 +205,17 @@ extension MetalContext {
 
     /// Uploads mask coverage at its stored precision.
     func makeMaskTexture(_ mask: LayerMask, rect: IntRect, mipmapped: Bool = false) throws -> (any MTLTexture)? {
-        guard let words = mask.wordBuffer else { return try makeGrayTexture(mask.buffer, rect: rect, mipmapped: mipmapped) }
         guard !rect.isEmpty else { return nil }
+        guard let (words, source) = mask.wordPlane(for: rect) else {
+            let (bytes, source) = mask.bytePlane(for: rect)
+            return try makeGrayTexture(bytes, rect: source, mipmapped: mipmapped)
+        }
         let texture = try makeTexture(width: rect.width, height: rect.height, format: .r16Unorm, usage: .shaderRead,
                                       mipmapped: mipmapped)
         words.data.withUnsafeBufferPointer { raw in
             guard let start = raw.baseAddress else { return }
             texture.replace(region: MTLRegionMake2D(0, 0, rect.width, rect.height), mipmapLevel: 0,
-                            withBytes: start + rect.y * words.size.width + rect.x, bytesPerRow: words.size.width * 2)
+                            withBytes: start + source.y * words.size.width + source.x, bytesPerRow: words.size.width * 2)
         }
         return texture
     }

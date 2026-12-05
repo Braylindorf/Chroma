@@ -56,6 +56,26 @@ import Testing
         return (d, ids)
     }
 
+    @Test func autoSelectFindsTheVisibleContentOfAStyledCutout() throws {
+        var layer = Self.square("Cutout", at: IntPoint(x: 2, y: 2))
+        layer.mask = LayerMask(size: IntSize(width: 3, height: 3), fill: 255, origin: IntPoint(x: 4, y: 4))
+        layer.mask?.defaultValue = 0
+        layer.style = LayerStyle()
+        layer.style?.stroke = StrokeEffect()
+        let behind = Self.square("Behind", at: IntPoint(x: 2, y: 2))
+        let size = IntSize(width: 32, height: 32)
+        let session = VectorMaskFixture.session(Document(size: size, layers: [behind, layer]))
+        session.setActiveTool(.move)
+        session.options.selection.autoSelectLayer = true
+        session.options.selection.autoSelectTarget = .layer
+        withPreferences {
+            click(session, at: IntPoint(x: 3, y: 3))
+            #expect(session.document.activeLayerID == behind.id)
+            click(session, at: IntPoint(x: 5, y: 5))
+            #expect(session.document.activeLayerID == layer.id)
+        }
+    }
+
     private func makeSession(target: AutoSelectTarget) -> (EditorSession, IDs) {
         let (d, ids) = Self.makeDocument()
         let s = EditorSession(document: d, name: "Targets", app: AppModel())

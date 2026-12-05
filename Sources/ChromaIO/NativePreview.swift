@@ -5,7 +5,7 @@ import PrismColorApple
 import PrismColorCore
 
 enum NativePreview {
-    static func png(_ document: Document, flattened: PixelBuffer?) throws -> Data {
+    static func png(_ document: Document, flattened: PixelBuffer?, workingPreview: PixelBuffer? = nil) throws -> Data {
         let maximumSide = 256.0
         let scale = min(1, maximumSide / Double(max(document.size.width, document.size.height)))
         let width = max(1, Int((Double(document.size.width) * scale).rounded()))
@@ -32,7 +32,9 @@ enum NativePreview {
         }
 
         let rows: [[SIMD4<Float>]]
-        if let flattened, flattened.size == document.size {
+        if let workingPreview {
+            rows = (0..<height).map { y in (0..<width).map { workingPreview.pixel($0, y) } }
+        } else if let flattened, flattened.size == document.size {
             let space = document.pixelFormat == .rgba32f ? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) : document.colorSpace
             guard let space else { throw IOError.writeFailed("could not create an extended preview resampling space") }
             let buffer = try downsample(flattened, width: width, height: height, colorSpace: space)

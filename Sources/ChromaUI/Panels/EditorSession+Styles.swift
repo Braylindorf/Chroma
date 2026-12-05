@@ -273,12 +273,18 @@ extension EditorSession {
 
     /// Live blend mode / opacity / fill change from the dialog's Blending Options (no history step;
     /// the dialog's OK records one).
-    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode, opacity: Float, fillOpacity: Float) {
+    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode, opacity: Float, fillOpacity: Float,
+                              layerMaskHidesEffects: Bool?, vectorMaskHidesEffects: Bool?) {
         endPendingToolEdits()
+        let allowsEffects = allows(.layerEffects)
         document.updateLayer(id) { l in
             l.blendMode = blendMode
             l.opacity = min(max(opacity, 0), 1)
             l.fillOpacity = min(max(fillOpacity, 0), 1)
+            if allowsEffects, l.kind != .adjustment {
+                if let layerMaskHidesEffects, l.mask != nil { l.layerMaskHidesEffects = layerMaskHidesEffects }
+                if let vectorMaskHidesEffects, l.vectorMask != nil { l.vectorMaskHidesEffects = vectorMaskHidesEffects }
+            }
         }
         onInvalidate?(nil)
     }

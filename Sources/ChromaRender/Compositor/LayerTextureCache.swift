@@ -29,6 +29,7 @@ final class LayerTextureCache {
         let content: IntRect
         let region: IntRect
         let wordCoverage: Bool
+        let maskShapesEffects: Bool
     }
 
     private(set) var transformRequests: [TransformRequest] = []
@@ -38,8 +39,13 @@ final class LayerTextureCache {
         transformedRasters[layer] = TransformedRaster(plane: plane, bounds: bounds)
     }
 
-    func setTransformedMask(_ mask: Mask, for layer: LayerID) {
-        masks[layer] = mask
+    func setMask(_ mask: Mask?, for layer: LayerID, shapesEffects: Bool) {
+        if shapesEffects { shapeMasks[layer] = mask }
+        else { masks[layer] = mask }
+    }
+
+    func mask(for layer: LayerID, shapesEffects: Bool) -> Mask? {
+        shapesEffects ? shapeMasks[layer] : masks[layer]
     }
 
     private func coverageBinding(_ coverage: LayerCoverage, in region: IntRect, word: Bool,
@@ -54,6 +60,7 @@ final class LayerTextureCache {
 
     private(set) var rasters: [LayerID: Raster] = [:]
     private(set) var masks: [LayerID: Mask] = [:]
+    private var shapeMasks: [LayerID: Mask] = [:]
     let grid: DisplayGrid
 
     init(grid: DisplayGrid = .full) { self.grid = grid }
@@ -65,9 +72,13 @@ final class LayerTextureCache {
             let layer = node.layer
             let content = styleBounds?.contentRegion(for: layer.id, drawnIn: region) ?? region
             if node.includesLayer {
+                let styled = styleBounds?.parameters[layer.id]?.effects.isEmpty == false
+                let pixelShapes = styled && !layer.layerMaskHidesEffects
+                let vectorShapes = styled && !layer.vectorMaskHidesEffects
                 if let preview = node.transform {
                     transformRequests.append(TransformRequest(preview: preview, layer: layer, content: content, region: region,
-                                                              wordCoverage: node.vectorMaskWords))
+                                                              wordCoverage: node.vectorMaskWords,
+                                                              maskShapesEffects: pixelShapes))
                 } else if let raster = layer.raster {
                     let local = grid.documentRect(content).offsetBy(dx: -raster.offset.x, dy: -raster.offset.y)
                     let source = raster.surface.tiles
@@ -87,27 +98,38 @@ final class LayerTextureCache {
                     }
                     rasters[layer.id] = items
                 }
-                if layer.vectorMask?.affectsCoverage == true || (layer.mask?.isEnabled == true
-                    && layer.mask?.adjustments != .standard && node.transform?.linkedMaskBounds == nil) {
-                    var maskedLayer = layer
-                    if let transformed = node.transformedVectorMask { maskedLayer.vectorMask = transformed }
-                    if node.transform?.linkedMaskBounds != nil { maskedLayer.mask = nil }
-                    let coverage = LayerCoverage(maskedLayer)
-                    let adjusted = coverage.isAdjusted ||
-                        (node.transform?.linkedMaskAdjustments ?? .standard) != .standard
-                    masks[layer.id] = try coverageBinding(coverage, in: adjusted ? content : region,
-                        word: node.vectorMaskWords, context: context, needsLinkedMask: node.transform?.linkedMaskBounds != nil)
-                } else if let mask = layer.mask, mask.isEnabled, node.transform?.linkedMaskBounds == nil {
-                    let rect = grid.covering(mask.bounds.offset(by: mask.origin)).intersection(region)
-                    let binding: LayerTextureStore.Binding?
-                    if let pyramid {
-                        binding = try pyramid.mask(mask, region: rect, grid: grid, canvas: canvas)
-                    } else {
-                        binding = try context.layerTextures.binding(for: mask,
-                            crop: rect.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y), context: context)
-                    }
-                    masks[layer.id] = Mask(revision: mask.revision, rect: rect, texture: binding?.texture,
-                                           defaultValue: Float(mask.defaultValue) / 255, is16Bit: mask.is16Bit, residency: binding?.residency)
+                let linkedPreview = node.transform?.linkedMaskBounds != nil
+                let pixel = layer.mask.flatMap { $0.isEnabled && !linkedPreview ? $0 : nil }
+                let vector = (node.transformedVectorMask ?? layer.vectorMask).flatMap { $0.affectsCoverage ? $0 : nil }
+
+                func bind(_ pixel: LayerMask?, _ vector: VectorMask?, shapesEffects: Bool) throws {
+                    let sample = shapesEffects ? content : region
+                    let coverage = LayerCoverage(pixel: pixel, vector: vector)
+                    let mask: Mask?
+                    if coverage.vector != nil || coverage.isAdjusted {
+                        mask = try coverageBinding(coverage, in: sample, word: node.vectorMaskWords,
+                            context: context, needsLinkedMask: linkedPreview && shapesEffects == pixelShapes)
+                    } else if let pixel {
+                        let rect = grid.covering(pixel.bounds.offset(by: pixel.origin)).intersection(sample)
+                        let binding: LayerTextureStore.Binding?
+                        if let pyramid {
+                            binding = try pyramid.mask(pixel, region: rect, grid: grid, canvas: shapesEffects ? .zero : canvas)
+                        } else {
+                            binding = try context.layerTextures.binding(for: pixel,
+                                crop: rect.offsetBy(dx: -pixel.origin.x, dy: -pixel.origin.y), context: context)
+                        }
+                        mask = Mask(revision: pixel.revision, rect: rect, texture: binding?.texture,
+                                    defaultValue: Float(pixel.defaultValue) / 255, is16Bit: pixel.is16Bit,
+                                    residency: binding?.residency)
+                    } else { mask = nil }
+                    setMask(mask, for: layer.id, shapesEffects: shapesEffects)
+                }
+
+                if pixelShapes == vectorShapes {
+                    try bind(pixel, vector, shapesEffects: pixelShapes)
+                } else {
+                    try bind(pixel, nil, shapesEffects: pixelShapes)
+                    try bind(nil, vector, shapesEffects: vectorShapes)
                 }
             }
             if !node.children.isEmpty {
@@ -214,10 +236,11 @@ final class LayerTextureStore: @unchecked Sendable {
 
     func binding(for mask: LayerMask, crop: IntRect, context: MetalContext) throws -> Binding? {
         guard !crop.isEmpty else { return nil }
-        if mask.defaultValue == .max, let words = mask.wordBuffer, revealsEntirePlane(words, revision: mask.revision) {
+        if mask.defaultValue == .max, !mask.hasPaintDamage, let words = mask.wordBuffer, revealsEntirePlane(words, revision: mask.revision) {
             return nil
         }
-        return try lookup(.mask(mask.revision, crop), context: context) {
+        let revision = mask.coverageRevision(in: crop.offset(by: mask.origin))
+        return try lookup(.mask(revision, crop), context: context) {
             // Crop has already been intersected with the mask.
             try context.makeMaskTexture(mask, rect: crop)
         }
@@ -226,7 +249,8 @@ final class LayerTextureStore: @unchecked Sendable {
     func binding(for coverage: LayerCoverage, rect: IntRect, factor: Int, word: Bool,
                  context: MetalContext) throws -> Binding? {
         guard !rect.isEmpty else { return nil }
-        let key = Key.coverage(coverage.vector?.revision, coverage.pixel?.revision, coverage.pixel?.origin,
+        let footprint = DisplayGrid(factor: factor).documentRect(rect)
+        let key = Key.coverage(coverage.vector?.revision, coverage.pixel?.coverageRevision(in: footprint), coverage.pixel?.origin,
                                  coverage.pixel?.defaultValue, rect, factor, word)
         return try lookup(key, context: context) {
             let mask = try coverage.rasterizedVector(in: rect, factor: factor, word: word)

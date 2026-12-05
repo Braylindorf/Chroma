@@ -104,6 +104,36 @@ import Testing
         #expect(s.history.entries.count == steps, "cancel records nothing")
     }
 
+    @Test func maskEffectFlagsPreviewCancelAndUndo() throws {
+        let s = makeSession()
+        let id = try #require(s.document.activeLayerID)
+        let size = s.document.size
+        s.document.updateLayer(id) { $0.mask = LayerMask(size: size) }
+        s.commit("Add Mask")
+        let steps = s.history.entries.count
+        let editor = LayerStyleEditor(session: s, layerID: id, route: nil, defaults: freshDefaults())
+        editor.start()
+        #expect(editor.layerMaskProblem == nil && editor.vectorMaskProblem != nil)
+        editor.blending.layerMaskHidesEffects = true
+        #expect(s.document.layer(id)?.layerMaskHidesEffects == true)
+        editor.preview = false
+        #expect(s.document.layer(id)?.layerMaskHidesEffects == false)
+        editor.preview = true
+        #expect(s.document.layer(id)?.layerMaskHidesEffects == true)
+        editor.cancel()
+        #expect(s.document.layer(id)?.layerMaskHidesEffects == false)
+        #expect(s.history.entries.count == steps)
+        let committed = LayerStyleEditor(session: s, layerID: id, route: nil, defaults: freshDefaults())
+        committed.start()
+        committed.blending.layerMaskHidesEffects = true
+        committed.commit()
+        #expect(s.history.entries.count == steps + 1)
+        s.undo()
+        #expect(s.document.layer(id)?.layerMaskHidesEffects == false)
+        s.redo()
+        #expect(s.document.layer(id)?.layerMaskHidesEffects == true)
+    }
+
     @Test func routeOpensOnEffectAndSwitchesItOnLive() throws {
         let s = makeSession()
         let id = try #require(s.document.activeLayerID)

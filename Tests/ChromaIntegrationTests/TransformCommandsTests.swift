@@ -808,6 +808,44 @@ import Testing
         }
     }
 
+    @Test(arguments: VectorMaskBake.allCases)
+    func destructiveCommandsPreserveMaskShapedShadow(_ command: VectorMaskBake) throws {
+        let size = IntSize(width: 48, height: 40)
+        var layer = Layer.pixels("Cutout", buffer: PixelBuffer(width: size.width, height: size.height, fill: .white), format: .rgba16u)
+        layer.vectorMask = try vectorClip(x: 9, y: 10, width: 12, height: 12)
+        layer.mask = LayerMask(size: size)
+        layer.layerMaskHidesEffects = true
+        var shadow = DropShadowEffect()
+        shadow.useGlobalLight = false
+        shadow.angle = 180
+        shadow.distance = 8
+        shadow.size = 0
+        shadow.opacity = 1
+        layer.style = LayerStyle()
+        layer.style?.dropShadow = shadow
+        var doc = Document(size: size, pixelFormat: .rgba16u, layers: [layer])
+        if command == .mergeDown || command == .mergeVisible {
+            let empty = Layer.pixels("Upper", format: .rgba16u)
+            doc.layers.append(empty)
+            doc.setActiveLayer(empty.id)
+        }
+        let editor = session(doc)
+        let point = IntRect(x: 23, y: 15, width: 1, height: 1)
+        let before = try editor.compositor.samplePrecise(editor.document, in: point).colors
+        #expect(before.first == RGBA.black.premultiplied)
+        switch command {
+        case .mergeDown: editor.mergeDown()
+        case .mergeVisible: editor.mergeVisible()
+        case .flatten: editor.flattenImage()
+        case .rasterizeStyle: editor.rasterizeLayer(layer.id)
+        }
+        let baked = try #require(editor.document.activeLayer)
+        #expect(baked.mask == nil && baked.vectorMask == nil && baked.style == nil)
+        #expect(try editor.compositor.samplePrecise(editor.document, in: point).colors == before)
+        editor.undo()
+        #expect(editor.document.layer(layer.id)?.layerMaskHidesEffects == true)
+    }
+
     private func maskedChild(_ child: Layer, mask: VectorMask) -> Layer {
         var result = child
         result.vectorMask = mask

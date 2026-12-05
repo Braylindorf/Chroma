@@ -91,7 +91,9 @@ extension ShaderSources {
                                   constant float2 &axis [[buffer(0)]],
                                   constant float2 *taps [[buffer(1)]],
                                   constant int &count [[buffer(2)]],
-                                  uint2 p [[thread_position_in_grid]]) {
+                                  constant int2 &origin [[buffer(3)]],
+                                  uint2 tid [[thread_position_in_grid]]) {
+        uint2 p = uint2(int2(tid) + origin);
         float2 center = float2(p) + 0.5;
         float result = float(source.sample(styleLinear, center).r) * taps[0].y;
         for (int i = 1; i < count; ++i) {

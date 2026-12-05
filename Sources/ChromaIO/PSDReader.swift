@@ -190,6 +190,8 @@ enum PSDReader {
         var artboard: Artboard?
         var usesCachedShape = false
         var vectorMask: VectorMask?
+        var layerMaskHidesEffects: Bool?
+        var vectorMaskHidesEffects: Bool?
 
         init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?, patterns: PSDPatterns.Reader) throws {
             bounds = try PSDStructure.rect(&source)
@@ -243,6 +245,8 @@ enum PSDReader {
                     hasPatternDescriptor = true
                     if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
                 case "vmsk", "vsms": vectorMaskBlock = block
+                case "lmgm": layerMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
+                case "vmgm": vectorMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
                 case "iOpa": fillOpacity = Float(try block.u8()) / 255
                 case "lsct", "lsdk":
                     divider = try block.u32()
@@ -278,7 +282,8 @@ enum PSDReader {
             }
             // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
             if var block = vectorMaskBlock {
-                if hasPatternDescriptor || content.isGradientFill || maskParameters.hasParameters || nativeInks {
+                if hasPatternDescriptor || content.isGradientFill || maskParameters.hasParameters || nativeInks
+                    || layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil || !effectBlocks.isEmpty {
                     vectorMask = try? PSDPathResources.vectorMask(&block, size: size)
                     vectorMask?.adjustments = maskParameters.vector
                     if vectorMask == nil { usesCachedShape = true; content = nil }
@@ -599,6 +604,8 @@ enum PSDReader {
         layer.isVisible = record.flags & 2 == 0
         layer.locks = record.locks
         layer.style = record.style
+        layer.layerMaskHidesEffects = record.layerMaskHidesEffects ?? false
+        layer.vectorMaskHidesEffects = record.vectorMaskHidesEffects ?? false
         layer.vectorMask = record.vectorMask
         let storedMask = record.vectorMask == nil ? userMask ?? realMask : realMask ?? userMask
         if let mask = storedMask {

@@ -1,4 +1,5 @@
 import ChromaCore
+import CoreGraphics
 import Foundation
 import Testing
 @testable import ChromaIO
@@ -145,6 +146,8 @@ func configuredStyle() -> LayerStyle {
             let opened = try DocumentIO.read(from: url)
             #expect(opened.globalLight == GlobalLight())
             #expect(opened.activeLayer?.style == nil)
+            #expect(opened.activeLayer?.layerMaskHidesEffects == false)
+            #expect(opened.activeLayer?.vectorMaskHidesEffects == false)
             #expect(opened.activeLayer?.raster?.pixel(atDocument: .zero) == RGBA.white.premultiplied)
         }
     }
@@ -180,6 +183,54 @@ func configuredStyle() -> LayerStyle {
             let depth = sixteenBit ? 16 : 8
             let planes = try PSDChannels.decode(&source, width: 3, height: 2, count: 3, depth: depth, large: false)
             #expect(planes.allSatisfy { $0.allSatisfy { $0 == 255 } })
+        }
+    }
+
+    @Test(arguments: ["chroma", "psd", "psb"])
+    func roundTripsIndependentMaskEffectFlags(fileExtension: String) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("Mask effects.\(fileExtension)")
+            let pixels = PixelBuffer(width: 16, height: 16, fill: .white)
+            let points = [CGPoint(x: 2, y: 2), CGPoint(x: 8, y: 2), CGPoint(x: 8, y: 8), CGPoint(x: 2, y: 8)]
+            let vectorMask = try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [
+                Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)
+            ])))
+            let layers = [true, false].map { pixelHides in
+                var layer = Layer.pixels("Styled pixels", buffer: pixels)
+                layer.style = LayerStyle()
+                layer.style?.dropShadow = DropShadowEffect()
+                layer.mask = LayerMask(size: pixels.size, fill: 128)
+                layer.vectorMask = vectorMask
+                layer.layerMaskHidesEffects = pixelHides
+                layer.vectorMaskHidesEffects = !pixelHides
+                return layer
+            }
+            let document = Document(size: pixels.size, layers: layers)
+            if fileExtension == "chroma" {
+                try DocumentIO.writeNative(document, to: url)
+                let manifest = try NativeAnnotationsTests.manifest(url)
+                #expect((manifest["features"] as? [String])?.contains("mask-effect-clipping") == true)
+                let records = try #require(manifest["layers"] as? [[String: Any]])
+                #expect(records.first?["layerMaskHidesEffects"] as? Bool == true)
+                #expect(records.first?["vectorMaskHidesEffects"] == nil)
+            } else {
+                try DocumentIO.writePSD(document, flattened: pixels, to: url)
+                let data = try Data(contentsOf: url)
+                for key in ["lmgm", "vmgm"] {
+                    for code: UInt8 in [0, 1] {
+                        let block = Data(Array("8BIM\(key)".utf8) + [0, 0, 0, 1, code, 0])
+                        #expect(data.range(of: block) != nil)
+                    }
+                }
+            }
+            let opened = try DocumentIO.read(from: url)
+            try #require(opened.layers.count == layers.count)
+            for (restored, original) in zip(opened.layers, layers) {
+                #expect(restored.layerMaskHidesEffects == original.layerMaskHidesEffects)
+                #expect(restored.vectorMaskHidesEffects == original.vectorMaskHidesEffects)
+                #expect(restored.mask?.coverage(atDocument: .zero) == original.mask?.coverage(atDocument: .zero))
+                #expect(restored.vectorMask?.bounds == vectorMask.bounds)
+            }
         }
     }
 

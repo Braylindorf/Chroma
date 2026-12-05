@@ -213,19 +213,11 @@ extension Compositor {
                 command: any MTLCommandBuffer, mipLevels: [any MTLTexture] = [],
                 mipDirty: IntRect = .zero, outputMode: ColorMode = .rgb, exactOutput: Bool = false,
                 float32Readback: Bool = false) throws {
-        // Effects sample source pixels beyond the chunk (and beyond the canvas). Keep a tile of
-        // extra input for effect tiles shared by nested group appearances.
-        let padding = styles.dirtyPadding
-        let sourcePadding = padding > 0 ? padding + Tile.size : 0
         // A fresh texture snapshot per chunk bounds temporary uploads and layer-mask crops.
-        // The command retains each snapshot's textures through GPU execution.
+        // Each styled source includes its halo, even when the chunk is at the canvas edge.
         try region.forEachChunk(width: 2048, height: 2048) { rect in
             let cache = LayerTextureCache()
-            if exactOutput || float32Readback {
-                try cache.prepare(plan, region: rect, context: context, styleBounds: styles)
-            } else {
-                try cache.prepare(plan, region: rect.insetBy(dx: -sourcePadding, dy: -sourcePadding), context: context)
-            }
+            try cache.prepare(plan, region: rect, context: context, styleBounds: styles)
             let pass = try CompositePass(context: context, command: .legacy(command), cache: cache, styles: styles,
                                          exactOutput: exactOutput, float32Readback: float32Readback)
             defer { pass.finish() }

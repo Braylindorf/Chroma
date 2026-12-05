@@ -40,6 +40,33 @@ import zlib
         }
     }
 
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
+    func pngExportsRetainTheShadowOutsideAMask(depth: BitDepth) throws {
+        let size = IntSize(width: 32, height: 24)
+        var layer = Layer(name: "Fill", content: .solidColor(.white))
+        layer.mask = LayerMask(size: IntSize(width: 8, height: 8), fill: 255, origin: IntPoint(x: 8, y: 8))
+        layer.mask?.defaultValue = 0
+        var style = LayerStyle()
+        var shadow = DropShadowEffect()
+        shadow.size = 0
+        shadow.distance = 6
+        shadow.angle = 180
+        shadow.opacity = 1
+        shadow.useGlobalLight = false
+        style.dropShadow = shadow
+        layer.style = style
+        var document = Document(size: size, layers: [layer])
+        document.convertColorMode(to: .rgb, depth: depth)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = ExportOptions()
+        options.sixteenBit = depth == .sixteen
+        try DocumentActions.exportDocument(document, format: .png, options: options, to: url)
+        let pixels = try #require(PixelBuffer(cgImage: Self.image(url), colorSpace: ColorProfile.sRGB.cgColorSpace))
+        #expect(pixels.pixel(20, 12) == RGBA.black.premultiplied)
+        #expect(pixels.pixel(22, 12) == .zero)
+    }
+
     @MainActor @Test(arguments: [ColorMode.rgb, .lab], [false, true])
     func sliceAndArtboardPNGsUseTheScopedFloat32Composite(mode: ColorMode, artboard: Bool) throws {
         var document = Self.fixture()

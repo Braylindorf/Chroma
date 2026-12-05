@@ -65,6 +65,8 @@ final class LayerStyleCache {
         entries.keys.reduce(0) { $0 + ($1.isFill ? 0 : $1.rect.area) }
     }
 
+    private var shapeMaskRevisions: [LayerID: UInt64] = [:]
+    private(set) var paintedShapeMasks: Set<LayerID> = []
     private var boundsCache: [LayerID: [TileCoord: TileBounds]] = [:]
     private(set) var parameters: [LayerID: LayerStyleParameters] = [:]
     private(set) var fills: [LayerID: Fill] = [:]
@@ -90,6 +92,8 @@ final class LayerStyleCache {
         fills.removeAll()
         patterns.removeAll()
         boundsCache.removeAll()
+        shapeMaskRevisions.removeAll()
+        paintedShapeMasks.removeAll()
         alignments.removeAll()
         bytes = 0
         dirtyPadding = 0
@@ -113,6 +117,8 @@ final class LayerStyleCache {
         var activeFills = Set<LayerID>()
         var fillAlignmentChanged = false
         var compositionPadding = 0
+        var nextMaskRevisions: [LayerID: UInt64] = [:]
+        paintedShapeMasks.removeAll(keepingCapacity: true)
         dirtyPadding = 0
 
         func visit(_ nodes: [RenderLayer], ancestorPadding: Int) {
@@ -170,6 +176,12 @@ final class LayerStyleCache {
                         for key in entries.keys where key.layer == id { remove(key) }
                     }
                     active.insert(id)
+                    if !layer.layerMaskHidesEffects, let mask = layer.mask, mask.isEnabled {
+                        nextMaskRevisions[id] = mask.revision
+                        if let previous = shapeMaskRevisions[id], mask.paintDamage(since: previous) != nil {
+                            paintedShapeMasks.insert(id)
+                        }
+                    }
                     padding = parameters[id]?.padding ?? 0
                 }
                 dirtyPadding = max(dirtyPadding, ancestorPadding + padding)
@@ -178,6 +190,7 @@ final class LayerStyleCache {
             }
         }
         visit(plan, ancestorPadding: 0)
+        shapeMaskRevisions = nextMaskRevisions
         domain = (effectDomain.map(grid.covering) ?? canvas).insetBy(dx: -compositionPadding, dy: -compositionPadding)
         for id in parameters.keys where !active.contains(id) {
             if parameters[id]?.pattern != nil { fillAlignmentChanged = true }
@@ -193,7 +206,8 @@ final class LayerStyleCache {
         func align(_ nodes: [RenderLayer]) {
             for node in nodes where node.isDrawn {
                 if parameters[node.layer.id]?.needsAlignedBounds == true {
-                    alignments[node.layer.id] = contentBounds(node, measured: &measured) ?? documentBounds
+                    let bounds = contentBounds(node, measured: &measured)
+                    alignments[node.layer.id] = maskedBounds(bounds, of: node, shaping: true) ?? documentBounds
                 }
                 align(node.children)
             }
@@ -203,12 +217,20 @@ final class LayerStyleCache {
         return fillAlignmentChanged || alignments != previous
     }
 
-    /// A styled layer draws its own content over full effect tiles with a halo.
+    /// Small mask edits share a single source halo across their damaged output.
+    func usesPaintRegion(for layer: LayerID, region: IntRect) -> Bool {
+        paintedShapeMasks.contains(layer) && region.width <= 512 && region.height <= 512
+    }
+
+    /// A styled layer draws its own content over its effect geometry and sample halo.
     /// Sibling layers only need source textures for the rectangle actually being composited.
     func contentRegion(for layer: LayerID, drawnIn region: IntRect) -> IntRect {
         guard let style = parameters[layer], !style.effects.isEmpty else { return region }
         let clipped = region.intersection(domain)
         guard !clipped.isEmpty else { return .zero }
+        if usesPaintRegion(for: layer, region: clipped) {
+            return clipped.insetBy(dx: -style.padding, dy: -style.padding).union(region)
+        }
         let side = Tile.size / effectTiles.factor
         let x = floorDiv(clipped.minX, side) * side
         let y = floorDiv(clipped.minY, side) * side
@@ -253,8 +275,15 @@ final class LayerStyleCache {
             var childBounds: IntRect?
             if child.isDrawn && (child.layer.opacity > 0 || !child.includesLayer) {
                 childBounds = contentBounds(child, measured: &measured)
-                if let extent = parameters[child.layer.id].map({ LayerStyleParameters.extent($0.style) }), extent > 0 {
-                    childBounds = childBounds?.insetBy(dx: -extent, dy: -extent)
+                if child.includesLayer {
+                    if let style = parameters[child.layer.id], !style.effects.isEmpty {
+                        childBounds = maskedBounds(childBounds, of: child, shaping: true)
+                        let extent = LayerStyleParameters.extent(style.style)
+                        childBounds = childBounds?.insetBy(dx: -extent, dy: -extent)
+                        childBounds = maskedBounds(childBounds, of: child, shaping: false)
+                    } else {
+                        childBounds = maskedBounds(childBounds, of: child, shaping: nil)
+                    }
                 }
             }
             if child.clipsToBase {
@@ -265,6 +294,30 @@ final class LayerStyleCache {
             bounds = bounds.union(childBounds)
         }
         if let board = layer.artboard { return bounds?.intersection(board.rect).intersection(documentBounds) }
+        return bounds
+    }
+
+    /// As for a linked fill, finite masks restrict alignment to their placed extent.
+    /// Inverted or partially revealing outside coverage cannot reduce that extent.
+    private func maskedBounds(_ bounds: IntRect?, of node: RenderLayer, shaping: Bool?) -> IntRect? {
+        guard let bounds else { return nil }
+        let clipped = finiteMaskBounds(for: node, shaping: shaping).map { bounds.intersection($0) } ?? bounds
+        return clipped.isEmpty ? nil : clipped
+    }
+
+    /// Pass nil to include both stages. A nil result means coverage is unbounded.
+    func finiteMaskBounds(for node: RenderLayer, shaping: Bool?) -> IntRect? {
+        let layer = node.layer
+        var bounds: IntRect?
+        if shaping == nil || shaping == !layer.layerMaskHidesEffects, let mask = layer.mask, mask.isEnabled {
+            let outside = node.transform?.linkedMaskBounds != nil
+                ? node.transform?.linkedMaskAdjustments.coverage(Double(mask.defaultValue) / 255) : mask.effectiveOutside
+            if outside == 0 { bounds = node.transform?.linkedMaskDrawingBounds ?? mask.effectiveBounds }
+        }
+        if shaping == nil || shaping == !layer.vectorMaskHidesEffects, let mask = node.transformedVectorMask ?? layer.vectorMask,
+           mask.affectsCoverage, mask.effectiveOutside == 0 {
+            bounds = bounds.map { $0.intersection(mask.effectiveBounds) } ?? mask.effectiveBounds
+        }
         return bounds
     }
 
@@ -281,9 +334,11 @@ final class LayerStyleCache {
                     versions[coord] = raster.surface.tiles[coord]?.version
                 }
             }
+            let pixel = layer.mask.flatMap { $0.isEnabled && (!root || !layer.layerMaskHidesEffects) ? $0 : nil }
+            let vector = layer.vectorMask.flatMap { $0.affectsCoverage && (!root || !layer.vectorMaskHidesEffects) ? $0 : nil }
             result.append(Dependency(layer: LayerSignature(layer), versions: versions,
-                                     maskRevision: root ? nil : layer.mask?.revision,
-                                     vectorMaskRevision: root ? nil : layer.vectorMask?.revision,
+                                     maskRevision: pixel?.coverageRevision(in: grid.documentRect(sampled)),
+                                     vectorMaskRevision: vector?.revision,
                                      transformRevision: node.transform?.revision,
                                      alignment: root ? nil : alignments[layer.id]))
             for child in node.children where child.isDrawn { visit(child, region: sampled, root: false) }

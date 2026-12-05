@@ -323,7 +323,14 @@ enum PSDWriter {
             } else {
                 patternDescriptor = nil
             }
-            if let vector = layer.vectorMask,
+            let needsSeparateMasks = layer.style?.hasVisibleEffects == true
+                || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
+            if let vector = layer.vectorMask, needsSeparateMasks {
+                vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size, allowingProjectedOutline: true)
+                if vectorBlock == nil, vector.affectsCoverage, layer.vectorMaskHidesEffects != layer.layerMaskHidesEffects {
+                    throw IOError.writeFailed("Cannot preserve the vector mask’s effect clipping in PSD.")
+                }
+            } else if let vector = layer.vectorMask,
                layer.kind == .gradientFill || patternDescriptor != nil || vector.adjustments != .standard
                    || (layer.mask?.adjustments ?? .standard) != .standard {
                 vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size)
@@ -472,6 +479,12 @@ enum PSDWriter {
             let key = divider == 1 || divider == 2 ? "lfxs" : large && stylePattern != nil ? "lmfx" : "lfx2"
             let encoded = layout.gray == nil ? style : style.mappingColors(layout.descriptorColor)
             try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern), to: &extra)
+        }
+        if (layer.mask != nil && layer.style != nil) || layer.layerMaskHidesEffects {
+            try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0]), to: &extra)
+        }
+        if (layer.vectorMask != nil && layer.style != nil) || layer.vectorMaskHidesEffects {
+            try PSDStructure.appendTaggedBlock("vmgm", Data([layer.vectorMaskHidesEffects ? 1 : 0]), to: &extra)
         }
         for (key, data) in blocks { try PSDStructure.appendTaggedBlock(key, data, to: &extra) }
 

@@ -132,7 +132,7 @@ final class LayerPyramid {
             guard !crop.isEmpty else { return nil }
             let origin = crop.origin + mask.origin
             var edge = Self.partialEdge(canvas, in: documentRect, relativeTo: origin, factor: grid.factor)
-            let key = MaskKey(revision: mask.revision, crop: documentRect, factor: grid.factor,
+            let key = MaskKey(revision: mask.coverageRevision(in: documentRect), crop: documentRect, factor: grid.factor,
                               origin: mask.origin, defaultValue: mask.defaultValue, edge: edge)
             if let cached = cache.masks.value(for: key) { return cached }
             guard let input = try context.layerTextures.binding(for: mask, crop: crop, context: context) else { return nil }

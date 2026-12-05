@@ -77,19 +77,31 @@ extension Compositor {
     /// with display rendering and reads back only the preview.
     public func thumbnail(_ document: Document, maxDimension: Int) throws -> PixelBuffer {
         guard !document.bounds.isEmpty, maxDimension > 0 else { return PixelBuffer(size: .zero) }
-        let size = Self.previewSize(document.size, maxDimension: maxDimension)
         if document.colorMode == .cmyk { return try displayPreview(document, maxDimension: maxDimension).pixels }
+        let size = Self.previewSize(document.size, maxDimension: maxDimension)
         if size == document.size {
             let pixels = try sample(document, in: document.bounds)
             guard document.convertsCompositeForDisplay else { return pixels }
             return try readThumbnail(context.makeTexture(pixels), document: document)
         }
+        return try readThumbnail(renderThumbnail(document, size: size), document: document)
+    }
+
+    /// A bounded thumbnail in document working codes for the native file's embedded preview.
+    package func workingThumbnail(_ document: Document, maxDimension: Int) throws -> PixelBuffer {
+        guard !document.bounds.isEmpty, maxDimension > 0 else { return PixelBuffer(size: .zero) }
+        let size = Self.previewSize(document.size, maxDimension: maxDimension)
+        if size == document.size { return try sample(document, in: document.bounds) }
+        return context.readback(try renderThumbnail(document, size: size))
+    }
+
+    private func renderThumbnail(_ document: Document, size: IntSize) throws -> any MTLTexture {
         let output = try context.makeCompositeTexture(size, storage: .shared)
         let plan = RenderLayer.plan(document)
         _ = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)
         defer { layerStyles.trim() }
         _ = try fillPreview(plan, styles: layerStyles, region: document.bounds, output: output, dirty: document.bounds, outputMode: document.colorMode)
-        return try readThumbnail(output, document: document)
+        return output
     }
 
     private func readThumbnail(_ texture: any MTLTexture, document: Document) throws -> PixelBuffer {

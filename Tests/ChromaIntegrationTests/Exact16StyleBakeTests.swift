@@ -40,11 +40,10 @@ import Testing
         let baked = try #require(session.document.activeLayer?.raster)
         #expect(session.document.activeLayer?.style == nil)
         #expect(session.document.activeLayer?.mask == nil)
-        let base = Exact16ResamplingReference.associated(source)
+        let base = Exact16ResamplingReference.associated(source) * (Double(code) / 65535)
         let a = Double(shadow.opacity) * Double(shadow.color.a) * base.w
         let shade = SIMD4(Double(shadow.color.r) * a, Double(shadow.color.g) * a, Double(shadow.color.b) * a, a)
-        let factor = Double(layer.opacity) * Double(code) / 65535
-        let expected = Exact16ResamplingReference.encoded((base + shade * (1 - base.w)) * factor)
+        let expected = Exact16ResamplingReference.encoded((base + shade * (1 - base.w)) * Double(layer.opacity))
         let actual = try #require(baked.exact16Pixel(at: point))
         for c in 0..<4 { #expect(abs(Int(actual[c]) - Int(expected[c])) <= 1) }
         #expect(baked.exact16Pixel(at: hidden) == tucked)

@@ -110,6 +110,14 @@ struct BlendingOptionsEditor: View {
             StyleSlider(label: "Fill opacity", value: $editor.blending.fill, range: 0...100, unit: "%")
                 .disabled(because: editor.fillProblem)
         }
+        StyleGroup(title: "Mask Options") {
+            Check(label: "Layer Mask Hides Effects", isOn: $editor.blending.layerMaskHidesEffects)
+                .help("Clip the finished layer effects to the layer mask.")
+                .disabled(because: editor.layerMaskProblem)
+            Check(label: "Vector Mask Hides Effects", isOn: $editor.blending.vectorMaskHidesEffects)
+                .help("Clip the finished layer effects to the vector mask.")
+                .disabled(because: editor.vectorMaskProblem)
+        }
         if let problem = editor.effectsProblem {
             EmptyNote(text: problem)
         }

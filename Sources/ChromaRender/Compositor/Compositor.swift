@@ -297,6 +297,8 @@ struct LayerSignature: Equatable {
     var maskSize: IntSize?
     var maskDefault: UInt8?
     var maskEnabled: Bool?
+    var layerMaskHidesEffects: Bool
+    var vectorMaskHidesEffects: Bool
     var maskAdjustments: MaskAdjustments?
     var vectorMaskAdjustments: MaskAdjustments?
     var style: LayerStyle?
@@ -325,6 +327,8 @@ struct LayerSignature: Equatable {
         if case .solidColor(let value) = layer.content { color = value }
         if case .gradientFill(let value) = layer.content { gradientFill = value }
         if case .patternFill(let value) = layer.content { patternFill = value }
+        layerMaskHidesEffects = layer.layerMaskHidesEffects
+        vectorMaskHidesEffects = layer.vectorMaskHidesEffects
         maskOrigin = layer.mask?.origin
         maskSize = layer.mask?.size
         maskDefault = layer.mask?.defaultValue

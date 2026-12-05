@@ -258,6 +258,21 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true]) func styledLinkedMasksPreviewTheirWarp(pixelHides: Bool) throws {
+        var layer = pixels(format: .rgba16u)
+        try add(.both, to: &layer, linked: true)
+        layer.layerMaskHidesEffects = pixelHides
+        layer.vectorMaskHidesEffects = !pixelHides
+        layer.style = LayerStyle()
+        layer.style?.dropShadow = DropShadowEffect()
+        layer.style?.dropShadow?.distance = 12
+        layer.style?.dropShadow?.size = 5
+        let session = session([layer])
+        session.beginLayerTransform(.warp)
+        try choose(.arc, session)
+        try commit(session, tolerance: 0.029, atMost: 12)
+    }
+
     /// Several layers, and a group with its own mask, clipped layers and an adjustment, share one grid.
     @Test(arguments: [false, true]) func severalLayersShareOneGrid(_ grouped: Bool) throws {
         let first = pixels("First", at: IntRect(x: 30, y: 40, width: 60, height: 50))

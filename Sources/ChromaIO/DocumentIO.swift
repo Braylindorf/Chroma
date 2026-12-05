@@ -172,13 +172,22 @@ public enum DocumentIO {
         try NativeDocument.write(document, to: url)
     }
 
+    package static func writeNative(_ document: Document, workingPreview: PixelBuffer?, to url: URL) throws {
+        try NativeDocument.write(document, workingPreview: workingPreview, to: url)
+    }
+
     /// Exports the native document with the chosen metadata sharing policy.
     package static func exportNative(_ document: Document, flattened: PixelBuffer? = nil,
                                      options: ExportOptions, to url: URL) throws {
+        try exportNative(document, flattened: flattened, workingPreview: nil, options: options, to: url)
+    }
+
+    package static func exportNative(_ document: Document, flattened: PixelBuffer? = nil,
+                                     workingPreview: PixelBuffer?, options: ExportOptions, to url: URL) throws {
         guard options.scale == 1 else { throw IOError.writeFailed("Chroma export requires actual size") }
         var copy = document
         copy.photoMetadata = PhotoMetadataIO.export(document.photoMetadata, options: options)
-        try NativeDocument.write(copy, flattened: flattened, to: url)
+        try NativeDocument.write(copy, flattened: flattened, workingPreview: workingPreview, to: url)
     }
 
     /// Writes a layered 8-bit PSD. `flattened` is the document composite.

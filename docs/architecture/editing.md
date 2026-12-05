@@ -504,7 +504,7 @@ one worker's rules onto another kind of work.
 
 | Worker | Where | Delivery |
 | --- | --- | --- |
-| Brush rasterization | `Paint/BrushRasterWorker.swift`, `BrushWorker.swift`, `CMYKBrushStroke.swift` | One serial `.userInteractive` queue. **Every input sample is processed, in order.** Only finished display updates are merged before the main actor applies them. Published tiles are copy-on-write snapshots. `drain()` waits for work submitted by that worker. |
+| Brush rasterization | `Paint/BrushRasterWorker.swift`, `BrushWorker.swift`, `CMYKBrushStroke.swift` | One serial `.userInteractive` queue. **Every input sample is processed, in order.** Only finished display updates are merged before the main actor applies them. Published tiles are copy-on-write snapshots. Mask updates carry the worker’s paint-damage history along with its coverage so the compositor can redraw the dab and its effect halo. `drain()` waits for work submitted by that worker. |
 | Area operations (gradient drag, wide fills, Magic Eraser, Red Eye and content-aware edits) | `Paint/AreaPaintWorker.swift` | One request at a time. Gradient keeps only the newest waiting request. Content-aware fills submit released actions in order. |
 | Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. A finished result shows even when a newer request has overtaken it, so the pixels follow a pointer that never rests. |
 | Vector mask preview | `Path/VectorMaskOutline.swift` | The same queue (`PreviewWorker`), building the dragged mask. |

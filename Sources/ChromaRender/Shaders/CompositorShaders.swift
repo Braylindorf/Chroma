@@ -191,6 +191,10 @@ extension ShaderSources {
             bool inside = all(m >= 0) && m.x < int(mask.get_width()) && m.y < int(mask.get_height());
             weight *= (inside && (u.flags & 4)) ? float(mask.read(uint2(m)).r) : u.maskDefault;
         }
+        if (u.operation == 7) { // Coverage of the source used to build effect geometry.
+            if (weight != 1.0) target.write(target.read(targetPixel) * weight, targetPixel);
+            return;
+        }
         if (weight <= 0.0) return;
 
         const float4 d = float4(target.read(targetPixel));

@@ -282,6 +282,14 @@ final class ViewportComposite {
         // source bindings, and ending its encoders orders the next use of scratch.
         var compositePass: CompositePass?
         func composite(_ update: IntRect, chunkSide: Int) throws {
+            // A small paint update without a checkpoint uses one halo even when it crosses a chunk edge.
+            if lower.isEmpty && upper.contains(where: { styles.usesPaintRegion(for: $0.layer.id, region: update) }) {
+                try encode(upper, into: output, region: update, command: command, context: context,
+                           grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
+                           capture: compositor.benchmarkCapture, reusing: &compositePass,
+                           outputMode: document.colorMode)
+                return
+            }
             try Self.forEachChunk(in: update, canvas: canvas, side: chunkSide) { chunk, damaged in
                 var backdrop: CompositePlane?
                 if !lower.isEmpty {
@@ -429,7 +437,8 @@ final class ViewportComposite {
         for request in cache.transformRequests {
             try transformRenderer.prepare(request.preview, layer: request.layer, content: request.content,
                                           region: request.region, cache: cache, context: context,
-                                          command: command, pyramid: pyramid, wordCoverage: request.wordCoverage)
+                                          command: command, pyramid: pyramid, wordCoverage: request.wordCoverage,
+                                          maskShapesEffects: request.maskShapesEffects)
         }
         let pass = try compositePass ?? CompositePass(context: context, command: command, cache: cache,
                                                       styles: styles, capture: capture)

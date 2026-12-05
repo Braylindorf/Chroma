@@ -232,12 +232,20 @@ across frames.
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
 direction, and holds the effects in drawing order. Inside the layer that is, from bottom to top, Pattern Overlay,
 Gradient Overlay, Color Overlay, Satin, Inner Glow and Inner Shadow, as the Layer Style dialog lists them, then Bevel & Emboss and Stroke. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
-ancestor padding. A layer-aligned gradient can change far from a dab when its content bounds change.
+ancestor padding. The geometry cache includes mask revisions over the effect's sampling halo. During a
+mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
+without a backdrop checkpoint, it also shares that halo across viewport chunks. The separable blur
+dispatches only the area its next pass reads. Mask uploads read the crop directly from the live paint snapshot.
+A layer-aligned effect gradient uses the source bounds intersected with finite, zero-outside masks that
+shape its effects. As for Gradient Fill, alignment uses mask extents, and a change to the extent can redraw
+beyond the dab. Linked patterns use their stored placement and follow layer transforms.
 During a style bake the effect domain includes off-canvas pixels. Document-aligned effects still
 use the document rectangle for their gradient coordinates.
 
-[`LayerStylePass`](../../Sources/ChromaRender/Compositor/LayerStylePass.swift) builds masks from the raw layer composite and applies the effect
-geometry against the current backdrop. When adding an effect, account for input pixels outside the
+[`LayerStylePass`](../../Sources/ChromaRender/Compositor/LayerStylePass.swift) builds effect geometry from the premultiplied layer composite after multiplying by the masks that shape
+effects. Layer Mask Hides Effects and Vector Mask Hides Effects independently move either mask to the
+final blend, where it clips the whole appearance. Both switches default to off. Each stage uses the mask's
+effective density and feather, and a linked transform samples each mask in its destination stage. When adding an effect, account for input pixels outside the
 output rectangle in `LayerStyleCache.contentRegion` and dependencies. Otherwise a chunk edge can cut off
 a shadow or retain stale geometry. Compare incremental display with a fresh render at the same grid.
 
