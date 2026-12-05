@@ -95,69 +95,147 @@ import Testing
         case twoClips, baseWithClipsAbove, layerOntoClip
     }
 
-    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], ClipMergeCase.allCases)
-    func mergeDownClippingBoundaries(rgbFormat: PixelFormat, example: ClipMergeCase) throws {
-        let rgb = try clippingSession(inkFormat: nil, rgbFormat: rgbFormat)
-        let ink = try clippingSession(inkFormat: .cmyk16)
-        // Nil is transparent. The base is opaque on the left, and the lower layer on the right.
-        let recipes: [[Bool?]] = [[nil, false], [false, nil], [true, true],
-                                 example == .layerOntoClip ? [nil, false] : [true, true]]
-        for s in [rgb, ink] {
-            s.perform("Fill test layers") { doc in
-                for (index, recipe) in recipes.enumerated() {
-                    if let format = doc.inkFormat {
-                        doc.layers[index].withInks { raster in
-                            for (x, black) in recipe.enumerated() {
-                                if let black {
-                                    raster.fill(IntRect(x: x, y: 0, width: 1, height: 1),
-                                                with: black ? .black(format) : .paper(format))
-                                }
-                            }
-                        }
-                    } else {
-                        var pixels = PixelBuffer(size: doc.size)
-                        for (x, black) in recipe.enumerated() {
-                            if let black { pixels.setPixel(x, 0, black ? SIMD4(0, 0, 0, 1) : SIMD4(repeating: 1)) }
-                        }
-                        doc.layers[index].content = .pixels(doc.makeRaster(pixels))
-                    }
-                }
-                doc.layers[3].isClippingMask = example != .layerOntoClip
+    private nonisolated static let mergeModes = [ColorMode.rgb, .grayscale, .lab, .cmyk].flatMap { mode in
+        mode.supportedDepths.map { (mode, $0) }
+    }
+
+    @Test(arguments: mergeModes, ClipMergeCase.allCases)
+    func mergeDownClippingBoundaries(modeAndDepth: (ColorMode, BitDepth), example: ClipMergeCase) throws {
+        let (mode, depth) = modeAndDepth
+        let size = IntSize(width: 4, height: 1)
+        let format = mode.pixelFormat(for: depth)
+        var doc: ChromaCore.Document
+        if mode == .cmyk {
+            doc = Document(size: size, inkFormat: depth == .eight ? .cmyk8 : .cmyk16, profile: try .generic())
+        } else {
+            doc = Document(size: size, pixelFormat: format)
+            doc.colorMode = mode
+            if mode == .grayscale && depth != .thirtyTwo { doc.colorProfile = .genericGray() }
+        }
+        let inkFormat = doc.inkFormat
+
+        func paint(_ name: String, _ columns: Range<Int>, white: Bool, clipped: Bool = false) -> Layer {
+            let rect = IntRect(x: columns.lowerBound, y: 0, width: columns.count, height: 1)
+            var layer: Layer
+            if let inkFormat {
+                var raster = CMYKRaster(format: inkFormat)
+                raster.fill(rect, with: white ? .paper(inkFormat) : .black(inkFormat))
+                layer = Layer(name: name, content: .inks(raster))
+            } else {
+                layer = .pixels(name, format: format)
+                layer.withPixels { $0.surface.fill(premultiplied: (white ? RGBA.white : .black).premultiplied, in: rect) }
             }
-            s.mergeDown(s.document.layers[example == .baseWithClipsAbove ? 1 : 3].id)
+            layer.isClippingMask = clipped
+            return layer
         }
 
+        // The base is opaque at x=0, half revealed at x=1, and masked out at x=2.
+        // The lower layer covers x=2 and x=3, where neither clip should show.
+        let lower = paint("Lower", 2..<4, white: false)
+        var base = paint("Base", 0..<3, white: false)
+        var mask = LayerMask(size: size, fill: 0)
+        mask.buffer[0, 0] = 255
+        mask.buffer[1, 0] = 128
+        mask.touch()
+        base.mask = mask
+        let first = paint("First clip", 0..<1, white: true, clipped: true)
+        var second = paint("Second clip", 1..<4, white: true, clipped: true)
+        second.opacity = 0.5
+        var hidden = paint("Hidden clip", 0..<4, white: false, clipped: true)
+        hidden.isVisible = false
+        hidden.locks = [.pixels]
+        let top = paint("Top", 3..<4, white: true)
+
+        let active: LayerID
+        let target: LayerID
+        let expected: [Layer]
         switch example {
         case .twoClips:
-            expectStack(rgb, ["Lower", "Base", "Clip"], [false, false, false])
-            expectStack(ink, ["Lower", "Base", "Clip"], [false, false, true])
-            #expect(rgb.compositor.flatten(rgb.document).pixel(0, 0).x > 0.99)
-            #expect(ink.document.mergedInks(at: .zero).straight.w == 1)
+            doc.layers = [lower, base, first, second]
+            active = second.id
+            target = first.id
+            expected = [lower, base, first]
         case .baseWithClipsAbove:
-            expectStack(rgb, ["Lower", "Clip", "Second clip"], [false, true, true])
-            expectStack(ink, ["Lower"], [false])
-            #expect(rgb.compositor.flatten(rgb.document).pixel(1, 0).x < 0.01)
-            #expect(ink.document.mergedInks(at: IntPoint(x: 1, y: 0)).straight.w == 0)
+            doc.layers = [lower, base, first, hidden, second]
+            active = base.id
+            target = lower.id
+            expected = [lower, hidden]
         case .layerOntoClip:
-            expectStack(rgb, ["Lower", "Base", "Clip"], [false, false, false])
-            expectStack(ink, ["Lower", "Base"], [false, false])
-            #expect(rgb.compositor.flatten(rgb.document).pixel(0, 0).x > 0.99)
-            #expect(ink.document.mergedInks(at: .zero).straight.w == 1)
+            doc.layers = [lower, base, first, second, top]
+            active = top.id
+            target = base.id
+            expected = [lower, base]
+        }
+        doc.setActiveLayer(active)
+        let defaults = TestDefaults.make("clip-merge-boundaries")
+        let session = EditorSession(document: doc, name: "Merge Down", app: AppModel(swatchDefaults: defaults),
+                                    viewDefaults: defaults)
+        let history = session.history.currentIndex
+        let original = try composite(session)
+        #expect(session.availability.mergeDown == nil)
+        session.mergeDown()
+        #expect(session.history.currentIndex == history + 1)
+        #expect(session.document.activeLayerID == target)
+        expectStack(session, expected.map(\.name), expected.map(\.isClippingMask))
+        #expect(session.document.layers.map(\.id) == expected.map(\.id))
+        #expect(session.document.layers.map(\.isVisible) == expected.map(\.isVisible))
+        if example == .baseWithClipsAbove {
+            #expect(session.document.layer(hidden.id)?.locks == [.pixels])
+            session.mergeDown(hidden.id)
+            #expect(session.history.currentIndex == history + 1)
+        }
+        let tolerance: Float = switch depth {
+        case .eight: 1.0 / 255
+        case .sixteen: 1.0 / 65_535
+        default: 0.000001
+        }
+        let merged = try composite(session)
+        try #require(original.count == size.width && merged.count == original.count)
+        for (x, (before, after)) in zip(original, merged).enumerated() {
+            #expect((0..<4).allSatisfy { abs(before[$0] - after[$0]) <= tolerance },
+                    "Composite at x=\(x) changed from \(before) to \(after)")
+        }
+        session.undo()
+        #expect(session.document.activeLayerID == active)
+        expectStack(session, doc.layers.map(\.name), doc.layers.map(\.isClippingMask))
+        #expect(session.document.layers.map(\.id) == doc.layers.map(\.id))
+        #expect(session.document.layers.map(\.isVisible) == doc.layers.map(\.isVisible))
+        #expect(session.document.layer(base.id)?.mask?.identity == mask.identity)
+        #expect(try composite(session) == original)
+        session.redo()
+        #expect(session.document.layers.map(\.id) == expected.map(\.id))
+        #expect(try composite(session) == merged)
+        if example == .twoClips {
+            session.setMaskEnabled(base.id, false)
+            let revealed = try composite(session)
+            #expect(abs(revealed[2].x - original[2].x) > 0.4)
         }
     }
 
-    private func clippingSession(inkFormat: CMYKFormat?, rgbFormat: PixelFormat = .rgba8) throws -> EditorSession {
+    private func composite(_ session: EditorSession) throws -> [SIMD4<Float>] {
+        let doc = session.document
+        if doc.inkFormat != nil {
+            return (0..<doc.size.width).map { x in
+                // This fixture paints only the K plate, so compare its associated ink and alpha.
+                let sample = doc.mergedInks(at: IntPoint(x: x, y: 0))
+                return SIMD4(sample.ink.w, 0, 0, sample.alpha)
+            }
+        }
+        return try session.compositor.samplePrecise(doc, in: doc.bounds).colors
+    }
+
+    private func clippingSession(inkFormat: CMYKFormat?) throws -> EditorSession {
         let size = IntSize(width: 2, height: 1)
         let defaults = TestDefaults.make("clip-stack-editing")
         let app = AppModel(swatchDefaults: defaults)
         app.preferences = GeneralPreferences(defaults: defaults)
-        var doc = Document(size: size, pixelFormat: rgbFormat)
+        var doc = Document(size: size)
         if let inkFormat {
             doc = Document(size: size, inkFormat: inkFormat, profile: try .generic())
         }
         doc.layers = ["Lower", "Base", "Clip", "Second clip"].enumerated().map { index, name in
             var layer = inkFormat.map { Layer(name: name, content: .inks(CMYKRaster(format: $0))) }
-                ?? Layer.pixels(name, format: rgbFormat)
+                ?? Layer.pixels(name)
             layer.isClippingMask = index >= 2
             return layer
         }

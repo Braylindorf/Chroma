@@ -7,18 +7,12 @@ public extension Document {
         try rasterizingInks(only: ids, paperMatte: paperMatte, region: nil)
     }
 
-    /// Combine clipped siblings into a single source that will still clip to their live base.
-    package func rasterizingInkClips(_ ids: Set<LayerID>) throws -> CMYKRaster {
-        try rasterizingInks(only: ids, paperMatte: false, region: nil, mergingClips: true)
-    }
-
     /// Composites only the visible samples in an image region, clearing hidden ink in the result.
     package func rasterizingInks(in region: IntRect) throws -> CMYKRaster {
         try rasterizingInks(only: nil, paperMatte: false, region: region.intersection(bounds))
     }
 
-    private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?,
-                                 mergingClips: Bool = false) throws -> CMYKRaster {
+    private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
         try validateInkStack()
         guard let format = inkFormat else { throw CMYKDocumentError.mixedStorage }
         let selected: [Layer]
@@ -29,12 +23,9 @@ public extension Document {
             guard siblings.filter({ ids.contains($0.id) }).count == ids.count else {
                 throw CMYKDocumentError.invalidMergeLayers
             }
-            selected = siblings.compactMap { layer in
+            selected = siblings.map { layer in
                 var layer = layer
-                if mergingClips {
-                    guard ids.contains(layer.id) else { return nil }
-                    layer.isClippingMask = false
-                } else if !ids.contains(layer.id) {
+                if !ids.contains(layer.id) {
                     // Keep missing bases as separators. Their clips don't draw on the
                     // preceding visible layer in a Merge Visible composite.
                     layer.isVisible = false

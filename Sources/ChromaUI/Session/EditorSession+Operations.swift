@@ -567,21 +567,15 @@ public extension EditorSession {
         if let reason = availability.mergeDown(for: id) { showMessage(reason); return }
         guard let sib = document.siblings(of: id), sib.index > 0 else { return }
         let below = sib.index - 1
-        if document.inkFormat != nil {
-            let upperRun = Layer.clippingRun(in: sib.layers, containing: sib.index)
-            let lowerRun = Layer.clippingRun(in: sib.layers, containing: below)
-            let mergingClips = below > upperRun.lowerBound
-            // Two clips can merge into another clip above the same live base. When the
-            // merge crosses a base, bake any clips whose base coverage would change.
-            let range = upperRun == lowerRun ? below...sib.index : lowerRun.lowerBound...(upperRun.upperBound - 1)
-            let layers = sib.layers[range].filter(\.isVisible)
-            guard let target = layers.first?.id else { return }
-            mergeLayers(Set(layers.map(\.id)), into: target,
-                        name: "Merge Down", mergingInkClips: mergingClips)
-        } else {
-            let target = sib.layers[below].id
-            mergeLayers([target, id], into: target, name: "Merge Down")
-        }
+        let upperRun = Layer.clippingRun(in: sib.layers, containing: sib.index)
+        let lowerRun = Layer.clippingRun(in: sib.layers, containing: below)
+        let keepsClippingMask = below > upperRun.lowerBound
+        // Two clips can merge above the same live base. Across runs, bake the
+        // visible clips against their original bases before replacing either base.
+        let range = upperRun == lowerRun ? below...sib.index : lowerRun.lowerBound...(upperRun.upperBound - 1)
+        let layers = sib.layers[range].filter(\.isVisible)
+        guard let target = layers.first?.id else { return }
+        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down", keepsClippingMask: keepsClippingMask)
     }
 
     func mergeVisible() {
@@ -635,44 +629,48 @@ public extension EditorSession {
     }
 
     /// Composites `ids` and replaces `target` with the result; other merged layers are removed.
-    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String, mergingInkClips: Bool = false) {
+    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String, keepsClippingMask: Bool = false) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
+        var source = document
+        if keepsClippingMask {
+            // Combine the clips over transparency. The merged layer applies the live base coverage once.
+            for id in ids { source.updateLayer(id) { $0.isClippingMask = false } }
+        }
         let content: LayerContent
-        if document.colorMode == .cmyk {
+        if source.colorMode == .cmyk {
             do {
-                let raster = try mergingInkClips ? document.rasterizingInkClips(ids) : document.rasterizingInks(only: ids)
-                content = .inks(raster)
+                content = .inks(try source.rasterizingInks(only: ids))
             } catch {
                 showMessage(error.localizedDescription)
                 return
             }
-        } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
-            let previous = document.layer(target)?.raster
-            let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: document.bounds) : nil
+        } else if source.pixelFormat != .rgba32f, source.exact16BitEditingUnavailableReason != nil {
+            let previous = source.layer(target)?.raster
+            let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: source.bounds) : nil
             do {
-                content = .pixels(try compositor.rasterizingExact16(document, only: ids, retaining: baseline))
+                content = .pixels(try compositor.rasterizingExact16(source, only: ids, retaining: baseline))
             } catch {
                 showMessage("\(error)")
                 return
             }
-        } else if document.pixelFormat == .rgba32f {
+        } else if source.pixelFormat == .rgba32f {
             do {
-                content = .pixels(try compositor.rasterizingFloat32(document, only: ids))
+                content = .pixels(try compositor.rasterizingFloat32(source, only: ids))
             } catch {
                 showMessage("\(error)")
                 return
             }
         } else {
-            content = .pixels(document.makeRaster(compositor.flatten(document, only: ids)))
+            content = .pixels(source.makeRaster(compositor.flatten(source, only: ids)))
         }
         perform(name) { d in
             for id in ids where id != target { d.removeLayer(id) }
             d.updateLayer(target) { l in
                 l.content = content
-                // The flatten baked opacity, mask, clipping and effects into the pixels; reset them so
-                // nothing is applied twice.
-                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil; l.isClippingMask = mergingInkClips
+                // Reset baked properties before the result is composited again.
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil
+                l.isClippingMask = keepsClippingMask
                 l.style = nil
             }
             d.setActiveLayer(target)
