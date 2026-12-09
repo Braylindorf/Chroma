@@ -196,7 +196,7 @@ struct CurvesEditor: View {
         case .rightArrow: pts[i].x = constrainedX(pts[i].x + d, index: i, in: pts)
         case .upArrow: pts[i].y = clamp(pts[i].y + d, 0, 1)
         case .downArrow: pts[i].y = clamp(pts[i].y - d, 0, 1)
-        case .delete, .deleteForward:
+        case .backspace, .delete, .deleteForward:
             guard i > 0, i < pts.count - 1 else { return .handled }
             pts.remove(at: i); selected = nil
         default: return .ignored
