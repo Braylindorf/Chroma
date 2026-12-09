@@ -561,25 +561,36 @@ public extension EditorSession {
         mergeDown(id)
     }
 
+    struct MergeDownPlan {
+        let range: ClosedRange<Int>
+        let keepsClippingMask: Bool
+        let bakesRuns: Bool
+    }
+
+    static func mergeDownPlan(in siblings: [Layer], index: Int) -> MergeDownPlan {
+        let below = index - 1
+        let upperRun = Layer.clippingRun(in: siblings, containing: index)
+        let lowerRun = Layer.clippingRun(in: siblings, containing: below)
+        let pair = below...index
+        let clipsShareBase = below > upperRun.lowerBound
+        let keepsClippingMask = clipsShareBase && siblings[pair].allSatisfy {
+            $0.blendMode == .normal && $0.kind != .adjustment && $0.style?.hasVisibleEffects != true
+        }
+        // Backdrop-dependent clips must be baked with their base and the rest of the run.
+        let bakesRuns = upperRun != lowerRun || (clipsShareBase && !keepsClippingMask)
+        let range = bakesRuns ? lowerRun.lowerBound...(upperRun.upperBound - 1) : pair
+        return MergeDownPlan(range: range, keepsClippingMask: keepsClippingMask, bakesRuns: bakesRuns)
+    }
+
     func mergeDown(_ id: LayerID) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
         if let reason = availability.mergeDown(for: id) { showMessage(reason); return }
         guard let sib = document.siblings(of: id), sib.index > 0 else { return }
-        let below = sib.index - 1
-        let upperRun = Layer.clippingRun(in: sib.layers, containing: sib.index)
-        let lowerRun = Layer.clippingRun(in: sib.layers, containing: below)
-        let pair = below...sib.index
-        let clipsShareBase = below > upperRun.lowerBound
-        let keepsClippingMask = clipsShareBase && sib.layers[pair].allSatisfy {
-            $0.blendMode == .normal && $0.kind != .adjustment
-        }
-        // Backdrop-dependent clips must be baked with their base and the rest of the run.
-        let bakesRuns = upperRun != lowerRun || (clipsShareBase && !keepsClippingMask)
-        let range = bakesRuns ? lowerRun.lowerBound...(upperRun.upperBound - 1) : pair
-        let layers = sib.layers[range].filter(\.isVisible)
+        let plan = Self.mergeDownPlan(in: sib.layers, index: sib.index)
+        let layers = sib.layers[plan.range].filter(\.isVisible)
         guard let target = layers.first?.id else { return }
-        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down", keepsClippingMask: keepsClippingMask)
+        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down", keepsClippingMask: plan.keepsClippingMask)
     }
 
     func mergeVisible() {
@@ -803,7 +814,7 @@ public extension EditorSession {
 
     func clearSelectedPixels() {
         endPendingToolEdits()
-        if paintTarget == .mask, document.selection != nil {
+        if paintTarget == .mask {
             clearSelectedMask()
             return
         }
@@ -814,8 +825,7 @@ public extension EditorSession {
 
     func clearSelectedMask(destination: CanvasGestureInput? = nil) {
         editActiveMask("Clear", destination: destination) { mask, d in
-            guard let selection = d.selection else { return false }
-            return try MaskPixelOps.clear(&mask, canvas: d.size, selection: selection)
+            try MaskPixelOps.clear(&mask, canvas: d.size, selection: d.selection)
         }
     }
 

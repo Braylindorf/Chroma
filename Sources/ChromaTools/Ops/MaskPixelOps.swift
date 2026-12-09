@@ -31,7 +31,7 @@ package enum MaskPixelOps {
         }
     }
 
-    package static func clear(_ mask: inout LayerMask, canvas: IntSize, selection: Selection) throws -> Bool {
+    package static func clear(_ mask: inout LayerMask, canvas: IntSize, selection: Selection?) throws -> Bool {
         try fill(&mask, canvas: canvas, selection: selection, color: .black, opacity: 1, blendMode: .normal)
     }
 

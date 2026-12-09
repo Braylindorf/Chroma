@@ -233,6 +233,74 @@ import Testing
         }
     }
 
+    @Test func mergeDownRefusesHiddenClippingBaseAndBakesStyledClips() throws {
+        let size = IntSize(width: 4, height: 4)
+        let defaults = TestDefaults.make("clip-merge-hidden-base")
+        func solid(_ name: String, _ color: RGBA, clipped: Bool = false) -> Layer {
+            var layer = Layer.pixels(name, format: .rgba8)
+            layer.withPixels { $0.surface.fill(premultiplied: color.premultiplied, in: IntRect(size: size)) }
+            layer.isClippingMask = clipped
+            return layer
+        }
+
+        // Hidden base + two visible clips where the upper clip is Multiply must refuse instead of wiping clips.
+        var hiddenBase = solid("Base", .white)
+        hiddenBase.isVisible = false
+        let clip1 = solid("Clip 1", RGBA(r: 0.8, g: 0.2, b: 0.2), clipped: true)
+        var clip2 = solid("Clip 2", RGBA(r: 0.2, g: 0.8, b: 0.2), clipped: true)
+        clip2.blendMode = .multiply
+        var doc = Document(size: size, layers: [hiddenBase, clip1, clip2])
+        doc.setActiveLayer(clip2.id)
+        let session = EditorSession(document: doc, name: "Hidden base", app: AppModel(swatchDefaults: defaults),
+                                    viewDefaults: defaults)
+        #expect(session.availability.mergeDown != nil)
+        session.mergeDown()
+        #expect(session.document.layers.count == 3)
+        #expect(session.document.layer(clip1.id)?.isClippingMask == true)
+        #expect(session.document.layer(clip1.id)?.raster?.pixel(atDocument: .zero).w == 1)
+
+        // Hidden base + visible clip + unclipped layer above must also refuse instead of wiping the clip.
+        let top = solid("Top", RGBA(r: 0.2, g: 0.2, b: 0.9), clipped: false)
+        var doc2 = Document(size: size, layers: [hiddenBase, clip1, top])
+        doc2.setActiveLayer(top.id)
+        let session2 = EditorSession(document: doc2, name: "Hidden base below top",
+                                     app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
+        #expect(session2.availability.mergeDown != nil)
+        session2.mergeDown()
+        #expect(session2.document.layers.count == 3)
+        #expect(session2.document.layer(clip1.id)?.raster?.pixel(atDocument: .zero).w == 1)
+
+        // Two Normal clips where one carries a Multiply Drop Shadow must bake with the base so the shadow keeps its blend.
+        let visibleBase = solid("Base", .white)
+        var styledClip = Layer.pixels("Styled clip", format: .rgba8)
+        styledClip.withPixels { $0.surface.fill(premultiplied: RGBA(r: 0.8, g: 0.2, b: 0.2).premultiplied,
+                                                in: IntRect(x: 0, y: 0, width: 2, height: 2)) }
+        styledClip.isClippingMask = true
+        var style = LayerStyle()
+        var shadow = DropShadowEffect()
+        shadow.isEnabled = true
+        shadow.blendMode = .multiply
+        shadow.color = RGBA(r: 0, g: 0, b: 1)
+        shadow.opacity = 1
+        shadow.distance = 1
+        shadow.angle = -45
+        shadow.size = 0
+        style.dropShadow = shadow
+        styledClip.style = style
+        let normalClip = solid("Normal clip", RGBA(r: 0.2, g: 0.8, b: 0.2, a: 0.5), clipped: true)
+        var doc3 = Document(size: size, layers: [visibleBase, styledClip, normalClip])
+        doc3.setActiveLayer(normalClip.id)
+        let session3 = EditorSession(document: doc3, name: "Styled clip", app: AppModel(swatchDefaults: defaults),
+                                     viewDefaults: defaults)
+        let before = try session3.compositor.samplePrecise(session3.document, in: doc3.bounds).colors
+        session3.mergeDown()
+        let after = try session3.compositor.samplePrecise(session3.document, in: doc3.bounds).colors
+        #expect(session3.document.layers.count == 1)
+        for (b, a) in zip(before, after) {
+            #expect((0..<4).allSatisfy { abs(b[$0] - a[$0]) <= 1.0 / 255 })
+        }
+    }
+
     private func composite(_ session: EditorSession) throws -> [SIMD4<Float>] {
         let doc = session.document
         if doc.inkFormat != nil {

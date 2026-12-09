@@ -70,9 +70,9 @@ public extension EditorSession {
         }
 
         var clearPixels: String? {
-            if session.paintTarget == .mask, doc.selection != nil { return fill }
+            if session.paintTarget == .mask { return fill }
             if doc.colorMode == .cmyk {
-                return inkClipboardBusy ?? doc.inkClipboardReason(removing: true, maskTarget: session.paintTarget == .mask)
+                return inkClipboardBusy ?? doc.inkClipboardReason(removing: true, maskTarget: false)
             }
             return clearPixelRaster
         }
@@ -139,6 +139,10 @@ public extension EditorSession {
             guard below.kind == .pixels else { return "The layer below isn't a pixel layer." }
             // A hidden layer isn't in the composite, so merging would throw its pixels away.
             guard doc.isEffectivelyVisible(id), doc.isEffectivelyVisible(below.id) else { return "Show both layers to merge them." }
+            let plan = EditorSession.mergeDownPlan(in: sib.layers, index: sib.index)
+            if plan.bakesRuns, !sib.layers[plan.range.lowerBound].isVisible {
+                return "Show the clipping base to merge these layers."
+            }
             return mergeCompositeReason
         }
 

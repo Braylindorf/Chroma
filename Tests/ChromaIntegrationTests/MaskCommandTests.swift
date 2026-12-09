@@ -195,6 +195,24 @@ import Testing
         #expect(session.history.current.name == "Clear")
     }
 
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+    func clearMenuWithoutSelectionClearsMaskAndLeavesPixelsIntact(format: PixelFormat) throws {
+        let session = fixture(format: format, selection: nil)
+        session.paintTarget = .mask
+        let before = try #require(session.document.activeLayer?.mask)
+        let pixels = try #require(session.document.activeLayer?.raster?.surface.storageRevision)
+        #expect(session.availability.clearPixels == nil)
+        session.clearSelectedPixels()
+        #expect(session.document.activeLayer?.raster?.surface.storageRevision == pixels)
+        #expect(session.document.activeLayer?.raster?.pixel(atDocument: point).w == 1)
+        #expect(session.document.activeLayer?.mask?.code(atDocument: point) == 0)
+        #expect(session.document.activeLayer?.mask?.code(atDocument: edge) == 0)
+        #expect(session.history.current.name == "Clear")
+        session.undo()
+        #expect(session.document.activeLayer?.mask?.revision == before.revision)
+        #expect(session.document.activeLayer?.raster?.surface.storageRevision == pixels)
+    }
+
     private var pattern: ChromaCore.Pattern {
         ChromaCore.Pattern(name: "Red", size: .init(width: 2, height: 1),
                 words: [SIMD4(0, 33017, 0, 54019), SIMD4(65535, 0, 0, 65535)])
