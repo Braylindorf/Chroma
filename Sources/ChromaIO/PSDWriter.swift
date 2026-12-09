@@ -481,10 +481,10 @@ enum PSDWriter {
             try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern), to: &extra)
         }
         if (layer.mask != nil && layer.style != nil) || layer.layerMaskHidesEffects {
-            try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0]), to: &extra)
+            try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
         }
         if (layer.vectorMask != nil && layer.style != nil) || layer.vectorMaskHidesEffects {
-            try PSDStructure.appendTaggedBlock("vmgm", Data([layer.vectorMaskHidesEffects ? 1 : 0]), to: &extra)
+            try PSDStructure.appendTaggedBlock("vmgm", Data([layer.vectorMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
         }
         for (key, data) in blocks { try PSDStructure.appendTaggedBlock(key, data, to: &extra) }
 

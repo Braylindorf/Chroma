@@ -218,7 +218,7 @@ func configuredStyle() -> LayerStyle {
                 let data = try Data(contentsOf: url)
                 for key in ["lmgm", "vmgm"] {
                     for code: UInt8 in [0, 1] {
-                        let block = Data(Array("8BIM\(key)".utf8) + [0, 0, 0, 1, code, 0])
+                        let block = Data(Array("8BIM\(key)".utf8) + [0, 0, 0, 4, code, 0, 0, 0])
                         #expect(data.range(of: block) != nil)
                     }
                 }
