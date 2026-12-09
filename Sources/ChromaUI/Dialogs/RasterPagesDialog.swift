@@ -146,13 +146,40 @@ struct RasterPagesDialog: View {
         }
     }
 
+    /// Retains standalone multipicture pickers until they close so ARC does not drop them when there is no parent window.
+    private final class StandalonePanel: NSObject, NSWindowDelegate {
+        let panel: NSPanel
+        private let onClose: () -> Void
+
+        init(panel: NSPanel, onClose: @escaping () -> Void) {
+            self.panel = panel
+            self.onClose = onClose
+            super.init()
+            panel.delegate = self
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            onClose()
+        }
+    }
+
+    private static var standalonePanels: [ObjectIdentifier: StandalonePanel] = [:]
+
     static func present(_ inventory: RasterPages, completion: @escaping (RasterPageChoice?) -> Void) {
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = inventory.isAnimated ? "Open Frames" : "Open Pages"
         panel.tabbingMode = .disallowed
         panel.isReleasedWhenClosed = false
         let parent = NSApp.keyWindow.flatMap { $0.attachedSheet == nil && !$0.isSheet ? $0 : nil }
+        let key = ObjectIdentifier(panel)
         var choice: RasterPageChoice?
+        var completed = false
+        let finish: (RasterPageChoice?) -> Void = { result in
+            guard !completed else { return }
+            completed = true
+            standalonePanels.removeValue(forKey: key)
+            completion(result)
+        }
         let state = RasterPagesDialogState { [weak panel, weak parent] result in
             guard let panel else { return }
             choice = result
@@ -160,7 +187,7 @@ struct RasterPagesDialog: View {
                 parent.endSheet(panel)
             } else {
                 panel.close()
-                completion(result)
+                finish(result)
             }
         }
         let host = NSHostingController(rootView: RasterPagesDialog(inventory: inventory, state: state))
@@ -169,9 +196,10 @@ struct RasterPagesDialog: View {
         if let parent {
             parent.beginSheet(panel) { _ in
                 panel.close()
-                completion(choice)
+                finish(choice)
             }
         } else {
+            standalonePanels[key] = StandalonePanel(panel: panel) { finish(choice) }
             panel.center()
             panel.makeKeyAndOrderFront(nil)
         }

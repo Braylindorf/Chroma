@@ -109,6 +109,34 @@ import UniformTypeIdentifiers
         #expect(app.sessions.first?.document.size == IntSize(width: 32, height: 12))
     }
 
+    @Test func standalonePresentWithoutKeyWindowStaysAliveAndUnblocksQueue() async throws {
+        _ = NSApplication.shared
+        NSApp.windows.forEach { $0.orderOut(nil) }
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try writeTIFF(in: folder, name: "standalone-first")
+        let second = try writeTIFF(in: folder, name: "standalone-second")
+        let inventory = try #require(try RasterPages.inspect(first))
+
+        var choices: [RasterPageChoice?] = []
+        RasterPagesDialog.present(inventory) { choices.append($0) }
+        await Task.yield()
+        let panel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
+        #expect(choices.isEmpty)
+        panel.close()
+        #expect(choices == [nil])
+
+        let app = appModel()
+        DocumentActions.open([first, second], app: app)
+        await Task.yield()
+        let firstPanel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
+        firstPanel.close()
+        #expect(await eventually { NSApp.windows.contains { $0.title == "Open Pages" && $0.isVisible } })
+        let secondPanel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
+        secondPanel.close()
+        #expect(await eventually { !app.isChoosingRasterPages })
+    }
+
     private func appModel() -> AppModel {
         let app = AppModel()
         app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("raster-pages")), files: [])
