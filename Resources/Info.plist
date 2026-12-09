@@ -8,7 +8,7 @@
     <key>CFBundleExecutable</key><string>Chroma</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0.1</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Braylin. Licensed under the Apache License 2.0.</string>
     <key>CFBundleIconName</key><string>Chroma</string>
     <key>CFBundleIconFile</key><string>Chroma</string>
@@ -47,6 +47,13 @@
             <key>UTTypeTagSpecification</key>
             <dict><key>public.filename-extension</key><array><string>hdr</string></array></dict>
         </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.adobe.photoshop-large-image</string>
+            <key>UTTypeDescription</key><string>Photoshop Large Document</string>
+            <key>UTTypeConformsTo</key><array><string>public.image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>psb</string></array></dict>
+        </dict>
     </array>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -62,10 +69,10 @@
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
-                <string>public.png</string><string>public.jpeg</string><string>public.heic</string>
+                <string>public.png</string><string>public.jpeg</string><string>public.heic</string><string>public.heif</string>
                 <string>public.avif</string><string>public.jpeg-xl</string><string>public.jpeg-2000</string>
                 <string>public.tiff</string><string>com.compuserve.gif</string><string>com.microsoft.bmp</string>
-                <string>org.webmproject.webp</string><string>com.adobe.photoshop-image</string>
+                <string>org.webmproject.webp</string><string>com.adobe.photoshop-image</string><string>com.adobe.photoshop-large-image</string>
                 <string>com.ilm.openexr-image</string><string>public.radiance</string>
             </array>
         </dict>

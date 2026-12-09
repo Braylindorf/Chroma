@@ -6,13 +6,25 @@ import Testing
 @testable import ChromaIO
 
 @Suite struct ModernRasterFormatTests {
-    @Test func openAndPlaceListTheModernRasterTypes() {
+    @Test func openAndPlaceListTheModernRasterTypes() throws {
         let types = DocumentIO.readableTypes.map(\.identifier)
-        for identifier in ["public.avif", "public.jpeg-xl", "public.jpeg-2000"] {
+        for identifier in ["public.avif", "public.jpeg-xl", "public.jpeg-2000", "public.heif",
+                           "com.adobe.photoshop-large-image"] {
             #expect(types.contains(identifier))
         }
         #expect(ExportFormat(rawValue: "jxl") == nil)
         #expect(ExportFormat(rawValue: "jp2") == nil)
+
+        let plistURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/Info.plist")
+        let plist = try #require(NSDictionary(contentsOf: plistURL))
+        let docTypes = try #require(plist["CFBundleDocumentTypes"] as? [[String: Any]])
+        let imageTypes = try #require(docTypes.first { ($0["CFBundleTypeName"] as? String) == "Image" }?["LSItemContentTypes"] as? [String])
+        #expect(imageTypes.contains("com.adobe.photoshop-large-image"))
+        #expect(imageTypes.contains("public.heif"))
+        let imported = try #require(plist["UTImportedTypeDeclarations"] as? [[String: Any]])
+        #expect(imported.contains { ($0["UTTypeIdentifier"] as? String) == "com.adobe.photoshop-large-image" })
     }
 
     @Test func avifAvailabilityMatchesImageIO() throws {

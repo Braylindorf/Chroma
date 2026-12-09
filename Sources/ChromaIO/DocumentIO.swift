@@ -125,11 +125,12 @@ public enum DocumentIO {
     static let avifType = UTType(importedAs: "public.avif", conformingTo: .image)
     static let jpegXLType = UTType(importedAs: "public.jpeg-xl", conformingTo: .image)
     static let jpeg2000Type = UTType(importedAs: "public.jpeg-2000", conformingTo: .image)
+    static let psbType = UTType(importedAs: "com.adobe.photoshop-large-image", conformingTo: .image)
 
     /// Types the Open and Place panels accept.
     public static var readableTypes: [UTType] {
         [chromaType, .png, .jpeg, .heic, .heif, avifType, jpegXLType, jpeg2000Type, .tiff, .gif, .bmp, .webP,
-         UTType(filenameExtension: "psd") ?? .image,
+         UTType(filenameExtension: "psd") ?? .image, psbType,
          UTType(importedAs: HDRRaster.exrType, conformingTo: .image),
          UTType(importedAs: HDRRaster.radianceType, conformingTo: .image), .image]
     }
