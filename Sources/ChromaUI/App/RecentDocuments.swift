@@ -11,9 +11,11 @@ public final class RecentDocuments {
     public private(set) var urls: [URL]
     private static let key = "chroma.recentDocuments"
     private static let limit = 12
+    private let defaults: UserDefaults
 
-    init() {
-        let paths = UserDefaults.standard.stringArray(forKey: Self.key) ?? []
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let paths = defaults.stringArray(forKey: Self.key) ?? []
         urls = paths.map { URL(fileURLWithPath: $0) }
     }
 
@@ -60,7 +62,7 @@ public final class RecentDocuments {
         for u in urls.reversed() { controller.noteNewRecentDocumentURL(u) }
     }
 
-    private func save() { UserDefaults.standard.set(urls.map(\.path), forKey: Self.key) }
+    private func save() { defaults.set(urls.map(\.path), forKey: Self.key) }
 
     /// A Quick Look thumbnail for the start window (nil when the file can't be previewed).
     nonisolated static func thumbnail(for url: URL, size: CGSize, scale: CGFloat) async -> NSImage? {

@@ -14,7 +14,7 @@ import Testing
 
     @Test func everySectionIsPressedByATestHere() {
         let sections = Set(ShortcutCatalog.keys.map(\.section))
-        #expect(sections == ["Canvas", "Colors", "Brushes", "Selection tools", "Move and path tools", "Free Transform", "Pen tool", "Type tool",
+        #expect(sections == ["Start window", "Canvas", "Colors", "Brushes", "Selection tools", "Move and path tools", "Free Transform", "Pen tool", "Type tool",
                              "Layers panel", "Paths panel", "History panel", "Select and Mask"])
         #expect(sections.isDisjoint(with: ["Tools", "Chroma", "File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"]))
         let ids = ShortcutCatalog.all(in: nil).map(\.id)
@@ -127,6 +127,27 @@ import Testing
         #expect(panel.press("Clear search"))
         #expect(panel.wait { panel.shows("Move, V (Shift V cycles)") && !panel.shows("No shortcuts match “qwxyz”.") })
         #expect(panel.field("Search shortcuts").map(panel.value) == "")
+    }
+
+    @Test func startSearchKey() async {
+        // While SwiftUI moves focus, another suite can make its own panel key in the same process.
+        await #expect(processExitsWith: .success) { try await ShortcutCatalogTests().checkStartSearchKey() }
+    }
+
+    private func checkStartSearchKey() async throws {
+        let shortcut = try #require(entries("Start window").first)
+        #expect(shortcut.name == "Search recent files or templates")
+        let panel = HostedPanel(StartTemplates(choose: { _ in }), size: CGSize(width: 980, height: 640), hasKeyboard: true)
+        defer { panel.close() }
+        try #require(panel.wait { panel.field("Search templates") != nil })
+        panel.window.makeFirstResponder(nil)
+        panel.settle()
+        #expect(panel.focused?.label != "Search templates")
+        #expect(try panel.window.performKeyEquivalent(with: shortcut.chords[0].event(panel.window)))
+        for _ in 0..<100 where panel.focused?.role != .textField {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(panel.focused?.role == .textField && panel.focused?.label == "Search templates")
     }
 
     // MARK: Canvas and tools
@@ -709,7 +730,7 @@ private extension KeyChord {
             "↑": (126, "\u{F700}"), "↓": (125, "\u{F701}"), "←": (123, "\u{F702}"), "→": (124, "\u{F703}"), "↩": (36, "\r"), "⎋": (53, "\u{1B}"),
             "⇥": (48, "\t"), "⌫": (51, "\u{7F}"), "Space": (49, " "), "[": (33, "["), "]": (30, "]"), "=": (24, "="), "-": (27, "-"),
             "0": (29, "0"), "1": (18, "1"), "2": (19, "2"), "3": (20, "3"), "4": (21, "4"), "5": (23, "5"), "6": (22, "6"), "7": (26, "7"),
-            "8": (28, "8"), "9": (25, "9"), "Z": (6, "z"),
+            "8": (28, "8"), "9": (25, "9"), "Z": (6, "z"), "F": (3, "f"),
         ]
         // The canvas reads letters by what they type, so their key code doesn't matter.
         let (code, characters) = try #require(keys[key] ?? (key.count == 1 ? (0, key.lowercased()) : nil), "no key \(key)")

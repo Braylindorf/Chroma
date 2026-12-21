@@ -187,11 +187,16 @@ struct NumericField: View {
     /// Where the number sits in the field. Trailing (the default) lines up digits in panels; dialogs whose
     /// text fields read left-aligned (File ▸ New) pass `.leading`.
     var alignment: SwiftUI.TextAlignment = .trailing
+    /// At `Theme.hitMin` the field takes the size and corners of the menus beside it in File ▸ New.
+    var height: CGFloat = 22
     /// False waits for Return or for the person to leave the field, where a number passed on the way to another
     /// (10 in 100) would do harm.
     var appliesWhileTyping = true
     /// What becomes of an entered number, where only some will do (whole pixels, in inches). The field then shows that.
     var snap: ((Double) -> Double)? = nil
+    /// True replaces half-entered text when something else changes the number (File ▸ New's templates and canvas).
+    /// Otherwise the text would be put back when the person leaves the field.
+    var followsOtherChanges = false
     var accessibilityName: String
     var onCommit: () -> Void = {}
 
@@ -211,7 +216,7 @@ struct NumericField: View {
             }
             TextField(accessibilityName, text: $text)
                 .textFieldStyle(.plain)
-                .font(Theme.textData)
+                .font(isTall ? Theme.textBody : Theme.textData)
                 .monospacedDigit()
                 .multilineTextAlignment(alignment)
                 .focused($focused)
@@ -222,16 +227,16 @@ struct NumericField: View {
                 Text(unit).font(Theme.textLabel).foregroundStyle(Theme.muted).fixedSize()
             }
         }
-        .padding(.horizontal, Theme.space1 + 2)
-        .frame(width: width, height: 22)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(isEnabled ? Theme.stage : Theme.bg))
+        .padding(.horizontal, isTall ? Theme.space2 : Theme.space1 + 2)
+        .frame(width: width, height: height)
+        .background(RoundedRectangle(cornerRadius: isTall ? Theme.radius : Theme.radiusSmall).fill(isEnabled ? Theme.stage : Theme.bg))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusSmall)
+            RoundedRectangle(cornerRadius: isTall ? Theme.radius : Theme.radiusSmall)
                 .strokeBorder(invalid ? Theme.danger : (focused ? Theme.accent : Theme.line), lineWidth: focused || invalid ? 1.5 : 1)
         )
         .foregroundStyle(isEnabled ? Theme.fg : Theme.muted)
         .onAppear { text = NumberText.format(value, precision: precision) }
-        .onChange(of: value) { _, v in if !focused { text = NumberText.format(v, precision: precision); invalid = false } }
+        .onChange(of: value) { _, v in if !focused || (followsOtherChanges && !isEntered(v)) { text = NumberText.format(v, precision: precision); invalid = false } }
         .onChange(of: focused) { _, f in if !f { finish() } }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
             stepBy((press.key == .upArrow ? 1 : -1) * (press.modifiers.contains(.shift) ? 10 : 1))
@@ -244,6 +249,13 @@ struct NumericField: View {
         }
         .accessibilityValue("\(text) \(unit)")
     }
+
+    /// Whether the text being typed already says `v`.
+    private func isEntered(_ v: Double) -> Bool {
+        NumberText.parse(text).map { NumberText.quantize($0, precision: precision) } == v
+    }
+
+    private var isTall: Bool { height >= Theme.hitMin }
 
     private func liveParse(_ t: String) {
         guard focused, appliesWhileTyping else { return }

@@ -13,9 +13,11 @@ public struct ChromaScenes: Scene {
         Window("Welcome to Chroma", id: SceneID.start) {
             StartView()
                 .environment(app)
+                .background(StartWindowPlacement())
         }
         .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
+        .defaultSize(StartWindowPlacement.size)
         .defaultPosition(.center)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.presented)
@@ -51,7 +53,14 @@ struct WindowHooks: ViewModifier {
         content.onAppear {
             let open = openWindow, dismiss = dismissWindow, settings = openSettings
             app.openSettingsWindow = { settings() }
-            app.openStartWindow = { open(id: SceneID.start) }
+            app.openStartWindow = {
+                // A singleton window can stay attached while hidden. Presenting a sheet on
+                // an already visible Start must leave the user's current size alone.
+                let start = StartWindowPlacement.current
+                let wasVisible = start?.isVisible == true
+                open(id: SceneID.start)
+                if let start, !wasVisible { placeWindow(start, fill: AppModel.shared.preferences.fillsScreen) }
+            }
             app.closeStartWindow = { dismiss(id: SceneID.start) }
             app.openWindow = { open(value: $0) }
         }
@@ -82,6 +91,44 @@ struct DocumentWindowRoot: View {
         }
         .modifier(WindowHooks())
     }
+}
+
+/// SwiftUI can reuse Start's last frame when it returns after closing a document.
+/// Read the same preference as a document window, once per presentation.
+private struct StartWindowPlacement: NSViewRepresentable {
+    static let size = CGSize(width: 1180, height: 780)
+    static weak var current: NSWindow?
+
+    func makeNSView(context: Context) -> PlacementView { PlacementView() }
+    func updateNSView(_ view: PlacementView, context: Context) {}
+
+    final class PlacementView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            StartWindowPlacement.current = window
+            window.tabbingMode = .disallowed
+            placeWindow(window, fill: AppModel.shared.preferences.fillsScreen)
+        }
+    }
+}
+
+private func placeWindow(_ window: NSWindow, fill: Bool) {
+    let place = { [weak window] in
+        guard let window, let screen = window.screen ?? NSScreen.main, !window.styleMask.contains(.fullScreen) else { return }
+        var frame = screen.visibleFrame
+        if !fill {
+            // Preserve a custom window size, but don't restore a maximized frame after opting out.
+            guard window.frame == frame else { return }
+            let w = min(frame.width, StartWindowPlacement.size.width)
+            let h = min(frame.height, StartWindowPlacement.size.height)
+            frame = frame.insetBy(dx: (frame.width - w) / 2, dy: (frame.height - h) / 2)
+        }
+        if window.frame != frame { window.setFrame(frame, display: true) }
+    }
+    place()
+    // SwiftUI may still size the new window from `defaultSize` after it joins the hierarchy.
+    DispatchQueue.main.async { MainActor.assumeIsolated { place() } }
 }
 
 /// Connects the SwiftUI window to AppKit: close guard, edited dot, proxy icon, tab grouping.
@@ -120,22 +167,12 @@ struct WindowBridge: NSViewRepresentable {
             case .tab:
                 anchor?.addTabbedWindow(w, ordered: .above)
                 w.makeKeyAndOrderFront(nil)
-            case .fillScreen: fillScreen(w)
+            case .fillScreen: placeWindow(w, fill: true)
             case .unchanged: break
             }
             SessionWindows.shared.register(w, for: s)
             apply()
             AppModel.shared.closeStartWindow?()
-        }
-
-        private func fillScreen(_ w: NSWindow) {
-            let place = { [weak w] in
-                guard let w, let screen = w.screen ?? NSScreen.main, !w.styleMask.contains(.fullScreen) else { return }
-                if w.frame != screen.visibleFrame { w.setFrame(screen.visibleFrame, display: true) }
-            }
-            place()
-            // SwiftUI may still size the new window from `defaultSize` after it joins the hierarchy.
-            DispatchQueue.main.async { MainActor.assumeIsolated { place() } }
         }
 
         /// Applies the session's edited state and URL now and whenever they change.

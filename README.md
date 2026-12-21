@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/icon.webp" alt="" width="112" height="112">
+  <img src="Sources/ChromaUI/Resources/AppIcon.png" alt="" width="112" height="112">
 </p>
 
 <h1 align="center">Chroma</h1>
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS 26 or later · Apple silicon · 16 MB</sub>
+  <sub>macOS 26 or later · Apple silicon · 18 MB</sub>
 </p>
 
 <p align="center">

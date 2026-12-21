@@ -23,20 +23,22 @@ struct ProfilePicker: View {
     var width: CGFloat? = nil
     /// Offers Load Profile File… for profiles outside the catalog.
     var allowsFiles = true
+    /// Drawn as a field, for File ▸ New's settings column, instead of with the system bezel.
+    var looksLikeField = false
     @State private var open = false
     @State private var locateProblem: String?
 
     var body: some View {
         let name = selection.flatMap { library.optionNow($0)?.name ?? ProfileCatalog.entry(id: $0)?.commonName } ?? customName ?? "Choose a Profile"
-        Button { library.load(); open.toggle() } label: {
-            HStack(spacing: Theme.space1) {
-                Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.up.chevron.down").font(Theme.textCaption).foregroundStyle(Theme.muted)
+        let button = Button { library.load(); open.toggle() } label: { FieldMenuLabel(text: name) }
+        Group {
+            if looksLikeField {
+                button.buttonStyle(FieldButtonStyle())
+            } else {
+                // The system bezel, so it sits with the native pop-up menus beside it.
+                button.buttonStyle(.bordered).buttonSizing(.flexible)
             }
         }
-        // The system bezel, so it sits with the native pop-up menus beside it.
-        .buttonStyle(.bordered)
-        .buttonSizing(.flexible)
         .frame(width: width)
         .help(name)
         .accessibilityLabel(label)

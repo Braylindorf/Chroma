@@ -673,7 +673,11 @@ private func bitsPerSample(_ file: Data) -> Int? {
             let methods = node as AnyObject
             let read = NSSelectorFromString("accessibilityValue")
             let value = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() : nil
-            let label = (methods.accessibilityLabel?() ?? nil) ?? ""
+            // A menu drawn in SwiftUI has its name as a title.
+            let title = NSSelectorFromString("accessibilityTitle")
+            let titled = node.responds(to: title) ? node.perform(title)?.takeUnretainedValue() : nil
+            let names = [methods.accessibilityLabel?() ?? nil, titled as? String ?? (titled as? NSAttributedString)?.string]
+            let label = names.compactMap(\.self).first { !$0.isEmpty } ?? ""
             found.append(Element(label: label.isEmpty ? value as? String ?? "" : label, help: (methods.accessibilityHelp?() ?? nil) ?? "",
                                  isEnabled: methods.isAccessibilityEnabled?() ?? false,
                                  isOn: (value as? NSNumber)?.boolValue ?? ((value as? String) == "On")))

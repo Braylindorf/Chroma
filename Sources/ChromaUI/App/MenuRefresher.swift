@@ -54,5 +54,7 @@ enum MenuRefresher {
             menu.delegate?.menuNeedsUpdate?(menu)
             menu.update()
         }
+        // The key that asked for this refresh is matched next, so Minimize can't have Curves' ⌘M back by then.
+        MainMenu.enforce()
     }
 }

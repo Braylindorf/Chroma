@@ -6,10 +6,16 @@ import SwiftUI
 
 public struct DialogHost: View {
     public let request: DialogRequest
+    private var startingTemplate: StartTemplate?
     @Environment(EditorSession.self) private var session: EditorSession?
     @Environment(AppModel.self) private var app: AppModel?
     @Environment(\.dismiss) private var dismiss
     public init(request: DialogRequest) { self.request = request }
+
+    init(request: DialogRequest, startingTemplate: StartTemplate?) {
+        self.request = request
+        self.startingTemplate = startingTemplate
+    }
 
     public var body: some View {
         let session = self.session
@@ -28,7 +34,10 @@ public struct DialogHost: View {
 
     @ViewBuilder private var content: some View {
         switch request {
-        case .newDocument: NewDocumentDialog()
+        case .newDocument:
+            NewDocumentDialog(startingTemplate: startingTemplate?.template,
+                              startingTemplateIsSaved: startingTemplate?.isSaved ?? false,
+                              startingCategory: startingTemplate?.category)
         case .about: AboutDialog()
         case .keyboardShortcuts: KeyboardShortcutsDialog()
         default:

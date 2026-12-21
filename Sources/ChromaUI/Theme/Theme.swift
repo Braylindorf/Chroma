@@ -72,6 +72,10 @@ public enum Theme {
     static let fontPreviewSize: CGFloat = 16
     /// Page titles in roomy windows (Start ▸ Recent), close to the macOS title style.
     public static let textLargeTitle = Font.system(size: 22, weight: .bold)
+    /// A display heading over the Start window's artwork.
+    static let textDisplay = Font.system(size: 34, weight: .bold)
+    static let onArtwork = Color.white
+    static let artworkShade = Color.black
     public static let textData = Font.system(size: 12, weight: .regular).monospacedDigit()
     /// Panel dock tab titles (fit cleanly in 28pt headers alongside native controls).
     public static let textTab = Font.system(size: 12, weight: .regular)

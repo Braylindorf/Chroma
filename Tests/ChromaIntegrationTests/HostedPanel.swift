@@ -172,6 +172,18 @@ final class HostedPanel {
         settle()
     }
 
+    /// Drags between two points of the content, measured from its top left corner.
+    func drag(from start: CGPoint, to end: CGPoint) {
+        func screen(_ p: CGPoint) -> NSPoint {
+            window.convertPoint(toScreen: host.convert(NSPoint(x: p.x, y: host.isFlipped ? p.y : host.bounds.height - p.y), to: nil))
+        }
+        let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, middle), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+            mouse(type, at: screen(point), count: 1).map(window.sendEvent)
+            settle()
+        }
+    }
+
     /// The menu a right-click on a row opens, without showing it.
     func menu(of label: String) -> NSMenu? {
         guard let element = button(label), let event = mouse(.rightMouseDown, element, count: 1) else { return nil }

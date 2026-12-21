@@ -1,10 +1,13 @@
 # Chroma app icon
 
-Chroma uses an opaque white glass paint palette with three raised daubs and an open thumb hole on a amber gold (#D97D00) tile.
-[The Icon Composer package](Chroma.icon) defines the tile and macOS appearances.
+Chroma uses a ruby-throated hummingbird on a white tile. The [Icon Composer package](Chroma.icon)
+frames the eye near the center. The wing, body and beak extend past the tile, leaving white space
+above the head and to the right of the throat.
 
 `scripts/bundle.sh release` compiles `Chroma.icon` with `actool` and installs its asset catalog in the app bundle.
-The [default preview](default-1024.png) and [64 px icon](default-64.png) are exported with Apple’s `ictool`.
+The [appearance comparison](compare.png) shows the macOS renditions. The Start window uses a
+[256 px default export](../../../Sources/ChromaUI/Resources/AppIcon.png). Refresh it with the previews
+whenever the artwork or crop changes.
 
 Export a fresh preview from the repository root with Xcode's Icon Composer.
 

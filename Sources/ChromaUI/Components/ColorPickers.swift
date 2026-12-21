@@ -346,18 +346,31 @@ struct ColorWell: View {
         .accessibilityLabel(label)
         .accessibilityValue(colorDescription(color))
         .popover(isPresented: open, arrowEdge: .bottom) {
-            StoredColorPicker(color: $color, enabled: editsStoredColor) { value in
-                VStack(alignment: .leading, spacing: Theme.space3) {
-                    Text(label).font(Theme.textHeading)
-                    HSBPicker(color: value, showsAlpha: showsAlpha, squareHeight: 150, onCommit: onCommit)
-                    ColorFields(color: value, showsHSB: false, onCommit: onCommit)
-                }
-            }
-            .padding(Theme.space3)
-            .frame(width: 236)
-            .environment(\.documentColors, colors)
-            .onDisappear(perform: onCommit)
+            ColorWellPicker(label: label, color: $color, showsAlpha: showsAlpha, editsStoredColor: editsStoredColor, onCommit: onCommit)
+                .environment(\.documentColors, colors)
         }
+    }
+}
+
+/// What a color well opens: the square, the strips and the fields under the color's name.
+struct ColorWellPicker: View {
+    let label: String
+    @Binding var color: RGBA
+    var showsAlpha = false
+    var editsStoredColor = false
+    var onCommit: () -> Void = {}
+
+    var body: some View {
+        StoredColorPicker(color: $color, enabled: editsStoredColor) { value in
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                Text(label).font(Theme.textHeading)
+                HSBPicker(color: value, showsAlpha: showsAlpha, squareHeight: 150, onCommit: onCommit)
+                ColorFields(color: value, showsHSB: false, onCommit: onCommit)
+            }
+        }
+        .padding(Theme.space3)
+        .frame(width: 236)
+        .onDisappear(perform: onCommit)
     }
 }
 

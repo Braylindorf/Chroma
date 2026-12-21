@@ -46,7 +46,7 @@ final class GeneralPreferences {
     var opensDocumentsAsTabs: Bool {
         didSet { if opensDocumentsAsTabs != oldValue { defaults?.set(opensDocumentsAsTabs, forKey: Key.documentsAsTabs) } }
     }
-    /// A new document window, one that isn't a tab, fills the screen. Read when a window opens.
+    /// Start and new document windows that aren't tabs fill the screen. Read when a window opens.
     var fillsScreen: Bool {
         didSet { if fillsScreen != oldValue { defaults?.set(fillsScreen, forKey: Key.fillScreen) } }
     }

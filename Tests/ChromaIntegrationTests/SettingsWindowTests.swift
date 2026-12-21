@@ -7,6 +7,68 @@ import Testing
 /// Chroma's real scenes: the Settings window and where document windows open. Each test runs the app in a child process
 /// (an exit test) with no Dock icon, no focus and only transparent windows.
 @Suite(.serialized) struct SettingsWindowTests {
+    @Test func startWindowSearchShortcut() async {
+        await #expect(processExitsWith: .success) {
+            await SettingsApp.run { ui in
+                guard let start = NSApp.windows.first(where: { $0.isVisible && $0.title == "Welcome to Chroma" })
+                else { Issue.record("No Start window"); return }
+                ui.key = start
+                AssistiveClient.begin(start)
+                defer { AssistiveClient.end(start) }
+                await ui.pass(5)
+                let panel = HostedPanel(reading: start)
+                guard panel.press("Templates") else { Issue.record("No Templates button"); return }
+                await ui.expect("Templates opens") { panel.field("Search templates") != nil }
+                start.makeFirstResponder(nil)
+                await ui.pass(3)
+                guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                   windowNumber: start.windowNumber, context: nil, characters: "f",
+                                                   charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)
+                else { Issue.record("No ⌘F event"); return }
+                #expect(start.performKeyEquivalent(with: event))
+                await ui.expect("⌘F focuses the template field") { ui.fields(in: start).first?.currentEditor() != nil }
+                if !panel.press("Home") { Issue.record("No Home button") }
+            }
+        }
+    }
+
+    @Test func startWindowFillsDesktopAndCanBeResized() async {
+        await #expect(processExitsWith: .success) {
+            await SettingsApp.run { ui in
+                guard let start = NSApp.windows.first(where: { $0.isVisible && $0.title == "Welcome to Chroma" }),
+                      let screen = start.screen else { Issue.record("No Start window"); return }
+                await ui.pass(5)
+                #expect(start.frame == screen.visibleFrame)
+                #expect(!start.styleMask.contains(.fullScreen))
+                #expect(start.styleMask.contains(.resizable))
+                #expect(start.contentMaxSize.width > start.contentMinSize.width)
+                await ui.snapshot(start, "start")
+                start.setContentSize(NSSize(width: 960, height: 660))
+                await ui.pass(5)
+                #expect(start.contentView?.bounds.width == 960)
+                ui.press(45) // ⌘N
+                await ui.expect("New Document is attached to Start") { start.attachedSheet != nil }
+                #expect(start.contentView?.bounds.width == 960)
+            }
+        }
+    }
+
+    @Test func closingTheLastDocumentBringsStartBackWithTheWindowPreference() async {
+        await #expect(processExitsWith: .success) {
+            await SettingsApp.run { ui in
+                let window = await ui.openWindow("Untitled")
+                await ui.expect("Start goes away") { !NSApp.windows.contains { $0.isVisible && $0.title == "Welcome to Chroma" } }
+                AppModel.shared.preferences.fillsScreen = false
+                window?.close()
+                await ui.expect("Start returns") { NSApp.windows.contains { $0.isVisible && $0.title == "Welcome to Chroma" } }
+                await ui.pass(5)
+                guard let start = NSApp.windows.first(where: { $0.isVisible && $0.title == "Welcome to Chroma" }),
+                      let screen = start.screen else { Issue.record("No Start window"); return }
+                if screen.visibleFrame.width > 1180 { #expect(start.frame.width < screen.visibleFrame.width) }
+            }
+        }
+    }
+
     @Test func commandCommaOpensOneWindowAndEscapeOrCommandWClosesIt() async {
         await #expect(processExitsWith: .success) {
             await SettingsApp.run { ui in
