@@ -75,6 +75,34 @@ import Testing
         #expect(list.items.contains(.effect(ids[1], .dropShadow)))
     }
 
+    /// The bottom layer's rows end the list, so nothing follows its last effect row.
+    @Test func theBottomLayerGainsAnEffectAfterItsLastRow() {
+        var d = Document(size: IntSize(width: 64, height: 64), background: .white)
+        let id = d.layers[0].id
+        d.updateLayer(id) { $0.style = LayerStyle(); $0.style?.stroke = StrokeEffect() }
+        let session = EditorSession(document: d, name: "Bottom", app: AppModel())
+        let list = LayersListController(session: session)
+        let view = list.makeView()
+        defer { list.detach() }
+        #expect(list.items == [.layer(id), .effects(id), .effect(id, .stroke)])
+
+        session.perform("Drop Shadow") { $0.updateLayer(id) { $0.style?.dropShadow = DropShadowEffect() } }
+        #expect(list.items == [.layer(id), .effects(id), .effect(id, .stroke), .effect(id, .dropShadow)])
+        #expect(view.table.numberOfRows == 4)
+
+        // Same number of effects, different kinds.
+        session.perform("Color Overlay") {
+            $0.updateLayer(id) { $0.style?.dropShadow = nil; $0.style?.colorOverlay = ColorOverlayEffect() }
+        }
+        #expect(Set(list.items) == [.layer(id), .effects(id), .effect(id, .stroke), .effect(id, .colorOverlay)])
+
+        session.undo()
+        session.undo()
+        #expect(list.items == [.layer(id), .effects(id), .effect(id, .stroke)])
+        session.redo()
+        #expect(list.items.last == .effect(id, .dropShadow))
+    }
+
     @Test func effectVisibilityTogglesAlignWithParentThumbnail() throws {
         let (list, s, ids, w) = makeList()
         defer { list.detach(); w.close() }
