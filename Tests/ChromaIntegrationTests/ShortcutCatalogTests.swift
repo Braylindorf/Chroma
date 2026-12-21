@@ -129,17 +129,25 @@ import Testing
         #expect(panel.field("Search shortcuts").map(panel.value) == "")
     }
 
-    @Test func startSearchKey() async throws {
+    @Test func startSearchKey() async {
+        // While SwiftUI moves focus, another suite can make its own panel key in the same process.
+        await #expect(processExitsWith: .success) { try await ShortcutCatalogTests().checkStartSearchKey() }
+    }
+
+    private func checkStartSearchKey() async throws {
         let shortcut = try #require(entries("Start window").first)
         #expect(shortcut.name == "Search recent files or templates")
         let panel = HostedPanel(StartTemplates(choose: { _ in }), size: CGSize(width: 980, height: 640), hasKeyboard: true)
         defer { panel.close() }
-        try await Task.sleep(for: .milliseconds(200))
+        try #require(panel.wait { panel.field("Search templates") != nil })
         panel.window.makeFirstResponder(nil)
         panel.settle()
+        #expect(panel.focused?.label != "Search templates")
         #expect(try panel.window.performKeyEquivalent(with: shortcut.chords[0].event(panel.window)))
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(panel.focused?.label == "Search templates")
+        for _ in 0..<100 where panel.focused?.role != .textField {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(panel.focused?.role == .textField && panel.focused?.label == "Search templates")
     }
 
     // MARK: Canvas and tools
