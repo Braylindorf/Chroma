@@ -16,6 +16,7 @@ enum PSDChannels {
         let rowBytes = Self.rowBytes(width: width, depth: depth)
         let rows = try LayerRows(&source, rowBytes: rowBytes, rows: height * count, depth: depth, large: large)
         if case .zip = rows, count > 1 {
+            _ = try FileIO.rasterByteCount(width: rowBytes, height: height * count, stride: 1) // Bounds the scratch file.
             return try FileIO.withScratch { scratch in
                 let rowsPerBand = max(1, (1024 * 1024) / max(1, rowBytes))
                 for start in stride(from: 0, to: height * count, by: rowsPerBand) {
@@ -45,7 +46,10 @@ enum PSDChannels {
         case zip(PSDZIP.Reader, rowBytes: Int, predictionDepth: Int?)
 
         init(_ source: inout ByteReader, rowBytes: Int, rows: Int, depth: Int, large: Bool) throws {
-            let total = try FileIO.rasterByteCount(width: rowBytes, height: rows, stride: 1)
+            // Callers limit the decoded raster. Rows decode in bands of at least a tile, so only a band is held.
+            _ = try FileIO.rasterByteCount(width: rowBytes, height: min(rows, Tile.size), stride: 1)
+            let (total, overflow) = rowBytes.multipliedReportingOverflow(by: rows)
+            guard !overflow else { throw IOError.corrupt("raster dimensions exceed the supported allocation size") }
             let compression = try source.u16()
             switch compression {
             case 0: self = .raw(try source.bytes(total), rowBytes: rowBytes)

@@ -25,15 +25,23 @@ enum PSDStructure {
         }
     }
 
-    /// Tests lower this to reach the layer limit with small layers.
-    @TaskLocal static var maximumLayerBytes = FileIO.maximumRasterBytes
+    /// Tests lower this to reach the limits below with small rasters.
+    @TaskLocal static var maximumRasterBytes = FileIO.maximumRasterBytes
 
     /// The writer and the reader share this limit, so a layer that saves also opens. Layers decode in bands, so
-    /// 32-bit layers may cover as many pixels as 16-bit ones, although they take twice the memory.
+    /// 32-bit layers may cover as many pixels as 16-bit ones, although they take twice the memory. The merged image
+    /// has the same limit when a file has no layer records, because the document then reopens from it.
     static func checkLayerRaster(_ size: IntSize, format: PixelFormat) throws {
-        let bytes = try FileIO.rasterByteCount(width: size.width, height: size.height,
-                                               stride: min(format.bytesPerPixel, PixelBuffer.bytesPerPixel))
-        guard bytes <= maximumLayerBytes else {
+        try checkRaster(size, stride: min(format.bytesPerPixel, PixelBuffer.bytesPerPixel))
+    }
+
+    /// The same shared limit for layer masks. A mask may cover as many pixels at every depth. Its file samples
+    /// decode in bands, and a file can hold byte samples at any depth.
+    static func checkMask(_ size: IntSize) throws { try checkRaster(size, stride: 1) }
+
+    private static func checkRaster(_ size: IntSize, stride: Int) throws {
+        let bytes = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: stride)
+        guard bytes <= maximumRasterBytes else {
             throw IOError.corrupt("raster dimensions exceed the supported allocation size")
         }
     }

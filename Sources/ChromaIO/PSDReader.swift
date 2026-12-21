@@ -645,9 +645,7 @@ enum PSDReader {
 
     private static func readRasterBands(bounds: IntRect, header: Header, lab: LabConversion?, unmatte: Bool = false,
                                         declareExtent: Bool = true, read: (Range<Int>) throws -> [Int: Data]) throws -> LayerContent {
-        if header.mode != .cmyk, !bounds.isEmpty {
-            try PSDStructure.checkLayerRaster(bounds.size, format: header.format)
-        }
+        if !bounds.isEmpty { try PSDStructure.checkLayerRaster(bounds.size, format: header.format) }
         var surface = TiledSurface(format: header.format)
         var inks = CMYKRaster(format: header.depth == 8 ? .cmyk8 : .cmyk16, at: bounds.origin)
         if !bounds.isEmpty {
@@ -692,6 +690,7 @@ enum PSDReader {
     private static func readMask(_ info: MaskInfo, from source: ByteReader, header: Header) throws -> LayerMask {
         let bounds = info.bounds
         guard !bounds.isEmpty else { return emptyMask(info, wordCoverage: header.format == .rgba16u) }
+        try PSDStructure.checkMask(bounds.size)
         let depth = header.depth
         do {
             return try readMaskBands(info, source: source, header: header, depth: depth)

@@ -280,8 +280,14 @@ PSD and PSB store Density as a byte and Feather as a big-endian double in the la
 parameter fields. These apply separately to user and vector masks. `PSDMaskParameters`
 bounds feather to the supported range on import and the mask channel keeps its stored samples.
 
-[`PSDStructure.checkLayerRaster`](../../Sources/ChromaIO/PSDStructure.swift) sets the largest layer for both the writer and
-the reader, so a layer that saves also opens: 2²⁸ pixels at 8 bits and 2²⁷ at 16 and 32 bits. Change the limit there only.
+[`PSDStructure`](../../Sources/ChromaIO/PSDStructure.swift) sets the largest rasters for both the writer and the reader, so
+a file that saves also opens. Change the limits there only.
+
+- `checkLayerRaster` allows a layer 2²⁸ pixels at 8 bits and 2²⁷ at 16 and 32 bits. It also applies to the merged image
+  when a file has no layer records, as in Bitmap documents, because the document then reopens from that image.
+- `checkMask` allows a layer mask 2³⁰ pixels at every depth.
+
+A save past a limit stops before it writes and names what is too large.
 
 ### What a PSD save asks about
 

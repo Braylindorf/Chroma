@@ -221,6 +221,7 @@ enum PSDWriter {
         if layout.storesAlpha {
             try appendRecords(document.layers, canvas: document.bounds, layout: layout, large: large, patterns: &patternWriter, into: &records)
         }
+        if records.isEmpty { try checkRaster(size, layout: layout, name: "This document") }
         guard let count = Int16(exactly: records.count) else {
             throw IOError.writeFailed("PSD layer data exceeds the format limits")
         }
@@ -333,6 +334,9 @@ enum PSDWriter {
                 }
                 layer.vectorMask = nil
             }
+            if let mask = layer.mask, (try? PSDStructure.checkMask(mask.size)) == nil {
+                throw IOError.writeFailed("The layer mask of “\(layer.name)” is too large.") // For a Chroma document too.
+            }
             let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
             let blocks: [(String, Data)]
             if case .adjustment(let adjustment) = layer.content {
@@ -393,7 +397,7 @@ enum PSDWriter {
                 } else {
                     bounds = .zero
                 }
-                if !bounds.isEmpty { try checkRaster(bounds, layout: layout) }
+                if !bounds.isEmpty { try checkRaster(bounds.size, layout: layout, name: "“\(layer.name)”") }
                 records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
                                           layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
@@ -415,10 +419,11 @@ enum PSDWriter {
         layer.style?.hasVisibleEffects == true || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
     }
 
-    private static func checkRaster(_ bounds: IntRect, layout: PSDColorLayout) throws {
+    /// Refuses a raster that `PSDReader` would not open again.
+    private static func checkRaster(_ size: IntSize, layout: PSDColorLayout, name: String) throws {
         guard let depth = BitDepth(rawValue: layout.depth),
-              (try? PSDStructure.checkLayerRaster(bounds.size, format: layout.mode.pixelFormat(for: depth))) != nil else {
-            throw IOError.writeFailed("PSD layer raster exceeds the supported allocation size")
+              (try? PSDStructure.checkLayerRaster(size, format: layout.mode.pixelFormat(for: depth))) != nil else {
+            throw IOError.writeFailed("\(name) is too large to open again from a PSD. Save a Chroma document instead.")
         }
     }
 

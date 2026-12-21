@@ -25,12 +25,12 @@ import Testing
             let url = directory.appendingPathComponent("limit.psd")
             func write(width: Int, limit: Int) throws {
                 let document = document(layer: IntSize(width: width, height: height), depth: depth)
-                try PSDStructure.$maximumLayerBytes.withValue(limit) {
+                try PSDStructure.$maximumRasterBytes.withValue(limit) {
                     try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
                 }
             }
             func read() throws -> Document {
-                try PSDStructure.$maximumLayerBytes.withValue(limit) { try PSDReader.read(Data(contentsOf: url)) }
+                try PSDStructure.$maximumRasterBytes.withValue(limit) { try PSDReader.read(Data(contentsOf: url)) }
             }
             try write(width: widest, limit: limit)
             let raster = try #require(try read().layers.first?.raster)
@@ -41,6 +41,87 @@ import Testing
             try write(width: widest + 1, limit: .max)
             #expect(throws: IOError.self) { try read() }
         }
+    }
+
+    /// Masks take one coverage sample per pixel, so the limit is the same at every depth.
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
+    func theWriterAndReaderAcceptTheSameMasks(depth: BitDepth) throws {
+        let height = 64, widest = 512, limit = height * widest
+        func masked(width: Int) -> Document {
+            var document = document(layer: IntSize(width: 2, height: 2), depth: depth)
+            var mask = LayerMask(size: IntSize(width: width, height: height))
+            mask.buffer.data[1] = 64
+            mask.buffer.data[width * height - 1] = 0
+            document.layers[0].mask = mask
+            document.bitDepth = depth
+            return document
+        }
+        let original = masked(width: widest)
+        let reopened = try #require(try reopen(original, limit: limit).layers.first?.mask)
+        #expect(reopened.size == IntSize(width: widest, height: height))
+        for x in [0, 1, widest - 1] {
+            #expect(reopened.coverage(atDocument: IntPoint(x: x, y: 0)) == original.layers[0].mask?.coverage(atDocument: IntPoint(x: x, y: 0)), "\(x)")
+        }
+        #expect(reopened.coverage(atDocument: IntPoint(x: widest - 1, y: height - 1)) == 0)
+        try expectBothRefuse(masked(width: widest + 1), limit: limit)
+    }
+
+    /// Without layer records the document reopens from the merged image.
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
+    func aDocumentWithoutLayersReopens(depth: BitDepth) throws {
+        let format = ColorMode.rgb.pixelFormat(for: depth)
+        let height = 64, widest = 128, limit = height * widest * min(format.bytesPerPixel, 8)
+        func blank(width: Int) -> Document {
+            var document = Document(size: IntSize(width: width, height: height), pixelFormat: format, layers: [])
+            document.layers = [] // An empty list starts with a Background layer.
+            document.bitDepth = depth
+            return document
+        }
+        let reopened = try reopen(blank(width: widest), limit: limit)
+        #expect(reopened.size == IntSize(width: widest, height: height))
+        #expect(reopened.layers.isEmpty)
+        try expectWriterRefuses(blank(width: widest + 1), limit: limit)
+    }
+
+    @Test func aBitmapReopens() throws {
+        let height = 64, widest = 128, limit = height * widest * 4
+        func bitmap(width: Int) -> Document {
+            var document = Document(size: IntSize(width: width, height: height), layers: [.pixels("Background")])
+            document.colorMode = .bitmap
+            document.bitDepth = .one
+            return document
+        }
+        #expect(try reopen(bitmap(width: widest), limit: limit).colorMode == .bitmap)
+        try expectBothRefuse(bitmap(width: widest + 8), limit: limit)
+    }
+
+    private func reopen(_ document: Document, writing: Int? = nil, limit: Int) throws -> Document {
+        var reopened: Document?
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("limit.psd")
+            try PSDStructure.$maximumRasterBytes.withValue(writing ?? limit) {
+                try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+            }
+            reopened = try PSDStructure.$maximumRasterBytes.withValue(limit) { try PSDReader.read(Data(contentsOf: url)) }
+        }
+        return try #require(reopened)
+    }
+
+    private func expectWriterRefuses(_ document: Document, limit: Int) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("limit.psd")
+            #expect(throws: IOError.self) {
+                try PSDStructure.$maximumRasterBytes.withValue(limit) {
+                    try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    private func expectBothRefuse(_ document: Document, limit: Int) throws {
+        try expectWriterRefuses(document, limit: limit)
+        #expect(throws: IOError.self) { try reopen(document, writing: .max, limit: limit) }
     }
 
     @Test func thirtyTwoBitLayersMayCoverAsManyPixelsAsSixteenBitOnes() throws {
