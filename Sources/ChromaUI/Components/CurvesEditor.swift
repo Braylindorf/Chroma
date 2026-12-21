@@ -40,6 +40,8 @@ struct CurvesEditor: View {
         VStack(alignment: .leading, spacing: Theme.space2) {
             ChromaSegmented("Channel", selection: $channel, options: CurveChannel.allCases.map { ($0, $0.label) })
                 .onChange(of: channel) { _, _ in selected = nil }
+                // Undo or a new source can leave a shorter curve. Edits here keep their selection in range.
+                .onChange(of: points.count) { _, count in if let i = selected, i >= count { selected = nil } }
             graph
                 .aspectRatio(1, contentMode: .fit)
             pointFields
@@ -101,8 +103,8 @@ struct CurvesEditor: View {
         .onKeyPress { press in key(press) }
         .accessibilityElement()
         .accessibilityLabel("\(channel.label) curve")
-        .accessibilityValue("\(points.count) points" + (selected.map { i in
-            ", selected input \(Int(points[i].x * 255)), output \(Int(points[i].y * 255))" } ?? ""))
+        .accessibilityValue("\(points.count) points" + (selected.flatMap { points[safe: $0] }.map { p in
+            ", selected input \(Int(p.x * 255)), output \(Int(p.y * 255))" } ?? ""))
     }
 
     @ViewBuilder private var pointFields: some View {
@@ -165,7 +167,7 @@ struct CurvesEditor: View {
             }
             selected = dragIndex
         }
-        guard let i = dragIndex else { return }
+        guard let i = dragIndex, pts.indices.contains(i) else { return }
         // Dragging an inner point well outside the graph removes it.
         let outside = g.location.x < -16 || g.location.y < -16 || g.location.x > size.width + 16 || g.location.y > size.height + 16
         if outside, i > 0, i < pts.count - 1, pts.count > 2 {
