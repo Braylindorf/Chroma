@@ -5,13 +5,13 @@ import Foundation
 import SwiftUI
 import Testing
 
-/// The Start window (Recent, a project in grid and list, with a missing document) and File ▸ New (a US print
+/// Start at desktop and compact sizes (Home, Templates, Recent and projects) and File ▸ New (a US print
 /// template in inches; a saved CMYK template in picas with a custom background), light and dark, to PNGs.
 /// Uses a temporary project store and demo files; opt-in:
 /// `CHROMA_START_SNAPSHOTS=<dir> swift test --filter StartSnapshots`.
 @MainActor
 @Suite(.serialized) struct StartSnapshots {
-    @Test func startWindowAndNewDocument() throws {
+    @Test func startWindowAndNewDocument() async throws {
         guard let out = ProcessInfo.processInfo.environment["CHROMA_START_SNAPSHOTS"] else { return }
         _ = NSApplication.shared
         let outDir = URL(fileURLWithPath: out)
@@ -29,6 +29,8 @@ import Testing
         ]
         let urls = try colors.map { try Self.writePNG(work.appendingPathComponent("\($0.0).png"), $0.1, $0.2) }
         let library = ProjectLibrary(storeURL: work.appendingPathComponent("Projects.json"))
+        let previous = ProjectLibrary.shared
+        defer { ProjectLibrary.shared = previous }
         ProjectLibrary.shared = library
         let campaign = library.createProject(named: "Spring Campaign")
         library.createProject(named: "Brand Refresh")
@@ -40,28 +42,31 @@ import Testing
         library.add(Array(urls.prefix(3)), to: root)
         library.add([work.appendingPathComponent("Old Moodboard.psd")], to: root)   // never existed: missing
 
-        let defaults = UserDefaults.standard
-        let keys = ["chroma.recentDocuments", "chroma.start.selection", "chroma.start.recentsLayout",
-                    "chroma.newDocument.category", "chroma.newDocument.unit", "chroma.newDocument.resolutionUnit"]
-        let saved = keys.map { defaults.object(forKey: $0) }
-        defer { for (k, v) in zip(keys, saved) { defaults.set(v, forKey: k) } }
-        defaults.set(urls.map(\.path), forKey: "chroma.recentDocuments")
-
+        let defaults = TestDefaults.make("start-snapshots")
         let app = AppModel()
-        // Recent.
-        defaults.set("recent", forKey: "chroma.start.selection")
-        defaults.set("grid", forKey: "chroma.start.recentsLayout")
-        try render(StartView().environment(app), size: CGSize(width: 940, height: 640), name: "start-recent", in: outDir)
-        // A project, grid and list.
-        defaults.set(campaign.id.uuidString, forKey: "chroma.start.selection")
-        try render(StartView().environment(app), size: CGSize(width: 940, height: 640), name: "start-project", in: outDir)
-        defaults.set("list", forKey: "chroma.start.recentsLayout")
-        try render(StartView().environment(app), size: CGSize(width: 940, height: 640), name: "start-project-list", in: outDir)
+        let desktop = CGSize(width: 1440, height: 900)
+        let compact = CGSize(width: 940, height: 640)
+        func start(_ page: StartSelection, _ name: String, size: CGSize, list: Bool = false) async throws {
+            defaults.set(page.stored, forKey: "chroma.start.selection")
+            defaults.set(list ? "list" : "grid", forKey: "chroma.start.recentsLayout")
+            let view = StartView(recents: RecentDocuments(defaults: defaults)).environment(app).defaultAppStorage(defaults)
+            try await render(view, size: size, name: name, in: outDir)
+        }
+        defaults.set(urls.map(\.path), forKey: "chroma.recentDocuments")
+        try await start(.home, "start-home", size: desktop)
+        try await start(.home, "start-compact", size: NewDocumentDialog.minSize)
+        try await start(.templates, "start-templates", size: desktop)
+        try await start(.recent, "start-recent", size: compact, list: true)
+        try await start(.project(campaign.id), "start-project", size: desktop)
+        try await start(.project(campaign.id), "start-project-list", size: compact, list: true)
+        defaults.removeObject(forKey: "chroma.recentDocuments")
+        ProjectLibrary.shared = ProjectLibrary(storeURL: work.appendingPathComponent("Empty.json"))
+        try await start(.home, "start-empty", size: desktop)
 
         // File ▸ New: Letter from Print.
         defaults.set("print", forKey: "chroma.newDocument.category")
         let letter = try #require(TemplateCategory.print.builtIns.first)
-        try render(NewDocumentDialog(startingTemplate: letter).environment(app), size: NewDocumentDialog.size,
+        try await render(NewDocumentDialog(startingTemplate: letter).environment(app).defaultAppStorage(defaults), size: NewDocumentDialog.size,
                    name: "new-letter", in: outDir)
         // A saved-style template: CMYK 16-bit, picas, px/cm, custom background, anamorphic pixels.
         var custom = DocumentTemplate.physical("Magazine Spread", 102, 66, .picas, ppi: 300)
@@ -69,11 +74,21 @@ import Testing
         custom.colorMode = .cmyk; custom.bitDepth = .sixteen
         custom.background = .custom; custom.customBackground = RGBA(r: 0.98, g: 0.93, b: 0.84, a: 1)
         custom.pixelAspectRatio = PixelAspectRatio.presets[6]
-        try render(NewDocumentDialog(startingTemplate: custom, startingTemplateIsSaved: true).environment(app),
+        try await render(NewDocumentDialog(startingTemplate: custom, startingTemplateIsSaved: true).environment(app).defaultAppStorage(defaults),
                    size: NewDocumentDialog.size, name: "new-cmyk-picas", in: outDir)
+        // Web's first template at the smallest size, and a tall transparent canvas.
+        defaults.set("web", forKey: "chroma.newDocument.category")
+        let web = try #require(TemplateCategory.web.builtIns.first)
+        try await render(NewDocumentDialog(startingTemplate: web, available: NewDocumentDialog.minSize).environment(app).defaultAppStorage(defaults),
+                         size: NewDocumentDialog.minSize, name: "new-compact", in: outDir)
+        defaults.set("social", forKey: "chroma.newDocument.category")
+        var story = try #require(TemplateCategory.social.builtIns.first { $0.name == "Story / Reel" })
+        story.background = .transparent
+        try await render(NewDocumentDialog(startingTemplate: story, startingTemplateIsSaved: true).environment(app).defaultAppStorage(defaults),
+                         size: NewDocumentDialog.size, name: "new-story", in: outDir)
     }
 
-    private func render<V: View>(_ view: V, size: CGSize, name: String, in dir: URL) throws {
+    private func render<V: View>(_ view: V, size: CGSize, name: String, in dir: URL) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: size.width, height: size.height), styleMask: [.titled],
                               backing: .buffered, defer: false)
@@ -83,17 +98,12 @@ import Testing
         defer { window.close() }
         for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
-            drain(2.0)
+            try await Task.sleep(for: .seconds(1))
             host.layoutSubtreeIfNeeded()
             guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
             host.cacheDisplay(in: host.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)-\(suffix).png"))
         }
-    }
-
-    private func drain(_ seconds: Double) {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end { RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.01))) }
     }
 
     private static func writePNG(_ url: URL, _ a: RGBA, _ b: RGBA) throws -> URL {

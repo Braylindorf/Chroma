@@ -1,6 +1,6 @@
-// File ▸ New: a template gallery (saved templates and built-in categories) beside the new document's settings.
-// Picking a tile fills the settings; editing a value by hand leaves the template, and a tile stays highlighted
-// only while the settings still match it. Double-click a tile to create right away.
+// File ▸ New: a live canvas over the template gallery, beside the new document's settings. Picking a template fills
+// the settings and reshapes the canvas; dragging the canvas or editing a value leaves the template, and a card stays
+// highlighted only while the settings still match it. Double-click a card to create right away.
 import ChromaCore
 import PrismColorCatalog
 import PrismColorCore
@@ -17,6 +17,7 @@ struct NewDocumentDialog: View {
     var startingTemplate: DocumentTemplate? = nil
     /// Whether `startingTemplate` is applied in full like a saved one (mode, profile, background), not just its size.
     var startingTemplateIsSaved = false
+    var startingCategory: TemplateCategory?
     @State private var appliedStartingTemplate = false
 
     @State private var name = "Untitled-1"
@@ -39,15 +40,37 @@ struct NewDocumentDialog: View {
     @State private var renamingID: UUID?
     @State private var renameText = ""
 
-    /// The sheet's size. The start window is sized to hold it.
-    static let size = CGSize(width: 900, height: 600)
-    private static let detailsWidth: CGFloat = 300
-    private static let labelWidth: CGFloat = 84
-    /// Every settings control is this wide, so the column reads as one aligned edge.
-    private static let controlWidth: CGFloat = detailsWidth - Theme.space4 * 2 - labelWidth - Theme.space2
-    /// The small menu beside a field (resolution unit, bit depth).
-    private static let sideMenuWidth: CGFloat = 76
-    private static let colorWellWidth: CGFloat = 44
+    @State private var query = ""
+    /// The card picked last, so only one is highlighted when two templates have the same settings.
+    @State private var pickedID: UUID?
+    @FocusState private var nameFocused: Bool
+
+    /// The sheet's size where there is room for it.
+    static let size = CGSize(width: 1080, height: 680)
+    /// The smallest sheet, also the Start window's minimum content size.
+    static let minSize = CGSize(width: 900, height: 600)
+    /// Set once, when the sheet opens.
+    @State private var sheetSize: CGSize
+    private static let detailsWidth: CGFloat = 340
+    private static let detailsPadding: CGFloat = 20
+    /// Three columns line the settings up: two for numbers and a wider one for menus.
+    private static let menuColumn: CGFloat = 108
+    private static let numberColumn: CGFloat = (detailsWidth - detailsPadding * 2 - menuColumn - Theme.space2 * 2) / 2
+
+    /// `available` is the window the sheet opens on; by default the one in front.
+    init(startingTemplate: DocumentTemplate? = nil, startingTemplateIsSaved: Bool = false,
+         startingCategory: TemplateCategory? = nil, available: CGSize? = nil) {
+        self.startingTemplate = startingTemplate
+        self.startingTemplateIsSaved = startingTemplateIsSaved
+        self.startingCategory = startingCategory
+        _sheetSize = State(initialValue: Self.size(in: available ?? NSApp?.mainWindow?.contentView?.bounds.size))
+    }
+
+    static func size(in available: CGSize?) -> CGSize {
+        guard let available else { return size }
+        return CGSize(width: clamp(available.width, minSize.width, size.width),
+                      height: clamp(available.height, minSize.height, size.height))
+    }
 
     private var category: TemplateCategory {
         TemplateCategory(rawValue: storedCategory) ?? (templates.saved.isEmpty ? .web : .saved)
@@ -57,7 +80,18 @@ struct NewDocumentDialog: View {
         return u == .percent ? .pixels : u
     }
     private var resolutionUnit: ResolutionUnit { ResolutionUnit(rawValue: storedResolutionUnit) ?? .pixelsPerInch }
-    private var items: [DocumentTemplate] { category == .saved ? templates.saved : category.builtIns }
+    /// The gallery: the chosen category, or every template that matches the search.
+    private var items: [StartTemplate] {
+        func all(_ c: TemplateCategory) -> [StartTemplate] {
+            (c == .saved ? templates.saved : c.builtIns).map { StartTemplate(category: c, template: $0) }
+        }
+        return isSearching ? TemplateCategory.allCases.flatMap(all).filter { $0.matches(query) } : all(category)
+    }
+    private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var selected: StartTemplate? {
+        let matching = items.filter { matches($0.template, saved: $0.isSaved) }
+        return matching.first { $0.id == pickedID } ?? matching.first
+    }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
     private var library: ProfileLibrary { app.profileLibrary }
     private var profileAction: ProfileAction { .create(colorMode, bitDepth) }
@@ -91,23 +125,21 @@ struct NewDocumentDialog: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Rectangle().fill(Theme.line).frame(height: 1)
-            HStack(spacing: 0) {
-                sidebar.frame(width: 172).frame(maxHeight: .infinity)
-                Rectangle().fill(Theme.line).frame(width: 1)
-                gallery.frame(maxWidth: .infinity, maxHeight: .infinity)
-                Rectangle().fill(Theme.line).frame(width: 1)
-                details.frame(width: Self.detailsWidth)
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                NewDocumentStage(document: current, colors: newColors) { size in
+                    width = size.width; height = size.height
+                }
+                .frame(height: (sheetSize.height * 0.5).rounded())
+                gallery
             }
-            .frame(maxHeight: .infinity)
-            Rectangle().fill(Theme.line).frame(height: 1)
-            footer
+            Rectangle().fill(Theme.line).frame(width: 1)
+            details.frame(width: Self.detailsWidth)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: sheetSize.width, height: sheetSize.height)
         .background(Theme.surface)
         .ignoresSafeArea()
+        .defaultFocus($nameFocused, true)
         .alert("Unable to create document", isPresented: Binding(get: { creationError != nil }, set: { if !$0 { creationError = nil } })) {
             Button("OK") { creationError = nil }
         } message: { Text(creationError ?? "") }
@@ -116,6 +148,7 @@ struct NewDocumentDialog: View {
             if profileID == nil { profileID = app.colorSettings.profileID(for: .rgb) }
             if !appliedStartingTemplate, let t = startingTemplate {
                 appliedStartingTemplate = true
+                if let startingCategory { storedCategory = startingCategory.rawValue }
                 apply(t, saved: startingTemplateIsSaved)
             }
             ensureValidProfile()
@@ -131,101 +164,69 @@ struct NewDocumentDialog: View {
         }
     }
 
-    // MARK: Header and footer
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("New Document").font(Theme.textTitle).foregroundStyle(Theme.fg)
-                .accessibilityAddTraits(.isHeader)
-            Text("Start from a template, or set your own size on the right.")
-                .font(Theme.textLabel).foregroundStyle(Theme.muted)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Theme.space5)
-        .padding(.vertical, Theme.space4)
-    }
-
-    private var footer: some View {
-        let summary = NewDocumentSummary(current)
-        return HStack(spacing: Theme.space2) {
-            Image(systemName: "info.circle").foregroundStyle(Theme.muted)
-            Text(verbatim: summary.text)
-                .font(Theme.textLabel).foregroundStyle(Theme.muted).monospacedDigit()
-                .lineLimit(1).truncationMode(.middle)
-                .accessibilityLabel(summary.spoken)
-            Spacer()
-            Button("Cancel") { close() }
-                .buttonStyle(ChromaButtonStyle(.secondary))
-                .keyboardShortcut(.cancelAction)
-            Button("Create", action: create)
-                .buttonStyle(ChromaButtonStyle(.primary))
-                .keyboardShortcut(.defaultAction)
-                .disabled(because: trimmedName.isEmpty ? "Name the document first." : profileProblem)
-        }
-        .padding(.horizontal, Theme.space5)
-        .padding(.vertical, Theme.space3)
-    }
-
-    // MARK: Sidebar
-
-    private var sidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(TemplateCategory.allCases) { c in
-                    CategoryRow(category: c, count: c == .saved ? templates.saved.count : nil, isSelected: c == category) {
-                        storedCategory = c.rawValue
-                    }
-                    if c == .saved {
-                        Rectangle().fill(Theme.line).frame(height: 1)
-                            .padding(.vertical, Theme.space2).padding(.horizontal, Theme.space2)
-                    }
-                }
-            }
-            .padding(Theme.space2)
-        }
-        .background(Theme.bg)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Template categories")
-    }
+    /// How the new document will show its colors. No document yet: they belong to the mode and profile chosen here.
+    private var newColors: InterfaceColors { .newDocument(mode: colorMode, depth: bitDepth, profile: workingProfile) }
 
     // MARK: Gallery
 
     private var gallery: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
-                Text(category.title).font(Theme.textHeading).foregroundStyle(Theme.fg)
-                    .accessibilityAddTraits(.isHeader)
-                if !items.isEmpty {
-                    Text(category == .saved ? "\(items.count) saved" : "\(items.count) templates")
-                        .font(Theme.textLabel).foregroundStyle(Theme.muted)
+        let items = items, selected = selected
+        return VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    categories
+                    Spacer(minLength: Theme.space2)
+                    StartSearch(title: "Search templates", query: $query, width: 164)
                 }
-                Spacer()
+                VStack(alignment: .leading, spacing: Theme.space2) {
+                    StartSearch(title: "Search templates", query: $query)
+                    categories
+                }
             }
-            .padding(.horizontal, Theme.space4)
-            .padding(.top, Theme.space4)
-            .padding(.bottom, Theme.space3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
             if items.isEmpty {
-                savedEmptyState
+                Group {
+                    if isSearching { StartNoResults(query: $query) } else { savedEmptyState }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 168), spacing: Theme.space2)],
-                              alignment: .leading, spacing: Theme.space2) {
-                        ForEach(items) { t in tile(t) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: Theme.space3)], spacing: Theme.space3) {
+                        ForEach(items) { card($0, isSelected: $0.id == selected?.id) }
                     }
-                    .padding(.horizontal, Theme.space3)
-                    .padding(.bottom, Theme.space3)
+                    .padding(.horizontal, Theme.space5)
+                    .padding(.top, Theme.space1).padding(.bottom, Theme.space5)
+                }
+                // Another category starts at its top.
+                .id(isSearching ? nil : category)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Theme.bg)
+    }
+
+    private var categories: some View {
+        HStack(spacing: 2) {
+            ForEach(TemplateCategory.allCases) { c in
+                CategoryTab(title: c.title, isSelected: !isSearching && c == category) {
+                    storedCategory = c.rawValue
+                    query = ""
                 }
             }
         }
-        .background(Theme.surface)
+        .fixedSize()
+        .padding(.leading, -Theme.space2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Template categories")
     }
 
-    private func tile(_ t: DocumentTemplate) -> some View {
-        let saved = category == .saved
+    private func card(_ item: StartTemplate, isSelected: Bool) -> some View {
+        let t = item.template
         return TemplateTile(
-            template: t, isSaved: saved, isSelected: matches(t, saved: saved),
-            select: { apply(t, saved: saved) },
-            create: { apply(t, saved: saved); create() },
+            item: item, isSelected: isSelected,
+            select: { pick(item) },
+            create: { pick(item); create() },
             rename: { renameText = t.name; renamingID = t.id },
             delete: { templates.remove(t.id) }
         )
@@ -238,70 +239,78 @@ struct NewDocumentDialog: View {
         }
     }
 
+    private func pick(_ item: StartTemplate) {
+        pickedID = item.id
+        apply(item.template, saved: item.isSaved)
+    }
+
     private var savedEmptyState: some View {
-        VStack(spacing: Theme.space3) {
-            Image(systemName: "bookmark").font(.system(size: 28, weight: .light)).foregroundStyle(Theme.muted)
-            Text("No saved templates yet").font(Theme.textHeading).foregroundStyle(Theme.fg)
-            Text("Set up a document on the right, then choose Save as Template to keep it here for next time.")
+        VStack(spacing: Theme.space2) {
+            Text("No saved templates yet").font(Theme.textTitle).foregroundStyle(Theme.fg)
+            Text("Set up a document, then choose Save as Template to keep it here.")
                 .font(Theme.textBody).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-                .frame(maxWidth: 260)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Theme.space4)
     }
 
-    // MARK: Details
+    // MARK: Settings
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: Theme.space1) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Document").font(Theme.textLabel).foregroundStyle(Theme.muted)
-                Text(currentTemplateName ?? "Custom").font(Theme.textHeading).foregroundStyle(Theme.fg)
-                    .lineLimit(1).truncationMode(.tail)
+        VStack(alignment: .leading, spacing: sheetSize.height < Self.size.height ? Theme.space3 : Theme.space4) {
+            setting("Name") {
+                TextField("Name", text: $name).textFieldStyle(.plain).font(Theme.textBody)
+                    .focused($nameFocused)
+                    .padding(.horizontal, Theme.space2)
+                    .frame(height: Theme.hitMin)
+                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.stage))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radius)
+                        .strokeBorder(nameFocused ? Theme.accent : Theme.line, lineWidth: nameFocused ? 1.5 : 1))
             }
-            .padding(.bottom, Theme.space1)
-
-            row("Name") {
-                TextField("Name", text: $name).textFieldStyle(.roundedBorder).labelsHidden().frame(width: Self.controlWidth)
-            }
-            sizeRow("Width", $width)
-            sizeRow("Height", $height)
-            row("Units") {
-                Picker("Units", selection: Binding(get: { unit }, set: { storedUnit = $0.rawValue })) {
-                    ForEach(LengthUnit.documentUnits) { Text($0.label).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible).frame(width: Self.controlWidth)
-            }
-            row("Orientation") {
-                HStack(spacing: Theme.space1) {
-                    orientationButton(portrait: true)
-                    orientationButton(portrait: false)
+            HStack(spacing: Theme.space2) {
+                sizeField("Width", $width)
+                sizeField("Height", $height)
+                setting("Units") {
+                    FieldMenu(label: "Units", selection: Binding(get: { unit }, set: { storedUnit = $0.rawValue }),
+                              options: LengthUnit.documentUnits, title: \.label)
                 }
             }
-            resolutionRow
-
+            HStack(spacing: Theme.space2) {
+                resolutionSettings
+                setting("Orientation") { OrientationControl(width: $width, height: $height) }
+            }
             Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, Theme.space1)
-
-            colorModeRow
-            profileRow
-            row("Pixel aspect") {
-                Picker("Pixel aspect ratio", selection: $pixelAspectRatio) {
-                    ForEach(PixelAspectRatio.presets) { Text($0.name).tag($0) }
+            HStack(spacing: Theme.space2) {
+                setting("Color mode") {
+                    FieldMenu(label: "Color mode", selection: Binding(get: { colorMode }, set: { setColorMode($0) }),
+                              options: ColorMode.allCases, title: \.displayName)
                 }
-                .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible).frame(width: Self.controlWidth)
-                .help("The shape of one pixel. Square for everything but video for non-square-pixel formats.")
+                setting("Bit depth") { BitDepthMenu(mode: colorMode, depth: $bitDepth) }.frame(width: Self.menuColumn)
             }
-            backgroundRow
+            setting("Color profile") { profileControl }
+            setting("Background", value: background.label) {
+                BackgroundSwatches(background: $background, custom: $customBackground, colors: newColors)
+            }
+            setting("Pixel aspect ratio") {
+                FieldMenu(label: "Pixel aspect ratio", selection: $pixelAspectRatio, options: PixelAspectRatio.presets, title: \.name)
+                    .help("The shape of one pixel. Square for everything but video for non-square-pixel formats.")
+            }
+            Spacer(minLength: 0)
+            actions
+        }
+        .padding(Self.detailsPadding)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Theme.surface)
+    }
 
-            Spacer(minLength: Theme.space2)
-
+    private var actions: some View {
+        VStack(spacing: Theme.space2) {
             Button {
                 templateName = suggestedTemplateName
                 savingTemplate = true
             } label: {
                 Label("Save as Template…", systemImage: "bookmark").frame(maxWidth: .infinity)
             }
-            .buttonStyle(ChromaButtonStyle(.secondary))
+            .buttonStyle(ChromaButtonStyle(.ghost))
             .help("Keep these settings as a template in Saved")
             .popover(isPresented: $savingTemplate, arrowEdge: .top) {
                 NamePrompt(title: "Save as Template", fieldLabel: "Template name", text: $templateName, actionTitle: "Save",
@@ -310,64 +319,68 @@ struct NewDocumentDialog: View {
                     saveTemplate()
                 }
             }
+            HStack(spacing: Theme.space2) {
+                Button { close() } label: { Text("Cancel").frame(width: 72, height: Theme.toolButton) }
+                    .buttonStyle(ChromaButtonStyle(.secondary))
+                    .keyboardShortcut(.cancelAction)
+                Button(action: create) {
+                    Text("Create").font(Theme.textHeading).frame(maxWidth: .infinity).frame(height: Theme.toolButton)
+                }
+                .buttonStyle(ChromaButtonStyle(.primary))
+                .keyboardShortcut(.defaultAction)
+                .disabled(because: trimmedName.isEmpty ? "Name the document first." : profileProblem)
+            }
         }
-        .padding(Theme.space4)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.bg)
     }
 
-    /// A settings row: a fixed label column, then the control filling the rest.
-    private func row<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: Theme.space2) {
-            Text(label).font(Theme.textLabel).foregroundStyle(Theme.muted)
-                .frame(width: Self.labelWidth, alignment: .leading)
-            content().frame(maxWidth: .infinity, alignment: .leading)
+    /// A control under its name, with the choice beside the name where the control shows only a picture of it.
+    private func setting<Content: View>(_ label: String, value: String? = nil, shows: Bool = true, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Theme.space1) {
+            HStack(spacing: Theme.space1 + 2) {
+                Text(label).foregroundStyle(Theme.muted)
+                if let value { Text(value).foregroundStyle(Theme.fg) }
+            }
+            .font(Theme.textLabel).lineLimit(1)
+            .opacity(shows ? 1 : 0)
+            .accessibilityHidden(true)
+            content()
         }
-        .frame(minHeight: Theme.hitMin)
     }
 
-    /// A row whose label scrubs its numeric value (drag left/right).
-    private func row<Content: View>(_ label: String, scrub: Binding<Double>, range: ClosedRange<Double>, precision: Int,
-                                    perPoint: Double, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: Theme.space2) {
-            ScrubLabel(title: label, value: scrub, range: range, perPoint: perPoint, precision: precision)
-                .frame(width: Self.labelWidth, alignment: .leading)
-            content().frame(maxWidth: .infinity, alignment: .leading)
+    /// A number whose name scrubs it (drag left/right).
+    private func number(_ label: String, _ value: Binding<Double>, range: ClosedRange<Double>, precision: Int, unit: String = "",
+                        step: Double, perPoint: Double, spoken: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: Theme.space1) {
+            ScrubLabel(title: label, value: value, range: range, perPoint: perPoint, precision: precision)
+            NumericField(value: value, range: range, precision: precision, unit: unit, step: step, width: Self.numberColumn,
+                         alignment: .leading, height: Theme.hitMin, followsOtherChanges: true, accessibilityName: spoken ?? label)
         }
-        .frame(minHeight: Theme.hitMin)
     }
 
-    private func sizeRow(_ label: String, _ pixels: Binding<Double>) -> some View {
+    private func sizeField(_ label: String, _ pixels: Binding<Double>) -> some View {
         let u = unit, res = resolution, p = u.fieldPrecision
         let shown = Binding<Double>(
             get: { NumberText.quantize(u.fromPixels(pixels.wrappedValue, resolution: res, reference: 0), precision: p) },
             set: { pixels.wrappedValue = clamp(u.toPixels($0, resolution: res, reference: 0), 1, maxDocumentSide) })
         let lo = max(NumberText.quantize(u.fromPixels(1, resolution: res, reference: 0), precision: p), pow(10, -Double(p)))
         let range = lo...u.fromPixels(maxDocumentSide, resolution: res, reference: 0)
-        return row(label, scrub: shown, range: range, precision: p, perPoint: u == .pixels ? 1 : u.fieldStep / 10) {
-            NumericField(value: shown, range: range, precision: p, unit: u.suffix, step: u.fieldStep,
-                         width: Self.controlWidth, alignment: .leading, accessibilityName: label)
-        }
+        return number(label, shown, range: range, precision: p, unit: u.suffix, step: u.fieldStep,
+                      perPoint: u == .pixels ? 1 : u.fieldStep / 10)
     }
 
-    private var resolutionRow: some View {
+    @ViewBuilder private var resolutionSettings: some View {
         let ru = resolutionUnit
         let shown = Binding<Double>(
             get: { NumberText.quantize(ru.fromPPI(resolution), precision: 2) },
             set: { setResolution(ru.toPPI($0)) })
         let range = NumberText.quantize(ru.fromPPI(1), precision: 2)...ru.fromPPI(10_000)
-        return row("Resolution", scrub: shown, range: range, precision: 2, perPoint: 1) {
-            HStack(spacing: Theme.space1) {
-                NumericField(value: shown, range: range, precision: 2, step: 1,
-                             width: Self.controlWidth - Self.sideMenuWidth - Theme.space1, alignment: .leading,
-                             accessibilityName: "Resolution in \(ru.label.lowercased())")
-                Picker("Resolution unit", selection: Binding(get: { ru }, set: { storedResolutionUnit = $0.rawValue })) {
-                    ForEach(ResolutionUnit.allCases) { Text($0.suffix).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible).frame(width: Self.sideMenuWidth)
+        number("Resolution", shown, range: range, precision: 2, step: 1, perPoint: 1, spoken: "Resolution in \(ru.label.lowercased())")
+        setting("Resolution unit", shows: false) {
+            FieldMenu(label: "Resolution unit", selection: Binding(get: { ru }, set: { storedResolutionUnit = $0.rawValue }),
+                      options: ResolutionUnit.allCases, title: \.label, shortTitle: \.suffix)
                 .help("Show resolution in pixels per inch or pixels per centimeter")
-            }
         }
+        .frame(width: Self.numberColumn)
     }
 
     /// Resolution edits keep a physical size (8.5 × 11 in stays 8.5 × 11 in; the pixels change), and keep the
@@ -379,39 +392,19 @@ struct NewDocumentDialog: View {
         resolution = new
     }
 
-    private var colorModeRow: some View {
-        row("Color mode") {
-            HStack(spacing: Theme.space1) {
-                Picker("Color mode", selection: Binding(get: { colorMode }, set: { setColorMode($0) })) {
-                    ForEach(ColorMode.allCases) { Text(Self.modeName($0)).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible)
-                .frame(width: Self.controlWidth - Self.sideMenuWidth - Theme.space1)
-                .help("Color mode: \(colorMode.displayName)")
-                BitDepthMenu(mode: colorMode, depth: $bitDepth).frame(width: Self.sideMenuWidth)
-            }
-        }
-    }
-
-    /// Menu names short enough for the half-width menu ("RGB", not "RGB Color").
-    private static func modeName(_ m: ColorMode) -> String { m == .grayscale ? "Grayscale" : m.shortName }
-
     private func setColorMode(_ mode: ColorMode) {
         colorMode = mode
         bitDepth = mode.clampedDepth(bitDepth)
         ensureValidProfile()
     }
 
-    @ViewBuilder private var profileRow: some View {
-        row("Profile") {
-            if let model = ProfileGate.model(for: colorMode), Self.profileUnavailableReason(colorMode, depth: bitDepth) == nil {
-                ProfilePicker(label: "Color profile", library: library, models: [model], action: profileAction,
-                              subject: profileSubject, selection: $profileID, width: Self.controlWidth)
-            } else {
-                Picker("Color profile", selection: .constant(0)) { Text("None").tag(0) }
-                    .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible).frame(width: Self.controlWidth)
-                    .disabled(because: Self.profileUnavailableReason(colorMode, depth: bitDepth))
-            }
+    @ViewBuilder private var profileControl: some View {
+        if let model = ProfileGate.model(for: colorMode), Self.profileUnavailableReason(colorMode, depth: bitDepth) == nil {
+            ProfilePicker(label: "Color profile", library: library, models: [model], action: profileAction,
+                          subject: profileSubject, selection: $profileID, looksLikeField: true)
+        } else {
+            FieldMenu(label: "Color profile", selection: .constant(0), options: [0], title: { _ in "None" })
+                .disabled(because: Self.profileUnavailableReason(colorMode, depth: bitDepth))
         }
     }
 
@@ -442,47 +435,11 @@ struct NewDocumentDialog: View {
         profileID = match.id
     }
 
-    private var backgroundRow: some View {
-        row("Background") {
-            HStack(spacing: Theme.space1) {
-                Picker("Background", selection: $background) {
-                    ForEach(NewDocumentBackground.allCases) { Text($0 == .custom ? "Custom…" : $0.label).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible)
-                .frame(width: Self.controlWidth - Self.colorWellWidth - Theme.space1)
-                // Always shown so the row keeps its footprint; changing the color picks Custom.
-                ColorWell(label: "Custom background color",
-                          color: Binding(get: { customBackground }, set: { customBackground = $0; background = .custom }))
-                    // No document yet: the color belongs to the mode and profile chosen here.
-                    .environment(\.documentColors, InterfaceColors.newDocument(mode: colorMode, depth: bitDepth,
-                                                                                profile: workingProfile))
-                    .frame(width: Self.colorWellWidth)
-            }
-        }
-    }
-
-    private func orientationButton(portrait: Bool) -> some View {
-        let on = portrait ? height > width : width > height
-        return Button {
-            if on == false, width != height { swap(&width, &height) }
-        } label: {
-            Image(systemName: portrait ? "rectangle.portrait" : "rectangle")
-        }
-        .buttonStyle(ChromaIconButtonStyle(isSelected: on))
-        .help(portrait ? "Portrait" : "Landscape")
-        .accessibilityLabel(portrait ? "Portrait" : "Landscape")
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
     // MARK: Templates
 
     /// Whether the settings match `t` (built-ins: size and resolution; saved: every setting).
     private func matches(_ t: DocumentTemplate, saved: Bool) -> Bool {
         NewDocumentSummary.matches(current, t, everySetting: saved)
-    }
-
-    private var currentTemplateName: String? {
-        items.first { matches($0, saved: category == .saved) }?.name
     }
 
     private func apply(_ t: DocumentTemplate, saved: Bool) {
@@ -506,15 +463,16 @@ struct NewDocumentDialog: View {
     }
 
     private var suggestedTemplateName: String {
-        if let n = currentTemplateName, category != .saved { return n }
+        if let selected, !selected.isSaved { return selected.template.name }
         return trimmedName.hasPrefix("Untitled") || trimmedName.isEmpty ? current.sizeSummary : trimmedName
     }
 
     private func saveTemplate() {
         var t = current
         t.name = templateName
-        templates.add(t)
+        pickedID = templates.add(t).id
         savingTemplate = false
+        query = ""
         storedCategory = TemplateCategory.saved.rawValue
     }
 
@@ -615,48 +573,21 @@ struct NewDocumentSummary {
 
 // MARK: - Pieces
 
-/// The channel depths a color mode offers. Its tooltip lists them, or says why there is nothing to choose.
-struct BitDepthMenu: View {
-    let mode: ColorMode
-    @Binding var depth: BitDepth
-
-    var body: some View {
-        let depths = mode.supportedDepths
-        let reason = depths.count == 1 ? "\(mode.displayName) is always \(depth.displayName.lowercased())." : nil
-        Picker("Bit depth", selection: $depth) {
-            ForEach(depths) { Text($0.shortName).tag($0) }
-        }
-        .labelsHidden().pickerStyle(.menu).buttonSizing(.flexible)
-        // One help tag: an outer one replaces any inside it, even when it is empty.
-        .disabled(reason != nil)
-        .help(reason ?? "Bits per channel. \(mode.displayName) offers \(depths.map(\.shortName).joined(separator: ", ")).")
-    }
-}
-
-private struct CategoryRow: View {
-    let category: TemplateCategory
-    let count: Int?
+/// A category over the gallery. The tint marks the chosen one, so a tab keeps its width.
+private struct CategoryTab: View {
+    let title: String
     let isSelected: Bool
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Theme.space2) {
-                Image(systemName: category.symbol)
-                    .frame(width: 18)
-                    .foregroundStyle(isSelected ? Theme.accent : Theme.muted)
-                Text(category.title).font(Theme.textBody).foregroundStyle(Theme.fg).lineLimit(1)
-                Spacer(minLength: 0)
-                if let count, count > 0 {
-                    Text("\(count)").font(Theme.textLabel).foregroundStyle(Theme.muted).monospacedDigit()
-                }
-            }
-            .padding(.horizontal, Theme.space2)
-            .frame(height: Theme.rowHeight)
-            .background(RoundedRectangle(cornerRadius: Theme.radius)
-                .fill(isSelected ? Theme.selectedTint : (hovering ? Theme.hoverTint : .clear)))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+            Text(title).font(Theme.textBody).foregroundStyle(isSelected ? Theme.fg : Theme.muted)
+                .padding(.horizontal, Theme.space2)
+                .frame(height: Theme.hitMin)
+                .background(RoundedRectangle(cornerRadius: Theme.radius)
+                    .fill(isSelected ? Theme.selectedTint : (hovering ? Theme.hoverTint : .clear)))
+                .contentShape(Rectangle())
         }
         .buttonStyle(TileButtonStyle())
         .onHover { hovering = $0 }
@@ -665,8 +596,7 @@ private struct CategoryRow: View {
 }
 
 private struct TemplateTile: View {
-    let template: DocumentTemplate
-    let isSaved: Bool
+    let item: StartTemplate
     let isSelected: Bool
     let select: () -> Void
     let create: () -> Void
@@ -675,66 +605,42 @@ private struct TemplateTile: View {
     @State private var hovering = false
 
     var body: some View {
+        let template = item.template
         ZStack(alignment: .topTrailing) {
             Button(action: select) {
-                VStack(alignment: .leading, spacing: Theme.space2) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage)
-                        PageGlyph(width: template.width, height: template.height,
-                                  fill: isSaved ? template.background : nil, customColor: template.customBackground,
-                                  colors: InterfaceColors.newDocument(mode: template.colorMode, depth: template.bitDepth,
-                                                                      profile: template.workingProfile))
-                    }
-                    .frame(height: 76)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(template.name).font(Theme.textBody).foregroundStyle(Theme.fg)
-                            .lineLimit(1).truncationMode(.tail)
-                        Text(template.sizeSummary).font(Theme.textLabel).foregroundStyle(Theme.muted)
-                            .monospacedDigit().lineLimit(1)
-                        Text(secondaryDetail).font(Theme.textLabel).foregroundStyle(Theme.muted)
-                            .monospacedDigit().lineLimit(1)
-                    }
-                }
-                .padding(Theme.space2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Theme.radius)
-                    .fill(isSelected ? Theme.selectedTint : (hovering ? Theme.hoverTint : .clear)))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radius)
-                    .strokeBorder(isSelected ? Theme.accent : .clear, lineWidth: 1.5))
-                .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+                TemplateCard(item: item, detail: detail, isHovered: hovering, isSelected: isSelected)
             }
             .buttonStyle(TileButtonStyle())
             .simultaneousGesture(TapGesture(count: 2).onEnded { create() })
-            .help("\(template.detail) — double-click to create")
+            .help("\(template.detail). Double-click to create.")
             .accessibilityLabel("\(template.name), \(template.detail)")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityAction(named: "Create document") { create() }
 
-            if isSaved {
+            if item.isSaved {
                 Menu {
                     Button("Create Document", action: create)
                     Button("Rename…", action: rename)
                     Divider()
                     Button("Delete Template", role: .destructive, action: delete)
                 } label: {
-                    Image(systemName: "ellipsis")
+                    Image(systemName: "ellipsis").accessibilityLabel("Actions for \(template.name)")
                 }
                 .menuStyle(.button)
                 .buttonStyle(ChromaIconButtonStyle(size: 22))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .background(Circle().fill(Theme.surface).opacity(0.9))
-                .padding(Theme.space2 + 2)
+                .padding(Theme.space2)
                 .opacity(hovering || isSelected ? 1 : 0)
                 .allowsHitTesting(hovering || isSelected)
                 .help("Template actions")
-                .accessibilityLabel("Actions for \(template.name)")
             }
         }
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Create Document", action: create)
-            if isSaved {
+            if item.isSaved {
                 Button("Rename…", action: rename)
                 Divider()
                 Button("Delete Template", role: .destructive, action: delete)
@@ -742,41 +648,10 @@ private struct TemplateTile: View {
         }
     }
 
-    /// Resolution, plus the mode and depth for saved templates (built-ins are RGB 8-bit).
-    private var secondaryDetail: String {
-        guard isSaved else { return template.resolutionSummary }
-        return "\(template.resolutionSummary) · \(template.colorMode.shortName) \(template.bitDepth.shortName)"
-    }
-}
-
-/// The page's proportions, filled with its background when known (saved templates).
-private struct PageGlyph: View {
-    let width: Int
-    let height: Int
-    let fill: NewDocumentBackground?
-    let customColor: RGBA
-    /// The template's mode and profile, which give `customColor` its meaning.
-    let colors: InterfaceColors
-
-    var body: some View {
-        let box = CGSize(width: 72, height: 56)
-        let aspect = Double(max(width, 1)) / Double(max(height, 1))
-        let w = aspect >= box.width / box.height ? box.width : box.height * aspect
-        let h = w / aspect
-        ZStack {
-            switch fill {
-            case .white: Rectangle().fill(Color.white)
-            case .black: Rectangle().fill(Color.black)
-            case .custom: Rectangle().fill(colors.opaquePreview(customColor))
-            case .transparent: Checkerboard(cell: 5)
-            case nil: Rectangle().fill(Theme.surface)
-            }
-        }
-        .frame(width: max(w, 4), height: max(h, 4))
-        .clipShape(RoundedRectangle(cornerRadius: 2))
-        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Theme.lineStrong, lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-        .accessibilityHidden(true)
+    /// Resolution, plus the mode and depth for saved templates (built-ins leave those as they are).
+    private var detail: String {
+        let t = item.template
+        return item.isSaved ? "\(t.resolutionSummary) · \(t.colorMode.shortName) \(t.bitDepth.shortName)" : t.resolutionSummary
     }
 }
 

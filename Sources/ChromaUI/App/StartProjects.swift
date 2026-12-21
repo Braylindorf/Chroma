@@ -58,7 +58,7 @@ struct LayoutToggle: View {
 
     private func button(_ l: RecentsLayout, symbol: String, name: String) -> some View {
         Button { layoutRaw = l.rawValue } label: { Image(systemName: symbol) }
-            .buttonStyle(ChromaIconButtonStyle(isSelected: layout == l, size: 24))
+            .buttonStyle(ChromaIconButtonStyle(isSelected: layout == l, size: Theme.hitMin))
             .help(name)
             .accessibilityLabel(name)
             .accessibilityAddTraits(layout == l ? .isSelected : [])
@@ -68,6 +68,7 @@ struct LayoutToggle: View {
 /// One project's contents on the Start window.
 struct ProjectPane: View {
     let projectID: UUID
+    let inset: CGFloat
     @Environment(AppModel.self) private var app
     @AppStorage("chroma.start.recentsLayout") private var layoutRaw = RecentsLayout.grid.rawValue
     @State private var folderID: UUID?
@@ -91,8 +92,7 @@ struct ProjectPane: View {
                 ScrollView {
                     switch layout {
                     case .grid:
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 168), spacing: Theme.space3)],
-                                  spacing: Theme.space3) {
+                        LazyVGrid(columns: StartGallery.columns, spacing: Theme.space4) {
                             ForEach(folders) { f in folderItem(f, grid: true) }
                             ForEach(files) { f in fileItem(f, grid: true) }
                         }
@@ -107,7 +107,7 @@ struct ProjectPane: View {
                 }
             }
         }
-        .padding(Theme.space5)
+        .padding(.horizontal, inset).padding(.vertical, Theme.space5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.bg)
         .overlay(
@@ -314,7 +314,7 @@ private struct Crumb: View {
             HStack(spacing: Theme.space1) {
                 if let symbol { Image(systemName: symbol).foregroundStyle(Theme.muted) }
                 Text(title)
-                    .font(Theme.textHeading)
+                    .font(isCurrent ? Theme.textLargeTitle : Theme.textHeading)
                     .foregroundStyle(isCurrent ? Theme.fg : Theme.muted)
                     .lineLimit(1).truncationMode(.middle)
             }
@@ -382,7 +382,7 @@ struct ItemActionsButton<Actions: View>: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        Menu { actions().keepsHelpInMenuWithHelp() } label: { Image(systemName: "ellipsis") }
+        Menu { actions().keepsHelpInMenuWithHelp() } label: { Image(systemName: "ellipsis").accessibilityLabel("Actions for \(name)") }
             .menuStyle(.button)
             .buttonStyle(ChromaIconButtonStyle(size: 22))
             .menuIndicator(.hidden)
@@ -412,11 +412,11 @@ private struct FolderItem<Actions: View>: View {
                 if grid {
                     VStack(alignment: .leading, spacing: Theme.space2) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage)
-                            Image(systemName: "folder.fill").font(.system(size: 32, weight: .light)).foregroundStyle(Theme.muted)
+                            RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.surface)
+                            Image(systemName: "folder.fill").font(Theme.textDisplay).foregroundStyle(Theme.accent)
                         }
-                        .frame(height: 96)
-                        Text(folder.name).font(Theme.textBody).foregroundStyle(Theme.fg).lineLimit(1).truncationMode(.middle)
+                        .frame(height: StartGallery.height)
+                        Text(folder.name).font(Theme.textHeading).foregroundStyle(Theme.fg).lineLimit(1).truncationMode(.middle)
                         Text(countText).font(Theme.textLabel).foregroundStyle(Theme.muted)
                     }
                     .padding(Theme.space2)
@@ -470,35 +470,9 @@ private struct ProjectFileItem<Actions: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        let tint = hovering ? Theme.hoverTint : Color.clear
         ZStack(alignment: grid ? .topTrailing : .trailing) {
             Button(action: open) {
-                if grid {
-                    VStack(alignment: .leading, spacing: Theme.space2) {
-                        FileThumbnail(url: file.url, isMissing: isMissing, size: CGSize(width: 160, height: 96), symbolSize: 22)
-                            .frame(height: 96)
-                        Text(file.name).font(Theme.textBody).foregroundStyle(Theme.fg).lineLimit(1).truncationMode(.middle)
-                        status
-                    }
-                    .padding(Theme.space2)
-                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(tint))
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
-                } else {
-                    HStack(spacing: Theme.space3) {
-                        FileThumbnail(url: file.url, isMissing: isMissing, size: CGSize(width: 44, height: 32), symbolSize: 12)
-                            .frame(width: 44, height: 32)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(file.name).font(Theme.textBody).foregroundStyle(Theme.fg).lineLimit(1).truncationMode(.middle)
-                            Text(folderPath).font(Theme.textLabel).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.head)
-                        }
-                        Spacer(minLength: Theme.space2)
-                        status.frame(width: 96, alignment: .trailing).padding(.trailing, 22 + Theme.space3)
-                    }
-                    .padding(.horizontal, Theme.space2)
-                    .frame(height: 44)
-                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(tint))
-                    .contentShape(Rectangle())
-                }
+                StartFileLabel(url: file.url, grid: grid, missing: isMissing, hovering: hovering)
             }
             .buttonStyle(TileButtonStyle())
             .help(isMissing ? "Can't find \(file.url.path). Click to locate it." : file.url.path)
@@ -513,20 +487,76 @@ private struct ProjectFileItem<Actions: View>: View {
             Label(file.url.lastPathComponent, systemImage: "photo").padding(Theme.space2)
         }
     }
+}
 
-    @ViewBuilder private var status: some View {
-        if isMissing {
-            Label("Missing", systemImage: "exclamationmark.triangle.fill")
-                .font(Theme.textLabel).foregroundStyle(Theme.danger).labelStyle(.titleAndIcon)
-        } else {
-            Text(file.url.pathExtension.uppercased()).font(Theme.textLabel).foregroundStyle(Theme.muted)
+enum StartGallery {
+    static let height: CGFloat = 148
+    static let columns = [GridItem(.adaptive(minimum: 192), spacing: Theme.space4)]
+}
+
+/// Recent and project files use identical preview sizes and file labels.
+struct StartFileLabel: View {
+    let url: URL
+    let grid: Bool
+    let missing: Bool
+    let hovering: Bool
+    var modified: Date?
+
+    var body: some View {
+        Group {
+            if grid {
+                VStack(alignment: .leading, spacing: Theme.space2) {
+                    FileThumbnail(url: url, isMissing: missing, size: CGSize(width: 264, height: StartGallery.height))
+                        .frame(height: StartGallery.height)
+                    name
+                    HStack(spacing: Theme.space2) {
+                        status
+                        if let modified {
+                            Text("·").accessibilityHidden(true)
+                            Text(modified.formatted(.relative(presentation: .named)))
+                        }
+                    }
+                    .font(Theme.textLabel).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+                .padding(Theme.space2)
+            } else {
+                HStack(spacing: Theme.space3) {
+                    FileThumbnail(url: url, isMissing: missing, size: CGSize(width: 56, height: 40), symbolSize: 12)
+                        .frame(width: 56, height: 40)
+                    VStack(alignment: .leading, spacing: Theme.space1) {
+                        name
+                        Text((url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)
+                            .font(Theme.textLabel).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.head)
+                    }
+                    Spacer(minLength: Theme.space2)
+                    status.frame(width: 96, alignment: .leading)
+                    if let modified {
+                        Text(modified.formatted(.relative(presentation: .named)))
+                            .font(Theme.textLabel).foregroundStyle(Theme.muted)
+                            .frame(width: 120, alignment: .trailing)
+                    }
+                }
+                .padding(.trailing, Theme.space6)
+                .padding(.horizontal, Theme.space2)
+                .frame(height: 56)
+            }
         }
+        .background(RoundedRectangle(cornerRadius: Theme.radiusBox).fill(hovering ? Theme.hoverTint : .clear))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusBox))
     }
 
-    private var folderPath: String {
-        let dir = file.url.deletingLastPathComponent().path
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return dir.hasPrefix(home) ? "~" + dir.dropFirst(home.count) : dir
+    private var name: some View {
+        Text(url.deletingPathExtension().lastPathComponent)
+            .font(Theme.textHeading).foregroundStyle(Theme.fg).lineLimit(1).truncationMode(.middle)
+    }
+
+    @ViewBuilder private var status: some View {
+        if missing {
+            Label("Missing", systemImage: "exclamationmark.triangle.fill")
+                .font(Theme.textLabel).foregroundStyle(Theme.danger)
+        } else {
+            Text(url.pathExtension.uppercased()).font(Theme.textLabel).foregroundStyle(Theme.muted).lineLimit(1)
+        }
     }
 }
 
@@ -541,7 +571,7 @@ struct FileThumbnail: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: Theme.radiusSmall).fill(Theme.stage)
+            RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.stage)
             if isMissing {
                 Image(systemName: "questionmark.folder").font(.system(size: symbolSize)).foregroundStyle(Theme.muted)
             } else if let image {

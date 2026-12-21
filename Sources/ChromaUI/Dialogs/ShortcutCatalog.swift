@@ -1,5 +1,5 @@
 // What Help ▸ Keyboard Shortcuts lists. Menu shortcuts are read from the running app's menu bar, so they can't differ
-// from it. `keys` holds only what no menu item has: the keys the canvas, the tools, the panels and Select and Mask
+// from it. `keys` holds only what no menu item has: the keys the Start window, canvas, tools, panels and Select and Mask
 // handle themselves. `ShortcutCatalogTests` presses each of them.
 import AppKit
 import ChromaTools
@@ -261,6 +261,8 @@ enum ShortcutCatalog {
     // MARK: Keys outside the menus
 
     static let keys: [ShortcutEntry] = [
+        row("Start window", "Search recent files or templates", KeyChord(.command, "F")),
+
         row("Canvas", "Pan", .gesture(.space, "drag")),
         row("Canvas", "Zoom in", .gesture([.space, .command], "click")),
         row("Canvas", "Zoom out", .gesture([.space, .option], "click")),

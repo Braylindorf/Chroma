@@ -69,6 +69,32 @@ import Testing
         }
     }
 
+    /// AppKit posts a shortcut's change while it holds a lock that changing a shortcut takes. Changing one from there
+    /// froze the app at the next ⌘ key, such as ⌘Q.
+    @Test func aShortcutChangedBySomethingElseLeavesTheAppRunning() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                // A frozen main thread can't report itself.
+                Thread.detachNewThread { sleep(30); exit(EXIT_FAILURE) }
+                MainMenu.install()
+                _ = bar.openDocument()
+                await bar.pass(3)
+                for _ in 0..<3 {
+                    bar.item("Window", "Minimize")?.keyEquivalentModifierMask = .command
+                    MenuRefresher.refreshNow()
+                    // The refresh comes just before the key is matched, so Curves has ⌘M by then.
+                    #expect(bar.item("Window", "Minimize")?.keyEquivalentModifierMask == [.command, .control])
+                    #expect(bar.item("Image", "Adjustments", "Curves…")?.keyEquivalentModifierMask == .command)
+                    // With no refresh it still comes back on its own.
+                    bar.item("Window", "Minimize")?.keyEquivalentModifierMask = .command
+                    await bar.expect("Minimize gets its own shortcut back") {
+                        bar.item("Window", "Minimize")?.keyEquivalentModifierMask == [.command, .control]
+                    }
+                }
+            }
+        }
+    }
+
     @Test func withoutADocumentOnlyAppWideItemsAreEnabled() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

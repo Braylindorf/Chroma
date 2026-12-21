@@ -10,7 +10,7 @@ commands edit the document ([Editing](editing.md)) or how the canvas image is dr
 
 | Folder in `Sources/ChromaUI` | Holds |
 | --- | --- |
-| `App/` | Scenes (`ChromaScenes.swift`), the app delegate, File-menu flows (`DocumentActions.swift`), the Start window (`StartView.swift`, `StartProjects.swift`, `ProjectLibrary.swift`, `RecentDocuments.swift`), the debug self-test |
+| `App/` | Scenes (`ChromaScenes.swift`), the app delegate, File-menu flows (`DocumentActions.swift`), the [Start window](#start-window), the debug self-test |
 | `App/Commands/` | The menu bar (`ChromaCommands.swift`, `TypeCommands.swift`, `PixelAspectRatioMenu.swift`, `ExportSlicesItem.swift`), the rules its items share (`MenuItems.swift`) and what it shows that isn't observable (`MenuWindowState.swift`) |
 | `App/Printing/` | File ▸ Print and Page Setup (see [Printing](files.md#printing)) |
 | `App/Performance/` | Signposts, the main-thread monitor, the energy meter, the responsiveness probe and its documents |
@@ -48,6 +48,36 @@ Search `extension EditorSession` across the whole module before deciding an oper
   take it with `@Environment(EditorSession.self)`.
 - A document-less `AppModel.startSession` hosts dialogs shown from the Start window (File ▸ New with nothing
   open). It is never in `sessions`.
+
+### Start window
+
+`ChromaScenes` places the resizable Start window in the display's visible area when General ▸ New windows
+fill the screen is on. The minimum content size accommodates the smallest `NewDocumentDialog`. The window closes
+when a document opens and returns when the last one closes.
+
+- `StartView` owns navigation and the sheet. The stored selection `recent` opens Home with Quick start and
+  recent files. `recentFiles` opens just the gallery, `templates` opens the catalog, and a project UUID
+  opens that project. An unknown value or missing project returns to Home.
+- `StartTemplates` and `QuickStart` draw on `TemplateCategory` and `DocumentTemplates`. A choice goes through
+  `DialogHost` to the New Document sheet. Built-ins set the size, units, resolution and pixel aspect ratio.
+  Saved templates also supply mode, depth, profile and background. `TemplateCard` draws a template in both places.
+- `StartRecents` filters and sorts the displayed URLs without changing the order in `RecentDocuments`.
+  `StartProjects.swift` holds the project browser and shared gallery controls. The layout preference
+  applies to both browsers. Project links and folders live in `ProjectLibrary`. ⌘F focuses search in
+  Templates or a populated recent file gallery.
+
+### New Document
+
+`NewDocumentDialog` owns the settings. Every part of the sheet reads and writes them, so the canvas, the gallery and
+the fields can't disagree. The sheet takes its size from the window it opens on, between `minSize` and `size`.
+
+- `NewDocumentStage` draws the document's proportions and background on the Start window's painting, with its
+  measurements in the chosen unit. Any edge or corner resizes it, and ⇧ keeps the proportions. `CanvasResize` turns a
+  drag into round numbers in that unit. The fields do the same from the keyboard, so VoiceOver skips the canvas.
+- The gallery shows one category, or matches from all of them during a search. A card stays selected while the
+  settings match its template.
+- Width, Height and Resolution set `followsOtherChanges`, so a template or a drag replaces a number still being typed.
+- `NewDocumentControls.swift` has the field-shaped menus, the orientation control and the background swatches.
 
 ## The observation rule
 
@@ -141,11 +171,13 @@ commit writes.
   `TextEditingKeys` lets ⌘A ⌘C ⌘X ⌘V ⌘Z ⇧⌘Z reach focused text first.
 - Help ▸ Keyboard Shortcuts lists the tools' keys from `ToolKind`, then every menu item with a shortcut, which
   `ShortcutCatalog` reads from `NSApp.mainMenu` when the dialog opens. A new menu shortcut needs no entry. Keys that no
-  menu item has (the canvas, tools, panels, Select and Mask) are in `ShortcutCatalog.keys`: add an entry with the
+  menu item has (Start, canvas, tools, panels, Select and Mask) are in `ShortcutCatalog.keys`: add an entry with the
   handler, and a case that presses it to `ShortcutCatalogTests`, which fails for an entry it doesn't know.
 - Two items must never share a shortcut. Of two that do, AppKit can leave the key off either, so the menus may not show
   the clash. `MenuShortcutAudit` finds it by comparing who holds each key with and without a document. `MainMenu`
   gives the system's Minimize ⌃⌘M, because Curves has ⌘M.
+- Never change an item's shortcut from an `NSMenu` notification. AppKit can post one while it holds the lock that the
+  change takes, and the app freezes. Wait for the run loop's next turn, as `MainMenu` does. Titles are safe.
 - A dialog is requested by setting `session.activeDialog` to a `DialogRequest` (a `lead (contract)` file).
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
   live-preview plumbing is in `DialogChrome.swift`. What a dialog shows on the canvas ends when `activeDialog` changes,
@@ -628,7 +660,8 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `HistoryPanelTests.swift` | The History panel's snapshots, footer and context menus: names, rename, delete, disabled reasons, clicks and keys; a click in it keeping the keyboard from the canvas |
 | `AdjustmentPreviewTests.swift` | An adjustment's or filter's preview staying on the canvas after its sheet, coming back late, or ending the next dialog's |
 | `WindowFocusTests.swift` | A document window's first responder; presses outside the canvas ending inline type editing; the Type controls in Properties while editing; presses outside a layer rename committing it |
-| `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | New Document units, templates and modes; Start window projects and recents |
+| `StartWindowTests.swift`, `StartWindowNewDocumentTests.swift`, `StartAndLayerShortcutTests.swift` | Start navigation, recent file search and order, project organization, template choices and New Document units and modes |
+| `NewDocumentDialogTests.swift` | File ▸ New: dragging the canvas, a template picked over a half-typed number, search and selection, swatches, orientation, menu names, the sheet's size |
 | `CanvasPickerTests.swift`, `TonePointPickerTests.swift` | Canvas clicks with and without a sheet reaching the tool; a picker outliving what it was started for; picked colors off by more than one code in any depth or mode; history steps; Auto, Reset and their disabled reasons |
 | `ColorRangeDialogTests.swift`, `ColorRangePreviewTests.swift` | Color Range's eyedroppers and picture in every mode it allows; messages for clicks with nothing to pick; one history step; the canvas preview out of place, changing the document, or staying after the dialog |
 | `CanvasViewAidsTests.swift` | Rulers in every unit, grid geometry, guide preferences |
