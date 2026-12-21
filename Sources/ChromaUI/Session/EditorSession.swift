@@ -33,6 +33,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var savedHistoryEntryID: UUID? { didSet { historyDidChange() } }
     /// True while a save runs in the background.
     public internal(set) var isSaving = false
+    /// What the person agreed to lose by saving this document as PSD. It lasts as long as the session.
+    @ObservationIgnored var acceptedPSDLosses: Set<PSDSaveLoss> = []
     /// True while the document's print or page setup panel is open and while its pages are drawn.
     var isPrinting = false
     /// Paper, printer and scale from this document's last print or page setup. They last as long as the session.

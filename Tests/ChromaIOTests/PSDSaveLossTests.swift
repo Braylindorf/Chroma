@@ -1,0 +1,85 @@
+import ChromaCore
+import Foundation
+import Testing
+@testable import ChromaIO
+
+@Suite struct PSDSaveLossTests {
+    private let raster = RasterContent(format: .rgba8)
+
+    private func document(_ layers: [Layer]) -> Document {
+        Document(size: IntSize(width: 8, height: 8), layers: layers)
+    }
+
+    private func reopen(_ document: Document) throws -> Document {
+        var reopened: Document?
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("saved.psd")
+            try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+            reopened = try DocumentIO.read(from: url)
+        }
+        return try #require(reopened)
+    }
+
+    @Test func layersThatReopenAsTheyAreLoseNothing() {
+        let layers = [Layer.pixels("Pixels"), .group("Group", children: [.pixels("Inside")]),
+                      Layer(name: "Color", content: .solidColor(.black)),
+                      Layer(name: "Gradient", content: .gradientFill(GradientFill())),
+                      Layer(name: "Invert", content: .adjustment(.invert)),
+                      Layer(name: "Curves", content: .adjustment(.curves(CurvesParams())))]
+        #expect(DocumentIO.psdSaveLosses(in: document(layers)).isEmpty)
+    }
+
+    @Test func textShapesAndUnsupportedAdjustmentsAreListedOnce() {
+        var long = CurvesParams()
+        long.red = (0..<20).map { CurvePoint(Float($0) / 19, Float($0) / 19) }
+        let text = Layer(name: "Title", content: .text(TextContent(string: "Title"), rendered: raster))
+        let shape = Layer(name: "Shape", content: .shape(ShapeContent(kind: .ellipse, rect: .zero), rendered: raster))
+        let layers = [Layer.group("Group", children: [text, shape]), text,
+                      Layer(name: "Curves", content: .adjustment(.curves(long))),
+                      Layer(name: "Desaturate", content: .adjustment(.desaturate))]
+        #expect(DocumentIO.psdSaveLosses(in: document(layers))
+            == [.text, .shapes, .adjustment(.curves), .adjustment(.desaturate)])
+    }
+
+    /// The list has to agree with what the written file gives back.
+    @Test func vectorMasksAreListedWhenTheFileReturnsPixelMasks() throws {
+        let corners = [CGPoint(x: 1, y: 1), CGPoint(x: 7, y: 1), CGPoint(x: 7, y: 7)]
+        let clip = try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [
+            Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)
+        ])))
+        let pixels = PixelBuffer(width: 8, height: 8, fill: .white)
+        var plain = Layer.pixels("Plain", buffer: pixels)
+        plain.vectorMask = clip
+        var styled = Layer.pixels("Styled", buffer: pixels)
+        styled.vectorMask = clip
+        styled.style = LayerStyle()
+        styled.style?.stroke = StrokeEffect()
+        var gradient = Layer(name: "Gradient", content: .gradientFill(GradientFill()))
+        gradient.vectorMask = clip
+        for (layer, losses) in [(plain, [PSDSaveLoss.vectorMasks]), (styled, []), (gradient, [])] {
+            let original = document([layer])
+            #expect(DocumentIO.psdSaveLosses(in: original) == losses, "\(layer.name)")
+            let reopened = try reopen(original)
+            #expect((reopened.layers.first?.vectorMask == nil) == !losses.isEmpty, "\(layer.name)")
+        }
+    }
+
+    @Test func patternFillsAreListedWhenTheFileReturnsPixels() throws {
+        let fill = PatternFill(pattern: Pattern(name: "Tile", width: 1, height: 1, rgba8: Data([255, 0, 0, 255])))
+        let stretched = fill.applying(CGAffineTransform(scaleX: 2, y: 1))
+        for (fill, losses) in [(fill, []), (stretched, [PSDSaveLoss.patternFills])] {
+            let layer = Layer(name: "Fill", content: .patternFill(fill))
+            let original = document([layer])
+            #expect(DocumentIO.psdSaveLosses(in: original) == losses)
+            #expect(try reopen(original).layers.first?.kind == (losses.isEmpty ? .patternFill : .pixels))
+        }
+    }
+
+    @Test func bitmapFilesMergeLayers() {
+        var bitmap = document([.pixels("Background")])
+        bitmap.colorMode = .bitmap
+        #expect(DocumentIO.psdSaveLosses(in: bitmap).isEmpty)
+        bitmap.layers.append(.pixels("Second"))
+        #expect(DocumentIO.psdSaveLosses(in: bitmap) == [.layers])
+    }
+}

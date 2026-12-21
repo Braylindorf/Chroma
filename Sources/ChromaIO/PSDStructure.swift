@@ -25,6 +25,19 @@ enum PSDStructure {
         }
     }
 
+    /// Tests lower this to reach the layer limit with small layers.
+    @TaskLocal static var maximumLayerBytes = FileIO.maximumRasterBytes
+
+    /// The writer and the reader share this limit, so a layer that saves also opens. Layers decode in bands, so
+    /// 32-bit layers may cover as many pixels as 16-bit ones, although they take twice the memory.
+    static func checkLayerRaster(_ size: IntSize, format: PixelFormat) throws {
+        let bytes = try FileIO.rasterByteCount(width: size.width, height: size.height,
+                                               stride: min(format.bytesPerPixel, PixelBuffer.bytesPerPixel))
+        guard bytes <= maximumLayerBytes else {
+            throw IOError.corrupt("raster dimensions exceed the supported allocation size")
+        }
+    }
+
     static func alphaByte(_ opacity: Float) -> UInt8 { UInt8((RasterIO.unit(opacity) * 255).rounded()) }
 
     static func transparencyKey(depth: Int) -> String {

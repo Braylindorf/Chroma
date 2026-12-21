@@ -555,7 +555,7 @@ enum PSDReader {
         }
         let decodePixels = record.divider == 0 && record.content == nil && !record.bounds.isEmpty
         if decodePixels, record.channels.contains(where: { (-1..<header.mode.channels).contains($0.id) }) {
-            _ = try FileIO.rasterByteCount(width: record.bounds.width, height: record.bounds.height, stride: header.format.bytesPerPixel)
+            try PSDStructure.checkLayerRaster(record.bounds.size, format: header.format)
         }
         var colorChannels: [(id: Int, section: ByteReader)] = []
         // A PSD can store the rendered vector shape in both alpha and a generated mask.
@@ -646,7 +646,7 @@ enum PSDReader {
     private static func readRasterBands(bounds: IntRect, header: Header, lab: LabConversion?, unmatte: Bool = false,
                                         declareExtent: Bool = true, read: (Range<Int>) throws -> [Int: Data]) throws -> LayerContent {
         if header.mode != .cmyk, !bounds.isEmpty {
-            _ = try FileIO.rasterByteCount(width: bounds.width, height: bounds.height, stride: header.format.bytesPerPixel)
+            try PSDStructure.checkLayerRaster(bounds.size, format: header.format)
         }
         var surface = TiledSurface(format: header.format)
         var inks = CMYKRaster(format: header.depth == 8 ? .cmyk8 : .cmyk16, at: bounds.origin)
@@ -763,7 +763,7 @@ enum PSDReader {
                                     unmatte: Bool = false) throws -> TiledSurface {
         guard header.mode != .cmyk else { throw IOError.unsupportedFormat("CMYK plates require a native ink raster") }
         let format = header.format
-        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: format.bytesPerPixel)
+        try PSDStructure.checkLayerRaster(size, format: format)
         if header.exact16 {
             return makeExactSurface(planes, size: size, grayscale: header.mode == .grayscale, unmatte: unmatte)
         }

@@ -204,20 +204,48 @@ public enum DocumentActions {
 
     /// File ▸ Save. Documents from flat formats (or never saved) go through Save As.
     public static func save(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
+        save(s, confirm: PSDSaveWarning.present, completion: completion)
+    }
+
+    static func save(_ s: EditorSession, confirm: PSDSaveWarning.Confirm, completion: ((Bool) -> Void)?) {
         if let pending = sessionWrites[s.id] {
-            write(s, to: pending.url, format: pending.format, completion: completion)
+            write(s, to: pending.url, format: pending.format, confirm: confirm, completion: completion)
             return
         }
         guard s.canSaveInPlace, let url = s.fileURL, let format = SaveFormat(url: url) else {
             saveAs(s, completion: completion); return
         }
-        write(s, to: url, format: format, completion: completion)
+        write(s, to: url, format: format, confirm: confirm, completion: completion)
+    }
+
+    /// Asks before a PSD drops something editable, then writes. Agreeing covers that kind of loss for as long as
+    /// the document stays open, so repeated saves ask once.
+    private static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
+                              completion: ((Bool) -> Void)?) {
+        s.endPendingToolEdits()
+        let losses = format == .psd ? DocumentIO.psdSaveLosses(in: s.committedDocument) : []
+        guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
+            write(s, to: url, format: format, completion: completion)
+            return
+        }
+        confirm(s, url, losses) { choice in
+            switch choice {
+            case .savePSD:
+                s.acceptedPSDLosses.formUnion(losses)
+                write(s, to: url, format: format, completion: completion)
+            case .saveChroma: saveAs(s, format: .chroma, completion: completion)
+            case .cancel: completion?(false)
+            }
+        }
     }
 
     /// File ▸ Save As: Chroma or PSD.
     public static func saveAs(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
+        saveAs(s, format: s.fileURL.flatMap(SaveFormat.init(url:)) ?? .chroma, completion: completion)
+    }
+
+    private static func saveAs(_ s: EditorSession, format initial: SaveFormat, completion: ((Bool) -> Void)?) {
         let panel = NSSavePanel()
-        let initial = s.fileURL.flatMap(SaveFormat.init(url:)) ?? .chroma
         panel.allowedContentTypes = [initial.type]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
@@ -228,7 +256,8 @@ public enum DocumentActions {
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { completion?(false); return }
-            write(s, to: url, format: picker.selected, completion: completion)
+            panel.orderOut(nil) // The PSD warning can follow on the same window.
+            write(s, to: url, format: picker.selected, confirm: PSDSaveWarning.present, completion: completion)
         }
         if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: finish) }
         else { finish(panel.runModal()) }

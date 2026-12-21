@@ -12,7 +12,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | User action | Route |
 | --- | --- |
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and sends its URLs to `DocumentActions.open`. Finder and Open Recent use the same serialized chooser. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) opens single pictures directly and builds selected pages and layer stacks on a worker. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
-| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG) and PSB go through Save As. |
+| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG) and PSB go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
@@ -279,6 +279,20 @@ the decoded planes in a temporary file so it can read the corresponding rows fro
 PSD and PSB store Density as a byte and Feather as a big-endian double in the layer mask
 parameter fields. These apply separately to user and vector masks. `PSDMaskParameters`
 bounds feather to the supported range on import and the mask channel keeps its stored samples.
+
+[`PSDStructure.checkLayerRaster`](../../Sources/ChromaIO/PSDStructure.swift) sets the largest layer for both the writer and
+the reader, so a layer that saves also opens: 2²⁸ pixels at 8 bits and 2²⁷ at 16 and 32 bits. Change the limit there only.
+
+### What a PSD save asks about
+
+[`DocumentIO.psdSaveLosses`](../../Sources/ChromaIO/PSDSaveLoss.swift) lists the kinds of content a PSD flattens or
+leaves out: text layers, shape layers, Pattern Fills and vector masks the writer renders, adjustments without a PSD
+encoding and the layers of a Bitmap document. It shares the writer's own checks for pattern fills
+(`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`) and adjustments.
+`DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save or Save As writes
+such a file, with the choice of a Chroma document, the PSD or neither. Agreeing to the PSD covers those kinds
+until the document closes (`EditorSession.acceptedPSDLosses`). Export makes a copy and doesn't ask. When the writer
+starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
 
 | Feature | What survives |
 | --- | --- |

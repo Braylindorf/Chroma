@@ -1,0 +1,97 @@
+import AppKit
+import ChromaCore
+import ChromaIO
+@testable import ChromaUI
+import Foundation
+import Testing
+
+/// Saving a PSD asks before it drops something editable.
+@MainActor @Suite(.serialized) struct PSDSaveWarningTests {
+    private func session(_ directory: URL, layers: [Layer], file: String = "poster.psd") -> EditorSession {
+        let session = EditorSession(document: Document(size: IntSize(width: 8, height: 8), layers: layers),
+                                    name: "poster", app: AppModel())
+        session.fileURL = directory.appendingPathComponent(file)
+        session.newLayer()
+        return session
+    }
+
+    private var text: Layer {
+        Layer(name: "Title", content: .text(TextContent(string: "Title"), rendered: RasterContent(format: .rgba8)))
+    }
+    private var shape: Layer {
+        Layer(name: "Shape", content: .shape(ShapeContent(kind: .ellipse, rect: .zero), rendered: RasterContent(format: .rgba8)))
+    }
+
+    /// Saves, answers any question with `choice`, and returns what was asked and whether the save finished.
+    private func save(_ session: EditorSession, choice: PSDSaveWarning.Choice) async -> (asked: [[PSDSaveLoss]], saved: Bool) {
+        var asked: [[PSDSaveLoss]] = []
+        let saved = await withCheckedContinuation { done in
+            DocumentActions.save(session, confirm: { _, _, losses, decide in
+                asked.append(losses)
+                decide(choice)
+            }, completion: { done.resume(returning: $0) })
+        }
+        return (asked, saved)
+    }
+
+    private func withDirectory(_ body: (URL) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await body(directory)
+    }
+
+    @Test func cancelWritesNothingAndKeepsTheDocumentUnsaved() async throws {
+        try await withDirectory { directory in
+            let session = session(directory, layers: [text])
+            let result = await save(session, choice: .cancel)
+            #expect(result.asked == [[.text]] && !result.saved)
+            #expect(session.isDirty && !session.isSaving)
+            let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            #expect(files.isEmpty)
+            // Cancelling is not agreement, so the next save asks again.
+            #expect(await save(session, choice: .cancel).asked == [[.text]])
+        }
+    }
+
+    @Test func agreeingSavesAndAsksAgainOnlyForANewKindOfLoss() async throws {
+        try await withDirectory { directory in
+            let session = session(directory, layers: [text])
+            let first = await save(session, choice: .savePSD)
+            #expect(first.asked == [[.text]] && first.saved && !session.isDirty)
+            #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("poster.psd").path))
+
+            session.newLayer()
+            let second = await save(session, choice: .cancel)
+            #expect(second.asked.isEmpty && second.saved)
+
+            session.perform("Add Shape") { $0.layers.append(shape) }
+            #expect(await save(session, choice: .cancel).asked == [[.text, .shapes]])
+        }
+    }
+
+    @Test func layersThePSDKeepsAreSavedWithoutAsking() async throws {
+        try await withDirectory { directory in
+            let result = await save(session(directory, layers: [.pixels("Pixels")]), choice: .cancel)
+            #expect(result.asked.isEmpty && result.saved)
+        }
+    }
+
+    @Test func chromaDocumentsNeverAsk() async throws {
+        try await withDirectory { directory in
+            let result = await save(session(directory, layers: [text], file: "poster.chroma"), choice: .cancel)
+            #expect(result.asked.isEmpty && result.saved)
+        }
+    }
+
+    @Test func theWarningSaysWhatHappensToEachKind() {
+        #expect(PSDSaveWarning.explanation(of: [.shapes, .adjustment(.curves), .text])
+            == "Text and shape layers will become pixels. Adjustment layers PSD can't store will be left out: Curves. "
+             + "A Chroma document keeps them all.")
+        #expect(PSDSaveWarning.explanation(of: [.vectorMasks, .patternFills, .text, .shapes])
+            == "Text, shape, and pattern fill layers will become pixels. Vector masks will become pixel masks. "
+             + "A Chroma document keeps them all.")
+        #expect(PSDSaveWarning.explanation(of: [.layers])
+            == "A Bitmap PSD holds one image, so all layers will be merged. A Chroma document keeps them all.")
+    }
+}

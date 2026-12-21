@@ -316,26 +316,16 @@ enum PSDWriter {
                                       patterns: inout PSDPatterns.Writer, into records: inout [Record]) throws {
         for original in layers {
             var layer = original
-            let vectorBlock: Data?
             let patternDescriptor: Data?
             if case .patternFill(let fill) = layer.content {
                 patternDescriptor = try patterns.descriptor(fill, layout: layout)
             } else {
                 patternDescriptor = nil
             }
-            let needsSeparateMasks = layer.style?.hasVisibleEffects == true
-                || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
-            if let vector = layer.vectorMask, needsSeparateMasks {
-                vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size, allowingProjectedOutline: true)
-                if vectorBlock == nil, vector.affectsCoverage, layer.vectorMaskHidesEffects != layer.layerMaskHidesEffects {
-                    throw IOError.writeFailed("Cannot preserve the vector mask’s effect clipping in PSD.")
-                }
-            } else if let vector = layer.vectorMask,
-               layer.kind == .gradientFill || patternDescriptor != nil || vector.adjustments != .standard
-                   || (layer.mask?.adjustments ?? .standard) != .standard {
-                vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size)
-            } else {
-                vectorBlock = nil
+            let vectorBlock = vectorMaskBlock(for: layer, keepsPattern: patternDescriptor != nil, size: canvas.size)
+            if vectorBlock == nil, needsSeparateMasks(layer), layer.vectorMask?.affectsCoverage == true,
+               layer.vectorMaskHidesEffects != layer.layerMaskHidesEffects {
+                throw IOError.writeFailed("Cannot preserve the vector mask’s effect clipping in PSD.")
             }
             if vectorBlock == nil {
                 if layer.vectorMask?.affectsCoverage == true {
@@ -403,16 +393,31 @@ enum PSDWriter {
                 } else {
                     bounds = .zero
                 }
-                if !bounds.isEmpty { try checkRaster(bounds) }
+                if !bounds.isEmpty { try checkRaster(bounds, layout: layout) }
                 records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
                                           layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
         }
     }
 
-    private static func checkRaster(_ bounds: IntRect) throws {
-        guard (try? FileIO.rasterByteCount(width: bounds.width, height: bounds.height,
-                                          stride: PixelBuffer.bytesPerPixel)) != nil else {
+    /// The `vmsk` data that keeps a vector mask editable. Without it the writer renders the mask into the pixel mask.
+    static func vectorMaskBlock(for layer: Layer, keepsPattern: Bool, size: IntSize) -> Data? {
+        guard let vector = layer.vectorMask else { return nil }
+        if needsSeparateMasks(layer) {
+            return try? PSDPathResources.writeVectorMask(vector, size: size, allowingProjectedOutline: true)
+        }
+        guard layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard
+                || (layer.mask?.adjustments ?? .standard) != .standard else { return nil }
+        return try? PSDPathResources.writeVectorMask(vector, size: size)
+    }
+
+    private static func needsSeparateMasks(_ layer: Layer) -> Bool {
+        layer.style?.hasVisibleEffects == true || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
+    }
+
+    private static func checkRaster(_ bounds: IntRect, layout: PSDColorLayout) throws {
+        guard let depth = BitDepth(rawValue: layout.depth),
+              (try? PSDStructure.checkLayerRaster(bounds.size, format: layout.mode.pixelFormat(for: depth))) != nil else {
             throw IOError.writeFailed("PSD layer raster exceeds the supported allocation size")
         }
     }
