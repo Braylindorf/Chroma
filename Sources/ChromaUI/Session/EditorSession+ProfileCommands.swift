@@ -139,9 +139,13 @@ extension EditorSession {
     }
 }
 
-extension AppModel {
-    func assumedRGBProfile(depth: BitDepth, untagged: Bool = false) -> WorkingColorProfile? {
-        guard let icc = colorSettings.resolvedDefault(for: .rgb),
+/// The Color Settings defaults for files that carry no profile, as they are when this is made. A file is read away from
+/// the main thread, and the settings can change before it is done.
+nonisolated struct AssumedProfiles: Sendable {
+    let rgb, gray, cmyk: ICCProfile?
+
+    func workingRGB(depth: BitDepth, untagged: Bool = false) -> WorkingColorProfile? {
+        guard let icc = rgb,
               let profile = try? WorkingColorProfile(bytes: icc.bytes, origin: .assumed, intentionallyUntagged: untagged),
               (try? profile.requireRGB(.openPreserving, depth: depth)) != nil else { return nil }
         return profile
@@ -150,31 +154,60 @@ extension AppModel {
     /// Gives a file that carried no profile the Color Settings default for its mode. Only when the reader assumed its
     /// own default (sRGB, Generic Gray Gamma 2.2, Generic CMYK) and this Mac has the chosen profile and can open a
     /// document with it. The numbers are kept.
-    func assumingColorSettings(_ input: Document) -> Document {
+    func applied(to input: Document) -> Document {
         var doc = input
-        let settings = colorSettings
         switch doc.colorMode {
         case .rgb where doc.colorProfile.origin == .assumed && doc.colorProfile.digest == WorkingColorProfile.sRGB.digest:
-            if let profile = assumedRGBProfile(depth: doc.bitDepth, untagged: doc.colorProfile.intentionallyUntagged),
+            if let profile = workingRGB(depth: doc.bitDepth, untagged: doc.colorProfile.intentionallyUntagged),
                profile.digest != doc.colorProfile.digest {
                 doc.colorProfile = profile
             }
         case .grayscale where doc.usesGrayProfile && doc.colorProfile.origin == .assumed
             && doc.colorProfile.digest == WorkingColorProfile.genericGray().digest:
-            guard let icc = settings.resolvedDefault(for: .gray), icc.digest != doc.colorProfile.digest,
+            guard let icc = gray, icc.digest != doc.colorProfile.digest,
                   let profile = try? WorkingColorProfile(bytes: icc.bytes, origin: .assumed,
                                                          intentionallyUntagged: doc.colorProfile.intentionallyUntagged),
                   (try? profile.requireGray(.openPreserving, depth: doc.bitDepth)) != nil else { return doc }
             doc.colorProfile = profile
         case .cmyk where doc.cmykProfile?.origin == .assumed:
             guard let current = doc.cmykProfile, let generic = try? CMYKProfile.generic(), current.digest == generic.digest,
-                  let icc = settings.resolvedDefault(for: .cmyk),
+                  let icc = cmyk,
                   let profile = try? CMYKProfile(bytes: icc.bytes, origin: .assumed), profile.digest != current.digest
             else { return doc }
             doc.cmykProfile = profile
         default: break
         }
         return doc
+    }
+}
+
+/// The color settings a file is read with, as they are when the person opens it. The file can wait for others, and be
+/// looked at for its pages, before it is read.
+nonisolated struct OpeningColors: Sendable {
+    let assumed: AssumedProfiles
+    let conversion: InkConversionSettings
+    private let labEight, labSixteen: WorkingColorProfile
+
+    init(assumed: AssumedProfiles, conversion: InkConversionSettings) {
+        self.assumed = assumed
+        self.conversion = conversion
+        labEight = assumed.workingRGB(depth: .eight) ?? .sRGB
+        labSixteen = assumed.workingRGB(depth: .sixteen) ?? .sRGB
+    }
+
+    func labProfile(_ depth: BitDepth) -> WorkingColorProfile { depth == .sixteen ? labSixteen : labEight }
+}
+
+extension AppModel {
+    var openingColors: OpeningColors {
+        profileLibrary.load()
+        return OpeningColors(assumed: assumedProfiles, conversion: colorSettings.conversion)
+    }
+
+    var assumedProfiles: AssumedProfiles {
+        let settings = colorSettings
+        return AssumedProfiles(rgb: settings.resolvedDefault(for: .rgb), gray: settings.resolvedDefault(for: .gray),
+                               cmyk: settings.resolvedDefault(for: .cmyk))
     }
 }
 

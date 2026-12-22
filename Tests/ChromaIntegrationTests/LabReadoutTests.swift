@@ -22,7 +22,7 @@ import Testing
         app.profileLibrary = ProfileLibrary(settings: settings, files: [])
         let session = try app.open(Self.labTIFF)
         let document = session.document
-        let assumed = try #require(app.assumedRGBProfile(depth: .sixteen))
+        let assumed = try #require(app.assumedProfiles.workingRGB(depth: .sixteen))
         #expect(document.colorMode == .lab && document.colorProfile == assumed)
         let words = try #require(document.activeLayer?.raster?.exact16Pixel(at: .init(x: 6, y: 0)))
         let conversion = try LabConversion(profile: assumed.apple, direction: .labToDevice,

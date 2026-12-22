@@ -77,6 +77,7 @@ public enum SaveFormat: String, CaseIterable, Sendable {
 /// A file waiting to be opened.
 struct FileOpen {
     var url: URL
+    var colors: OpeningColors
     /// Whether a file with several pages shows the page chooser, or opens its first picture.
     var asksForPages = true
 }
@@ -102,7 +103,8 @@ public enum DocumentActions {
     }
 
     static func open(_ urls: [URL], app: AppModel, choose: @escaping ChooseRasterPages) {
-        app.pendingFileOpens += urls.map { FileOpen(url: $0) }
+        let colors = app.openingColors
+        app.pendingFileOpens += urls.map { FileOpen(url: $0, colors: colors) }
         openNextFile(app, choose: choose)
     }
 
@@ -112,7 +114,8 @@ public enum DocumentActions {
 
     /// Opens the first picture of each file without asking about its other pages.
     static func openFirstPictures(_ urls: [URL], app: AppModel) {
-        app.pendingFileOpens += urls.map { FileOpen(url: $0, asksForPages: false) }
+        let colors = app.openingColors
+        app.pendingFileOpens += urls.map { FileOpen(url: $0, colors: colors, asksForPages: false) }
         openNextFile(app, choose: RasterPagesDialog.present)
     }
 
@@ -140,13 +143,13 @@ public enum DocumentActions {
                             defer { finish() }
                             guard let choice else { return }
                             do {
-                                finishOpen(try await app.open(inventory, choice: choice), url: url, app: app)
+                                finishOpen(try await app.open(inventory, choice: choice, colors: file.colors), url: url, app: app)
                             } catch { showOpenError(error, url: url, app: app, window: nil) }
                         }
                     }
                     return
                 }
-                let session = try await app.openInBackground(url)
+                let session = try await app.openInBackground(url, colors: file.colors)
                 notice.cancel()
                 finishOpen(session, url: url, app: app)
             } catch {

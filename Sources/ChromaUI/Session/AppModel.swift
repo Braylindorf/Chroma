@@ -249,32 +249,26 @@ public final class AppModel {
     @discardableResult
     public func open(_ url: URL) throws -> EditorSession {
         if let existing = session(for: url) { showWindow(existing.id); return existing }
-        return presentOpened(try fileReader()(url), from: url)
+        return presentOpened(try Self.read(url, with: openingColors), from: url)
     }
 
     /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
-    func openInBackground(_ url: URL) async throws -> EditorSession {
+    func openInBackground(_ url: URL, colors: OpeningColors? = nil) async throws -> EditorSession {
         if let existing = session(for: url) { showWindow(existing.id); return existing }
-        let read = fileReader()
-        let document = try await Task.detached(priority: .userInitiated) { try read(url) }.value
+        let colors = colors ?? openingColors
+        let document = try await Task.detached(priority: .userInitiated) { try Self.read(url, with: colors) }.value
         if let existing = session(for: url) { showWindow(existing.id); return existing }
         return presentOpened(document, from: url)
     }
 
-    /// Reads a file with the color settings as they are now.
-    private func fileReader() -> @Sendable (URL) throws -> Document {
-        profileLibrary.load()
-        let eight = assumedRGBProfile(depth: .eight) ?? .sRGB
-        let sixteen = assumedRGBProfile(depth: .sixteen) ?? .sRGB
-        let conversion = colorSettings.conversion
-        return { url in
-            try DocumentIO.read(from: url, labProfile: { $0 == .sixteen ? sixteen : eight }, labConversion: conversion)
-        }
+    /// The color settings also give a file a profile where it had none.
+    nonisolated private static func read(_ url: URL, with colors: OpeningColors) throws -> Document {
+        colors.assumed.applied(to: try DocumentIO.read(from: url, labProfile: colors.labProfile, labConversion: colors.conversion))
     }
 
-    /// Opens a window for a document as it was read, with the Color Settings profile where the file had none.
+    /// Opens a window for a document that was read from `url`.
     func presentOpened(_ document: Document, from url: URL) -> EditorSession {
-        let session = EditorSession(document: assumingColorSettings(document), name: url.deletingPathExtension().lastPathComponent, app: self)
+        let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
         session.fileURL = url
         return present(session)
     }

@@ -217,7 +217,7 @@ The interface for the profiles in PrismColor's catalog (`PrismColorCatalog`). Re
 | Document facts | `DocumentProfileFacts` in `Panels/LayerRowModels.swift` | The profile's familiar catalog name when its bytes match an entry (`ProfileLibrary.familiarName`), else its ICC description. The status bar's profile name (a menu with Assign, Convert and Color Settings) and the Properties Canvas section's Profile pull-down, with an Assumed or Untagged note. |
 
 Open (`AppModel.open`) reads a file with the reader's own assumptions ([Files](files.md)), then
-`AppModel.assumingColorSettings` substitutes the Color Settings default for the mode only when the profile is
+`AssumedProfiles` substitutes the Color Settings default for the mode only when the profile is
 assumed, its digest matches that mode's reader default (sRGB, Generic Gray Gamma 2.2, Generic CMYK), and the
 default is available and passes the open check. Device codes stay; embedded profiles are never replaced. Paste and
 Place keep the source's reader assumptions ([Paste, Place and clipboard

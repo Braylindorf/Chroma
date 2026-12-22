@@ -472,7 +472,7 @@ transfer does not expose usable codes, import falls through to the remaining col
 Supported alternatives to ICC count as embedded color characterizations. PNG, HEIC and AVIF exports embed the
 matching ICC using the same path as an imported ICC. With no usable characterization, `WorkingColorProfile.fileRGB`
 and `fileGray` assume system sRGB and Generic Gray Gamma 2.2. CMYK readers assume Generic CMYK. Open can
-substitute a [Color Settings default](ui.md#color-profiles) through `AppModel.assumingColorSettings`.
+substitute a [Color Settings default](ui.md#color-profiles) through `AssumedProfiles`, as the settings are when the person opens it (`OpeningColors`).
 An unsupported container with an ImageIO-reported ICC, a damaged ICC payload or a profile for a different
 model produces an open error. `ImageTiles` copies accessible device samples for managed Gray and
 [16-bit import](#16-bit-flat-files). RGB drawing uses the source profile.

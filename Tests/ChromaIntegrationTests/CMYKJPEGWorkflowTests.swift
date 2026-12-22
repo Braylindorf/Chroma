@@ -26,7 +26,7 @@ import Testing
         try DocumentActions.exportDocument(original, format: .jpeg, options: options, to: jpeg)
 
         let imported = try DocumentIO.read(from: jpeg)
-        let opened = EditorSession(document: app.assumingColorSettings(imported), name: "Press", app: app, viewDefaults: defaults)
+        let opened = EditorSession(document: app.assumedProfiles.applied(to: imported), name: "Press", app: app, viewDefaults: defaults)
         opened.fileURL = jpeg
         #expect(DocumentIO.readableTypes.contains(.jpeg))
         #expect(opened.document.colorMode == .cmyk && opened.document.bitDepth == .eight)
