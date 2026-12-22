@@ -99,6 +99,7 @@ final class SelectionEditQueue<Preview> {
     init(name: String) { self.name = name }
 
     var isRunning: Bool { work.isRunning }
+    var hasSeveral: Bool { isRunning && !queued.isEmpty }
     var preview: Preview? { queued.last?.preview ?? running?.preview }
 
     func beginGesture(in ctx: any ToolContext) {

@@ -8,6 +8,7 @@ final class WandTool: Tool {
     private let edits = SelectionEditQueue<Void>(name: ToolID.magicWand.displayName)
 
     var hasPendingState: Bool { edits.isRunning }
+    var hasSeveralEdits: Bool { edits.hasSeveral }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
@@ -77,6 +78,7 @@ final class QuickSelectionTool: Tool {
     private let work = SelectionWork()
 
     var hasPendingState: Bool { stroke != nil }
+    var isReleased: Bool { stroke?.released == true }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
         .brush(diameter: diameter(ctx.options.selection.quickSelectionDiameter))

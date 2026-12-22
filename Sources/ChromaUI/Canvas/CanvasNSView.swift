@@ -726,6 +726,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             return
         }
         session.discardUnfinishedLayers(sparing: session.activeToolID)
+        // Moving the view waits for nothing.
+        if ![.hand, .zoom, .rotateView].contains(tool.id) { SelectionTools.finishMatches(in: session, sparing: tool.id) }
         // High-rate input while drawing: deliver every pointer sample instead of coalescing.
         NSEvent.isMouseCoalescingEnabled = false
         dragTool = tool
@@ -1042,7 +1044,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if let key = specialKey(e) {
             guard canvasHasFocus else { return false }
             if key == .escape,
-               SelectionTools.cancelObjectAnalysis(in: session) || ContentAwareTools.cancelFill(in: session)
+               SelectionTools.cancelObjectAnalysis(in: session) || SelectionTools.cancelMatch(in: session)
+                || ContentAwareTools.cancelFill(in: session)
                 || session.cancelRunningConversion() { return true }
             if key == .tab {
                 if mods.contains(.shift) { session.dockHidden.toggle() } else { session.panelsHidden.toggle() }

@@ -1,0 +1,154 @@
+import AppKit
+import ChromaCore
+import ChromaTools
+@testable import ChromaUI
+import Testing
+
+/// Magic Wand clicks, Grow and Similar are matched after the event or command returns. What the person does next comes
+/// after them, as it did when they finished inside it.
+@MainActor @Suite(.serialized) struct PendingColorMatchTests {
+    private let size = IntSize(width: 1200, height: 800)
+
+    /// Red on the left 500 columns, blue on the rest, and a small selection in the red.
+    private func session() -> EditorSession {
+        var image = PixelBuffer(width: size.width, height: size.height, fill: RGBA(r: 0, g: 0, b: 1))
+        image.paste(PixelBuffer(width: 500, height: size.height, fill: RGBA(r: 1, g: 0, b: 0)), at: .zero)
+        let layer = Layer.pixels("Halves", buffer: image, format: .rgba8)
+        var document = Document(size: size, layers: [layer])
+        document.setActiveLayer(layer.id)
+        let defaults = TestDefaults.make("pending-color-match")
+        let session = EditorSession(document: document, name: "Halves", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
+        session.setSelection(Selection(rect: IntRect(x: 10, y: 10, width: 5, height: 5), canvas: size), name: "Select")
+        session.options.selection.antiAlias = false
+        session.options.paint.brush.diameter = 20
+        session.options.paint.brush.hardness = 1
+        return session
+    }
+
+    private func canvas(_ session: EditorSession) -> (NSWindow, CanvasNSView) {
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 600, height: 400), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = CanvasNSView(session: session)
+        window.contentView = canvas
+        canvas.frame = CGRect(x: 0, y: 0, width: 600, height: 400)
+        canvas.layout()
+        session.setViewport(Viewport(zoom: 0.5, center: CGPoint(x: 600, y: 400)), animated: false)
+        return (window, canvas)
+    }
+
+    private func click(_ p: CGPoint, in canvas: CanvasNSView, _ session: EditorSession) throws {
+        let place = canvas.convert(session.viewport.documentToView(p, viewSize: canvas.bounds.size), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: place, modifierFlags: [],
+                                                        timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: canvas.window?.windowNumber ?? 0, context: nil,
+                                                        eventNumber: 1, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { canvas.mouseDown(with: event) } else { canvas.mouseUp(with: event) }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aStrokeAfterGrowPaintsInTheGrownSelection(similar: Bool) async throws {
+        let session = session()
+        session.setActiveTool(.brush)
+        let (window, canvas) = canvas(session)
+        defer { window.close() }
+        session.growSelection(similar: similar)
+        try #require(session.tool(for: .magicWand).hasPendingState, "the match ran inside the command")
+        try click(CGPoint(x: 300, y: 400), in: canvas, session)
+        await session.waitForPendingToolEdits()
+        #expect(session.document.selection?.bounds == IntRect(x: 0, y: 0, width: 500, height: 800))
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", similar ? "Similar" : "Grow", "Brush Tool"])
+        #expect(session.document.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 300, y: 400)) != SIMD4(1, 0, 0, 1))
+    }
+
+    private func click(_ x: Double, _ modifiers: ToolModifiers = [], in session: EditorSession) {
+        session.activeTool.mouseDown(ToolEvent(location: CGPoint(x: x, y: 400), modifiers: modifiers), session)
+    }
+
+    private func settle(_ session: EditorSession) async {
+        #expect(await eventually { !session.tool(for: .magicWand).hasPendingState })
+    }
+
+    private let red = IntRect(x: 0, y: 0, width: 500, height: 800)
+
+    /// What Undo and Redo do right after two clicks is what they do once both are done.
+    @Test(arguments: [900.0, 300]) func undoTakesBackTheNewestOfTwoClicks(second: Double) async throws {
+        func run(waits: Bool) async -> EditorSession {
+            let session = session()
+            session.setActiveTool(.magicWand)
+            click(300, in: session)
+            if waits { await settle(session) }
+            click(second, .shift, in: session)
+            if waits { await settle(session) }
+            session.undo()
+            return session
+        }
+        let slow = await run(waits: true), fast = await run(waits: false)
+        // The second click on the red changes nothing, so Undo takes back the first.
+        #expect(slow.document.selection?.bounds == (second == 900 ? red : IntRect(x: 10, y: 10, width: 5, height: 5)))
+        for _ in 0..<2 {
+            #expect(fast.document.selection?.bounds == slow.document.selection?.bounds)
+            #expect(fast.history.entries.map(\.name) == slow.history.entries.map(\.name) && fast.history.canRedo == slow.history.canRedo)
+            #expect(!fast.tool(for: .magicWand).hasPendingState)
+            fast.redo()
+            slow.redo()
+        }
+    }
+
+    @Test func undoDropsASingleClickWhole() {
+        let session = session()
+        session.setActiveTool(.magicWand)
+        click(300, in: session)
+        session.undo()
+        #expect(!session.tool(for: .magicWand).hasPendingState && session.document.selection?.bounds?.width == 5)
+        #expect(session.history.entries.map(\.name) == ["Open", "Select"])
+    }
+
+    /// A click or a released stroke is a step, like one that was done at once. What was undone before it can't come back.
+    @Test(arguments: [ToolID.magicWand, .quickSelection], [true, false])
+    func redoAndHistoryKeepAReleasedClick(tool: ToolID, redoes: Bool) throws {
+        let session = session()
+        session.setActiveTool(tool)
+        session.undo()
+        try #require(session.history.canRedo && session.document.selection == nil)
+        click(300, in: session)
+        session.activeTool.mouseUp(ToolEvent(location: CGPoint(x: 300, y: 400), modifiers: []), session)
+        try #require(session.tool(for: tool).hasPendingState)
+        if redoes { session.redo() } else { session.jumpToHistory(0) }
+        #expect(!session.tool(for: tool).hasPendingState)
+        #expect(session.document.selection?.bounds == (redoes ? red : nil))
+        #expect(session.history.entries.map(\.name) == ["Open", tool.displayName])
+    }
+
+    @Test func openingAGroupKeepsAClick() async throws {
+        let session = session()
+        session.newGroup()
+        let group = try #require(session.document.layers.last { $0.children != nil }?.id)
+        session.selectLayer(session.document.layers[0].id)
+        session.setActiveTool(.magicWand)
+        click(300, in: session)
+        session.setGroupDisclosure(group, expanded: false)
+        await settle(session)
+        #expect(session.document.selection?.bounds == red)
+    }
+
+    #if DEBUG
+    @Test(arguments: [ToolID.brush, .rectangularMarquee, .magicWand])
+    func escapeDropsGrowWithAnyTool(tool: ToolID) async throws {
+        let view = try CanvasBesidePanel(session().document)
+        defer { view.close() }
+        let session = view.session
+        session.setActiveTool(tool)
+        view.panel.window.makeFirstResponder(view.canvas)
+        session.growSelection(similar: false)
+        try #require(session.tool(for: .magicWand).hasPendingState)
+        let ignored = CanvasNSView.selfTestIgnoresKeyWindow
+        CanvasNSView.selfTestIgnoresKeyWindow = true
+        defer { CanvasNSView.selfTestIgnoresKeyWindow = ignored }
+        view.pressEscape()
+        #expect(!session.tool(for: .magicWand).hasPendingState && session.document.selection?.bounds?.width == 5)
+    }
+    #endif
+}

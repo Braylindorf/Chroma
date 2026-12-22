@@ -33,6 +33,19 @@ public enum SelectionTools {
         (ctx.tool(for: .magicWand) as? WandTool)?.matchSelection(similar: similar, in: ctx)
     }
 
+    /// Finishes a Magic Wand, Grow, Similar or Quick Selection match that still runs, so what comes next works with the
+    /// selection it makes. `tool` keeps its own work.
+    public static func finishMatches(in ctx: any ToolContext, sparing tool: ToolID? = nil) {
+        for id in [ToolID.magicWand, .quickSelection] where id != tool { ctx.pendingTool(for: id)?.commitPending(ctx) }
+    }
+
+    /// Before Undo, Redo and a jump in the history: a released click or stroke that is still being matched is a step like
+    /// any other, so it finishes. Undo drops one that is alone instead of waiting for it.
+    public static func finishMatchesForHistory(in ctx: any ToolContext, undoing: Bool) {
+        if let wand = ctx.pendingTool(for: .magicWand) as? WandTool, !undoing || wand.hasSeveralEdits { wand.commitPending(ctx) }
+        if !undoing, let brush = ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool, brush.isReleased { brush.commitPending(ctx) }
+    }
+
     /// Interrupts Grow or Similar while another tool is active.
     @discardableResult
     public static func cancelMatch(in ctx: any ToolContext) -> Bool {

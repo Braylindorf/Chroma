@@ -662,14 +662,16 @@ public final class EditorSession: Identifiable, ToolContext {
     }
 
     /// Before undo, redo and history jumps: paint that finished on mouse-up commits (so the same undo
-    /// reverts it); anything else pending belongs to the current history state and is cancelled.
+    /// reverts it), and so do color matches (`SelectionTools.finishMatchesForHistory`); anything else pending belongs to
+    /// the current history state and is cancelled.
     /// Returns true when the active tool had a live edit, which undo consumes.
     @discardableResult
-    private func cancelPendingToolEditsForHistory() -> Bool {
+    private func cancelPendingToolEditsForHistory(undoing: Bool = false) -> Bool {
         guard !isEndingPendingToolEdits else { return false }
         isEndingPendingToolEdits = true
         defer { isEndingPendingToolEdits = false }
         for tool in toolCache.values { tool.resolvePendingPaint(self, includeInProgress: false) }
+        SelectionTools.finishMatchesForHistory(in: self, undoing: undoing)
         // Select ▸ Subject runs Object Selection's analysis while another tool is active; undo consumes it too.
         let cancelledAnalysis = SelectionTools.cancelObjectAnalysis(in: self)
         let cancelledMatch = SelectionTools.cancelMatch(in: self)
@@ -720,6 +722,7 @@ public final class EditorSession: Identifiable, ToolContext {
 
     func setGroupDisclosure(_ id: LayerID, expanded: Bool) {
         pendingTool(for: .artboard)?.cancelPending(self)
+        SelectionTools.finishMatches(in: self)
         func update(_ doc: inout Document) {
             doc.updateLayer(id) { layer in
                 if case .group(var group) = layer.content { group.isExpanded = expanded; layer.content = .group(group) }
@@ -776,7 +779,7 @@ public final class EditorSession: Identifiable, ToolContext {
 
     public func undo() {
         endPreviewIfNeeded()
-        if cancelPendingToolEditsForHistory() { return }
+        if cancelPendingToolEditsForHistory(undoing: true) { return }
         guard let d = history.undo() else { return }
         restore(d)
     }
