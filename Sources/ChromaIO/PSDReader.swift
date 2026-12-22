@@ -103,14 +103,14 @@ enum PSDReader {
                 var body = try source.section(count)
                 try source.skip(count % 2)
                 switch id {
-                case 0x03ED:
+                case 0x03ED where count >= 12:
                     let horizontal = try body.u32()
                     try body.skip(4)
                     let vertical = try body.u32()
                     if max(horizontal, vertical) > 0 { resolution = Double(horizontal > 0 ? horizontal : vertical) / 65536 }
-                case 1037: globalLight.angle = Double(try body.i32())
-                case 1042: effectsVisible = try body.u8() != 0
-                case 1049: globalLight.altitude = Double(try body.i32())
+                case 1037 where count >= 4: globalLight.angle = Double(try body.i32())
+                case 1042 where count >= 1: effectsVisible = try body.u8() != 0
+                case 1049 where count >= 4: globalLight.altitude = Double(try body.i32())
                 case 1064:
                     guard count >= 12 else { break }
                     let version = try body.u32()
@@ -123,7 +123,7 @@ enum PSDReader {
                     profileData = Data(try body.bytes(count))
                 case PhotoMetadataIO.psdXMPResource where signature == "8BIM" && count <= PhotoMetadata.maximumByteCount:
                     photoMetadata = PhotoMetadataIO.read(packet: body.data[body.offset..<body.end]) ?? photoMetadata
-                case 1041:
+                case 1041 where count >= 1:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
                     guides = (try? PSDGuideResource.read(&body)) ?? guides

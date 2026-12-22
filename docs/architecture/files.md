@@ -271,6 +271,9 @@ Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
 It writes 1041 whenever the flag is set, so both resources can coexist.
 
+The reader skips short optional resolution, lighting, effect visibility and untagged resources. Layer and global
+tagged blocks can omit their final padding. Each declared payload must still fit inside its enclosing section.
+
 [`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
 for a .psb destination or either side over 30,000 pixels. It checks a matching composite, dimensions up
 to 300,000 per side and a representable signed layer-record count. PSD uses 32-bit section lengths
@@ -530,8 +533,10 @@ CMYK and Lab. TIFF export offers None, LZW and ZIP (Deflate), with LZW as the de
 tags include straight alpha only when needed. A band source determines opacity during its one composite
 pass. If transparency first appears after the writer has flushed opaque strips, it reads those compressed
 strips back through temporary storage, inserts full alpha and re-encodes them with the final channel layout.
-Strip scratch is bounded independently of canvas height. Before writing, the writer rejects an image whose
-worst-case encoded size could exceed the classic TIFF 4 GiB offset limit.
+The writer predicts and compresses strips in batches of at most one strip per active processor, then writes
+each batch in row order. Uncompressed strips go straight to disk. Strip scratch is bounded independently
+of canvas height. Before writing, the writer rejects an image whose worst-case encoded size could exceed
+the classic TIFF 4 GiB offset limit.
 
 [`PSDMergedChannels`](../../Sources/ChromaIO/PSDMergedChannels.swift) spools merged bands by plane in temporary files
 for PSD plane order. Lab uses this path even with a materialized composite, which `PSDWriter.write` wraps as

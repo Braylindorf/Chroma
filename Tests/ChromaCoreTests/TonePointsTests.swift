@@ -231,4 +231,24 @@ import Testing
         let bins = mask.counts(in: IntRect(x: 0, y: 0, width: 4, height: 4))
         #expect(bins[90] == 1 && bins[40] == 3 && bins[255] == 12 && bins.reduce(0, +) == 16)
     }
+
+    @Test(arguments: [false, true]) func livePaintHistogramMatchesSettledMask(word: Bool) {
+        let size = IntSize(width: Tile.size + 1, height: Tile.size + 5)
+        var mask = LayerMask(size: size, fill: 40)
+        if word { mask.promoteTo16Bit() }
+        _ = mask.editPaintTile(TileCoord(x: 0, y: 0)) { tile in
+            tile[0] = 90 * 257
+            tile[Tile.size + 1] = 0
+            return true
+        }
+        let canvas = IntRect(size: size)
+        let live = mask.counts(in: canvas)
+        #expect(live[90] == 1 && live[0] == 1 && live[40] == UInt32(canvas.area - 2))
+        let crop = IntRect(x: 1, y: 1, width: 3, height: 4)
+        let cropped = mask.counts(in: crop)
+        #expect(cropped[0] == 1 && cropped[40] == 11)
+        mask.settlePaintTiles()
+        #expect(mask.counts(in: canvas) == live)
+        #expect(mask.counts(in: crop) == cropped)
+    }
 }
