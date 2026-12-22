@@ -46,11 +46,11 @@ public enum ShapeRenderer {
         return drawing.rasterizing(in: r, colorSpace: space, format: format)
     }
 
-    static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace) -> VectorDrawing? {
+    static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace, previewScale: CGFloat = 1) -> VectorDrawing? {
         var shape = shape
         if !shape.antialiased, shape.strokeWidth > 0 {
             // Between pixel centers a thinner stroke would leave gaps or disappear.
-            let scale = abs(shape.transform.a * shape.transform.d - shape.transform.b * shape.transform.c).squareRoot()
+            let scale = abs(shape.transform.a * shape.transform.d - shape.transform.b * shape.transform.c).squareRoot() * previewScale
             if scale > 0 { shape.strokeWidth = max(shape.strokeWidth, 1 / scale) }
         }
         let cubic: CubicShapeDrawing?

@@ -6,10 +6,10 @@ package struct VectorDrawing {
     package let bounds: CGRect
     let draw: (CGContext) -> Void
 
-    package static func prepare(_ content: LayerContent, colorSpace: CGColorSpace) -> Self? {
+    package static func prepare(_ content: LayerContent, colorSpace: CGColorSpace, previewScale: CGFloat = 1) -> Self? {
         switch content {
         case .text(let text, _): TextRenderer.drawing(text, colorSpace: colorSpace)
-        case .shape(let shape, _): ShapeRenderer.drawing(shape, colorSpace: colorSpace)
+        case .shape(let shape, _): ShapeRenderer.drawing(shape, colorSpace: colorSpace, previewScale: previewScale)
         default: nil
         }
     }

@@ -107,6 +107,26 @@ import Testing
         try checkEnlargedVector(isText: isText, interpolation: .bicubic, format: .rgba16u, mode: mode)
     }
 
+    @Test func shrinkingAHardOutlineKeepsItsOnePixelMinimumDuringTheDrag() throws {
+        var shape = ShapeContent(kind: .rectangle(cornerRadius: 0), rect: CGRect(x: 20.1, y: 20.1, width: 40, height: 40),
+                                 fill: nil, stroke: .black, strokeWidth: 1)
+        shape.antialiased = false
+        let raster = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)
+        let session = session(Layer(name: "Outline", content: .shape(shape, rendered: raster)))
+        let worker = CanvasPreparation(compositor: Compositor())
+        SelectionTools.beginFreeTransform(session)
+        let tool = session.tool(for: .move)
+        let bounds = try #require(raster.planeBounds()).cgRect
+        let corner = CGPoint(x: bounds.maxX, y: bounds.maxY)
+        tool.mouseDown(ToolEvent(location: corner, modifiers: [.control]), session)
+        tool.mouseDragged(ToolEvent(location: CGPoint(x: bounds.midX, y: bounds.midY), modifiers: [.control], timestamp: 1), session)
+        let preview = try read(frame(session, using: worker))
+        tool.commitPending(session)
+        let committed = try read(frame(session, using: worker))
+        #expect(try #require(committed.opaqueBounds()).width < 30)
+        compare(preview, committed, tolerance: 0.008)
+    }
+
     /// An imported 16-bit plane is resampled by the commit, so the preview may not redraw it.
     @Test func importedExactPlanesPreviewTheirStoredPixels() throws {
         let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 11), fill: .black)

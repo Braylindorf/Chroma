@@ -19,7 +19,7 @@ final class TransformPreviewRenderer {
         var maskRevision: UInt64?
         var selection: Source?
         var vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?
-        var preparedVector = false
+        var preparedStrokeScale: CGFloat?
         var rasterNet: WarpNet?
         var maskNet: WarpNet?
         var selectionNet: WarpNet?
@@ -54,9 +54,14 @@ final class TransformPreviewRenderer {
     func includingVectorBounds(_ preview: TransformPreview, colorSpace: CGColorSpace) -> TransformPreview {
         guard let affine = preview.vectorAffine, let content = preview.source.vectorContent else { return preview }
         let cached = sources(for: preview)
-        if !cached.preparedVector {
-            cached.vector = VectorDrawing.prepare(content, colorSpace: colorSpace).map { ($0, colorSpace) }
-            cached.preparedVector = true
+        // The commit enforces the one-pixel minimum after scaling. Only hard strokes depend on that scale.
+        var scale: CGFloat = 1
+        if case .shape(let shape, _) = content, !shape.antialiased, shape.strokeWidth > 0 {
+            scale = abs(affine.a * affine.d - affine.b * affine.c).squareRoot()
+        }
+        if cached.preparedStrokeScale != scale {
+            cached.vector = VectorDrawing.prepare(content, colorSpace: colorSpace, previewScale: scale).map { ($0, colorSpace) }
+            cached.preparedStrokeScale = scale
         }
         guard let vector = cached.vector else { return preview }
         let ink = vector.drawing.bounds.applying(affine)
