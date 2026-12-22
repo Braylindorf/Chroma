@@ -270,6 +270,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var toolCache: [ToolID: any Tool] = [:]
     /// True while `endPendingToolEdits` runs, so a tool committing through the session can't re-enter it.
     @ObservationIgnored private var isEndingPendingToolEdits = false
+    /// The header can have a live Opacity or Fill edit while the next command starts.
+    @ObservationIgnored weak var editingLayerHeader: LayersHeaderController?
     /// Layers-panel row models, refreshed on every structural change (O(layers), diffed per row).
     @ObservationIgnored public let layerRows = LayerRowsModel()
     /// Paths-panel rows and summary (`PathRowsModel.swift`), refreshed with `layerRows`.
@@ -641,6 +643,7 @@ public final class EditorSession: Identifiable, ToolContext {
         guard !isEndingPendingToolEdits else { return }
         isEndingPendingToolEdits = true
         defer { isEndingPendingToolEdits = false }
+        editingLayerHeader?.finishEdit()
         var removed = layers
         func includeChildren(of layer: Layer) {
             for child in layer.children ?? [] where removed.insert(child.id).inserted { includeChildren(of: child) }
@@ -670,6 +673,7 @@ public final class EditorSession: Identifiable, ToolContext {
         guard !isEndingPendingToolEdits else { return false }
         isEndingPendingToolEdits = true
         defer { isEndingPendingToolEdits = false }
+        editingLayerHeader?.finishEdit()
         for tool in toolCache.values { tool.resolvePendingPaint(self, includeInProgress: false) }
         SelectionTools.finishMatchesForHistory(in: self, undoing: undoing)
         // Select ▸ Subject runs Object Selection's analysis while another tool is active; undo consumes it too.

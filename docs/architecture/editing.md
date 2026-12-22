@@ -374,6 +374,9 @@ Commands and readers that require a settled document use the pending-edit bounda
 - **Changes without a history step** (selecting a layer, expanding a group) use `modifyWithoutHistory`,
   `changeLayerFocus` or `setGroupDisclosure`. They update the committed document too, so a later `revert` does
   not undo them.
+- **Layers header edits** to Opacity or Fill preview on the layer where they began. The command and history
+  boundaries call `LayersHeaderController.finishEdit()` before changing layers or taking another snapshot, so
+  an interrupted field or slider edit keeps its own undo step.
 - **Readers** that need a consistent document (save, export, close and quit in `DocumentActions` and
   `ChromaAppDelegate`) call `endPendingToolEdits()` or `afterPendingToolEdits { … }` before taking their copy.
   The boundary runs synchronously, so a command immediately after mouse-up can wait for the RGB or native-ink
