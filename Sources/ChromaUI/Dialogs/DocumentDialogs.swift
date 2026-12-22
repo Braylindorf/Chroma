@@ -46,6 +46,7 @@ struct ImageSizeDialog: View {
     @State private var constrain = true
     @State private var resample = true
     @State private var interpolation: Interpolation = .bicubic
+    @State private var scaling = ResolutionScaling()
     @State private var loaded = false
 
     var body: some View {
@@ -72,8 +73,8 @@ struct ImageSizeDialog: View {
                     GridRow {
                         LabeledNumberField(label: "Resolution", value: Binding(get: { resolution }, set: { r in
                             // With resampling, physical units keep their print size; otherwise pixels stay.
-                            if resample && unit.isPhysical {
-                                width = max(1, (width * r / resolution).rounded()); height = max(1, (height * r / resolution).rounded())
+                            if resample {
+                                (width, height) = scaling.size(width, height, from: resolution, to: r, unit: unit) { max(1, $0.rounded()) }
                             }
                             resolution = r
                         }), range: 1...10000, precision: 2, unit: "ppi", width: 110)

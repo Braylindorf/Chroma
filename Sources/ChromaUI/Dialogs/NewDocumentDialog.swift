@@ -29,6 +29,7 @@ struct NewDocumentDialog: View {
     @State private var colorMode: ColorMode = .rgb
     @State private var bitDepth: BitDepth = .eight
     @State private var creationError: String?
+    @State private var scaling = ResolutionScaling()
     /// The chosen profile (a catalog entry ID, or a template's own profile listed under Other Files). Nil until
     /// the dialog appears, then always one the gate allows for the mode and depth.
     @State private var profileID: String?
@@ -388,7 +389,7 @@ struct NewDocumentDialog: View {
     private func setResolution(_ ppi: Double) {
         let new = clamp(ppi, 1, 10_000)
         guard new != resolution else { return }
-        (width, height) = NewDocumentSummary.pixels(width, height, from: resolution, to: new, unit: unit)
+        (width, height) = scaling.size(width, height, from: resolution, to: new, unit: unit) { clamp($0, 1, maxDocumentSide) }
         resolution = new
     }
 
@@ -549,14 +550,6 @@ struct NewDocumentSummary {
         case .cmyk: 4
         }
         return w * h * (channels + (alpha ? 1 : 0)) * Int64(depth.rawValue) / 8
-    }
-
-    /// The pixel size after a resolution change: a physical size is kept (more pixels at a higher resolution);
-    /// a size in pixels keeps its pixels.
-    static func pixels(_ w: Double, _ h: Double, from old: Double, to new: Double, unit: LengthUnit) -> (Double, Double) {
-        guard unit.isPhysical, old > 0 else { return (w, h) }
-        let scale = new / old
-        return (clamp(w * scale, 1, maxDocumentSide), clamp(h * scale, 1, maxDocumentSide))
     }
 
     /// Whether the settings `a` match template `t` to the pixel (built-ins: size and resolution; saved: every setting).
