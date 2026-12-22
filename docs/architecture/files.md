@@ -271,6 +271,9 @@ Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
 It writes 1041 whenever the flag is set, so both resources can coexist.
 
+The reader skips short optional resolution, lighting, effect visibility and untagged resources. Layer and global
+tagged blocks can omit their final padding. Each declared payload must still fit inside its enclosing section.
+
 [`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
 for a .psb destination or either side over 30,000 pixels. It checks a matching composite, dimensions up
 to 300,000 per side and a representable signed layer-record count. PSD uses 32-bit section lengths

@@ -67,7 +67,9 @@ enum PSDStructure {
                                          "FMsk", "lnk2", "FEid", "FXid", "PxSD", "lnk3", "lnkE"]
             let length = try signature == "8B64" || large && longKeys.contains(key) ? source.u64() : source.u32()
             let block = try source.section(length)
-            try source.skip((alignment - length % alignment) % alignment)
+            // Some writers omit the final padding at the end of the enclosing section.
+            let padding = (alignment - length % alignment) % alignment
+            try source.skip(min(padding, source.remaining))
             return (key, block)
         }
         return nil

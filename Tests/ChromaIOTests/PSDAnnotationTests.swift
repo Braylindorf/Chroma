@@ -170,6 +170,26 @@ import Testing
         #expect(read.activePathID == read.workPath?.id)
     }
 
+    @Test(arguments: [UInt16(1005), 1037, 1041, 1042, 1049])
+    func shortFixedResourcePreservesDefaultsAndNextResource(id: UInt16) throws {
+        let length = id == 1005 ? 10 : (id == 1041 || id == 1042 ? 0 : 2)
+        let resources = irb(id, Data(repeating: 255, count: length)) + irb(1038, fixedSampler(version: 1))
+        let document = try readPSD(resources: resources)
+        #expect(document.resolution == 72)
+        #expect(document.globalLight == GlobalLight())
+        #expect(document.colorSamplers.count == 1)
+        #expect(document.activeLayer?.raster != nil)
+    }
+
+    @Test func missingFinalTagPaddingDoesNotHideTheComposite() throws {
+        // Empty layer info and global mask, then an odd-sized block without its alignment bytes.
+        let header = binary(UInt32(0), 0) + Data("8BIMtest".utf8) + binary(UInt32(1))
+        let document = try readPSD(resources: Data(), layerSection: header + Data([42]))
+        #expect(document.activeLayer?.raster != nil)
+        // The body itself must still fit inside the layer section.
+        #expect(throws: IOError.self) { try readPSD(resources: Data(), layerSection: header) }
+    }
+
     @Test func ignoresDamagedOptionalResourcePayloads() throws {
         let length = binary(UInt16(0), 1) + Data(count: 22)
         let knot = binary(UInt16(2)) + Data(count: 24)
@@ -281,14 +301,14 @@ import Testing
         return fields
     }
 
-    private func readPSD(resources: Data) throws -> Document {
+    private func readPSD(resources: Data, layerSection: Data = Data()) throws -> Document {
         var file = Data("8BPS".utf8) + binary(UInt16(1)) + Data(count: 6)
         file.append(binary(UInt16(3)))
         file.append(binary(UInt32(20), 32))
         file.append(binary(UInt16(8), 3))
         file.appendBE(UInt32(0))
         try file.appendSized(resources)
-        file.appendBE(UInt32(0)) // No layers.
+        try file.appendSized(layerSection)
         file.appendBE(UInt16(0)) // Uncompressed RGB composite.
         file.append(Data(count: 20 * 32 * 3))
         return try PSDReader.read(file)
