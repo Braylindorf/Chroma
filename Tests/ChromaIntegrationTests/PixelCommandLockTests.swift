@@ -64,7 +64,24 @@ import Testing
         #expect(session.document.selection == nil)
     }
 
-    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], Command.allCases)
+    @Test func aCutThatCannotCopyLeavesTheLayerAndUndoAlone() throws {
+        _ = NSApplication.shared
+        let layer = Layer.pixels("Source", buffer: PixelBuffer(width: 4, height: 4, fill: .white), format: .rgba8)
+        var document = Document(size: size, layers: [layer])
+        document.selection = Selection(size: size) // An empty copy area makes PixelOps.copy fail.
+        let session = makeSession(document)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("Previous", forType: .string)
+        try #require(session.availability.cutPixels == nil)
+        let entry = session.history.current.id
+        session.cut(to: board)
+        #expect(session.history.current.id == entry)
+        #expect(session.document.layer(layer.id)?.raster?.surface.storageRevision == layer.raster?.surface.storageRevision)
+        #expect(board.string(forType: .string) == "Previous")
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f], Command.allCases)
     func rgb(format: PixelFormat, command: Command) throws {
         _ = NSApplication.shared
         for locks: LayerLocks in [[], .transparency, .pixels] {
@@ -89,6 +106,9 @@ import Testing
             #expect(session.document.layers.count == (command == .layerViaCut && locks.isEmpty ? 3 : 2))
             if command == .cut, locks.isEmpty {
                 #expect(pasteboard.data(forType: .png) != nil)
+                #expect(session.history.current.name == "Cut")
+                session.undo()
+                #expect(session.document.layer(layer.id)?.raster?.pixel(atDocument: point).w == 1)
             } else {
                 #expect(pasteboard.string(forType: .string) == "Before Cut")
             }
