@@ -1,5 +1,5 @@
 import ChromaCore
-import ChromaIO
+@testable import ChromaIO
 import Foundation
 import Testing
 
@@ -28,6 +28,26 @@ import Testing
         let raster = try #require(loaded.layer(id)?.inkRaster)
         #expect(raster.offset == IntPoint(x: -1, y: 0))
         for i in values.indices { #expect(raster.sample(at: IntPoint(x: 253+i, y: 0)) == values[i]) }
+    }
+
+    @Test(arguments: CMYKFormat.allCases)
+    func opaqueTIFFStillNeedsAnAlphaPlane(format: CMYKFormat) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("opaque.tiff")
+            try TIFFStripWriter.write(size: IntSize(width: 1, height: 1), colors: 4, alpha: false,
+                                      depth: format.depth.rawValue, photometric: 5, profile: nil,
+                                      resolution: 72, compression: .none, to: url) { emit in
+                try emit(Data(count: 4 * format.sampleBytes), true)
+            }
+            let opened = try RasterIO.$maximumRasterBytes.withValue(format.byteCount) { try RasterIO.read(url) }
+            #expect(opened.inkFormat == format)
+            try RasterIO.$maximumRasterBytes.withValue(format.byteCount - 1) {
+                do {
+                    _ = try RasterIO.read(url)
+                    Issue.record("Opened a CMYK tile without room for its alpha plane")
+                } catch IOError.tooLarge {}
+            }
+        }
     }
 
     @Test(arguments: CMYKFormat.allCases)

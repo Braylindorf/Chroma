@@ -7,6 +7,14 @@ import UniformTypeIdentifiers
 @testable import ChromaIO
 
 @Suite struct RasterIOTests {
+    @Test func largeFrameFitsOnlyAtEightBits() throws {
+        let frame = IntSize(width: 14_204, height: 10_652)
+        try RasterIO.checkStorage(frame, bytesPerPixel: PixelFormat.rgba8.bytesPerPixel)
+        for format in [PixelFormat.rgba16u, .rgba32f] {
+            #expect(throws: IOError.self) { try RasterIO.checkStorage(frame, bytesPerPixel: format.bytesPerPixel) }
+        }
+    }
+
     @Test(arguments: [ExportFormat.png, .jpeg, .tiff, .bmp, .gif])
     func exportThenImport(format: ExportFormat) throws {
         let color = RGBA(r: 0.18, g: 0.52, b: 0.81)

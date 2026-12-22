@@ -7,6 +7,17 @@ import PrismColorCore
 import Testing
 
 struct LabImageTransferTests {
+    @Test func placingLabTIFFCountsFloatTiles() throws {
+        let data = tiff(SIMD3(32768, 0, 0))
+        let transfer = LabImageTransfer(destination: .sRGB, settings: .init())
+        try RasterIO.$maximumRasterBytes.withValue(Tile.size * Tile.size * 8) {
+            do {
+                _ = try RasterIO.readTransferImage(data, labTransfer: transfer)
+                Issue.record("Placed a Float32 tile with only enough space for RGBA16U")
+            } catch IOError.tooLarge {}
+        }
+    }
+
     @Test func placesPSDAndTIFFUsingTheLabDeviceReference() throws {
         let entry = try #require(ProfileCatalog.entry(id: "rgb.srgb.linear"))
         let profile = try WorkingColorProfile(bytes: entry.generatedProfile().bytes, origin: .assigned)

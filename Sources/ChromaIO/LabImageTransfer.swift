@@ -53,6 +53,8 @@ struct LabImageTransfer {
     }
 
     func decodedTIFF(_ image: CGImage, orientation: Int, photometric: Int) throws -> Document {
+        let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
+        try RasterIO.checkStorage(size, bytesPerPixel: PixelFormat.rgba32f.bytesPerPixel)
         let bits = image.bitsPerComponent
         let sampleBytes = bits / 8
         let alpha = image.alphaInfo
@@ -67,7 +69,6 @@ struct LabImageTransfer {
               bytes.count / image.bytesPerRow >= image.height else {
             throw IOError.unsupportedFormat("this Lab TIFF sample layout")
         }
-        let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
         let order = image.bitmapInfo.intersection(.byteOrderMask)
         let little = order == .byteOrder16Little
         let encoding: LabEncoding = photometric == 8 ? .tiffCIELab : .tiffICCLab

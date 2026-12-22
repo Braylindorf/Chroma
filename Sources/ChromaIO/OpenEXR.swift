@@ -118,9 +118,9 @@ enum OpenEXR {
               let image = CGImageSourceCreateImageAtIndex(source, 0, options),
               image.width == header.size.width, image.height == header.size.height,
               image.bitsPerComponent >= 16, image.bitmapInfo.contains(.floatComponents),
-              let surface = ImageTiles.decodedSamples(image, size: header.size, orientation: 1, format: .rgba32f,
-                                                       preserveClipboardPrecision: !header.hasFullSamples,
-                                                       associatedProviderSamples: true),
+              let surface = try ImageTiles.decodedSamples(image, size: header.size, orientation: 1, format: .rgba32f,
+                                                          preserveClipboardPrecision: !header.hasFullSamples,
+                                                          associatedProviderSamples: true),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
             throw IOError.corrupt("could not decode the OpenEXR pixels at their original precision")
         }

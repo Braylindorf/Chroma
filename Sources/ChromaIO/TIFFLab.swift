@@ -57,8 +57,8 @@ enum TIFFLab {
         let planar = wide ? try Planar16TIFF.alpha(in: data, size: .init(width: image.width, height: image.height),
                                                   gray: false, page: directory, unassociated: associated) : nil
         guard extra == nil || planar != nil || [.first, .last].contains(image.alphaInfo),
-              var surface = ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format,
-                                                  planarAlpha: planar) else {
+              var surface = try ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format,
+                                                          planarAlpha: planar) else {
             throw IOError.unsupportedFormat("Lab TIFF without accessible straight sample codes")
         }
 

@@ -43,10 +43,11 @@ enum ImageTiles {
         let opaque = ![.premultipliedFirst, .premultipliedLast, .first, .last, .alphaOnly].contains(image.alphaInfo)
         let size = orientedSize(width: width, height: height, orientation: orientation)
         if image.colorSpace == colorSpace, image.decode == nil,
-           let direct = decodedSamples(image, size: size, orientation: orientation, format: format) {
+           let direct = try decodedSamples(image, size: size, orientation: orientation, format: format) {
             return direct
         }
 
+        try RasterIO.checkStorage(size, bytesPerPixel: bpp)
         let bitmapInfo: UInt32 = switch format {
         case .rgba8:
             (opaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -75,7 +76,8 @@ enum ImageTiles {
     static func decodedSamples(_ image: CGImage, size: IntSize, orientation: Int, format: ChromaCore.PixelFormat,
                                preserveClipboardPrecision: Bool = false,
                                planarAlpha: Planar16TIFF.Alpha? = nil,
-                               associatedProviderSamples: Bool = false) -> TiledSurface? {
+                               associatedProviderSamples: Bool = false) throws -> TiledSurface? {
+        try RasterIO.checkStorage(size, bytesPerPixel: format.bytesPerPixel)
         let colorCount: Int
         switch image.colorSpace?.model {
         case .rgb: colorCount = 3
