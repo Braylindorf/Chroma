@@ -23,9 +23,8 @@ public enum TextRenderer {
     package static func render(_ text: TextContent, colorSpace: CGColorSpace, format: PixelFormat,
                                retaining baseline: RasterContent?) -> RasterContent {
         let space = format == .rgba32f ? VectorDrawing.float32DrawingSpace(colorSpace) : colorSpace
-        guard let drawing = drawing(text, colorSpace: space) else { return RasterContent(format: format) }
-        let r = IntRect(enclosing: drawing.bounds).insetBy(dx: -pad, dy: -pad)
-        guard r.width > 0, r.height > 0, r.width <= maxSide, r.height <= maxSide else { return RasterContent(format: format) }
+        guard let drawing = drawing(text, colorSpace: space),
+              let r = drawing.rasterBounds(padding: pad) else { return RasterContent(format: format) }
         if format == .rgba16u {
             return Exact16VectorRasterizer.render(in: r, colorSpace: colorSpace, retaining: baseline, drawing.draw)
                 ?? baseline ?? RasterContent(format: format)

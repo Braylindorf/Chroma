@@ -35,14 +35,7 @@ public enum ShapeRenderer {
                                       maximumArea: Int = .max) -> RasterContent? {
         let space = format == .rgba32f ? VectorDrawing.float32DrawingSpace(colorSpace) : colorSpace
         guard let drawing = drawing(shape, colorSpace: space) else { return RasterContent(format: format) }
-        let bounds = drawing.bounds
-        guard bounds.width <= CGFloat(TextRenderer.maxSide), bounds.height <= CGFloat(TextRenderer.maxSide),
-              abs(bounds.minX) <= CGFloat(Int32.max), abs(bounds.minY) <= CGFloat(Int32.max) else {
-            return nil
-        }
-        let r = IntRect(enclosing: bounds).insetBy(dx: -1, dy: -1)
-        guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide,
-              r.area <= maximumArea else { return nil }
+        guard let r = drawing.rasterBounds(padding: 1), r.area <= maximumArea else { return nil }
         if format == .rgba16u {
             return Exact16VectorRasterizer.render(in: r, colorSpace: colorSpace, retaining: baseline, drawing.draw)
                 ?? baseline

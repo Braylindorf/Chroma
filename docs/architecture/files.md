@@ -235,6 +235,10 @@ in place, and the file it points to is replaced. A hard link to the old file kee
 children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects
 invalid geometry or nesting.
 
+The manifest has no checksum, so the reader checks every number that later code does arithmetic with. A canvas or mask
+position out of range fails the open. A slice out of range, a selection of another canvas size and an unusable
+resolution are left out, because the artwork is intact without them.
+
 ### Compatibility names and numbers
 
 Keep existing wire values when adding a case. Old manifests, projects, templates, preferences, shaders

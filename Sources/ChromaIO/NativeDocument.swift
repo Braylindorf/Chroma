@@ -359,8 +359,16 @@ private struct Manifest: Codable {
         }
     }
 
+    /// A 300,000 pixel square. The sides may be longer: files written before the size limit can have one.
+    private static let largestArea = 300_000 * 300_000
+
+    private var bounds: IntRect { IntRect(origin: .zero, size: size) }
+
     func document(read: NativeChunks.Reader, version: Int, features: Set<String>) throws -> Document {
         guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
+        guard bounds.fitsTileGrid, size.width <= Self.largestArea / size.height else {
+            throw IOError.corrupt("invalid Chroma document dimensions")
+        }
         if workPath != nil || paths != nil { try validatePaths(features: features) }
         if patterns != nil {
             guard features.contains(NativeDocument.patternFillsFeature)
@@ -375,6 +383,8 @@ private struct Manifest: Codable {
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
             throw IOError.corrupt("missing working color profile")
         }
+        // The artwork is intact without its print size.
+        let resolution = resolution > 0 && resolution <= 1_000_000 ? resolution : 72
         var document = Document(size: size, resolution: resolution, workingProfile: profile,
                                 pixelFormat: read.promotesAdditiveSixteen ? .rgba16u : storedFormat,
                                 layers: restored, background: nil)
@@ -418,7 +428,8 @@ private struct Manifest: Codable {
         } else if document.colorMode == .cmyk || document.allLayers.contains(where: { $0.inkRaster != nil }) {
             throw IOError.unsupportedFormat("CMYK data without a native CMYK profile and raster layout")
         }
-        document.selection = try selection.map { try Selection(mask: $0.buffer(read: read)) }
+        // A selection of another canvas can't be used, and the artwork is intact without it.
+        document.selection = try selection.flatMap { $0.size == size ? try Selection(mask: $0.buffer(read: read)) : nil }
         document.activeLayerID = activeLayerID
         document.selectedLayerIDs = selectedLayerIDs
         document.guides = guides
@@ -789,6 +800,7 @@ private struct StoredMask: Codable {
     }
 
     func mask(read: NativeChunks.Reader) throws -> LayerMask {
+        try StoredRaster.validate(offset: origin)
         var mask = LayerMask(size: .zero, fill: defaultValue, origin: origin)
         switch (buffer, wordBuffer) {
         case (let bytes?, nil):

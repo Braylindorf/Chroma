@@ -88,7 +88,7 @@ private struct DocumentInfo: View {
     var body: some View {
         let d = session.layerRows.document
         HStack(spacing: 0) {
-            Text("\(d.size.width) × \(d.size.height) px · \(Int(d.resolution)) ppi")
+            Text("\(d.size.width) × \(d.size.height) px · \(NumberText.format(d.resolution, precision: 0)) ppi")
             if !d.profile.label.isEmpty {
                 Text(" · ")
                 ProfileFactMenu(facts: d.profile)

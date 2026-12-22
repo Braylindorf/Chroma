@@ -31,7 +31,7 @@ enum SliderScale: Equatable {
 /// Formats numbers for fields: fixed decimals, trailing zeros trimmed.
 enum NumberText {
     static func format(_ v: Double, precision: Int) -> String {
-        if precision <= 0 { return String(Int(v.rounded())) }
+        if precision <= 0 { return Int(exactly: v.rounded()).map(String.init) ?? String(format: "%.0f", v) }
         var s = String(format: "%.\(precision)f", v)
         while s.contains("."), s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }

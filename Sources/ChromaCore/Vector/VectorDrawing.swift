@@ -14,6 +14,16 @@ package struct VectorDrawing {
         }
     }
 
+    /// The pixels the drawing covers with `padding` around them, or nil when they can't be a raster.
+    func rasterBounds(padding: Int) -> IntRect? {
+        let side = CGFloat(TextRenderer.maxSide), reach = CGFloat(Int32.max)
+        // Converting coordinates outside the integer range traps, so they are checked first.
+        guard bounds.width <= side, bounds.height <= side, abs(bounds.minX) <= reach, abs(bounds.minY) <= reach else { return nil }
+        let r = IntRect(enclosing: bounds).insetBy(dx: -padding, dy: -padding)
+        guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide else { return nil }
+        return r
+    }
+
     /// Renders a bounded region in the destination grid. The transform maps document
     /// coordinates (including any layer transform) into that grid's coordinates.
     package func pixels(in region: IntRect, colorSpace: CGColorSpace,

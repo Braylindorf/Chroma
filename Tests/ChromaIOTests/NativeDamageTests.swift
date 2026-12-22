@@ -1,0 +1,107 @@
+import ChromaCore
+@testable import ChromaIO
+import CoreGraphics
+import Foundation
+import Testing
+
+/// A `.chroma` file with a number that no save writes is refused, or opens without the damaged part. It never traps.
+@Suite struct NativeDamageTests {
+    private static let size = IntSize(width: 40, height: 30)
+
+    private func document() -> Document {
+        var buffer = PixelBuffer(width: 40, height: 30)
+        buffer.fill(RGBA(r: 1, g: 0, b: 0))
+        var layer = Layer.pixels("Paint", buffer: buffer, at: .zero, format: .rgba8)
+        layer.mask = LayerMask(size: Self.size, fill: 200)
+        var doc = Document(size: Self.size, layers: [layer])
+        doc.slices = [Slice(rect: IntRect(x: 0, y: 0, width: 20, height: 10)), Slice(rect: IntRect(x: 20, y: 0, width: 20, height: 10))]
+        var selection = GrayBuffer(size: Self.size)
+        for i in 0..<100 { selection.data[i] = 255 }
+        doc.selection = Selection(mask: selection)
+        return doc
+    }
+
+    /// Writes the document, changes its manifest and reads it back.
+    private func reading(_ change: (inout [String: Any]) throws -> Void) throws -> Document {
+        var read: Document?
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("a.chroma")
+            try DocumentIO.writeNative(document(), to: url)
+            let bytes = try Data(contentsOf: url)
+            var manifest = try NativeAnnotationsTests.manifest(url)
+            try change(&manifest)
+            let json = try JSONSerialization.data(withJSONObject: manifest)
+            var reader = ByteReader(bytes)
+            try reader.skip(12)
+            let offset = try reader.u64(), length = try reader.u64()
+            var data = Data(bytes.prefix(20))
+            data.appendBE(UInt64(json.count))
+            data.append(bytes[28..<offset])
+            data.append(json)
+            data.append(bytes[(offset + length)...])
+            read = try NativeDocument.read(data)
+        }
+        return try #require(read)
+    }
+
+    private func isRefused(_ change: (inout [String: Any]) throws -> Void) throws -> Bool {
+        do {
+            _ = try reading(change)
+            return false
+        } catch IOError.corrupt { return true }
+    }
+
+    @Test func anUnchangedManifestReads() throws {
+        let read = try reading { _ in }
+        #expect(read.slices.count == 2 && read.selection != nil && read.layers.first?.mask != nil)
+    }
+
+    @Test(arguments: [(4_000_000_000, 4_000_000_000), (Int.max, 1), (-1, 5), (500_000_000, 500_000_000)])
+    func aCanvasOutOfRangeIsRefused(_ width: Int, _ height: Int) throws {
+        #expect(try isRefused { $0["size"] = ["width": width, "height": height] })
+    }
+
+    @Test func aMaskOutOfRangeIsRefused() throws {
+        #expect(try isRefused { manifest in
+            var layers = try #require(manifest["layers"] as? [[String: Any]])
+            var mask = try #require(layers[0]["mask"] as? [String: Any])
+            mask["origin"] = ["x": Int.max - 1, "y": 0]
+            layers[0]["mask"] = mask
+            manifest["layers"] = layers
+        })
+    }
+
+    @Test(arguments: [["x": Int.max, "y": 0, "width": 10, "height": 10], ["x": 0, "y": 0, "width": 10, "height": Int.max],
+                      ["x": 0, "y": Int.min, "width": 10, "height": 10], ["x": 0, "y": 0, "width": -10, "height": 10]])
+    func aSliceOutOfRangeIsLeftOut(_ rect: [String: Int]) throws {
+        let read = try reading { manifest in
+            var slices = try #require(manifest["slices"] as? [[String: Any]])
+            slices[0]["rect"] = rect
+            manifest["slices"] = slices
+        }
+        #expect(read.slices.map(\.rect) == [IntRect(x: 20, y: 0, width: 20, height: 10)])
+    }
+
+    @Test(arguments: [1e30, 0, -72])
+    func anUnusableResolutionFallsBack(_ resolution: Double) throws {
+        #expect(try reading { $0["resolution"] = resolution }.resolution == 72)
+    }
+
+    @Test func aSelectionOfAnotherCanvasIsLeftOut() throws {
+        let read = try reading { manifest in
+            var selection = try #require(manifest["selection"] as? [String: Any])
+            selection["size"] = ["width": 30, "height": 40]
+            manifest["selection"] = selection
+        }
+        #expect(read.selection == nil && read.layers.count == 1)
+    }
+
+    /// Text placed where no raster can be draws nothing.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f])
+    func textOutOfRangeDrawsNothing(_ format: PixelFormat) {
+        for point in [CGPoint(x: 1e19, y: 0), CGPoint(x: 0, y: -1e19), CGPoint(x: 4e9, y: 0)] {
+            let text = TextContent(string: "Far", origin: point)
+            #expect(TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace, format: format).surface.tiles.isEmpty)
+        }
+    }
+}

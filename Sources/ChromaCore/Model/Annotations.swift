@@ -114,6 +114,7 @@ public extension Document {
             $0.x.isFinite && $0.y.isFinite && canvas.contains($0.location)
         }.prefix(ColorSampler.limit))
         slices = slices.compactMap { slice in
+            guard slice.rect.fitsTileGrid else { return nil }
             let clipped = slice.rect.intersection(bounds)
             guard !clipped.isEmpty else { return nil }
             var out = slice

@@ -377,7 +377,7 @@ private struct TypeSizeControls: View {
         let automatic = TypeSizing.automaticSize(for: doc.size)
         let size = TypeSizing.newTextSize(options, canvas: doc.size)
         let points = TypeSizing.points(fromPixels: size, resolution: doc.resolution)
-        let ppi = Int(doc.resolution.rounded())
+        let ppi = NumberText.format(doc.resolution, precision: 0)
         ScrubField(label: "Size", value: Binding(get: { size }, set: { session.options.vector.fontSize = $0 }),
                    range: 1...2000, unit: "px", precision: 0,
                    help: "Size of new type in document pixels (\(points.formatted(.number.precision(.fractionLength(0...1)))) pt at \(ppi) ppi)")

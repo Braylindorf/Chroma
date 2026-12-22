@@ -47,6 +47,13 @@ public struct IntRect: Hashable, Codable, Sendable, CustomStringConvertible {
 
     public static let zero = IntRect(x: 0, y: 0, width: 0, height: 0)
 
+    /// Not empty, and small and near enough for the compositor's signed grid coordinates. Rectangles read from a file
+    /// are checked with this before any arithmetic, which would trap on overflow.
+    package var fitsTileGrid: Bool {
+        let safe = Int(Int32.max) / 4
+        return (-safe...safe).contains(x) && (-safe...safe).contains(y) && (1...safe).contains(width) && (1...safe).contains(height)
+    }
+
     public var origin: IntPoint { IntPoint(x: x, y: y) }
     public var size: IntSize { IntSize(width: width, height: height) }
     public var minX: Int { x }
