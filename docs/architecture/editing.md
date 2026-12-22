@@ -205,7 +205,7 @@ or target raster’s format.
   quarter turns move a mask of any size. Resampling writes at most 67,108,864 word samples or 1 GiB of byte samples
   (`ImageOps.canMapMask`). A geometry edit that needs a larger mask stops before publication, so a stale mask cannot
   remain over moved pixels. Trim finds its bounds from
-  the Float32 CPU composite before cropping the native pixels and masks.
+  the Float32 CPU composite, reading inward from each edge on every core and only where a layer can have pixels, before cropping the native pixels and masks.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and
   mask word through undo and redo.

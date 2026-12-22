@@ -18,6 +18,22 @@ package struct CPUComposite: Sendable {
         return SIMD4(luma, luma, luma, color.w)
     }
 
+    /// Where the composite can have coverage. Everything outside is transparent. Clipped layers and adjustments add none.
+    package func coveredBounds(in canvas: IntRect) -> IntRect { Self.coveredBounds(stack, in: canvas) }
+
+    private static func coveredBounds(_ stack: [Chain], in area: IntRect) -> IntRect {
+        stack.reduce(nil as IntRect?) { result, chain in
+            let covered: IntRect = switch chain.base.content {
+            case .raster(_, let bounds): bounds.intersection(area)
+            case .solid, .gradient, .pattern: area
+            case .adjustment: .zero
+            case .group(let children): coveredBounds(children, in: area)
+            case .artboard(let board, _): board.rect.intersection(area)
+            }
+            return covered.isEmpty ? result : result.union(covered)
+        } ?? .zero
+    }
+
     private struct Chain: Sendable {
         let base: Node
         let clips: [Node]
