@@ -52,7 +52,9 @@ struct ImageSizeDialog: View {
     var body: some View {
         let doc = session.snapshot
         let ow = Double(doc.size.width), oh = Double(doc.size.height)
-        DialogFrame(title: "Image Size", width: 420, onOK: ok, onCancel: { close() }) {
+        let size = resample ? IntSize(width: Int(width), height: Int(height)) : doc.size
+        let invalid = loaded ? DocumentSizeLimit.reason(size, in: doc) : nil
+        DialogFrame(title: "Image Size", okDisabledReason: invalid, width: 420, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 FactRow(label: "Current", value: "\(doc.size.width) × \(doc.size.height) px · \(NumberText.format(doc.resolution, precision: 2)) ppi")
                 Grid(alignment: .leading, horizontalSpacing: Theme.space3, verticalSpacing: Theme.space2) {
@@ -96,6 +98,7 @@ struct ImageSizeDialog: View {
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                     .disabled(because: resample ? nil : "Turn on Resample to choose a method.")
                 }
+                if let invalid { InlineError(text: invalid) }
                 FactRow(label: "New size", value: "\(Int(width)) × \(Int(height)) px · \(memory(Int(width), Int(height), format: doc.pixelFormat))")
             }
         }
@@ -133,7 +136,8 @@ struct CanvasSizeDialog: View {
         let doc = session.snapshot
         let ow = Double(doc.size.width), oh = Double(doc.size.height)
         let newW = relative ? ow + width : width, newH = relative ? oh + height : height
-        let invalid = newW < 1 || newH < 1 ? "The canvas must be at least 1 pixel each way." : nil
+        let invalid = newW < 1 || newH < 1 ? "The canvas must be at least 1 pixel each way."
+            : DocumentSizeLimit.reason(IntSize(width: Int(newW), height: Int(newH)), in: doc)
         DialogFrame(title: "Canvas Size", okDisabledReason: invalid, width: 440, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 FactRow(label: "Current", value: "\(doc.size.width) × \(doc.size.height) px")

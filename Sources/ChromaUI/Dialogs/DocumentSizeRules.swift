@@ -25,3 +25,47 @@ struct ResolutionScaling {
         return (scaled.width, scaled.height)
     }
 }
+
+/// The sizes that New Document, Image Size and Canvas Size may give a document.
+enum DocumentSizeLimit {
+    struct Refusal: LocalizedError { var errorDescription: String? }
+
+    /// Why a document can't have `size` (nil: it can). One flat copy of its pixels has to fit in `memory`, because
+    /// resampling, flattening and most exports make one. A document that is already over a limit may keep its size or
+    /// get smaller.
+    static func reason(_ size: IntSize, bytesPerPixel: Int, from current: IntSize = .zero,
+                       memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> String? {
+        guard size.width > 0, size.height > 0 else { return "The document must be at least 1 pixel each way." }
+        let side = Int(maxDocumentSide)
+        guard size.width <= max(side, current.width), size.height <= max(side, current.height) else {
+            return "The document can be at most \(side.formatted()) pixels each way."
+        }
+        let area = size.width.multipliedReportingOverflow(by: size.height)
+        if !area.overflow, area.partialValue <= current.width * current.height { return nil }
+        let bytes = area.partialValue.multipliedReportingOverflow(by: bytesPerPixel)
+        guard !area.overflow, !bytes.overflow else { return "That size is too large for this Mac's memory." }
+        guard UInt64(bytes.partialValue) > memory else { return nil }
+        func text(_ count: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .memory) }
+        return "That size needs \(text(UInt64(bytes.partialValue))) for its pixels. This Mac has \(text(memory)) of memory."
+    }
+
+    static func reason(_ size: IntSize, in document: Document) -> String? {
+        reason(size, bytesPerPixel: document.bytesPerPixel, from: document.size)
+    }
+
+    static func reason(_ spec: NewDocumentSpec) -> String? {
+        let depth = spec.colorMode.clampedDepth(spec.bitDepth)
+        let bytes = spec.colorMode == .cmyk ? (depth == .sixteen ? CMYKFormat.cmyk16 : .cmyk8).bytesPerPixel
+            : spec.colorMode.pixelFormat(for: depth).bytesPerPixel
+        return reason(spec.size, bytesPerPixel: bytes)
+    }
+}
+
+private extension CMYKFormat {
+    /// Four inks and an alpha.
+    var bytesPerPixel: Int { 5 * sampleBytes }
+}
+
+private extension Document {
+    var bytesPerPixel: Int { inkFormat?.bytesPerPixel ?? pixelFormat.bytesPerPixel }
+}

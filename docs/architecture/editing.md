@@ -187,6 +187,9 @@ or target raster’s format.
   Writeback retains hidden RGB when coverage rounds to zero and projects
   edited Gray pixels through the working profile before encoding. The deterministic references
   check word-mask and raster outputs within one UInt16 code.
+- Image Size, Canvas Size and New Document share `DocumentSizeLimit`: at most 300,000 pixels each way, and one flat copy
+  of the pixels has to fit in the Mac's memory. The dialogs turn off OK with its reason, and the session and
+  `AppModel.createDocument` ask it again.
 - Image Size maps exact raster planes and word masks with the inverse pixel-center mapping in
   `ImageResampler`. Nearest neighbor carries the selected straight sample and weights its alpha
   by the footprint coverage. Bilinear and clamped Catmull–Rom bicubic filter associated Float32

@@ -115,6 +115,13 @@ struct NewDocumentDialog: View {
         return ProfileGate.decide(option, action: profileAction, subject: profileSubject).detail
     }
 
+    /// Why Create is off because of the size, if it is.
+    private var sizeProblem: String? {
+        let t = current
+        return DocumentSizeLimit.reason(NewDocumentSpec(name: "", size: IntSize(width: t.width, height: t.height),
+                                                        colorMode: colorMode, bitDepth: bitDepth))
+    }
+
     /// The settings as a template (Save as Template, footer summary, matching).
     private var current: DocumentTemplate {
         var template = DocumentTemplate(name: trimmedName, exactWidth: width, exactHeight: height, resolution: resolution, unit: unit,
@@ -329,7 +336,7 @@ struct NewDocumentDialog: View {
                 }
                 .buttonStyle(ChromaButtonStyle(.primary))
                 .keyboardShortcut(.defaultAction)
-                .disabled(because: trimmedName.isEmpty ? "Name the document first." : profileProblem)
+                .disabled(because: trimmedName.isEmpty ? "Name the document first." : profileProblem ?? sizeProblem)
             }
         }
     }
@@ -479,7 +486,7 @@ struct NewDocumentDialog: View {
 
     private func create() {
         guard !trimmedName.isEmpty else { return }
-        if let problem = profileProblem { creationError = problem; return }
+        if let problem = profileProblem ?? sizeProblem { creationError = problem; return }
         let t = current
         let spec = NewDocumentSpec(name: trimmedName, size: IntSize(width: t.width, height: t.height),
                                    resolution: resolution, workingProfile: workingProfile,

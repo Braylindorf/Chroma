@@ -173,6 +173,11 @@ public final class AppModel {
 
     @discardableResult
     public func createDocument(_ spec: NewDocumentSpec) -> EditorSession {
+        if let reason = DocumentSizeLimit.reason(spec) {
+            let target = activeSession ?? startSession
+            target.showMessage(reason)
+            return target
+        }
         if spec.colorMode == .cmyk {
             do { return try createInkDocument(spec, profile: defaultInkProfile(depth: spec.bitDepth)) }
             catch {

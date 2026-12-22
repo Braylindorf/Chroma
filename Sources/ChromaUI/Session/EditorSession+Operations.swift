@@ -913,6 +913,7 @@ public extension EditorSession {
         endPreviewIfNeeded()
         endPendingToolEdits()
         guard size != document.size || resolution != document.resolution else { return }
+        if let reason = DocumentSizeLimit.reason(size, in: document) { showMessage(reason); return }
         let resized = ImageOps.resizeImage(document, to: size, interpolation: interpolation, resolution: resolution)
         guard resized.size == size else {
             showMessage("Image Size exceeds the supported raster or mask dimensions.")

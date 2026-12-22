@@ -180,6 +180,7 @@ extension EditorSession {
 extension AppModel {
     @discardableResult
     func createInkDocument(_ spec: NewDocumentSpec, profile: CMYKProfile) throws -> EditorSession {
+        if let reason = DocumentSizeLimit.reason(spec) { throw DocumentSizeLimit.Refusal(errorDescription: reason) }
         let format: CMYKFormat = spec.bitDepth == .sixteen ? .cmyk16 : .cmyk8
         let background: CMYKSample?
         switch spec.background {
