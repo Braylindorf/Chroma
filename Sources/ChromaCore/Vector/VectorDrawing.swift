@@ -47,14 +47,31 @@ package struct VectorDrawing {
         return CGColorSpaceCreateExtended(space) ?? CGColorSpace(name: CGColorSpace.extendedSRGB) ?? space
     }
 
+    /// Draws half-float bands and packs each into tiles of `format`, so a large drawing never needs all its pixels at once.
+    /// Quartz rounds edge coverage per drawing, so a few edge pixels can differ by a code or two from a single drawing.
+    func rasterizing(in rect: IntRect, colorSpace: CGColorSpace, format: PixelFormat) -> RasterContent? {
+        var raster = RasterContent(format: format, at: rect.origin)
+        for band in Self.bands(of: rect, bytesPerPixel: PixelBuffer.bytesPerPixel) {
+            guard let pixels = pixels(in: band, colorSpace: colorSpace) else { return nil }
+            raster.write(pixels, atDocument: band.origin)
+        }
+        raster.surface.prune()
+        return raster
+    }
+
+    /// Bands of about 16 MB, in whole rows of tiles where a row of tiles fits.
+    static func bands(of rect: IntRect, bytesPerPixel: Int) -> [IntRect] {
+        let rowBudget = max(1, (16 << 20) / (rect.width * bytesPerPixel))
+        let step = rowBudget >= Tile.size ? (rowBudget / Tile.size) * Tile.size : rowBudget
+        return stride(from: rect.minY, to: rect.maxY, by: step).map {
+            IntRect(x: rect.x, y: $0, width: rect.width, height: min(step, rect.maxY - $0))
+        }
+    }
+
     /// Draws into associated Float32 and copies the borrowed rows straight into native tiles.
     func rasterizingFloat32(in rect: IntRect, colorSpace: CGColorSpace) -> RasterContent? {
         var raster = RasterContent(format: .rgba32f, at: rect.origin)
-        let bytesPerRow = rect.width * MemoryLayout<SIMD4<Float>>.stride
-        let rowBudget = max(1, (16 << 20) / bytesPerRow)
-        let step = rowBudget >= Tile.size ? (rowBudget / Tile.size) * Tile.size : rowBudget
-        for y in stride(from: rect.minY, to: rect.maxY, by: step) {
-            let band = IntRect(x: rect.x, y: y, width: rect.width, height: min(step, rect.maxY - y))
+        for band in Self.bands(of: rect, bytesPerPixel: MemoryLayout<SIMD4<Float>>.stride) {
             guard let pixels = Self.drawFloatBand(band, colorSpace: colorSpace, draw) else { return nil }
             pixels.withUnsafeBufferPointer { raster.writeFloatPixels($0, stride: rect.width, in: band) }
         }

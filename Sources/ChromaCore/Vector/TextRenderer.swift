@@ -32,8 +32,7 @@ public enum TextRenderer {
         if format == .rgba32f {
             return drawing.rasterizingFloat32(in: r, colorSpace: space) ?? RasterContent(format: format)
         }
-        guard let buffer = drawing.pixels(in: r, colorSpace: space) else { return RasterContent(format: format) }
-        return RasterContent(buffer: buffer, at: r.origin, format: format)
+        return drawing.rasterizing(in: r, colorSpace: space, format: format) ?? RasterContent(format: format)
     }
 
     static func drawing(_ text: TextContent, colorSpace: CGColorSpace) -> VectorDrawing? {

@@ -43,8 +43,7 @@ public enum ShapeRenderer {
         if format == .rgba32f {
             return drawing.rasterizingFloat32(in: r, colorSpace: space)
         }
-        guard let buffer = drawing.pixels(in: r, colorSpace: space) else { return nil }
-        return RasterContent(buffer: buffer, at: r.origin, format: format)
+        return drawing.rasterizing(in: r, colorSpace: space, format: format)
     }
 
     static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace) -> VectorDrawing? {

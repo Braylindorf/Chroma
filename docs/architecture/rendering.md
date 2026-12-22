@@ -345,7 +345,8 @@ cancellation. [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swif
 
 For a canvas larger than `Compositor.textureLimit`, `CanvasTarget.covering` bounds the viewport texture by level of detail.
 Editable text and shapes in Float32 documents use [`VectorDrawing`](../../Sources/ChromaCore/Vector/VectorDrawing.swift)
-to draw associated Float32 bands with Quartz. Drawing colors and the context use the same
+to draw associated Float32 bands with Quartz. 8-bit and half-float documents draw half-float bands the same way. Each
+band holds about 16 MB, so a large layer never needs all its pixels at once. In Float32, drawing colors and the context use the same
 extended-range RGB space so authored components and antialiased coverage reach the cache at
 Float32 precision. Rasterizing the editable layer keeps these tiles. Vector shapes have solid fills
 and strokes. Gradient overlays use the shared layer-effect pipeline.
