@@ -23,6 +23,7 @@ struct FilterDialog: View {
                 InlineError(text: problem)
             } else {
                 FilterEditor(filter: Binding(get: { current }, set: { filter = $0 }), canvas: session.snapshot.size)
+                    .disabled(preview.isCommitting)
                 if let e = preview.error { InlineError(text: e) }
             }
         } accessory: {
@@ -31,7 +32,7 @@ struct FilterDialog: View {
             }))
             .toggleStyle(.chroma)
             .help("Preview on the canvas")
-            .disabled(because: problem)
+            .disabled(because: problem ?? preview.commitReason)
         }
         .onAppear {
             if filter == nil { filter = current }
@@ -178,13 +179,14 @@ struct AdjustmentDialog: View {
                 InlineError(text: problem)
             } else {
                 AdjustmentEditor(adjustment: Binding(get: { adjustment ?? current }, set: { adjustment = $0 }), source: source)
+                    .disabled(preview.isCommitting)
                 if let e = preview.error { InlineError(text: e) }
             }
         } accessory: {
             Toggle("Preview", isOn: Binding(get: { preview.isEnabled }, set: { on in preview.setEnabled(on, session, edit(current)) }))
                 .toggleStyle(.chroma)
                 .help("Preview on the canvas")
-                .disabled(because: problem)
+                .disabled(because: problem ?? preview.commitReason)
         }
         .onAppear {
             if adjustment == nil { adjustment = current }

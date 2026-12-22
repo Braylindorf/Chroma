@@ -1082,7 +1082,8 @@ step.
 `LayerPreview` (`Dialogs/DialogChrome.swift`) does this for Filter and Image ▸ Adjustments. Its `Edit` has one closure
 per target: pixels, mask and native CMYK plates. Each runs on a worker that reads the committed document, so it must not
 touch the session. A newer value, turning the preview off, OK, Cancel or closing the dialog cancels its task, so
-an older result never reaches the canvas. When the final value isn't on the canvas yet,
+an older result never reaches the canvas. A replaced edit that can't stop at once goes on beside the newest. The newest
+waits when two are still at work, and a value replaced while it waits is never worked out. When the final value isn't on the canvas yet,
 OK waits for it on the worker too, ignores later slider reports, and closes the dialog once the step is recorded.
 
 Filter and Image ▸ Adjustments use the selected layer thumbnail or mask thumbnail as their target.

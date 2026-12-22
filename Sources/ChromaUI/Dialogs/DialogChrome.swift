@@ -109,9 +109,11 @@ final class LayerPreview {
     var isEnabled = true
     /// OK is working out the final result. The parameters it was given are the ones it records.
     private(set) var isCommitting = false
+    /// The newest preview, or OK's final result.
     @ObservationIgnored private var task: Task<Void, Never>?
-    /// The edit OK is waiting for.
-    @ObservationIgnored private var finalWork: Task<Layer, any Error>?
+    /// Edits being worked out: the newest, and replaced ones that haven't stopped yet.
+    @ObservationIgnored private var running = 0
+    @ObservationIgnored private var waiting: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var appliedVersion = -1
     @ObservationIgnored private var version = 0
     @ObservationIgnored private var layerID: LayerID?
@@ -133,7 +135,9 @@ final class LayerPreview {
         return nil
     }
 
-    var okDisabledReason: String? { error ?? (isCommitting ? "Applying the changes…" : nil) }
+    /// Why the dialog's controls are off while OK is working.
+    var commitReason: String? { isCommitting ? "Applying the changes…" : nil }
+    var okDisabledReason: String? { error ?? commitReason }
 
     private func isCurrent(in session: EditorSession) -> Bool { session.isPreviewing && number == session.previewCount }
 
@@ -146,13 +150,25 @@ final class LayerPreview {
         let v = version
         task = Task { [weak self, weak session] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self, let session else { return }
-            guard let work = self.work(session, edit) else { return }
-            let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
-            // A newer value, Cancel or OK came while this one was being worked out.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let self, let session, let result = await self.result(session, edit) else { return }
             self.install(session, version: v, result)
         }
+    }
+
+    /// Works out the edit, or returns nil when a newer value, Cancel or OK came in the meantime. An edit can't always stop
+    /// when it is replaced. One may go on beside the newest. More would take its memory and slow it down, so it waits.
+    private func result(_ session: EditorSession, _ edit: Edit) async -> Result<Layer, any Error>? {
+        while running > 1, !Task.isCancelled {
+            waiting?.resume()
+            await withCheckedContinuation { waiting = $0 }
+        }
+        guard !Task.isCancelled, let work = work(session, edit) else { return nil }
+        running += 1
+        let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        running -= 1
+        waiting?.resume()
+        waiting = nil
+        return Task.isCancelled ? nil : result
     }
 
     /// Starts the edit of the layer as it was before the dialog, away from the main thread.
@@ -177,6 +193,7 @@ final class LayerPreview {
     }
 
     func setEnabled(_ on: Bool, _ session: EditorSession, _ edit: Edit) {
+        guard !isCommitting else { return }
         isEnabled = on
         if on { update(session, delay: .zero, edit) } else { task?.cancel(); clear(session) }
     }
@@ -213,15 +230,12 @@ final class LayerPreview {
         guard isCurrent(in: session), !isCommitting else { return }
         task?.cancel()
         if appliedVersion == version, isEnabled { return record(session, name: name, done) }
-        guard let work = work(session, edit) else { return }
         isEnabled = true
         isCommitting = true
-        finalWork = work
-        Task {
-            let result = await work.result
+        task = Task {
+            let result = await result(session, edit)
             isCommitting = false
-            finalWork = nil
-            guard isCurrent(in: session) else { return }
+            guard let result, isCurrent(in: session) else { return }
             install(session, version: version, result)
             record(session, name: name, done)
         }
@@ -236,7 +250,6 @@ final class LayerPreview {
 
     func cancel(_ session: EditorSession) {
         task?.cancel()
-        finalWork?.cancel()
         if isCurrent(in: session) { session.endPreview(commit: nil) }
         number = nil
     }

@@ -1,6 +1,7 @@
 import ChromaCore
 import ChromaRender
 import Foundation
+import Synchronization
 import Testing
 @testable import ChromaUI
 
@@ -148,5 +149,46 @@ import Testing
         gate.signal()
         #expect(await eventually { !cancelled.isCommitting })
         #expect(isInverted() && session.history.entries.count == 2)
+    }
+
+    /// Edits that can't stop when they are replaced don't pile up: one may go on beside the newest, and a value replaced
+    /// while it waits is never worked out.
+    @Test func replacedPreviewsDontPileUp() async throws {
+        let defaults = TestDefaults.make("preview-pile")
+        let session = EditorSession(document: Document(size: IntSize(width: 16, height: 16), background: .white), name: "Pile",
+                                    app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
+        let engine = session.filterEngine, gate = DispatchSemaphore(value: 0), started = Mutex<[Int]>([])
+        func edit(_ number: Int, stuck: Bool = true) -> LayerPreview.Edit {
+            LayerPreview.Edit(pixels: {
+                started.withLock { $0.append(number) }
+                if stuck { gate.wait() }
+                try engine.applyAdjustment(.invert, to: &$0, canvas: $1, selection: $2)
+            })
+        }
+        func isInverted() -> Bool { session.document.activeLayer?.raster?.pixel(atDocument: .zero).x == 0 }
+        let preview = LayerPreview()
+        #expect(preview.begin(session) == nil)
+        for number in 1...2 {
+            preview.update(session, delay: .zero, edit(number))
+            #expect(await eventually { started.withLock { $0.count } == number })
+        }
+        preview.update(session, delay: .zero, edit(3))
+        try await Task.sleep(for: .milliseconds(100))
+        preview.update(session, delay: .zero, edit(4, stuck: false))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(started.withLock { $0 } == [1, 2] && !isInverted())
+        gate.signal()
+        #expect(await eventually { isInverted() })
+        #expect(started.withLock { $0 } == [1, 2, 4])
+
+        // OK waits its turn as well, and Cancel ends the wait.
+        preview.update(session, delay: .zero, edit(5))
+        #expect(await eventually { started.withLock { $0.last } == 5 })
+        preview.commit(session, name: "Invert", edit(6)) { Issue.record("OK finished after Cancel") }
+        preview.cancel(session)
+        gate.signal()
+        gate.signal()
+        #expect(await eventually { !preview.isCommitting })
+        #expect(started.withLock { $0.last } == 5 && session.history.entries.count == 1 && !isInverted())
     }
 }
