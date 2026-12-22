@@ -67,8 +67,9 @@ public final class AppModel {
     }()
 
     @ObservationIgnored private(set) var recordsRecentDocuments = false
-    @ObservationIgnored var pendingFileOpens: [URL] = []
-    @ObservationIgnored var isChoosingRasterPages = false
+    @ObservationIgnored var pendingFileOpens: [FileOpen] = []
+    /// A file is being read or its page chooser is up. Files opened meanwhile wait in `pendingFileOpens`.
+    @ObservationIgnored var isOpeningFile = false
 
     public private(set) var sessions: [EditorSession] = []
     public var toolOptions = ToolOptions()
@@ -232,18 +233,48 @@ public final class AppModel {
         return try .generic()
     }
 
-    @discardableResult
-    public func open(_ url: URL) throws -> EditorSession {
-        if let existing = sessions.first(where: { $0.fileURL == url }) { showWindow(existing.id); return existing }
-        profileLibrary.load()
-        let doc = assumingColorSettings(try DocumentIO.read(from: url, labProfile: { depth in
-            assumedRGBProfile(depth: depth) ?? .sRGB
-        }, labConversion: colorSettings.conversion))
-        return presentOpened(doc, from: url)
+    /// The session that has the file at `url` open, however either path is spelled.
+    func session(for url: URL) -> EditorSession? {
+        let file = Self.fileIdentity(url)
+        return sessions.first { $0.fileURL.map(Self.fileIdentity) == file }
     }
 
+    /// The path of the file itself: links resolved, and the case as it is on disk where the volume ignores it.
+    private static func fileIdentity(_ url: URL) -> String {
+        let file = url.standardizedFileURL.resolvingSymlinksInPath()
+        return (try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? file.path
+    }
+
+    /// Reads on the caller's thread. The app opens files with `openInBackground`.
+    @discardableResult
+    public func open(_ url: URL) throws -> EditorSession {
+        if let existing = session(for: url) { showWindow(existing.id); return existing }
+        return presentOpened(try fileReader()(url), from: url)
+    }
+
+    /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
+    func openInBackground(_ url: URL) async throws -> EditorSession {
+        if let existing = session(for: url) { showWindow(existing.id); return existing }
+        let read = fileReader()
+        let document = try await Task.detached(priority: .userInitiated) { try read(url) }.value
+        if let existing = session(for: url) { showWindow(existing.id); return existing }
+        return presentOpened(document, from: url)
+    }
+
+    /// Reads a file with the color settings as they are now.
+    private func fileReader() -> @Sendable (URL) throws -> Document {
+        profileLibrary.load()
+        let eight = assumedRGBProfile(depth: .eight) ?? .sRGB
+        let sixteen = assumedRGBProfile(depth: .sixteen) ?? .sRGB
+        let conversion = colorSettings.conversion
+        return { url in
+            try DocumentIO.read(from: url, labProfile: { $0 == .sixteen ? sixteen : eight }, labConversion: conversion)
+        }
+    }
+
+    /// Opens a window for a document as it was read, with the Color Settings profile where the file had none.
     func presentOpened(_ document: Document, from url: URL) -> EditorSession {
-        let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
+        let session = EditorSession(document: assumingColorSettings(document), name: url.deletingPathExtension().lastPathComponent, app: self)
         session.fileURL = url
         return present(session)
     }

@@ -74,6 +74,13 @@ public enum SaveFormat: String, CaseIterable, Sendable {
     }
 }
 
+/// A file waiting to be opened.
+struct FileOpen {
+    var url: URL
+    /// Whether a file with several pages shows the page chooser, or opens its first picture.
+    var asksForPages = true
+}
+
 @MainActor
 public enum DocumentActions {
     // MARK: Open
@@ -95,61 +102,58 @@ public enum DocumentActions {
     }
 
     static func open(_ urls: [URL], app: AppModel, choose: @escaping ChooseRasterPages) {
-        for url in urls { open(url, app: app, choose: choose) }
+        app.pendingFileOpens += urls.map { FileOpen(url: $0) }
+        openNextFile(app, choose: choose)
     }
 
-    @discardableResult
-    public static func open(_ url: URL, app: AppModel) -> Bool {
-        open(url, app: app, choose: RasterPagesDialog.present)
+    public static func open(_ url: URL, app: AppModel) {
+        open([url], app: app)
     }
 
-    @discardableResult
-    private static func open(_ url: URL, app: AppModel, choose: @escaping ChooseRasterPages) -> Bool {
-        if app.isChoosingRasterPages {
-            app.pendingFileOpens.append(url)
-            return true
+    /// Opens the first picture of each file without asking about its other pages.
+    static func openFirstPictures(_ urls: [URL], app: AppModel) {
+        app.pendingFileOpens += urls.map { FileOpen(url: $0, asksForPages: false) }
+        openNextFile(app, choose: RasterPagesDialog.present)
+    }
+
+    /// Opens the waiting files one at a time, in order, reading each away from the main thread.
+    private static func openNextFile(_ app: AppModel, choose: @escaping ChooseRasterPages) {
+        guard !app.isOpeningFile, !app.pendingFileOpens.isEmpty else { return }
+        app.isOpeningFile = true
+        let file = app.pendingFileOpens.removeFirst(), url = file.url
+        let finish = {
+            app.isOpeningFile = false
+            openNextFile(app, choose: choose)
         }
-        app.isChoosingRasterPages = true
-        var hasChooser = false
-        defer { if !hasChooser { advanceFileOpens(app, choose: choose) } }
-        do {
-            if let inventory = try RasterPages.inspect(url), inventory.pages.count > 1 {
-                hasChooser = true
-                choose(inventory) { choice in
-                    Task { @MainActor in
-                        defer { advanceFileOpens(app, choose: choose) }
-                        guard let choice else { return }
-                        do {
-                            finishOpen(try await app.open(inventory, choice: choice), url: url, app: app)
-                        } catch { showOpenError(error, url: url, app: app, window: nil) }
-                    }
-                }
-            } else {
-                finishOpen(try app.open(url), url: url, app: app)
+        Task { @MainActor in
+            let notice = Task { @MainActor in
+                try await Task.sleep(for: .milliseconds(500))
+                (app.activeSession ?? app.startSession).showMessage("Opening “\(url.lastPathComponent)”…")
             }
-            return true
-        } catch {
-            showOpenError(error, url: url, app: app, window: nil)
-            return false
-        }
-    }
-
-    private static func advanceFileOpens(_ app: AppModel, choose: @escaping ChooseRasterPages) {
-        app.isChoosingRasterPages = false
-        guard !app.pendingFileOpens.isEmpty else { return }
-        let pending = app.pendingFileOpens
-        app.pendingFileOpens.removeAll()
-        open(pending, app: app, choose: choose)
-    }
-
-    @discardableResult
-    static func openFirstPicture(_ url: URL, app: AppModel) -> Bool {
-        do {
-            finishOpen(try app.open(url), url: url, app: app)
-            return true
-        } catch {
-            showOpenError(error, url: url, app: app, window: NSApp.keyWindow)
-            return false
+            do {
+                if file.asksForPages, app.session(for: url) == nil,
+                   let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(url) }).value,
+                   inventory.pages.count > 1 {
+                    notice.cancel()
+                    choose(inventory) { choice in
+                        Task { @MainActor in
+                            defer { finish() }
+                            guard let choice else { return }
+                            do {
+                                finishOpen(try await app.open(inventory, choice: choice), url: url, app: app)
+                            } catch { showOpenError(error, url: url, app: app, window: nil) }
+                        }
+                    }
+                    return
+                }
+                let session = try await app.openInBackground(url)
+                notice.cancel()
+                finishOpen(session, url: url, app: app)
+            } catch {
+                notice.cancel()
+                showOpenError(error, url: url, app: app, window: file.asksForPages ? nil : NSApp.keyWindow)
+            }
+            finish()
         }
     }
 

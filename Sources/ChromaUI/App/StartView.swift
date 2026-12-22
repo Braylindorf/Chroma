@@ -86,9 +86,8 @@ struct StartView: View {
         .background(Theme.bg)
         .frame(minWidth: NewDocumentDialog.minSize.width, minHeight: NewDocumentDialog.minSize.height)
         .dropDestination(for: URL.self) { urls, _ in
-            var any = false
-            for u in urls where DocumentActions.openFirstPicture(u, app: app) { any = true }
-            return any
+            DocumentActions.openFirstPictures(urls, app: app)
+            return !urls.isEmpty
         } isTargeted: { targeted = $0 }
         .sheet(item: $host.activeDialog, onDismiss: { startingTemplate = nil }) { [startingTemplate] request in
             DialogHost(request: request, startingTemplate: startingTemplate)

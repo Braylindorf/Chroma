@@ -97,14 +97,15 @@ import UniformTypeIdentifiers
             prompted.append(inventory.url)
             replies.append(reply)
         }
-        #expect(prompted == [first] && app.sessions.isEmpty)
+        #expect(await eventually { prompted == [first] })
+        #expect(app.sessions.isEmpty)
         let cancelFirst = try #require(replies.first)
         cancelFirst(nil)
         #expect(await eventually { prompted == [first, second] })
         #expect(app.sessions.isEmpty)
         let selectSecond = try #require(replies.last)
         selectSecond(.selected(1))
-        #expect(await eventually { app.sessions.count == 1 && !app.isChoosingRasterPages })
+        #expect(await eventually { app.sessions.count == 1 && !app.isOpeningFile })
         #expect(app.sessions.first?.fileURL == second)
         #expect(app.sessions.first?.document.size == IntSize(width: 32, height: 12))
     }
@@ -128,13 +129,13 @@ import UniformTypeIdentifiers
 
         let app = appModel()
         DocumentActions.open([first, second], app: app)
-        await Task.yield()
+        #expect(await eventually { NSApp.windows.contains { $0.title == "Open Pages" && $0.isVisible } })
         let firstPanel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
         firstPanel.close()
         #expect(await eventually { NSApp.windows.contains { $0.title == "Open Pages" && $0.isVisible } })
         let secondPanel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
         secondPanel.close()
-        #expect(await eventually { !app.isChoosingRasterPages })
+        #expect(await eventually { !app.isOpeningFile })
     }
 
     private func appModel() -> AppModel {
