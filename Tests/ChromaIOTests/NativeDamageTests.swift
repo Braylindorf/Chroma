@@ -61,6 +61,22 @@ import Testing
         #expect(try isRefused { $0["size"] = ["width": width, "height": height] })
     }
 
+    /// Turning a canvas by an angle grows it past what the size dialogs allow. Whatever can be saved opens again.
+    @Test(arguments: [IntSize(width: 320_026, height: 320_026), IntSize(width: 1 << 20, height: 1 << 20), IntSize(width: 1 << 20, height: 1 + 1 << 20)])
+    func aCanvasThatSavesOpensAgain(size: IntSize) throws {
+        let layer = Layer.pixels("Dot", buffer: PixelBuffer(width: 9, height: 9, fill: .white), at: IntPoint(x: 200, y: 200), format: .rgba8)
+        let document = Document(size: size, layers: [layer])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do { try DocumentIO.writeNative(document, to: url) }
+        catch IOError.writeFailed {
+            #expect(size.height > 1 << 20 && !FileManager.default.fileExists(atPath: url.path))
+            return
+        }
+        let read = try DocumentIO.read(from: url)
+        #expect(read.size == size && read.layers.first?.raster?.pixel(atDocument: IntPoint(x: 204, y: 204)) == SIMD4(1, 1, 1, 1))
+    }
+
     @Test func aMaskOutOfRangeIsRefused() throws {
         #expect(try isRefused { manifest in
             var layers = try #require(manifest["layers"] as? [[String: Any]])

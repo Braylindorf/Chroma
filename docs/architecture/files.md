@@ -236,7 +236,7 @@ children use the ordinary layer fields. A missing artboard field restores a regu
 invalid geometry or nesting.
 
 The manifest has no checksum, so the reader checks every number that later code does arithmetic with. A canvas or mask
-position out of range fails the open. A slice out of range, a selection of another canvas size and an unusable
+position out of range fails the open. The writer refuses the same canvas sizes, so a saved document always opens again. A slice out of range, a selection of another canvas size and an unusable
 resolution are left out, because the artwork is intact without them.
 
 ### Compatibility names and numbers

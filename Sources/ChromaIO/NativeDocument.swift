@@ -70,9 +70,16 @@ enum NativeDocument {
         return data
     }
 
+    /// The canvas sizes a file can have, for writing and reading alike, so that every saved document opens again. The area
+    /// is a square of 1,048,576 pixels. Turning a canvas by an angle can grow it past the size limit of the dialogs.
+    fileprivate static func holds(_ size: IntSize) -> Bool {
+        IntRect(origin: .zero, size: size).fitsTileGrid && size.width <= (1 << 40) / size.height
+    }
+
     private static func prepare(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
                                 includePreview: Bool = true) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
+        guard holds(document.size) else { throw IOError.writeFailed("the canvas is larger than a Chroma document can be") }
         try validateArtboards(document.layers)
         if document.colorMode == .cmyk { try document.validateInkStack() }
         let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
@@ -359,14 +366,9 @@ private struct Manifest: Codable {
         }
     }
 
-    /// A 300,000 pixel square. The sides may be longer: files written before the size limit can have one.
-    private static let largestArea = 300_000 * 300_000
-
-    private var bounds: IntRect { IntRect(origin: .zero, size: size) }
-
     func document(read: NativeChunks.Reader, version: Int, features: Set<String>) throws -> Document {
         guard !size.isEmpty else { throw IOError.corrupt("empty Chroma document dimensions") }
-        guard bounds.fitsTileGrid, size.width <= Self.largestArea / size.height else {
+        guard NativeDocument.holds(size) else {
             throw IOError.corrupt("invalid Chroma document dimensions")
         }
         if workPath != nil || paths != nil { try validatePaths(features: features) }
