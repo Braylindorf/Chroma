@@ -92,6 +92,6 @@ import Testing
             == "Text, shape, and pattern fill layers will become pixels. Vector masks will become pixel masks. "
              + "A Chroma document keeps them all.")
         #expect(PSDSaveWarning.explanation(of: [.layers])
-            == "A Bitmap PSD holds one image, so all layers will be merged. A Chroma document keeps them all.")
+            == "A Bitmap PSD holds one image, so layers, masks, and effects will be merged. A Chroma document keeps them all.")
     }
 }

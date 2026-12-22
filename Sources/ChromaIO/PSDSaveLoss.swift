@@ -2,7 +2,7 @@ import ChromaCore
 
 /// Something a person can edit in a document that a PSD made from it does not keep.
 public enum PSDSaveLoss: Hashable, Sendable {
-    /// Bitmap files hold a single merged image.
+    /// Bitmap files hold a single merged image, without layers or anything a layer carries.
     case layers
     /// Text layers are written as pixels.
     case text
@@ -20,8 +20,8 @@ public extension DocumentIO {
     /// What `writePSD` would flatten or leave out, each kind once. Empty when the layers reopen as they are.
     static func psdSaveLosses(in document: Document) -> [PSDSaveLoss] {
         if document.colorMode == .bitmap {
-            let isSingleImage = document.layers.count <= 1 && document.layers.allSatisfy { $0.kind == .pixels }
-            return isSingleImage ? [] : [.layers]
+            guard let layer = document.layers.first else { return [] }
+            return document.layers.count == 1 && isPlainImage(layer, in: document.bounds) ? [] : [.layers]
         }
         var losses: [PSDSaveLoss] = []
         func add(_ loss: PSDSaveLoss) { if !losses.contains(loss) { losses.append(loss) } }
@@ -46,5 +46,13 @@ public extension DocumentIO {
             }
         }
         return losses
+    }
+
+    /// Whether merging `layer` alone drops nothing but transparency, which a Bitmap file shows as white.
+    private static func isPlainImage(_ layer: Layer, in canvas: IntRect) -> Bool {
+        guard layer.kind == .pixels, layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
+              layer.mask == nil, layer.vectorMask == nil, layer.style?.isEmpty != false else { return false }
+        guard let bounds = layer.raster.flatMap(PSDPixelRows.bounds) else { return true }
+        return canvas.intersection(bounds) == bounds
     }
 }

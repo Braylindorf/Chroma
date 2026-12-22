@@ -293,7 +293,8 @@ A save past a limit stops before it writes and names what is too large.
 
 [`DocumentIO.psdSaveLosses`](../../Sources/ChromaIO/PSDSaveLoss.swift) lists the kinds of content a PSD flattens or
 leaves out: text layers, shape layers, Pattern Fills and vector masks the writer renders, adjustments without a PSD
-encoding and the layers of a Bitmap document. It shares the writer's own checks for pattern fills
+encoding and the layers of a Bitmap document, including what a single layer carries: a mask, effects, blending, hidden
+pixels or pixels past the canvas. It shares the writer's own checks for pattern fills
 (`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`) and adjustments.
 `DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save or Save As writes
 such a file, with the choice of a Chroma document, the PSD or neither. Agreeing to the PSD covers those kinds

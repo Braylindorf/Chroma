@@ -82,4 +82,37 @@ import Testing
         bitmap.layers.append(.pixels("Second"))
         #expect(DocumentIO.psdSaveLosses(in: bitmap) == [.layers])
     }
+
+    /// A Bitmap file returns one plain layer, so whatever a single layer carries is merged too.
+    @Test func bitmapFilesMergeWhatASingleLayerCarries() throws {
+        let path = VectorPath(name: "Clip", subpaths: [
+            Subpath(anchors: [CGPoint(x: 1, y: 1), CGPoint(x: 7, y: 1), CGPoint(x: 7, y: 7)].map { PathAnchor($0) }, isClosed: true)
+        ])
+        let clip = try #require(VectorMask(path: path))
+        var style = LayerStyle()
+        style.stroke = StrokeEffect()
+        let changes: [(String, (inout Layer) -> Void)] = [
+            ("mask", { $0.mask = LayerMask(size: IntSize(width: 8, height: 8)) }),
+            ("vector mask", { $0.vectorMask = clip }),
+            ("effects", { $0.style = style }),
+            ("hidden", { $0.isVisible = false }),
+            ("opacity", { $0.opacity = 0.5 }),
+            ("fill opacity", { $0.fillOpacity = 0.5 }),
+            ("blend mode", { $0.blendMode = .multiply }),
+            ("past the canvas", { $0 = .pixels("Background", buffer: PixelBuffer(width: 8, height: 8, fill: .white), at: IntPoint(x: 4, y: 0)) })
+        ]
+        var bitmap = document([.pixels("Background", buffer: PixelBuffer(width: 8, height: 8, fill: .white))])
+        bitmap.colorMode = .bitmap
+        bitmap.bitDepth = .one
+        #expect(DocumentIO.psdSaveLosses(in: bitmap).isEmpty)
+        #expect(DocumentIO.psdSaveLosses(in: try reopen(bitmap)).isEmpty)
+        var new = Document(size: IntSize(width: 300, height: 200), background: .white)
+        new.convertLegacyColorMode(to: .bitmap, depth: .one)
+        #expect(new.colorMode == .bitmap && DocumentIO.psdSaveLosses(in: new).isEmpty)
+        for (name, change) in changes {
+            var changed = bitmap
+            change(&changed.layers[0])
+            #expect(DocumentIO.psdSaveLosses(in: changed) == [.layers], "\(name)")
+        }
+    }
 }

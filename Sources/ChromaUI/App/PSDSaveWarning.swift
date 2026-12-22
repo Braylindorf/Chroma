@@ -32,7 +32,7 @@ enum PSDSaveWarning {
 
     static func explanation(of losses: [PSDSaveLoss]) -> String {
         var sentences: [String] = []
-        if losses.contains(.layers) { sentences.append("A Bitmap PSD holds one image, so all layers will be merged.") }
+        if losses.contains(.layers) { sentences.append("A Bitmap PSD holds one image, so layers, masks, and effects will be merged.") }
         let layers = [(PSDSaveLoss.text, "text"), (.shapes, "shape"), (.patternFills, "pattern fill")]
             .filter { losses.contains($0.0) }.map(\.1)
         if !layers.isEmpty {
