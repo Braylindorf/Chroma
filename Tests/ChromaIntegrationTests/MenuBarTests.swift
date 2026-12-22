@@ -1,6 +1,6 @@
 import AppKit
 import ChromaCore
-import ChromaTools
+@testable import ChromaTools
 @testable import ChromaUI
 import Observation
 import SwiftUI
@@ -173,6 +173,55 @@ import Testing
                 s.paintTarget = .pixels
                 await bar.expect("its pixels don't") { !paints.contains(where: bar.enabled.contains) }
                 #expect(bar.item("Filter ▸ Blur ▸ Gaussian Blur…")?.toolTip == "“\(s.document.activeLayer?.name ?? "")” isn't a pixel layer. Rasterize it first.")
+            }
+        }
+    }
+
+    @Test func deselectShortcutFollowsQueuedQuickSelectionStrokes() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let size = IntSize(width: 600, height: 480)
+                var image = PixelBuffer(width: 600, height: 480, fill: .white)
+                image.paste(PixelBuffer(width: 300, height: 480, fill: .black), at: .zero)
+                let layer = Layer.pixels("Halves", buffer: image, format: .rgba8)
+                var document = Document(size: size, layers: [layer])
+                document.setActiveLayer(layer.id)
+                let s = AppModel.shared.adopt(document, name: "Halves")
+                AppModel.shared.activeSession = s
+                s.setActiveTool(.quickSelection)
+                s.options.selection.quickSelectionSampleAllLayers = false
+                await bar.pass(3)
+                #expect(!bar.isEnabled("Select", "Deselect"))
+
+                // Hold the worker ahead of the first stroke until the menu has handled the shortcut.
+                let gate = DispatchSemaphore(value: 0), ready = AsyncStream<Void>.makeStream()
+                let blocker = Task {
+                    try await SelectionWorker.masks.run {
+                        ready.continuation.yield(())
+                        if gate.wait(timeout: .now() + 15) == .timedOut { Issue.record("The selection worker timed out") }
+                        return .unchanged
+                    }
+                }
+                var started = ready.stream.makeAsyncIterator()
+                _ = await started.next()
+                for x in [50.0, 450] {
+                    let event = ToolEvent(location: CGPoint(x: x, y: 100))
+                    s.activeTool.mouseDown(event, s)
+                    s.activeTool.mouseUp(event, s)
+                }
+                await bar.pass(3)
+                #expect(s.document.selection == nil && s.activeTool.hasPendingState)
+                #expect(bar.isEnabled("Select", "Deselect"))
+                #expect(bar.isEnabled("Select", "Grow") && bar.isEnabled("Select", "Similar") && bar.isEnabled("Image", "Crop"))
+                #expect(!bar.isEnabled("Select", "Modify", "Feather…"))
+                #expect(bar.press(2, .maskCommand), "⌘D reaches Deselect")
+                gate.signal()
+                _ = await blocker.result
+                await bar.pass(3)
+                #expect(s.history.entries.map(\.name) == ["Open", "Quick Selection", "Quick Selection", "Deselect"])
+                #expect(s.document.selection == nil && !s.activeTool.hasPendingState)
+                #expect(!bar.isEnabled("Select", "Deselect"))
+                #expect(!bar.isEnabled("Select", "Grow") && !bar.isEnabled("Select", "Similar") && !bar.isEnabled("Image", "Crop"))
             }
         }
     }

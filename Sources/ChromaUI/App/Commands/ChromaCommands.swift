@@ -48,6 +48,7 @@ struct MenuState: Equatable {
     var isEditingText = false
     var textActions = TextActions()
     var hasEditToCancel = false
+    var pendingQuickSelection: UUID?
     var pathTransform: PathTransformFacts?
     var documentWindow = MenuWindowState.DocumentWindow()
 
@@ -65,6 +66,7 @@ struct MenuState: Equatable {
         isEditingText = MenuWindowState.shared.isEditingText
         textActions = MenuWindowState.shared.textActions
         hasEditToCancel = MenuWindowState.shared.hasEditToCancel
+        pendingQuickSelection = MenuWindowState.shared.pendingQuickSelection
         documentWindow = MenuWindowState.shared.documentWindow
         guard let s = app.activeSession else { return }
         session = s.id
@@ -383,7 +385,7 @@ struct ImageCommands: Commands {
                 }
                 .disabledMenuItem(because: s?.menuFacts.colorMode == .cmyk ? s?.inkReason(.transform) : nil)
                 Button("Crop") { s?.cropToSelection() }
-                    .disabledMenuItem(because: s?.inkReason(.crop) ?? a?.needsSelection)
+                    .disabledMenuItem(because: s?.inkReason(.crop) ?? a?.needsSelectionAfterPendingEdits)
                 Button("Trim") { s?.trimTransparent() }
                     .disabledMenuItem(because: s?.inkReason(.trim))
                 Divider()
@@ -528,6 +530,13 @@ struct LayerCommands: Commands {
 
 // MARK: - Select
 
+private extension EditorSession.Availability {
+    /// Only for commands that finish pending strokes and check the resulting selection before acting.
+    var needsSelectionAfterPendingEdits: String? {
+        MenuWindowState.shared.pendingQuickSelection == session.id ? nil : needsSelection
+    }
+}
+
 struct SelectCommands: Commands {
 
     var body: some Commands {
@@ -538,7 +547,7 @@ struct SelectCommands: Commands {
                 .keyboardShortcut("a")
                 .textEditingMenuItem(for: s)
             DocumentItems(session: s) {
-                Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabledMenuItem(because: a?.needsSelection)
+                Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabledMenuItem(because: a?.needsSelectionAfterPendingEdits)
                 Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabledMenuItem(because: a?.reselect)
                 Button("Inverse") { s?.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Subject") { s?.selectSubject() }
@@ -559,9 +568,9 @@ struct SelectCommands: Commands {
                 }
                 .disabled(a?.needsSelection != nil)
                 Button("Grow") { s?.growSelection(similar: false) }
-                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelection)
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelectionAfterPendingEdits)
                 Button("Similar") { s?.growSelection(similar: true) }
-                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelection)
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelectionAfterPendingEdits)
                 Divider()
                 Button("Load Selection from Layer") { s?.loadSelectionFromActiveLayer() }.disabledMenuItem(because: a?.loadSelection)
             }
