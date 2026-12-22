@@ -46,7 +46,8 @@ enum TIFFStripWriter {
 
             func queueStrip(_ bytes: Data, channels: Int) throws {
                 batch.append(bytes)
-                if batch.count == batchLimit { try writeBatch(channels: channels) }
+                // Start streaming as soon as the first strip is ready, even on a tall, narrow export.
+                if strips.isEmpty || batch.count == batchLimit { try writeBatch(channels: channels) }
             }
 
             func promoteOpaquePrefix() throws {

@@ -533,10 +533,10 @@ CMYK and Lab. TIFF export offers None, LZW and ZIP (Deflate), with LZW as the de
 tags include straight alpha only when needed. A band source determines opacity during its one composite
 pass. If transparency first appears after the writer has flushed opaque strips, it reads those compressed
 strips back through temporary storage, inserts full alpha and re-encodes them with the final channel layout.
-The writer predicts and compresses strips in batches of at most one strip per active processor, then writes
-each batch in row order. Uncompressed strips go straight to disk. Strip scratch is bounded independently
-of canvas height. Before writing, the writer rejects an image whose worst-case encoded size could exceed
-the classic TIFF 4 GiB offset limit.
+The writer streams the first strip immediately. It then predicts and compresses up to one strip per active
+processor in parallel and writes each batch in row order. Uncompressed strips go straight to disk. Strip
+scratch is bounded independently of canvas height. Before writing, the writer rejects an image whose
+worst-case encoded size could exceed the classic TIFF 4 GiB offset limit.
 
 [`PSDMergedChannels`](../../Sources/ChromaIO/PSDMergedChannels.swift) spools merged bands by plane in temporary files
 for PSD plane order. Lab uses this path even with a materialized composite, which `PSDWriter.write` wraps as
