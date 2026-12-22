@@ -18,7 +18,7 @@ struct FilterDialog: View {
         let colors = session.layerRows.document.profile.interface
         let current = filter ?? kind.defaultValue(foreground: colors.grayCode(app.foregroundColor),
                                                   background: colors.grayCode(app.backgroundColor))
-        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.error, onOK: ok, onCancel: cancel) {
+        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.okDisabledReason, onOK: ok, onCancel: cancel) {
             if let problem {
                 InlineError(text: problem)
             } else {
@@ -48,15 +48,16 @@ struct FilterDialog: View {
         let format = session.document.pixelFormat
         return LayerPreview.Edit(
             pixels: { try engine.applyDocumentFilter(f, to: &$0, canvas: $1, selection: $2, mode: mode, pixelFormat: format) },
-            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) },
-            filter: f
+            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) }
         )
     }
 
     private func ok() {
-        guard let f = filter, preview.commit(session, name: kind.displayName, edit(f)) else { return }
-        session.recordLastFilter(f)   // Filter ▸ Last Filter (⌃⌘F) repeats it
-        close()
+        guard let f = filter else { return }
+        preview.commit(session, name: kind.displayName, edit(f)) {
+            session.recordLastFilter(f)   // Filter ▸ Last Filter (⌃⌘F) repeats it
+            close()
+        }
     }
     private func cancel() { preview.cancel(session); close() }
 }
@@ -171,7 +172,7 @@ struct AdjustmentDialog: View {
 
     var body: some View {
         let current = adjustment ?? kind.defaultValue
-        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.error,
+        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.okDisabledReason,
                     width: kind == .curves || kind == .levels ? 420 : 380, onOK: ok, onCancel: cancel) {
             if let problem {
                 InlineError(text: problem)
@@ -210,8 +211,8 @@ struct AdjustmentDialog: View {
     }
 
     private func ok() {
-        guard let a = adjustment, preview.commit(session, name: kind.displayName, edit(a)) else { return }
-        close()
+        guard let a = adjustment else { return }
+        preview.commit(session, name: kind.displayName, edit(a)) { close() }
     }
     private func cancel() { preview.cancel(session); close() }
 }

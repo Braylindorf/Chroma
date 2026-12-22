@@ -510,7 +510,7 @@ with the CPU evaluator.
 
 [FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
 [`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the
-preview base and commits the final parameters as one history step. An equal mask result leaves history intact.
+preview base on a worker and commits the final parameters as one history step. An equal mask result leaves history intact.
 Cancel restores the base and the mask thumbnail. See [Editing](editing.md#dialog-previews).
 
 ## Shaders and backend checks

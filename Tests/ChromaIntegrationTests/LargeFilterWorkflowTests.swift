@@ -75,7 +75,7 @@ import Testing
         }, mask: {
             #expect(!Thread.isMainThread)
             return try engine.apply(filter, to: &$0, canvas: $1, selection: $2)
-        }, filter: filter)
+        })
         func revealsLeft() -> Bool {
             let active = session.document.activeLayer
             if editsMask { return active?.mask?.value(atDocument: left) == 255 }
@@ -97,10 +97,56 @@ import Testing
         #expect(accepted.begin(session) == nil)
         accepted.update(session, delay: .zero, edit)
         #expect(await eventually { revealsLeft() })
-        #expect(accepted.commit(session, name: "Offset", edit))
+        var isDone = false
+        accepted.commit(session, name: "Offset", edit) { isDone = true }
+        #expect(isDone, "nothing to wait for")
         #expect(revealsLeft() && session.history.currentIndex == index + 1)
         session.undo()
         #expect(!revealsLeft())
     }
 
+    /// A slow edit leaves the main thread alone: slider changes return at once, and OK waits for it without blocking.
+    @Test func previewAndOKLeaveTheMainThreadFree() async throws {
+        let defaults = TestDefaults.make("preview-off-main")
+        let document = Document(size: IntSize(width: 16, height: 16), background: .white)
+        let session = EditorSession(document: document, name: "Slow", app: AppModel(swatchDefaults: defaults), viewDefaults: defaults)
+        let engine = session.filterEngine
+        let gate = DispatchSemaphore(value: 0)
+        let edit = LayerPreview.Edit(pixels: {
+            #expect(!Thread.isMainThread)
+            gate.wait()
+            try engine.applyAdjustment(.invert, to: &$0, canvas: $1, selection: $2)
+        })
+        func isInverted() -> Bool { session.document.activeLayer?.raster?.pixel(atDocument: .zero).x == 0 }
+
+        let preview = LayerPreview()
+        #expect(preview.begin(session) == nil)
+        preview.update(session, delay: .zero, edit)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(!isInverted())
+        gate.signal()
+        #expect(await eventually { isInverted() })
+
+        // A newer value is still pending when OK comes. Slider reports from then on are ignored.
+        preview.update(session, delay: .seconds(60), edit)
+        var isDone = false
+        preview.commit(session, name: "Invert", edit) { isDone = true }
+        #expect(preview.isCommitting && !isDone)
+        #expect(session.history.entries.count == 1 && preview.okDisabledReason != nil)
+        preview.update(session, delay: .zero, edit)
+        gate.signal()
+        #expect(await eventually { isDone })
+        #expect(isInverted() && session.history.entries.map(\.name) == ["Open", "Invert"])
+
+        // Cancel while OK is waiting wins.
+        let cancelled = LayerPreview()
+        #expect(cancelled.begin(session) == nil)
+        cancelled.update(session, delay: .seconds(60), edit)
+        cancelled.commit(session, name: "Invert", edit) { Issue.record("OK finished after Cancel") }
+        #expect(cancelled.isCommitting)
+        cancelled.cancel(session)
+        gate.signal()
+        #expect(await eventually { !cancelled.isCommitting })
+        #expect(isInverted() && session.history.entries.count == 2)
+    }
 }

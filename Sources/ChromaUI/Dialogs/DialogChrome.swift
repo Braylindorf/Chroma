@@ -93,7 +93,8 @@ struct InfoDialogFrame<Content: View>: View {
 
 /// Live preview of a destructive edit on the active layer or mask. Debounces parameter changes,
 /// re-derives the canvas from the state before the dialog opened, and commits or discards on close.
-/// CMYK plates and oversized distortions run on a worker. Only the newest result reaches the canvas.
+/// The edit runs on a worker, so the dialog and every other window keep responding. Only the newest result reaches the
+/// canvas.
 @Observable
 @MainActor
 final class LayerPreview {
@@ -102,12 +103,15 @@ final class LayerPreview {
         var mask: (@Sendable (inout LayerMask, IntSize, Selection?) throws -> Bool)? = nil
         /// The edit of a native CMYK layer.
         var inks: (@Sendable (inout CMYKRaster, IntSize, Selection?) throws -> Void)? = nil
-        var filter: Filter? = nil
     }
 
     private(set) var error: String?
     var isEnabled = true
+    /// OK is working out the final result. The parameters it was given are the ones it records.
+    private(set) var isCommitting = false
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The edit OK is waiting for.
+    @ObservationIgnored private var finalWork: Task<Layer, any Error>?
     @ObservationIgnored private var appliedVersion = -1
     @ObservationIgnored private var version = 0
     @ObservationIgnored private var layerID: LayerID?
@@ -129,11 +133,13 @@ final class LayerPreview {
         return nil
     }
 
+    var okDisabledReason: String? { error ?? (isCommitting ? "Applying the changes…" : nil) }
+
     private func isCurrent(in session: EditorSession) -> Bool { session.isPreviewing && number == session.previewCount }
 
     /// Schedules a preview with new parameters.
     func update(_ session: EditorSession, delay: Duration = .milliseconds(120), _ edit: Edit) {
-        guard isCurrent(in: session) else { return }
+        guard isCurrent(in: session), !isCommitting else { return }
         version += 1
         task?.cancel()
         guard isEnabled else { clear(session); return }
@@ -141,49 +147,33 @@ final class LayerPreview {
         task = Task { [weak self, weak session] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, let session else { return }
-            guard let work = self.backgroundWork(session, edit) else { return self.apply(session, edit, version: v) }
+            guard let work = self.work(session, edit) else { return }
             let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
             // A newer value, Cancel or OK came while this one was being worked out.
             guard !Task.isCancelled else { return }
-            self.install(session, version: v) { layer, _, _ in
-                let next = try result.get()
-                if self.editsMask { self.maskChanged = next.mask?.revision != layer.mask?.revision }
-                layer = next
-            }
+            self.install(session, version: v, result)
         }
     }
 
-    private func backgroundWork(_ session: EditorSession, _ edit: Edit) -> Task<Layer, any Error>? {
-        let base = session.committedDocument
+    /// Starts the edit of the layer as it was before the dialog, away from the main thread.
+    private func work(_ session: EditorSession, _ edit: Edit) -> Task<Layer, any Error>? {
+        let base = session.committedDocument, editsMask = editsMask
         guard let id = layerID, let original = base.layer(id) else { return nil }
         let size = base.size, selection = base.selection
-        if !editsMask, let inks = edit.inks, original.inkRaster != nil {
-            return Task.detached(priority: .userInitiated) {
-                var layer = original
+        return Task.detached(priority: .userInitiated) {
+            var layer = original
+            if editsMask {
+                guard var mask = layer.mask, let editMask = edit.mask else {
+                    throw FilterError.notEditable("Select a layer mask first.")
+                }
+                if try editMask(&mask, size, selection) { layer.mask = mask }
+            } else if let inks = edit.inks, layer.inkRaster != nil {
                 try layer.withInks { try inks(&$0, size, selection) }
-                return layer
+            } else {
+                try layer.withPixels { try edit.pixels(&$0, size, selection) }
             }
+            return layer
         }
-        guard let filter = edit.filter else { return nil }
-        if editsMask, let mask = original.mask, let apply = edit.mask,
-           session.filterEngine.prefersBackgroundPreview(filter, canvas: size, stored: mask.bounds.offset(by: mask.origin)) {
-            return Task.detached(priority: .userInitiated) {
-                var mask = mask
-                var layer = original
-                if try apply(&mask, size, selection) { layer.mask = mask }
-                return layer
-            }
-        }
-        if !editsMask, let raster = original.raster, let bounds = raster.surface.allocatedBounds,
-           session.filterEngine.prefersBackgroundPreview(filter, canvas: size, stored: bounds.offset(by: raster.offset)) {
-            let apply = edit.pixels
-            return Task.detached(priority: .userInitiated) {
-                var layer = original
-                try layer.withPixels { try apply(&$0, size, selection) }
-                return layer
-            }
-        }
-        return nil
     }
 
     func setEnabled(_ on: Bool, _ session: EditorSession, _ edit: Edit) {
@@ -197,32 +187,17 @@ final class LayerPreview {
         maskChanged = false
     }
 
-    private func apply(_ session: EditorSession, _ edit: Edit, version v: Int) {
-        install(session, version: v) { layer, size, sel in
-            if editsMask {
-                guard var mask = layer.mask, let editMask = edit.mask else {
-                    throw FilterError.notEditable("Select a layer mask first.")
-                }
-                if try editMask(&mask, size, sel) {
-                    layer.mask = mask
-                    maskChanged = true
-                }
-            } else if let inks = edit.inks, layer.inkRaster != nil {
-                try layer.withInks { try inks(&$0, size, sel) }
-            } else {
-                try layer.withPixels { try edit.pixels(&$0, size, sel) }
-            }
-        }
-    }
-
-    /// Shows the state before the dialog with `change` made to the target layer.
-    private func install(_ session: EditorSession, version v: Int, _ change: (inout Layer, IntSize, Selection?) throws -> Void) {
+    /// Shows the state before the dialog with the target layer as `result` has it.
+    private func install(_ session: EditorSession, version v: Int, _ result: Result<Layer, any Error>) {
         guard let id = layerID, isCurrent(in: session) else { return }
         maskChanged = false
         do {
-            try session.updatePreview { d in
-                let size = d.size, sel = d.selection
-                _ = try d.updateLayer(id) { try change(&$0, size, sel) }
+            let next = try result.get()
+            session.updatePreview { d in
+                d.updateLayer(id) { layer in
+                    if editsMask { maskChanged = next.mask?.revision != layer.mask?.revision }
+                    layer = next
+                }
             }
             error = nil
             appliedVersion = v
@@ -232,22 +207,36 @@ final class LayerPreview {
         }
     }
 
-    /// Applies the final parameters (if the preview is stale) and records one history step.
-    func commit(_ session: EditorSession, name: String, _ edit: Edit) -> Bool {
-        guard isCurrent(in: session) else { return false }
+    /// Records the final parameters as one history step and calls `done`: at once when their result is on the canvas, else
+    /// when the worker has it. `done` isn't called when they can't be applied, or the preview ended in the meantime.
+    func commit(_ session: EditorSession, name: String, _ edit: Edit, done: @escaping @MainActor () -> Void) {
+        guard isCurrent(in: session), !isCommitting else { return }
         task?.cancel()
-        if appliedVersion != version || !isEnabled {
-            isEnabled = true
-            apply(session, edit, version: version)
+        if appliedVersion == version, isEnabled { return record(session, name: name, done) }
+        guard let work = work(session, edit) else { return }
+        isEnabled = true
+        isCommitting = true
+        finalWork = work
+        Task {
+            let result = await work.result
+            isCommitting = false
+            finalWork = nil
+            guard isCurrent(in: session) else { return }
+            install(session, version: version, result)
+            record(session, name: name, done)
         }
-        guard error == nil else { return false }
+    }
+
+    private func record(_ session: EditorSession, name: String, _ done: () -> Void) {
+        guard error == nil else { return }
         number = nil
         session.endPreview(commit: editsMask && !maskChanged ? nil : name)
-        return true
+        done()
     }
 
     func cancel(_ session: EditorSession) {
         task?.cancel()
+        finalWork?.cancel()
         if isCurrent(in: session) { session.endPreview(commit: nil) }
         number = nil
     }

@@ -64,7 +64,9 @@ import Testing
         #expect(previewed != original)
         #expect(session.history.entries.count == steps)
 
-        #expect(preview.commit(session, name: filter.kind.displayName, edit(filter)))
+        var isDone = false
+        preview.commit(session, name: filter.kind.displayName, edit(filter)) { isDone = true }
+        #expect(isDone)
         #expect(preview.error == nil)
         session.activeDialog = nil
         #expect(try words(session) == previewed)
