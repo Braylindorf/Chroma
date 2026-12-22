@@ -465,6 +465,10 @@ full-image grid, Box Blur shares its 64-pixel run boundaries, and Mosaic uses do
 coordinates. Ripple and Wave normally read a displacement halo. Clouds render independently in
 each output tile from document coordinates and a seed.
 
+Adjustments read only the pixel they change, so `FilterTiles.pointwise` splits a layer or byte mask over 4,096 pixels on
+a side without a halo. Each tile passes its document origin, which keeps Gradient Map's dither in place. The layer changes
+only when every tile succeeds.
+
 For oversized Radial Blur, Twirl, Pinch, Spherize, Offset and wide displacements,
 [SplitFilterSource](../../Sources/ChromaRender/Filters/SplitFilterSource.swift) packs populated
 256-pixel source pages into a Metal texture array. Each page carries the next column and row

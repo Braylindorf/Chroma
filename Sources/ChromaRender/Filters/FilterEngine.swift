@@ -327,29 +327,43 @@ public final class FilterEngine: @unchecked Sendable {
             }
             return
         }
-        if raster.surface.format == .rgba32f {
-            let source = raster.readFloatPixels(in: affected)
-            guard source.contains(where: { $0.w > 0 }) else {
-                throw FilterError.notEditable("The selection misses the layer pixels.")
+        try editPointwise(&raster, in: affected) { raster, tile in
+            if raster.surface.format == .rgba32f {
+                let source = raster.readFloatPixels(in: tile)
+                guard source.contains(where: { $0.w > 0 }) else { return false }
+                let pixels = try renderFloat(source, size: tile.size, outputRect: IntRect(size: tile.size)) { frame, input in
+                    let output = try frame.texture(tile.size, slot: .output)
+                    try adjustments.encode(adjustment, input: input, output: output, origin: tile.origin, commandBuffer: frame.command)
+                    return output
+                }
+                raster.writeFloatPixels(pixels, in: tile, selection: selection)
+                return true
             }
-            let pixels = try renderFloat(source, size: affected.size, outputRect: IntRect(size: affected.size)) { frame, input in
-                let output = try frame.texture(affected.size, slot: .output)
-                try adjustments.encode(adjustment, input: input, output: output, origin: affected.origin, commandBuffer: frame.command)
-                return output
+            let source = raster.read(documentRect: tile)
+            guard !source.isFullyTransparent else { return false }
+            let filtered = try withFrame(source) { frame, input in
+                let output = try frame.texture(source.size, slot: .output)
+                try adjustments.encode(adjustment, input: input, output: output, origin: tile.origin, commandBuffer: frame.command)
+                try frame.complete()
+                return context.readback(output)
             }
-            raster.writeFloatPixels(pixels, in: affected, selection: selection)
-            return
+            let result = Self.mix(original: source, filtered: filtered, selection: selection, origin: tile.origin)
+            Self.writeChanges(original: source, result: result, at: tile.origin, to: &raster)
+            return true
         }
-        let source = raster.read(documentRect: affected)
-        guard !source.isFullyTransparent else { throw FilterError.notEditable("The selection misses the layer pixels.") }
-        let filtered = try withFrame(source) { frame, input in
-            let output = try frame.texture(source.size, slot: .output)
-            try adjustments.encode(adjustment, input: input, output: output, origin: affected.origin, commandBuffer: frame.command)
-            try frame.complete()
-            return context.readback(output)
+    }
+
+    /// Edits `affected` one tile at a time and keeps the result when every tile succeeds. `edit` returns false for a tile
+    /// without pixels. When that is all of them, there is nothing to adjust.
+    func editPointwise(_ raster: inout RasterContent, in affected: IntRect,
+                       _ edit: (inout RasterContent, IntRect) throws -> Bool) throws {
+        var edited = raster, visible = false
+        try filterTiles.pointwise.forEach(in: affected, source: affected) { _, tile in
+            if try edit(&edited, tile) { visible = true }
         }
-        let result = Self.mix(original: source, filtered: filtered, selection: selection, origin: affected.origin)
-        Self.writeChanges(original: source, result: result, at: affected.origin, to: &raster)
+        guard visible else { throw FilterError.notEditable("The selection misses the layer pixels.") }
+        try Task.checkCancellation()
+        raster = edited
     }
 
     /// Histogram of straight RGB and Rec.601 luma. Fully transparent pixels are skipped.

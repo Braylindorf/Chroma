@@ -17,6 +17,10 @@ struct FilterTiles {
 
     var gathered: Self { Self(limit: min(limit, 512), areaLimit: 512 * 512) }
 
+    /// For edits that read only the pixel they change. Tiling them costs no halo, so they split well under the texture
+    /// limit, which also bounds their scratch memory.
+    var pointwise: Self { Self(limit: min(limit, 4096), areaLimit: areaLimit) }
+
     func fits(_ size: IntSize) -> Bool {
         size.width <= limit && size.height <= limit
     }

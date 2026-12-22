@@ -73,6 +73,57 @@ import Testing
         #expect(maxError <= 1)
     }
 
+    /// An adjustment reads only the pixel it changes, so the tiles large layers are split into leave no trace.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f], [false, true])
+    func tiledAdjustmentsMatchWholeOnes(format: PixelFormat, selected: Bool) throws {
+        let size = IntSize(width: 300, height: 170)
+        var pixels = PixelBuffer(size: size)
+        for y in 0..<size.height {
+            for x in 0..<size.width {
+                let alpha = Float((x + y) % 5) / 4
+                pixels.setPixel(x, y, SIMD4(Float(x) / 299 * alpha, Float(y) / 169 * alpha, Float(x * y % 97) / 96 * alpha, alpha))
+            }
+        }
+        var coverage = GrayBuffer(size: size)
+        for i in coverage.data.indices { coverage.data[i] = UInt8(i % 256) }
+        let selection = selected ? Selection(mask: coverage) : nil
+        var map = GradientMapParams()
+        map.dither = true
+        let source = RasterContent(buffer: pixels, at: IntPoint(x: -20, y: 7), format: format)
+        let whole = FilterEngine(), tiled = FilterEngine(tileLimit: 64)
+        for adjustment in [Adjustment.invert, .gradientMap(map)] {
+            for document in [format, .rgba8] {
+                var expected = source, actual = source
+                try whole.applyDocumentAdjustment(adjustment, to: &expected, canvas: size, selection: selection, mode: .rgb, pixelFormat: document)
+                try tiled.applyDocumentAdjustment(adjustment, to: &actual, canvas: size, selection: selection, mode: .rgb, pixelFormat: document)
+                let area = IntRect(x: -20, y: 7, width: size.width, height: size.height)
+                #expect(actual.readFloatPixels(in: area) == expected.readFloatPixels(in: area))
+                #expect(actual.readFloatPixels(in: area) != source.readFloatPixels(in: area))
+            }
+        }
+        var mask = LayerMask(size: size, fill: 255), expectedMask = mask
+        mask.buffer = coverage
+        expectedMask.buffer = coverage
+        #expect(try whole.applyAdjustment(.invert, to: &expectedMask, canvas: size, selection: selection))
+        #expect(try tiled.applyAdjustment(.invert, to: &mask, canvas: size, selection: selection))
+        #expect(mask.buffer.data == expectedMask.buffer.data && mask.buffer.data != coverage.data)
+    }
+
+    /// Wider than a Metal texture can be.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f])
+    func adjustmentsReachPastTheTextureLimit(format: PixelFormat) throws {
+        let size = IntSize(width: 16_385, height: 3)
+        var raster = RasterContent(buffer: PixelBuffer(width: size.width, height: size.height, fill: .white), format: format)
+        let engine = FilterEngine()
+        try engine.applyAdjustment(.invert, to: &raster, canvas: size, selection: nil)
+        for x in [0, 4096, 16_384] { #expect(raster.pixel(atDocument: IntPoint(x: x, y: 2)) == SIMD4(0, 0, 0, 1)) }
+        var mask = LayerMask(size: size, fill: 255)
+        #expect(try engine.applyAdjustment(.invert, to: &mask, canvas: size, selection: nil))
+        #expect(mask.buffer.data.allSatisfy { $0 == 0 })
+        var empty = RasterContent(format: format)
+        #expect(throws: FilterError.self) { try engine.applyAdjustment(.invert, to: &empty, canvas: size, selection: nil) }
+    }
+
     @Test func everyAdjustmentMatchesCPU() throws {
         let context = MetalContext.shared
         let gpu = AdjustmentGPU(context: context)
