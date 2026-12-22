@@ -25,7 +25,8 @@ import Testing
 
     private func session(_ layer: Layer, selection: Selection? = nil,
                          interpolation: Interpolation = .bilinear, canvasSize: IntSize? = nil,
-                         pixelFormat: PixelFormat? = nil, colorMode: ColorMode = .rgb) -> EditorSession {
+                         pixelFormat: PixelFormat? = nil, colorMode: ColorMode = .rgb,
+                         profile: WorkingColorProfile? = nil) -> EditorSession {
         let defaults = TestDefaults.make("free-transform-preview")
         let app = AppModel(swatchDefaults: defaults)
         app.openWindow = nil
@@ -33,6 +34,7 @@ import Testing
         let format = pixelFormat ?? layer.raster?.surface.format ?? .rgba8
         var document = Document(size: canvasSize ?? size, pixelFormat: format, layers: [layer])
         document.colorMode = colorMode
+        if let profile { document.colorProfile = profile }
         document.setActiveLayer(layer.id)
         document.selection = selection
         let session = EditorSession(document: document, name: "Free Transform", app: app, viewDefaults: defaults)
@@ -97,18 +99,45 @@ import Testing
 
     @Test(arguments: [false, true], [Interpolation.bicubic, .nearestNeighbor])
     func enlargingSmallVectorsMatchesTheCommitDuringTheDrag(isText: Bool, interpolation: Interpolation) throws {
+        try checkEnlargedVector(isText: isText, interpolation: interpolation, format: .rgba8, mode: .rgb)
+    }
+
+    @Test(arguments: [false, true], [ColorMode.rgb, .grayscale])
+    func enlargingVectorsInExact16BitDocumentsStaysCrispDuringTheDrag(isText: Bool, mode: ColorMode) throws {
+        try checkEnlargedVector(isText: isText, interpolation: .bicubic, format: .rgba16u, mode: mode)
+    }
+
+    /// An imported 16-bit plane is resampled by the commit, so the preview may not redraw it.
+    @Test func importedExactPlanesPreviewTheirStoredPixels() throws {
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 11), fill: .black)
+        var raster = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)
+        raster.declaredExtent = raster.planeBounds()?.offset(by: .zero - raster.offset)
+        let session = session(Layer(name: "Imported", content: .shape(shape, rendered: raster)))
+        SelectionTools.beginFreeTransform(session)
+        let bounds = try #require(raster.planeBounds())
+        let corner = CGPoint(x: bounds.maxX, y: bounds.maxY)
+        let tool = session.tool(for: .move)
+        tool.mouseDown(ToolEvent(location: corner, modifiers: [.control]), session)
+        tool.mouseDragged(ToolEvent(location: corner + CGPoint(x: 40, y: 20), modifiers: [.control], timestamp: 1), session)
+        #expect(try #require(session.transformPreview).source.vectorContent == nil)
+        tool.cancelPending(session)
+    }
+
+    private func checkEnlargedVector(isText: Bool, interpolation: Interpolation, format: PixelFormat, mode: ColorMode) throws {
         let layer: Layer
-        let colorSpace = ColorProfile.sRGB.cgColorSpace
+        let colorSpace = (mode == .grayscale ? WorkingColorProfile.genericGray() : .system(.sRGB)).rgbRepresentation.cgColorSpace
         if isText {
             let text = TextContent(string: "Test", fontName: "HelveticaNeue", fontSize: 10,
                                    origin: CGPoint(x: 35, y: 34))
             layer = Layer(name: text.string, content: .text(text, rendered: TextRenderer.render(text, colorSpace: colorSpace,
-                                                                                                format: .rgba8)))
+                                                                                                format: format)))
         } else {
             let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 11), fill: .black)
-            layer = Layer(name: "Ellipse", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: colorSpace)))
+            layer = Layer(name: "Ellipse", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: colorSpace,
+                                                                                                 format: format)))
         }
-        let session = session(layer, interpolation: interpolation)
+        let session = session(layer, interpolation: interpolation, colorMode: mode,
+                              profile: mode == .grayscale ? .genericGray() : nil)
         let worker = CanvasPreparation(compositor: Compositor())
         SelectionTools.beginFreeTransform(session)
         let tool = session.tool(for: .move)

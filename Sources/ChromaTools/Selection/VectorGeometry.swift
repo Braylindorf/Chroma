@@ -127,6 +127,18 @@ enum VectorGeometry {
         return stored == .rgba16u || (format == .rgba16u && !cubic) ? stored : format
     }
 
+    /// Whether scaling or turning the layer redraws it from its geometry. Otherwise its stored pixels are resampled:
+    /// an imported 16-bit plane can carry pixels that the geometry cannot reconstruct, and a missing font has no glyphs.
+    static func redraws(_ content: LayerContent) -> Bool {
+        switch content {
+        case .text(let text, let raster):
+            raster.surface.format != .rgba16u || (raster.declaredExtent == nil && text.missingFontName == nil)
+        case .shape(_, let raster):
+            raster.surface.format != .rgba16u || raster.declaredExtent == nil
+        default: false
+        }
+    }
+
     private static func mappedCache(_ raster: RasterContent, by affine: CGAffineTransform,
                                     interpolation: Interpolation, area: Bool, preservePermutation: Bool = false,
                                     keepSamples: () -> Bool = { false }) -> RasterContent? {
@@ -134,7 +146,7 @@ enum VectorGeometry {
         let exact = raster.surface.format == .rgba16u
         if preservePermutation || exact, let permuted = raster.permuting(mapping) { return permuted }
         guard exact else { return nil }
-        // An imported plane can carry pixels that the geometry cannot reconstruct.
+        // The same rule as `redraws`, which decides what Free Transform previews.
         guard raster.declaredExtent != nil || keepSamples() else { return nil }
         guard let bounds = raster.planeBounds() else { return raster }
         return ImageResampler.raster(raster, source: bounds, mapping: mapping,

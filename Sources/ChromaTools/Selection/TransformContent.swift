@@ -28,7 +28,8 @@ struct TransformContent: Sendable {
         warpRefusal = member.warpRefusal
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
-            let vector = member.isVector && lifted == nil && raster.surface.format != .rgba16u ? member.layer.content : nil
+            let vector = member.isVector && lifted == nil && VectorGeometry.redraws(member.layer.content)
+                ? member.layer.content : nil
             var source = TransformPreview.Source(layerID: id, raster: raster,
                                                     bounds: member.layer.kind == .patternFill ? .zero : bounds,
                                                     remainder: lifted?.remainder, selection: lifted?.selection,
