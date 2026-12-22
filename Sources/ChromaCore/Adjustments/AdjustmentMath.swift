@@ -67,7 +67,13 @@ public enum AdjustmentMath {
     typealias Transform = @Sendable (SIMD3<Float>, SIMD2<UInt32>) -> SIMD3<Float>
 
     static func prepare(_ adjustment: Adjustment, range: Range = .bounded) -> Transform {
-        range == .unbounded ? prepareUnbounded(adjustment) : prepareBounded(adjustment)
+        let transform = range == .unbounded ? prepareUnbounded(adjustment) : prepareBounded(adjustment)
+        guard case .blackAndWhite = adjustment else { return transform }
+        // Nonfinite channels invalidate both the HDR peak and the hue used to index the six weights.
+        return { c, xy in
+            let finite = SIMD3(c.x.isFinite ? c.x : 0, c.y.isFinite ? c.y : 0, c.z.isFinite ? c.z : 0)
+            return transform(finite, xy)
+        }
     }
 
     private static func prepareBounded(_ adjustment: Adjustment) -> Transform {
@@ -157,7 +163,7 @@ public enum AdjustmentMath {
             let weights = [p.reds, p.yellows, p.greens, p.cyans, p.blues, p.magentas]
             return { c, _ in
                 let hsl = toHSL(c)
-                let sector = hsl.x * 6
+                let sector = hsl.x.isFinite ? hsl.x * 6 : 0
                 let i = min(Int(sector), 5)
                 let weight = lerp(weights[i], weights[(i + 1) % 6], sector - Float(i)) / 100
                 let minimum = c.min()
