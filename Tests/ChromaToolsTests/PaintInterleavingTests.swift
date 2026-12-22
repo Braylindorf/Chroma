@@ -146,8 +146,8 @@ import Testing
         let ctx = MockToolContext(width: 100, height: 70)
         ctx.supportsDeferredBrushCommit = true
         let tool = try #require(PaintTools.make(id))
-        let point = paintEvent(10.5, 10.5)
-        click(tool, point, ctx)
+        tool.mouseDown(paintEvent(10.5, 10.5), ctx)
+        tool.mouseUp(paintEvent(50.5, 10.5), ctx)
         #expect(ctx.actions.isEmpty)
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while tool.hasPendingState, ContinuousClock.now < deadline {
@@ -166,11 +166,15 @@ import Testing
         group.mask = LayerMask(size: size)
         let ctx = MockToolContext(Document(size: size, layers: [group]))
         let tool = try #require(PaintTools.make(id))
-        let point = paintEvent(4.5, 6.5)
-        click(tool, point, ctx)
+        let point = paintEvent(4.5, 6.5), end = paintEvent(24.5, 6.5)
+        func paint() {
+            tool.mouseDown(point, ctx)
+            tool.mouseUp(id == .gradient ? end : point, ctx)
+        }
+        paint()
         #expect(ctx.actions.isEmpty)
         ctx.paintTarget = .mask
-        click(tool, point, ctx)
+        paint()
         #expect(ctx.document.activeLayer?.kind == .group)
         #expect(ctx.document.activeLayer?.mask?.value(atDocument: point.pixel) == 0)
         #expect(ctx.document.layer(child.id)?.raster?.surface.isEmpty == true)
