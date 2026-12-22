@@ -190,33 +190,40 @@ let hueColors: [Color] = stride(from: 0.0, through: 360.0, by: 30).map { HSBA(h:
 
 // MARK: - HSB picker
 
-/// Compact HSB picker: square, hue strip and optional alpha strip, shown through `documentColors`.
-/// `color` receives live values; `onCommit` fires when a drag or key edit finishes.
-struct HSBPicker: View {
+/// The fields and strips share a hue on gray and a saturation on black, which RGB alone cannot store.
+struct HSBDraft<Content: View>: View {
     @Binding var color: RGBA
+    @ViewBuilder var content: (Binding<HSBA>) -> Content
+    @State private var hsb = HSBA(.black)
+
+    var body: some View {
+        content(Binding(get: { hsb }, set: { hsb = $0; color = $0.rgba }))
+            .onChange(of: color, initial: true) { _, c in if c != hsb.rgba { hsb = hsb.adopting(c) } }
+    }
+}
+
+/// Compact HSB picker with an optional alpha strip. A drag or key edit ends with one commit.
+struct HSBPicker: View {
+    @Binding var hsb: HSBA
     var showsAlpha = true
     var squareHeight: CGFloat = 140
     var onCommit: () -> Void = {}
     @Environment(\.documentColors) private var colors
-    @State private var hsb = HSBA(h: 0, s: 0, b: 0)
 
     var body: some View {
-        let hsbBinding = Binding<HSBA>(get: { hsb }, set: { hsb = $0; color = $0.rgba })
         VStack(spacing: Theme.space2) {
-            SaturationBrightnessSquare(hsb: hsbBinding, colors: colors) { if !$0 { onCommit() } }
+            SaturationBrightnessSquare(hsb: $hsb, colors: colors) { if !$0 { onCommit() } }
                 .frame(height: squareHeight)
-            ColorStrip(value: Binding(get: { hsb.h / 360 }, set: { hsbBinding.wrappedValue.h = $0 * 360 }),
+            ColorStrip(value: Binding(get: { hsb.h / 360 }, set: { hsb.h = $0 * 360 }),
                        colors: hueColors, image: PickerImages.hueStrip(colors), accessibilityName: "Hue",
                        accessibilityValue: "\(Int(hsb.h)) degrees") { if !$0 { onCommit() } }
             if showsAlpha {
                 let opaque = colors.preview(HSBA(h: hsb.h, s: hsb.s, b: hsb.b).rgba)
-                ColorStrip(value: Binding(get: { hsb.a }, set: { hsbBinding.wrappedValue.a = $0 }),
+                ColorStrip(value: $hsb.a,
                            colors: [opaque.opacity(0), opaque], checker: true, accessibilityName: "Opacity",
                            accessibilityValue: "\(Int(hsb.a * 100)) percent") { if !$0 { onCommit() } }
             }
         }
-        .onAppear { hsb = hsb.adopting(color) }
-        .onChange(of: color) { _, c in if c != hsb.rgba { hsb = hsb.adopting(c) } }
     }
 }
 
@@ -225,44 +232,35 @@ struct HSBPicker: View {
 /// RGB 0–255, HSB and hex fields for one color.
 struct ColorFields: View {
     @Binding var color: RGBA
-    var showsHSB = true
+    var hsb: Binding<HSBA>?
     var onCommit: () -> Void = {}
 
     var body: some View {
         let b = color.bytes
-        let hsb = HSBA(color)
         VStack(alignment: .leading, spacing: Theme.space2) {
             HStack(spacing: Theme.space2) {
-                channel("R", Double(b.r)) { v in var c = color; c.r = Float(v / 255); color = c }
-                channel("G", Double(b.g)) { v in var c = color; c.g = Float(v / 255); color = c }
-                channel("B", Double(b.b)) { v in var c = color; c.b = Float(v / 255); color = c }
+                field("Red", Double(b.r), 0...255, "") { color.r = Float($0 / 255) }
+                field("Green", Double(b.g), 0...255, "") { color.g = Float($0 / 255) }
+                field("Blue", Double(b.b), 0...255, "") { color.b = Float($0 / 255) }
             }
-            if showsHSB {
+            if let hsb {
                 HStack(spacing: Theme.space2) {
-                    field("H", hsb.h, 0...360, "°") { v in var n = hsb; n.h = v; color = n.rgba }
-                    field("S", hsb.s * 100, 0...100, "%") { v in var n = hsb; n.s = v / 100; color = n.rgba }
-                    field("B", hsb.b * 100, 0...100, "%") { v in var n = hsb; n.b = v / 100; color = n.rgba }
+                    field("Hue", hsb.wrappedValue.h, 0...360, "°") { hsb.wrappedValue.h = $0 }
+                    field("Saturation", hsb.wrappedValue.s * 100, 0...100, "%") { hsb.wrappedValue.s = $0 / 100 }
+                    field("Brightness", hsb.wrappedValue.b * 100, 0...100, "%") { hsb.wrappedValue.b = $0 / 100 }
                 }
             }
             HexField(color: $color, onCommit: onCommit)
         }
     }
 
-    private func channel(_ name: String, _ v: Double, _ set: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
-        field(name, v, 0...255, "", set)
-    }
-
     private func field(_ name: String, _ v: Double, _ range: ClosedRange<Double>, _ unit: String,
                        _ set: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
         HStack(spacing: Theme.space1) {
-            Text(name).font(Theme.textLabel).foregroundStyle(Theme.muted).frame(width: 10, alignment: .leading)
+            Text(name.prefix(1)).font(Theme.textLabel).foregroundStyle(Theme.muted).frame(width: 10, alignment: .leading)
             NumericField(value: Binding(get: { v.rounded() }, set: set), range: range, precision: 0, unit: unit,
-                         width: 52, accessibilityName: fullName(name), onCommit: onCommit)
+                         width: 52, accessibilityName: name, onCommit: onCommit)
         }
-    }
-
-    private func fullName(_ n: String) -> String {
-        switch n { case "R": "Red"; case "G": "Green"; case "H": "Hue"; case "S": "Saturation"; default: showsHSB && n == "B" ? "Blue or brightness" : "Blue" }
     }
 }
 
@@ -364,8 +362,10 @@ struct ColorWellPicker: View {
         StoredColorPicker(color: $color, enabled: editsStoredColor) { value in
             VStack(alignment: .leading, spacing: Theme.space3) {
                 Text(label).font(Theme.textHeading)
-                HSBPicker(color: value, showsAlpha: showsAlpha, squareHeight: 150, onCommit: onCommit)
-                ColorFields(color: value, showsHSB: false, onCommit: onCommit)
+                HSBDraft(color: value) { hsb in
+                    HSBPicker(hsb: hsb, showsAlpha: showsAlpha, squareHeight: 150, onCommit: onCommit)
+                }
+                ColorFields(color: value, onCommit: onCommit)
             }
         }
         .padding(Theme.space3)

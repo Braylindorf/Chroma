@@ -270,6 +270,9 @@ A Swatches panel swatch is an sRGB color: RGB, Lab, Bitmap and 32-bit Grayscale 
 a native CMYK pixel target, using one separates it into an ink recipe (`EditorSession.setInk(separating:target:)`)
 and adding one stores the recipe's press preview (`AppModel.useSwatch` and `foregroundSwatch`, `Panels/SwatchesPanel.swift`).
 
+The color picker and Solid Color properties share an `HSBDraft` between the numeric fields and the square and
+strips. Hue survives gray and saturation survives black, even though the corresponding RGB value stays the same.
+
 The Color panel (`Panels/ColorPanel.swift`) edits the same swatches with the square and hue strip or with a slider
 and number per channel in RGB, HSB, Grayscale, CMYK or Lab. `ColorModelConverter` (`Components/ColorModels.swift`)
 gives the numbers the document's meaning: RGB and HSB are the swatch's own numbers, K goes through the document's gray
