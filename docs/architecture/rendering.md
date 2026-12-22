@@ -21,7 +21,9 @@ their buffering behavior are covered in [Files](files.md).
    its target, optional overview and selection edges, pipelines and refinement state. A large cold
    viewport may present a coarser initial frame. Subsequent slices prioritize visible regions.
    A small dab can update a settled coarse level while a finer target waits. Transform previews and
-   native inks have their own branches. See [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
+   native inks have their own branches. If preparation throws, the renderer keeps the last frame and
+   retries once with full damage. A second failure waits for new input. See
+   [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
 4. [`CanvasRenderer.draw(in:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pairs the captured view size with its drawable size,
    viewport and prepared frame. Panning can reproject available pixels while new coverage is prepared.
    The main actor schedules the draw on the same serial queue as preparation, ordering reads of the
@@ -29,6 +31,8 @@ their buffering behavior are covered in [Files](files.md).
 5. [`CanvasPresentation.submit`](../../Sources/ChromaRender/Canvas/CanvasPresentation.swift) acquires the drawable directly from the CAMetalLayer,
    checks visibility and checks that its dimensions still match the captured geometry. A stale resize
    drawable is dropped. [`encodeCanvasFrame`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) maps the document into the drawable.
+   The transparency checkerboard follows the document origin and axes. Its squares stay eight points
+   wide and tall on screen at every zoom and pixel aspect ratio.
    The worker encodes any eligible ants overlay, presents and commits. Completion frees the presentation
    slot. A drawable’s presented handler is the evidence that a sampled frame reached the display.
 
@@ -134,7 +138,8 @@ cells, while vector masks draw into the same grid. Bilinear reconstruction uses 
 cell centers and remains independent of the crop and display scale. Each crop reads the
 same outside value, so an edge can cross stored mask, composite and export boundaries
 without seams. Brush publications carry the recent document-space edits, and damage
-includes the feather and interpolation support. A move damages both mask positions.
+includes the feather and interpolation support. A move damages both mask positions. Expanding a mask
+starts a fresh coverage revision because its local crops can now address different pixels.
 A mask resolves its Boolean boundary before placement or perspective subdivision. For an inverted area,
 `LayerCoverage` samples outside the boundary and preserves the pixel mask's outside code. Projective placement
 and affine translation reuse the source boundary.
@@ -443,7 +448,8 @@ color with a channel above white places that channel's endpoint at 1 and retains
 ## Filters and destructive adjustments
 
 [`FilterEngine`](../../Sources/ChromaRender/Filters/FilterEngine.swift) filters rasters, applies destructive adjustments and
-computes RGB and luma histograms. A filter can read neighbours outside a selection. Selection coverage weights
+computes RGB and luma histograms. Both histogram paths round to the nearest 8-bit code so a half-float
+preview of an 8-bit ramp preserves all 256 bins. A filter can read neighbours outside a selection. Selection coverage weights
 the writeback. [FilterPasses](../../Sources/ChromaRender/Filters/FilterPasses.swift) schedules the
 [FilterShaders](../../Sources/ChromaRender/Shaders/FilterShaders.swift) kernels. Destructive adjustments and
 adjustment layers share [AdjustmentShaders](../../Sources/ChromaRender/Shaders/AdjustmentShaders.swift).

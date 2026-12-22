@@ -92,6 +92,34 @@ import Testing
         #expect(!layer.wantsExtendedDynamicRangeContent)
     }
 
+    @Test func checkerFollowsDocumentOriginAndAxesAtEightPoints() throws {
+        _ = NSApplication.shared
+        let size = IntSize(width: 64, height: 64)
+        let document = Document(size: size, background: nil)
+        let view = MTKView(frame: CGRect(origin: .zero, size: size.cgSize), device: MetalContext.shared.device)
+        let renderer = CanvasRenderer(view: view)
+        renderer.document = document
+        var viewport = Viewport(center: CGPoint(x: 32, y: 32))
+        let original = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size)
+        let light = original.pixel(1, 1), dark = original.pixel(9, 1)
+        try #require(light != dark)
+
+        viewport.center.x -= 3
+        let panned = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size)
+        #expect(panned.pixel(10, 1) == light && panned.pixel(11, 1) == dark)
+        viewport.center.x += 3
+        viewport.rotation = .pi / 2
+        let rotated = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size)
+        #expect(rotated.pixel(62, 7) == light && rotated.pixel(62, 8) == dark)
+        viewport.rotation = 0
+        viewport.zoom = 2
+        viewport.pixelAspect = 1.5
+        viewport.center = CGPoint(x: 10, y: 16)
+        let zoomed = try drawablePixels(document, renderer: renderer, viewport: viewport, size: size)
+        #expect(zoomed.pixel(9, 7) == light && zoomed.pixel(10, 7) == dark)
+        #expect(zoomed.pixel(9, 8) == dark && zoomed.pixel(10, 8) == light)
+    }
+
     @Test func float32SRGBDrawablePreservesExtendedColor() throws {
         _ = NSApplication.shared
         let size = IntSize(width: 16, height: 16)

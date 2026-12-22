@@ -17,9 +17,7 @@ extension LayerMask {
         let expanded = existing.union(canvas)
         if adjustments != .standard {
             expandPaintTiles(to: expanded)
-            return before
-        }
-        if let wordBuffer {
+        } else if let wordBuffer {
             var replacement = GrayMask16(size: expanded.size, value: UInt16(defaultValue) * 257)
             replacement.paste(wordBuffer, at: origin - expanded.origin)
             setWordBuffer(replacement)
@@ -29,6 +27,8 @@ extension LayerMask {
             buffer = replacement
         }
         origin = expanded.origin
+        // The same mask-local crop can now describe different pixels, even far from the dab.
+        touch()
         return before
     }
 }

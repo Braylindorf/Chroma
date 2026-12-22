@@ -463,7 +463,7 @@ public final class FilterEngine: @unchecked Sendable {
         raster.surface.writeChanges(result, comparedTo: original, at: origin - raster.offset)
     }
 
-    private static func cpuHistogram(_ buffer: PixelBuffer) -> Histogram {
+    static func cpuHistogram(_ buffer: PixelBuffer) -> Histogram {
         var result = Histogram()
         buffer.data.withUnsafeBufferPointer { data in
             for i in stride(from: 0, to: data.count, by: 4) {
@@ -473,10 +473,10 @@ public final class FilterEngine: @unchecked Sendable {
                 let g = clamp(Float(data[i + 1]) / alpha, 0, 1)
                 let b = clamp(Float(data[i + 2]) / alpha, 0, 1)
                 let luma = clamp(r * 0.299 + g * 0.587 + b * 0.114, 0, 1)
-                result.red[Int(r * 255)] += 1
-                result.green[Int(g * 255)] += 1
-                result.blue[Int(b * 255)] += 1
-                result.luminosity[Int(luma * 255)] += 1
+                result.red[Int((r * 255).rounded())] += 1
+                result.green[Int((g * 255).rounded())] += 1
+                result.blue[Int((b * 255).rounded())] += 1
+                result.luminosity[Int((luma * 255).rounded())] += 1
                 result.pixelCount += 1
             }
         }

@@ -174,6 +174,19 @@ import Testing
         #expect(raster.contentBounds() == IntRect(size: canvas))
     }
 
+    @Test func histogramRecoversAllEightBitCodes() throws {
+        var ramp = PixelBuffer(width: 16, height: 16)
+        for code in 0...255 {
+            ramp.setPixel(code % 16, code / 16, RGBA(white: Float(code) / 255).premultiplied)
+        }
+        let document = Document(size: ramp.size, layers: [.pixels("Ramp", buffer: ramp, format: .rgba8)])
+        let histogram = try HistogramReader().read(document, maxDimension: 512)
+        #expect(histogram.red.allSatisfy { $0 == 1 })
+        #expect(histogram.green == histogram.red && histogram.blue == histogram.red)
+        #expect(histogram.luminosity == histogram.red)
+        #expect(FilterEngine.cpuHistogram(ramp).red.allSatisfy { $0 == 1 })
+    }
+
     @Test func histogramUnpremultipliesAndSkipsTransparentPixels() {
         let engine = FilterEngine()
         var pixels = PixelBuffer(width: 65, height: 71, fill: RGBA(r: 1, g: 0.5, b: 0, a: 0.25))
@@ -182,7 +195,7 @@ import Testing
         let count = pixels.size.area - 2
         let h = engine.histogram(of: pixels)
         #expect(h.red[255] == count + 1)
-        #expect(h.green[127] == count && h.green[255] == 1)
+        #expect(h.green[128] == count && h.green[255] == 1)
         #expect(h.blue[0] == count && h.blue[255] == 1)
         #expect(h.luminosity[151] == count && h.luminosity[255] == 1)
         #expect(h.pixelCount == count + 1)
