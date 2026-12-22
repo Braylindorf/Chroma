@@ -48,7 +48,7 @@ struct MenuState: Equatable {
     var isEditingText = false
     var textActions = TextActions()
     var hasEditToCancel = false
-    var pendingQuickSelection: UUID?
+    var pendingSelectionMatch: UUID?
     var pathTransform: PathTransformFacts?
     var documentWindow = MenuWindowState.DocumentWindow()
 
@@ -66,7 +66,7 @@ struct MenuState: Equatable {
         isEditingText = MenuWindowState.shared.isEditingText
         textActions = MenuWindowState.shared.textActions
         hasEditToCancel = MenuWindowState.shared.hasEditToCancel
-        pendingQuickSelection = MenuWindowState.shared.pendingQuickSelection
+        pendingSelectionMatch = MenuWindowState.shared.pendingSelectionMatch
         documentWindow = MenuWindowState.shared.documentWindow
         guard let s = app.activeSession else { return }
         session = s.id
@@ -531,9 +531,9 @@ struct LayerCommands: Commands {
 // MARK: - Select
 
 private extension EditorSession.Availability {
-    /// Only for commands that finish pending strokes and check the resulting selection before acting.
+    /// Only for commands that finish pending matches and check the resulting selection before acting.
     var needsSelectionAfterPendingEdits: String? {
-        MenuWindowState.shared.pendingQuickSelection == session.id ? nil : needsSelection
+        MenuWindowState.shared.pendingSelectionMatch == session.id ? nil : needsSelection
     }
 }
 
