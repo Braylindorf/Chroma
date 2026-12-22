@@ -86,6 +86,33 @@ import Testing
         return id
     }
 
+    @Test func inlineTextBlinksOnlyInTheKeyWindow() throws {
+        final class TextWindow: NSWindow {
+            var key = true
+            override var isKeyWindow: Bool { key }
+        }
+        let session = makeSession()
+        let h = TypeHarness(session)
+        let window = TextWindow(contentRect: h.host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = h.host
+        defer { session.endTextEditing(commit: false); window.close() }
+        h.click(CGPoint(x: 40, y: 100))
+        let view = try #require(h.editor?.view)
+        let timer = try #require(view.blinkTimer)
+        #expect(timer.isValid)
+        window.key = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(!timer.isValid && view.blinkTimer == nil)
+        h.type("A")
+        #expect(view.blinkTimer == nil)
+        window.key = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        #expect(view.blinkTimer?.isValid == true)
+        view.removeFromSuperview()
+        #expect(view.blinkTimer == nil)
+    }
+
     @Test func pointTextCaretStaysInTheEditorAfterTrailingSpaces() throws {
         let s = makeSession()
         let h = TypeHarness(s)

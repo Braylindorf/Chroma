@@ -16,7 +16,7 @@ final class InlineTextView: NSView, NSTextInputClient, NSMenuItemValidation {
     var flippedHost = true
 
     private var caretOn = true
-    private var blinkTimer: Timer?
+    private(set) var blinkTimer: Timer?
 
     static let caretWidth: CGFloat = 1.5
     static let blinkInterval: TimeInterval = 0.53
@@ -40,7 +40,26 @@ final class InlineTextView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, controller != nil, window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        stopBlink()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(keyStatusChanged), name: name, object: window)
+            }
+        }
+        guard let window, controller != nil else { return }
+        if window.firstResponder === self { restartBlink() }
+        else { window.makeFirstResponder(self) }
+    }
+
+    @objc private func keyStatusChanged(_ notification: Notification) {
+        if notification.name == NSWindow.didBecomeKeyNotification {
+            restartBlink()
+        } else {
+            stopBlink()
+            needsDisplay = true
+        }
     }
 
     override func resetCursorRects() {
@@ -61,9 +80,10 @@ final class InlineTextView: NSView, NSTextInputClient, NSMenuItemValidation {
     // MARK: Caret blink
 
     func restartBlink() {
-        caretOn = true
+        stopBlink()
         needsDisplay = true
-        blinkTimer?.invalidate()
+        guard let window, window.isKeyWindow, window.firstResponder === self else { return }
+        caretOn = true
         blinkTimer = Timer.scheduledTimer(withTimeInterval: Self.blinkInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
