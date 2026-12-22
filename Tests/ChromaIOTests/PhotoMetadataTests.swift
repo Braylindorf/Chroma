@@ -3,6 +3,7 @@ import ChromaCore
 import CoreGraphics
 import Foundation
 import ImageIO
+import PrismColorCore
 import Testing
 
 @Suite struct PhotoMetadataTests {
@@ -175,10 +176,32 @@ import Testing
                 let barePixels = try #require(bare.activeLayer?.raster).read(documentRect: bare.bounds)
                 #expect(taggedPixels.data == barePixels.data)
             }
-            let first = try RasterICC.read(Data(contentsOf: taggedURL), container: .tiff)
-            let second = try RasterICC.read(Data(contentsOf: bareURL), container: .tiff)
-            #expect(first != nil && first == second)
+            let first = try #require(try RasterICC.read(Data(contentsOf: taggedURL), container: .tiff))
+            let second = try #require(try RasterICC.read(Data(contentsOf: bareURL), container: .tiff))
+            if mode == .lab {
+                #expect(try sameGeneratedLabProfile(first, second))
+            } else {
+                #expect(first == second)
+            }
         }
+    }
+
+    private func sameGeneratedLabProfile(_ first: Data, _ second: Data) throws -> Bool {
+        guard try ICCProfile(bytes: first).colorModel == .lab,
+              try ICCProfile(bytes: second).colorModel == .lab else { return false }
+        // Generic Lab is generated at export time. Only the ICC creation date can differ.
+        return first.prefix(24) == second.prefix(24) && first.dropFirst(36) == second.dropFirst(36)
+    }
+
+    @Test func generatedLabProfileIgnoresOnlyCreationTime() throws {
+        let lab = try #require(CGColorSpace(name: CGColorSpace.genericLab)?.copyICCData() as Data?)
+        try #require(lab.count >= 132)
+        var later = lab
+        later[35] = (later[35] + 1) % 60
+        #expect(try sameGeneratedLabProfile(lab, later))
+        later[67] ^= 1 // Rendering intent.
+        #expect(try !sameGeneratedLabProfile(lab, later))
+        #expect(throws: Error.self) { try sameGeneratedLabProfile(lab, Data()) }
     }
 
     @Test(arguments: ["chroma", "psd", "psb"])
