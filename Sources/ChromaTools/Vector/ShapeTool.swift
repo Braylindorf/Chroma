@@ -82,8 +82,10 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     }
 
     public func commitPending(_ ctx: any ToolContext) {
-        guard start != nil else { return }
+        guard let start else { return }
         if let id = layerID, ctx.document.layer(id) != nil {
+            // Dragged back to nothing: the layer still holds the last shape that had a size.
+            guard currentShape(from: start, ctx) != nil else { cancelPending(ctx); return }
             renderFinal(id, ctx)
             if let shape = ctx.document.layer(id)?.shapeContent, let color = shape.fill ?? shape.stroke {
                 ctx.commit("\(kindName) Tool", painting: .color(color))

@@ -81,6 +81,36 @@ import Testing
         #expect(ctx.document.layer(id) == nil)
     }
 
+    /// The preview blanks when the drag collapses, so releasing there must not bring the last shape back.
+    @Test(arguments: [ToolID.rectangle, .ellipse, .polygon, .line])
+    func draggingBackToTheStartCreatesNothing(_ id: ToolID) throws {
+        for release in [true, false] {
+            let ctx = VectorMockContext()
+            let before = ctx.document
+            let tool = try #require(VectorTools.make(id))
+            tool.mouseDown(event(10, 10), ctx)
+            tool.mouseDragged(event(60, 50), ctx)
+            #expect(ctx.document.layers.count == before.layers.count + 1)
+            tool.mouseDragged(event(10, 10), ctx)
+            if release { tool.mouseUp(event(10, 10), ctx) } else { tool.commitPending(ctx) }
+            #expect(ctx.commits.isEmpty)
+            #expect(ctx.document.layers.map(\.id) == before.layers.map(\.id))
+            #expect(ctx.document.activeLayerID == before.activeLayerID)
+            #expect(!tool.hasPendingState)
+        }
+    }
+
+    /// Growing again after a collapse still makes the shape.
+    @Test func aDragThatGrowsAgainAfterCollapsingCreatesTheShape() throws {
+        let ctx = VectorMockContext()
+        let tool = try #require(VectorTools.make(.rectangle))
+        tool.mouseDown(event(10, 10), ctx)
+        for x in [60.0, 10, 40] { tool.mouseDragged(event(x, x), ctx) }
+        tool.mouseUp(event(40, 40), ctx)
+        #expect(ctx.commits == ["Rectangle Tool"])
+        #expect(raster(ctx, ctx.document.activeLayerID)?.opaqueBounds() == IntRect(x: 10, y: 10, width: 30, height: 30))
+    }
+
     /// Selecting a layer mid-drag records the document without history; Escape still removes the preview.
     @Test func escapeAfterAHistoryFreeChangeStillRemovesThePreview() throws {
         let ctx = VectorMockContext()
