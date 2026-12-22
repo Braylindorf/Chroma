@@ -580,7 +580,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
 | Slice marks, Color Sampler marks, and Artboard Outlines | `chroma.showSlices`, `chroma.showColorSamplers`, `chroma.showArtboardOutlines` | `Canvas/CanvasMarkPreferences.swift` |
 | Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
-| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
+| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1`. The first save after a partial or failed read keeps the original list under its key with `.unreadable` appended. | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift`, `PresetStorage.swift` |
 | Swatches, their names, groups and open groups | `chroma.swatchPresets.v1`. An entry that can't be read is skipped, and the first save after that adds the original data to `chroma.swatchPresets.v1.unreadable`. Only `AppModel.shared` uses the person's defaults; `AppModel()` keeps its swatches in memory. | `Panels/SwatchStore.swift` |
 | Layer-style defaults | `chroma.layerStyleDefaults` | `Panels/EditorSession+Styles.swift` |
 | Recent documents, Start window layout | `chroma.recentDocuments`, `chroma.start.*` | `App/RecentDocuments.swift`, `StartView.swift` |

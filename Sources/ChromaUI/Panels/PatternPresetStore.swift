@@ -37,6 +37,7 @@ public final class PatternPresetStore {
     static let storageKey = "chroma.patternPresets.v1"
     static let selectedKey = "chroma.patternPresets.selected.v1"
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let storage: PresetStorage<ChromaCore.Pattern>
     @ObservationIgnored private var thumbnailCache: [ThumbnailKey: CGImage] = [:]
 
     private struct ThumbnailKey: Hashable {
@@ -48,12 +49,8 @@ public final class PatternPresetStore {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([ChromaCore.Pattern].self, from: data) {
-            patterns = decoded
-        } else {
-            patterns = ChromaCore.Pattern.builtInPresets
-        }
+        storage = PresetStorage(Self.storageKey, defaults: defaults)
+        patterns = storage.load() ?? ChromaCore.Pattern.builtInPresets
         if let raw = defaults.string(forKey: Self.selectedKey),
            let id = UUID(uuidString: raw),
            patterns.contains(where: { $0.id == id }) {
@@ -184,9 +181,5 @@ public final class PatternPresetStore {
         )
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(patterns) {
-            defaults.set(data, forKey: Self.storageKey)
-        }
-    }
+    private func save() { storage.save(patterns) }
 }
