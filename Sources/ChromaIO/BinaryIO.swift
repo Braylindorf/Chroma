@@ -107,16 +107,43 @@ enum FileIO {
             if errno == ENOENT { return }
             throw IOError.writeFailed("could not read the existing file’s attributes")
         }
+        if info.st_mode & S_IFMT == S_IFLNK {
+            // Resolution can fail when the target denies access. Only replace a genuinely dangling link.
+            var target = stat()
+            if stat(original.path, &target) != 0, errno == ENOENT { return }
+            throw IOError.writeFailed("could not resolve the link to the existing file")
+        }
         guard info.st_mode & S_IFMT == S_IFREG else { return }
         if info.st_birthtimespec.tv_sec != 0 || info.st_birthtimespec.tv_nsec != 0 {
             let born = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
             try FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: replacement.path)
         }
-        guard copyfile(original.path, replacement.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL)) == 0,
-              chown(replacement.path, info.st_uid, info.st_gid) == 0,
-              chmod(replacement.path, info.st_mode & 0o777) == 0 else {
+        guard copyfile(original.path, replacement.path, nil, copyfile_flags_t(COPYFILE_XATTR)) == 0 else {
+            throw IOError.writeFailed("could not preserve the existing file’s extended attributes")
+        }
+        let access = try accessList(of: original, copyingTo: replacement)
+        guard chown(replacement.path, info.st_uid, info.st_gid) == 0,
+              chmod(replacement.path, info.st_mode & 0o777) == 0,
+              try accessList(of: replacement) == access else {
             throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
         }
+    }
+
+    /// COPYFILE_ACL can succeed while omitting inherited entries. Set the whole list and compare its
+    /// binary representation after the ownership and mode changes, including the order and inheritance flags.
+    private static func accessList(of file: URL, copyingTo replacement: URL? = nil) throws -> Data? {
+        let failure = IOError.writeFailed("could not preserve the existing file’s access list")
+        guard let list = acl_get_file(file.path, ACL_TYPE_EXTENDED) else {
+            if errno == ENOENT || errno == ENOTSUP { return nil }
+            throw failure
+        }
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        if let replacement, acl_set_file(replacement.path, ACL_TYPE_EXTENDED, list) != 0 { throw failure }
+        let size = acl_size(list)
+        guard size > 0 else { throw failure }
+        var data = Data(count: size)
+        guard data.withUnsafeMutableBytes({ acl_copy_ext($0.baseAddress, list, size) }) == size else { throw failure }
+        return data
     }
 
     /// Removes what a save left in `directory` when the app or the Mac stopped in the middle of it. A save in progress
