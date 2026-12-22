@@ -963,7 +963,7 @@ public extension EditorSession {
         endPendingToolEdits()
         if document.colorMode == .cmyk { copyInks(merged: false, cut: true, to: pasteboard); return }
         guard allows(.clipboard) else { return }
-        if let reason = Self.pixelCutReason(document) { showMessage(reason); return }
+        if let reason = availability.cutPixels { showMessage(reason); return }
         if document.activeLayer?.raster?.surface.format == .rgba16u {
             copyExact16(cut: true, to: pasteboard)
             return
@@ -982,7 +982,7 @@ public extension EditorSession {
         endPendingToolEdits()
         if document.colorMode == .cmyk { layerViaInks(cut: cut); return }
         guard allows(.clipboard) else { return }
-        if cut, let reason = Self.pixelCutReason(document) { showMessage(reason); return }
+        if cut, let reason = availability.cutPixels { showMessage(reason); return }
         guard let source = document.activeLayer, let raster = source.raster else { return }
         let exact = raster.surface.format == .rgba16u
         let size = document.size
