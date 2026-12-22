@@ -131,6 +131,36 @@ import Testing
         #expect(s.document.selection?.mask[11, 20] == 0)
     }
 
+    /// The Eraser keeps the color of a 16-bit pixel under alpha 0. What it erased looks the same everywhere.
+    @Test(arguments: [ToolID.magicWand, .quickSelection])
+    func anErasedAreaIsSelectedWhateverColorsItHad(_ id: ToolID) throws {
+        let size = IntSize(width: 120, height: 40)
+        var raster = RasterContent(format: .rgba16u)
+        raster.editExact16(in: IntRect(size: size)) { p, _ in p.x < 60 ? SIMD4(.max, 0, 0, .max) : SIMD4(0, 0, .max, .max) }
+        let s = session(size, raster: raster)
+        s.options.paint.eraser = settings
+        s.setActiveTool(.eraser)
+        let eraser = s.activeTool
+        eraser.mouseDown(event(at: IntPoint(x: 30, y: 20)), s)
+        for x in stride(from: 34, through: 90, by: 4) { eraser.mouseDragged(event(at: IntPoint(x: x, y: 20)), s) }
+        eraser.mouseUp(event(at: IntPoint(x: 90, y: 20)), s)
+        s.endPendingToolEdits()
+        let erased = try #require(s.document.activeLayer?.raster)
+        #expect(erased.exact16Pixel(at: IntPoint(x: 40, y: 20)) == SIMD4(.max, 0, 0, 0))
+        #expect(erased.exact16Pixel(at: IntPoint(x: 80, y: 20)) == SIMD4(0, 0, .max, 0))
+
+        s.options.selection.wandSampleAllLayers = false
+        s.options.selection.quickSelectionSampleAllLayers = false
+        s.options.selection.quickSelectionDiameter = 2
+        s.options.selection.antiAlias = false
+        s.setActiveTool(id)
+        s.activeTool.mouseDown(event(at: IntPoint(x: 40, y: 20)), s)
+        s.activeTool.mouseUp(event(at: IntPoint(x: 40, y: 20)), s)
+        let selection = try #require(s.document.selection)
+        #expect(selection.mask[40, 20] == 255 && selection.mask[80, 20] == 255)
+        #expect(selection.mask[40, 2] == 0 && selection.mask[80, 2] == 0)
+    }
+
     @Test func quickSelectionUsesFullRangeThresholdsAndCancels() throws {
         let size = IntSize(width: 15, height: 4)
         var r = RasterContent(format: .rgba16u)

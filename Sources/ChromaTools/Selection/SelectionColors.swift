@@ -2,7 +2,8 @@ import ChromaCore
 import Dispatch
 import simd
 
-/// Straight device RGBA for color matching. Exact rasters retain their native tile snapshot.
+/// Straight device RGBA for color matching. Exact rasters retain their native tile snapshot. Integer pixels can keep a
+/// color under alpha 0. Nobody sees it, so such a pixel reads as zero, like one that was never painted.
 struct SelectionColors: Sendable {
     let size: IntSize
     private let pixels: [UInt8]
@@ -34,7 +35,7 @@ struct SelectionColors: Sendable {
     }
 
     /// Reads a layer's raster straight from its tiles (no intermediate canvas-sized Float16 buffer).
-    /// 8-bit tiles already hold straight RGBA8 and are copied row by row. Outside the raster is transparent.
+    /// 8-bit tiles already hold straight RGBA8. Outside the raster is transparent.
     init(raster: RasterContent, canvas: IntSize) {
         size = canvas
         if raster.surface.format == .rgba16u {
@@ -67,7 +68,10 @@ struct SelectionColors: Sendable {
                     switch tile.format {
                     case .rgba8:
                         forEachRow { source, target in
-                            target.copyMemory(from: source, byteCount: r.width * 4)
+                            for x in 0..<r.width {
+                                let pixel = source.loadUnaligned(fromByteOffset: x * 4, as: SIMD4<UInt8>.self)
+                                target.storeBytes(of: pixel.w == 0 ? .zero : pixel, toByteOffset: x * 4, as: SIMD4<UInt8>.self)
+                            }
                         }
                     case .rgba16f:
                         forEachRow { source, target in
@@ -140,7 +144,8 @@ struct SelectionColors: Sendable {
     subscript(i: Int) -> SIMD4<UInt16> {
         precondition(i >= 0 && i < size.area)
         if let raster = exactRaster {
-            return raster.exact16Pixel(at: IntPoint(x: i % size.width, y: i / size.width)) ?? .zero
+            let pixel = raster.exact16Pixel(at: IntPoint(x: i % size.width, y: i / size.width)) ?? .zero
+            return pixel.w == 0 ? .zero : pixel
         }
         if let exactFill { return exactFill }
         return pixels.withUnsafeBytes { SIMD4<UInt16>(clamping: $0.loadUnaligned(fromByteOffset: i * 4, as: SIMD4<UInt8>.self)) }
@@ -196,7 +201,7 @@ struct SelectionColors: Sendable {
                             let pixel = words.load(fromByteOffset: (source + x) * 8, as: SIMD4<UInt16>.self)
                             if pixel != run {
                                 run = pixel
-                                byte = value(pixel)
+                                byte = pixel.w == 0 ? clear : value(pixel)
                             }
                             out.storeBytes(of: byte, toByteOffset: y * canvas.width + x, as: UInt8.self)
                         }
@@ -214,7 +219,8 @@ struct SelectionColors: Sendable {
     }
 
     private static func words(_ color: RGBA) -> SIMD4<UInt16> {
-        SIMD4(Exact16.quantize(color.r), Exact16.quantize(color.g), Exact16.quantize(color.b), Exact16.quantize(color.a))
+        let alpha = Exact16.quantize(color.a)
+        return alpha == 0 ? .zero : SIMD4(Exact16.quantize(color.r), Exact16.quantize(color.g), Exact16.quantize(color.b), alpha)
     }
 
     func target(_ color: RGBA) -> SIMD4<UInt16> {

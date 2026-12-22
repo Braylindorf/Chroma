@@ -133,6 +133,7 @@ or target raster’s format.
   covers straight color and alpha within one code.
 - Magic Wand, Quick Selection, Color Range, Grow and Similar compare the maximum per-channel
   difference of straight native words. One tolerance unit on the 0…255 scale is 257 codes.
+  Color under alpha 0 is ignored at 8 and 16 bits: every fully transparent pixel matches as zero.
   Sample All Layers reads the Float32 composite encoded to words once. Color Range converts
   interface swatches to Gray device codes for matching. Magnetic Lasso averages
   associated Rec.601 luma from those words before its Float32 Sobel pass. Selection Brush derives
