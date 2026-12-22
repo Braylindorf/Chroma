@@ -41,9 +41,7 @@ enum PSDStructure {
 
     private static func checkRaster(_ size: IntSize, stride: Int) throws {
         let bytes = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: stride)
-        guard bytes <= maximumRasterBytes else {
-            throw IOError.corrupt("raster dimensions exceed the supported allocation size")
-        }
+        guard bytes <= maximumRasterBytes else { throw IOError.tooLarge }
     }
 
     static func alphaByte(_ opacity: Float) -> UInt8 { UInt8((RasterIO.unit(opacity) * 255).rounded()) }

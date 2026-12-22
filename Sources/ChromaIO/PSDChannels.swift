@@ -49,7 +49,7 @@ enum PSDChannels {
             // Callers limit the decoded raster. Rows decode in bands of at least a tile, so only a band is held.
             _ = try FileIO.rasterByteCount(width: rowBytes, height: min(rows, Tile.size), stride: 1)
             let (total, overflow) = rowBytes.multipliedReportingOverflow(by: rows)
-            guard !overflow else { throw IOError.corrupt("raster dimensions exceed the supported allocation size") }
+            guard !overflow else { throw IOError.tooLarge }
             let compression = try source.u16()
             switch compression {
             case 0: self = .raw(try source.bytes(total), rowBytes: rowBytes)

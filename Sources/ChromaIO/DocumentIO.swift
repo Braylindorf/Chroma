@@ -7,6 +7,8 @@ public enum IOError: LocalizedError, CustomStringConvertible {
     case unsupportedFormat(String)
     case corrupt(String)
     case writeFailed(String)
+    /// A valid picture needs more than the largest raster Chroma handles.
+    case tooLarge
     public var errorDescription: String? { description }
 
     public var description: String {
@@ -14,6 +16,7 @@ public enum IOError: LocalizedError, CustomStringConvertible {
         case .unsupportedFormat(let f): "Chroma doesn't support \(f)."
         case .corrupt(let why): "The file is damaged: \(why)"
         case .writeFailed(let why): "Couldn't save: \(why)"
+        case .tooLarge: "The image is too large. Chroma can use up to 1 GB of memory for each image or layer it reads or writes."
         }
     }
 }

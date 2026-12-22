@@ -359,7 +359,9 @@ loss of hidden color and possible quantization of straight samples. Lab and CMYK
 Either reader can use [`Exact16Rows`](../../Sources/ChromaIO/Exact16Rows.swift) to copy words into straight UInt16
 tiles, repeat Gray into RGB, fill absent alpha with 65535 and attach the file's color characterization.
 If the row path rejects the file's layout or throws, import falls through to ImageIO. Compressed blocks that can't be
-decoded in a supported TIFF layout fail the open. Padding after a full block, or a missing end code, is accepted. `FileIO.maximumRasterBytes` bounds the decoded allocation.
+decoded in a supported TIFF layout fail the open. Padding after a full block, or a missing end code, is accepted. `FileIO.maximumRasterBytes` bounds the decoded allocation
+at the size of the stored samples, so an 8-bit image may have twice the pixels of a 16-bit one. A larger image fails with `IOError.tooLarge`,
+which doesn't call the file damaged.
 
 - `Exact16PNG` reads static, noninterlaced PNG types 0, 2, 4 and 6 and validates chunk CRCs and
   Deflate termination. It uses the same color chunk reader as the ImageIO path. Interlacing and metadata that

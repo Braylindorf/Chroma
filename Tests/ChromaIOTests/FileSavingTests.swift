@@ -77,4 +77,19 @@ import Testing
             #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == [recent, ".chroma-save-notes", "art.chroma"])
         }
     }
+
+    // MARK: Sizes
+
+    /// 151 megapixels, one medium-format frame, takes 605 MB as 8-bit RGBA and more than the limit as 16-bit.
+    @Test func theSizeLimitCountsTheStoredSamples() throws {
+        try RasterIO.checkSize(width: 14_204, height: 10_652, depth: 8)
+        for (width, height, depth) in [(14_204, 10_652, 16), (14_204, 10_652, nil), (20_000, 20_000, 8), (Int.max, 2, 8)] {
+            do {
+                try RasterIO.checkSize(width: width, height: height, depth: depth)
+                Issue.record("\(width) × \(height) passed")
+            } catch IOError.tooLarge {
+            } catch { Issue.record("\(error)") }
+        }
+        #expect(!IOError.tooLarge.description.contains("damaged"))
+    }
 }

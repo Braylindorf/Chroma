@@ -339,12 +339,18 @@ enum RasterIO {
         return try image(from: decoder)
     }
 
+    /// Checks an image before ImageIO decodes it. 8-bit samples stay 8-bit, and the tile decoder checks the format it stores.
+    static func checkSize(width: Int, height: Int, depth: Int?) throws {
+        let format = depth.map { $0 <= 8 } == true ? ChromaCore.PixelFormat.rgba8 : .rgba16f
+        _ = try FileIO.rasterByteCount(width: width, height: height, stride: format.bytesPerPixel)
+    }
+
     static func image(from source: CGImageSource, index: Int? = nil, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
         let index = index ?? CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         if let width = properties[kCGImagePropertyPixelWidth] as? Int,
            let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            _ = try FileIO.rasterByteCount(width: width, height: height, stride: PixelBuffer.bytesPerPixel)
+            try checkSize(width: width, height: height, depth: properties[kCGImagePropertyDepth] as? Int)
         }
         guard let image = CGImageSourceCreateImageAtIndex(source, index, options ?? sourceOptions),
               CGImageSourceGetStatusAtIndex(source, index) == .statusComplete else {

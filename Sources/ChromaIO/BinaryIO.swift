@@ -92,9 +92,8 @@ enum FileIO {
     static func rasterByteCount(width: Int, height: Int, stride: Int) throws -> Int {
         let (area, areaOverflow) = width.multipliedReportingOverflow(by: height)
         let (bytes, bytesOverflow) = area.multipliedReportingOverflow(by: stride)
-        guard width >= 0, height >= 0, !areaOverflow, !bytesOverflow, bytes <= maximumRasterBytes else {
-            throw IOError.corrupt("raster dimensions exceed the supported allocation size")
-        }
+        guard width >= 0, height >= 0 else { throw IOError.corrupt("negative raster dimensions") }
+        guard !areaOverflow, !bytesOverflow, bytes <= maximumRasterBytes else { throw IOError.tooLarge }
         return bytes
     }
 
