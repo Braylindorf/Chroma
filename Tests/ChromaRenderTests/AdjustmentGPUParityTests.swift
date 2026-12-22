@@ -156,7 +156,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func exposureRoundTripsFloat32(_ backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         if backend == "metal4" { try #require(context.metal4Frames != nil) }
@@ -186,7 +186,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func float32AdjustmentsAgreeWithCPU(_ backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         if backend == "metal4" { try #require(context.metal4Frames != nil) }

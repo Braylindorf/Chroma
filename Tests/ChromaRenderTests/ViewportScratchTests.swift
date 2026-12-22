@@ -4,9 +4,8 @@ import Metal
 import Testing
 @testable import ChromaRender
 
-@Test(arguments: ["legacy", "metal4"])
+@Test(arguments: frameBackends)
 func viewportChunksReuseWordEffectScratch(backend: String) throws {
-    if backend == "metal4", MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) != true { return }
     let context = try MetalContext(frameBackend: backend)
     #expect((context.metal4Frames != nil) == (backend == "metal4"))
 

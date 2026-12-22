@@ -343,9 +343,8 @@ func readPrivateDrawable(_ texture: any MTLTexture, compositor: Compositor) thro
     #expect(compositor.benchmarkFrameIsFinal)
 }
 
-@Test(arguments: ["legacy", "metal4"])
+@Test(arguments: frameBackends)
 func exact16AssociatesEachSampleBeforeReducingAcrossTileSeams(backend: String) throws {
-    guard backend == "legacy" || MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) == true else { return }
     let context = try MetalContext(frameBackend: backend)
     let compositor = Compositor(context: context)
     let size = IntSize(width: 264, height: 8)

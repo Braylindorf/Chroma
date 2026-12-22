@@ -15,8 +15,24 @@ concurrency:
 
 jobs:
   test:
+    name: Test (${{ matrix.name }})
     runs-on: xcode-27
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every test is in exactly one part: the last one takes what the others leave.
+        include:
+          - name: units
+            tests: --skip ^ChromaIntegrationTests
+          - name: integration A–D
+            tests: --filter ^ChromaIntegrationTests\.[A-D]
+          - name: integration E–M
+            tests: --filter ^ChromaIntegrationTests\.[E-M]
+          - name: integration N–R
+            tests: --filter ^ChromaIntegrationTests\.[N-R]
+          - name: integration, the rest
+            tests: --filter ^ChromaIntegrationTests\.[^A-R]
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
@@ -27,6 +43,17 @@ jobs:
       - name: Build
         run: swift build --build-tests
       - name: Test
-        run: swift test --skip-build
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -f  # The brackets are part of a pattern, not of a file name.
+          swift test --skip-build $TESTS
+
+  app:
+    name: Build the app
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
       - name: Build the app
         run: scripts/bundle.sh

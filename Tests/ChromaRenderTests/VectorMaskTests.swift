@@ -10,7 +10,7 @@ import Testing
     private static let configurations: [(ColorMode, BitDepth)] = [ColorMode.rgb, .grayscale, .lab]
         .flatMap { mode in mode.supportedDepths.map { (mode, $0) } }
 
-    @Test(arguments: ["legacy", "metal4"], configurations)
+    @Test(arguments: frameBackends, configurations)
     func clipsGroupWithPixelMask(backend: String, configuration: (ColorMode, BitDepth)) throws {
         let (mode, depth) = configuration
         let context = try MetalContext(frameBackend: backend)
@@ -38,7 +38,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["legacy", "metal4"], configurations)
+    @Test(arguments: frameBackends, configurations)
     func featherAcrossStoredEdgesAndDisplayChunks(backend: String, configuration: (ColorMode, BitDepth)) throws {
         let (mode, depth) = configuration
         let context = try MetalContext(frameBackend: backend)
@@ -86,7 +86,7 @@ import Testing
         #expect(incremental.pixel(256, 4).w < coarse.pixel(256, 4).w)
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func viewportUpdatesClippingBaseAndAdjustment(backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         let size = IntSize(width: 12, height: 6)
@@ -115,7 +115,7 @@ import Testing
         try check([.zero, .zero, cyan, red])
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func stylesUseTheSameCoverageAsAPixelMask(backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         let size = IntSize(width: 32, height: 24)
@@ -139,7 +139,7 @@ import Testing
         #expect(first.data == second.data)
     }
 
-    @Test(arguments: ["legacy", "metal4"], [BitDepth.eight, .sixteen, .thirtyTwo])
+    @Test(arguments: frameBackends, [BitDepth.eight, .sixteen, .thirtyTwo])
     func styledMaskCutoutMatchesTransparentPixels(backend: String, depth: BitDepth) throws {
         let context = try MetalContext(frameBackend: backend)
         if backend == "metal4" { try #require(context.metal4Frames != nil) }
@@ -188,7 +188,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func maskEffectFlagsPartitionCoverageIndependently(backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         let size = IntSize(width: 32, height: 24)
@@ -223,7 +223,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func adjustedMasksShapeEffectsBeforeLayerOpacity(backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         let compositor = Compositor(context: context)
@@ -259,7 +259,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["legacy", "metal4"], CMYKFormat.allCases)
+    @Test(arguments: frameBackends, CMYKFormat.allCases)
     func nativeInksUseVectorCoverage(backend: String, format: CMYKFormat) throws {
         let context = try MetalContext(frameBackend: backend)
         let size = IntSize(width: 12, height: 8)
@@ -276,7 +276,7 @@ import Testing
         #expect(document.mergedInkRow(at: IntPoint(x: 0, y: 4), width: size.width)[1].alpha == 0)
     }
 
-    @Test(arguments: ["legacy", "metal4"])
+    @Test(arguments: frameBackends)
     func freeTransformPreviewCombinesBothLinkedMasks(backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         let size = IntSize(width: 20, height: 16)

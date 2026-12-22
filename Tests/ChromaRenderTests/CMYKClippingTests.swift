@@ -15,7 +15,7 @@ import Testing
         }
     }
 
-    @Test(arguments: CMYKFormat.allCases, ["legacy", "metal4"])
+    @Test(arguments: CMYKFormat.allCases, frameBackends)
     func clippedProofMatchesDouble(format: CMYKFormat, backend: String) throws {
         let context = try MetalContext(frameBackend: backend)
         #expect((context.metal4Frames != nil) == (backend == "metal4"))

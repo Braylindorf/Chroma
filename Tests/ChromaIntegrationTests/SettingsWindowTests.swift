@@ -206,7 +206,10 @@ import Testing
                 let fourth = await ui.openWindow("4")
                 await ui.pass(10)
                 #expect((fourth?.tabbedWindows?.count ?? 1) == 1)
-                if let screen = fourth?.screen { #expect(fourth?.frame != screen.visibleFrame) }
+                // On a screen no larger than a new window, the window fills it either way.
+                if let visible = fourth?.screen?.visibleFrame, visible.width > 1440 || visible.height > 900 {
+                    #expect(fourth?.frame != visible)
+                }
 
                 prefs.opensDocumentsAsTabs = true
                 let fifth = await ui.openWindow("5")

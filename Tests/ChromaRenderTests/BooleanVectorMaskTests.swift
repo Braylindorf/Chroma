@@ -9,7 +9,7 @@ import Testing
         mode.supportedDepths.map { (mode, $0) }
     }
 
-    @Test(arguments: ["legacy", "metal4"], modes)
+    @Test(arguments: frameBackends, modes)
     func projectiveMaskAndOperationOnlyUndoUseTheSameArea(backend: String, mode: (ColorMode, BitDepth)) throws {
         let context = try MetalContext(frameBackend: backend)
         if backend == "metal4" { try #require(context.metal4Frames != nil) }
@@ -69,7 +69,7 @@ import Testing
         try check(try #require(redone), excludes: false)
     }
 
-    @Test(arguments: ["legacy", "metal4"], CMYKFormat.allCases)
+    @Test(arguments: frameBackends, CMYKFormat.allCases)
     func invertedMaskClipsNativeInksAndMultipliesThePixelMask(backend: String, format: CMYKFormat) throws {
         let context = try MetalContext(frameBackend: backend)
         let size = IntSize(width: 16, height: 10)

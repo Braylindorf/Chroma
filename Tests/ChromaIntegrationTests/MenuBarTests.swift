@@ -1150,7 +1150,7 @@ private struct MenuBarApp: App {
         return items
     }()
     /// Menus macOS adds to ours.
-    private static let system: Set = ["AutoFill", "Start Dictation", "Emoji & Symbols", "Minimize", "Zoom", "Bring All to Front",
+    private static let system: Set = ["AutoFill", "Start Dictation", "Start Dictation…", "Emoji & Symbols", "Minimize", "Zoom", "Bring All to Front",
                                       "Services", "Open Recent"]
 
     private let window = NSWindow(contentRect: NSRect(x: -9000, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)

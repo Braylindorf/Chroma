@@ -66,9 +66,8 @@ func patternFillDisplayBackendsAndCPUAgree(configuration: (ColorMode, PixelForma
     let grid = DisplayGrid(factor: factor)
     let target = CanvasTarget(rect: rect, grid: grid)
     let reference = converted.sampler(footprint: factor)
-    let modernSupported = MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) == true
     var previous: [SIMD4<Float16>]?
-    for backend in modernSupported ? ["legacy", "metal4"] : ["legacy"] {
+    for backend in frameBackends {
         let context = try MetalContext(frameBackend: backend)
         if backend == "metal4" { try #require(context.metal4Frames != nil) }
         let renderer = Compositor(context: context)

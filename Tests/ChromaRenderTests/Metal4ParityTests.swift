@@ -6,7 +6,6 @@ import Testing
 @testable import ChromaRender
 
 /// Skipped (not passed) on GPUs without the Metal 4 family.
-private let metal4Available = MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) == true
 
 @Test(.enabled(if: metal4Available), arguments: PixelFormat.allCases)
 func metal4ViewportMatchesLegacyBytes(format: PixelFormat) throws {
