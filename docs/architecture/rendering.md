@@ -229,9 +229,10 @@ effects, exact integer output, and retained or sampled composites of Float32 doc
 readback path selects effect precision independently of integer output. It builds only the effect
 geometry needed for each readback region, including its sampling halo. Numeric readback and
 interactive display have separate geometry caches. The viewport uses its display formats.
-Chunks in one viewport submission reuse composite and effect scratch textures of matching dimensions
-and format. Source bindings remain local to each chunk, while cached effect geometry stays reusable
-across frames.
+Chunks in one viewport submission reuse scratch textures by size, format and role. The signed
+distance field stays valid across all effects, including when the matte also uses Float32. After
+the horizontal blur finishes reading the matte, the vertical pass writes its result back into it.
+Source bindings remain local to each chunk, while cached effect geometry stays reusable across frames.
 
 [`LayerStyle`](../../Sources/ChromaCore/Model/LayerStyle.swift) holds shadows, glows, bevel/emboss, satin, color and gradient overlays and
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
