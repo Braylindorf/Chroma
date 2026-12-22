@@ -6,6 +6,25 @@ import Testing
 
 @MainActor
 @Suite struct PaintAreaTests {
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f])
+    func bucketLimitsCoverageToTheReachedIsland(format: PixelFormat) throws {
+        let size = IntSize(width: 8192, height: 8192)
+        let island = IntRect(x: 510, y: 510, width: 16, height: 16)
+        let layer = Layer.pixels("Island", buffer: PixelBuffer(width: 16, height: 16, fill: .white),
+                                 at: island.origin, format: format)
+        let raster = try #require(layer.raster)
+        let flood = FloodFill(area: IntRect(size: size), selection: nil, seed: island.origin, tolerance: 0)
+        let coverage = flood.coverage(from: .raster(raster), contiguous: true, antialias: true)
+        #expect(coverage.bounds == island)
+        #expect(coverage.tileCount == 4)
+        let ctx = MockToolContext(Document(size: size, pixelFormat: format, layers: [layer]))
+        let bucket = try #require(PaintTools.make(.paintBucket))
+        click(bucket, paintEvent(510, 510), ctx)
+        #expect(ctx.dirty == [island])
+        #expect(ctx.document.activeLayer?.raster?.surface.tiles.count == 1)
+        #expect(ctx.color(525, 525) == .black)
+    }
+
     @Test func bucketToleranceContiguousAndGlobal() throws {
         var source = PixelBuffer(width: 9, height: 3, fill: .white)
         for y in 0..<3 {

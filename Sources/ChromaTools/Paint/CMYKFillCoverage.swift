@@ -2,7 +2,7 @@ import ChromaCore
 
 enum CMYKFillCoverage {
     static func make(in document: Document, raster: CMYKRaster, area: IntRect,
-                     seed: IntPoint, options: PaintOptions) -> GrayBuffer {
+                     seed: IntPoint, options: PaintOptions) -> FloodCoverage {
         let tolerance = clamp(options.fillTolerance, 0, 255) / 255
         let flood = FloodFill(area: area, selection: document.selection?.mask, seed: seed, tolerance: Float(tolerance))
         if options.fillSampleAllLayers {

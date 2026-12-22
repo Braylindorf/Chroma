@@ -87,10 +87,30 @@ import Testing
         let actual = SelectionOps.fromAlpha(of: raster, canvas: size).mask
         let flood = FloodFill(area: image.bounds, selection: nil, seed: seed, tolerance: 0)
         let expected = flood.coverage(from: .buffer(image), contiguous: true, antialias: true)
-        #expect(actual == expected)
+        #expect(actual.nonZeroBounds() == expected.bounds)
+        for y in expected.bounds.minY..<expected.bounds.maxY {
+            for x in expected.bounds.minX..<expected.bounds.maxX {
+                #expect(actual[x, y] == expected[x, y])
+            }
+        }
         #expect(ctx.color(seed.x, seed.y) == paintRed)
         #expect((1...254).contains(actual[seed.x + 9, seed.y]))
         #expect(actual[2 * side + 30, 10] == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func wideFloatFloodReusesCompositeTilesOnTheNextRow(contiguous: Bool) throws {
+        let area = IntRect(x: 10, y: 50, width: Tile.size * 9, height: 6)
+        let flood = FloodFill(area: area, selection: nil, seed: area.origin, tolerance: 0)
+        let sampled = Mutex(0)
+        let coverage = flood.preciseCoverage(sample: { rect in
+            sampled.withLock { $0 += rect.area }
+            return Array(repeating: SIMD4(1.0002, 0, 0, 1), count: rect.area)
+        }, contiguous: contiguous, antialias: false)
+        #expect(coverage?.bounds == IntRect(size: area.size))
+        #expect(sampled.withLock { $0 } == area.area)
+        let broken = flood.preciseCoverage(sample: { _ in [] }, contiguous: contiguous, antialias: false)
+        #expect(broken == nil)
     }
 
     @Test func contiguousBucketDiscardsTheFillWhenTheNextBlockFails() throws {
@@ -110,6 +130,23 @@ import Testing
         #expect(recorder.area == side)
         #expect(ctx.actions.isEmpty && ctx.dirty.isEmpty)
         #expect(ctx.color(side - 1, 0) == .white)
+        #expect(ctx.messages.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func bucketReportsCompositeFailureOnce(deferred: Bool) throws {
+        struct Failure: Error {}
+        let ctx = MockToolContext(background: .white)
+        ctx.regionSource = { _ in throw Failure() }
+        ctx.supportsDeferredBrushCommit = deferred
+        ctx.options.paint.fillSampleAllLayers = true
+        let bucket = try #require(PaintTools.make(.paintBucket))
+        click(bucket, paintEvent(1, 1), ctx)
+        bucket.commitPending(ctx)
+        bucket.commitPending(ctx)
+        #expect(ctx.messages.count == 1 && ctx.messages.first?.contains("composite") == true)
+        #expect(ctx.actions.isEmpty && ctx.dirty.isEmpty)
+        #expect(ctx.color(1, 1) == .white)
     }
 
     @Test(arguments: [ToolID.smudge, .blur, .cloneStamp, .spotHealing])

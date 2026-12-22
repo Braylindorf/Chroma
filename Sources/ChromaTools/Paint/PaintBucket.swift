@@ -5,11 +5,16 @@ final class PaintBucket: Tool {
     let id = ToolID.paintBucket
     private var pending: Fill?
 
+    private enum Edit: Sendable {
+        case compositeFailure
+        case rendered(AreaPaintResult)
+    }
+
     @MainActor
     private final class Fill {
         let destination: PaintDestination
         let paint: RGBA
-        var worker: AreaPaintWorker<IntPoint, AreaPaintResult>?
+        var worker: AreaPaintWorker<IntPoint, Edit>?
 
         init(destination: PaintDestination, paint: RGBA) {
             self.destination = destination
@@ -45,16 +50,14 @@ final class PaintBucket: Tool {
         let preciseComposite = merged && floatDocument ? ctx.contentAwareCompositeSource() : nil
         let regions = merged && !exactDocument && !floatDocument ? ctx.paintCompositeRegions() : nil
         let canvas = ctx.document.size
-        let render: @Sendable (IntPoint) -> AreaPaintResult = { seed in
+        let render: @Sendable (IntPoint) -> Edit = { seed in
             var layer = base
             let fill = FloodFill(area: area, selection: destination.selection, seed: seed,
                                  tolerance: Float(clamp(options.fillTolerance, 0, 255)) / 255)
-            let mask: GrayBuffer
+            let mask: FloodCoverage
             let image: PaintImage
             if let exactComposite {
-                guard let composite = try? exactComposite(area) else {
-                    return AreaPaintResult(destination: destination, layer: layer, dirty: nil)
-                }
+                guard let composite = try? exactComposite(area) else { return .compositeFailure }
                 image = .raster(composite)
             } else if let regions {
                 image = .composite(PaintComposite(size: canvas, sample: regions))
@@ -62,24 +65,20 @@ final class PaintBucket: Tool {
                 image = destination.original
             }
             if let preciseComposite {
-                guard let pixels = try? preciseComposite(area), pixels.count == area.area else {
-                    return AreaPaintResult(destination: destination, layer: layer, dirty: nil)
-                }
-                mask = fill.floatCoverage(pixels, contiguous: options.fillContiguous, antialias: options.fillAntiAlias)
-            } else if destination.usesFloat32RGB, case .raster(let raster) = image {
-                mask = fill.floatCoverage(raster.readFloatPixels(in: area), contiguous: options.fillContiguous,
-                                          antialias: options.fillAntiAlias)
+                guard let coverage = fill.preciseCoverage(sample: preciseComposite, contiguous: options.fillContiguous,
+                                                          antialias: options.fillAntiAlias) else { return .compositeFailure }
+                mask = coverage
             } else {
                 mask = fill.coverage(from: image, contiguous: options.fillContiguous, antialias: options.fillAntiAlias)
             }
-            guard !image.failed else { return AreaPaintResult(destination: destination, layer: layer, dirty: nil) }
+            guard !image.failed else { return .compositeFailure }
             let damage = mask.nonZeroBounds().flatMap { bounds in
                 destination.render(into: &layer, in: bounds.offset(by: area.origin), mode: options.fillBlendMode,
                                    opacity: opacity) { x, y in
                     color * mask.value(x - area.x, y - area.y)
                 }
             }
-            return AreaPaintResult(destination: destination, layer: layer, dirty: damage)
+            return .rendered(AreaPaintResult(destination: destination, layer: layer, dirty: damage))
         }
         if ctx.supportsDeferredBrushCommit && (merged || destination.isMask || area.area > 4096) {
             let fill = Fill(destination: destination, paint: paint)
@@ -120,8 +119,13 @@ final class PaintBucket: Tool {
         apply(result, destination: fill.destination, paint: fill.paint, ctx)
     }
 
-    private func apply(_ result: AreaPaintResult, destination: PaintDestination, paint: RGBA, _ ctx: any ToolContext) {
-        guard let dirty = result.dirty, destination.isCurrent(ctx, revision: destination.initialRevision) else { return }
+    private func apply(_ edit: Edit, destination: PaintDestination, paint: RGBA, _ ctx: any ToolContext) {
+        guard destination.isCurrent(ctx, revision: destination.initialRevision) else { return }
+        guard case .rendered(let result) = edit else {
+            ctx.showMessage("Couldn’t sample the composite for the Paint Bucket.")
+            return
+        }
+        guard let dirty = result.dirty else { return }
         ctx.document.updateLayer(destination.id) { result.image.apply(to: &$0) }
         ctx.invalidate(dirty)
         ctx.commit("Paint Bucket Tool", painting: .color(paint))
@@ -134,90 +138,67 @@ struct FloodFill {
     let selection: GrayBuffer?
     let seed: IntPoint
     let tolerance: Float
-    func coverage(from image: PaintImage, contiguous: Bool, antialias: Bool) -> GrayBuffer {
-        // Only the connected runs and their fringe need composite blocks, even when the area is the whole canvas.
-        if contiguous, case .composite(let composite) = image {
-            let reference = composite.pixel(seed.x, seed.y)
-            guard !composite.failed else { return GrayBuffer(size: .zero) }
-            return coverage(contiguous: true, antialias: antialias) { x, y in
-                ColorMatch.distance(composite.pixel(x + area.x, y + area.y), reference)
-            }
+
+    func preciseCoverage(sample: @escaping ContentAwareSampler, contiguous: Bool, antialias: Bool) -> FloodCoverage? {
+        // A scanline flood can alternate between two tile rows. Evicting the start of a wide
+        // row before the next run would send each tile back to the compositor on every line.
+        let columns = (area.maxX - 1) / Tile.size - area.minX / Tile.size + 1
+        let samples = Exact16CompositeSamples(bounds: area, capacity: 2 * columns, sample: sample)
+        let reference = samples.pixel(seed.x, seed.y)
+        guard !samples.failed else { return nil }
+        let mask = coverage(contiguous: contiguous, antialias: antialias, shouldContinue: { !samples.failed }) { x, y in
+            ColorMatch.distance(samples.pixel(x + area.x, y + area.y), reference)
         }
-        if image.usesExact16Storage {
-            let distance = image.matchingDistance(from: seed)
+        return samples.failed ? nil : mask
+    }
+
+    func coverage(from image: PaintImage, contiguous: Bool, antialias: Bool) -> FloodCoverage {
+        if image.hasByteChannels {
+            // Preserve the byte-exact tolerance boundary and the half-float fringe used for byte layers.
+            let reference = SIMD4<Float>(SIMD4<Float16>(image.pixel(seed.x, seed.y)))
+            let exactReference = byteComponents(reference)
             return coverage(contiguous: contiguous, antialias: antialias) { x, y in
-                distance(x + area.x, y + area.y)
-            }
-        }
-        let start = seed - area.origin
-        let source = image.read(area)
-        let reference = source.pixel(start.x, start.y)
-        let exactByteSource = image.hasByteChannels
-        let exactReference = exactByteSource ? byteComponents(reference) : .zero
-        return source.data.withUnsafeBufferPointer { pixels in
-            coverage(contiguous: contiguous, antialias: antialias) { x, y in
-                let pixel = readPaintPixel(pixels, (y * area.width + x) * 4)
+                let pixel = SIMD4<Float>(SIMD4<Float16>(image.pixel(x + area.x, y + area.y)))
                 let difference = ColorMatch.distance(pixel, reference)
-                // A half-float read can push a byte-exact tolerance boundary either way.
-                if exactByteSource && difference > 0 && abs(difference - tolerance) <= 1 / 1024 {
+                if difference > 0 && abs(difference - tolerance) <= 1 / 1024 {
                     let exact = byteComponents(pixel) &- exactReference
                     return Float(max(abs(exact.x), abs(exact.y), abs(exact.z), abs(exact.w))) / (255 * 255)
                 }
                 return difference
             }
         }
-    }
-
-    func floatCoverage(_ pixels: [SIMD4<Float>], contiguous: Bool, antialias: Bool) -> GrayBuffer {
-        let start = seed - area.origin
-        let width = area.width
-        let reference = pixels[start.y * width + start.x]
-        return pixels.withUnsafeBufferPointer { pixels in
-            coverage(contiguous: contiguous, antialias: antialias) { x, y in
-                ColorMatch.distance(pixels[y * width + x], reference)
-            }
+        let distance = image.matchingDistance(from: seed)
+        guard !image.failed else { return FloodCoverage(size: .zero) }
+        return coverage(contiguous: contiguous, antialias: antialias, shouldContinue: { !image.failed }) { x, y in
+            distance(x + area.x, y + area.y)
         }
     }
 
-    func coverage(contiguous: Bool, antialias: Bool, distance: (Int, Int) -> Float) -> GrayBuffer {
-        let start = seed - area.origin
-        let width = area.width, height = area.height
-        let feather = max(4 / Float(255), tolerance / 4)
-        var mask = GrayBuffer(size: area.size)
-        mask.data.withUnsafeMutableBufferPointer { coverage in
-            func selected(_ x: Int, _ y: Int) -> Bool {
-                (selection?[x + area.x, y + area.y] ?? 255) != 0
-            }
-            func edge(_ delta: Float) -> UInt8 {
-                guard antialias else { return 0 }
-                return UInt8(clamp(1 - (delta - tolerance) / feather, 0, 1) * 254)
-            }
-            guard contiguous else {
-                for y in 0..<height {
-                    for x in 0..<width where selected(x, y) {
-                        let delta = distance(x, y)
-                        coverage[y * width + x] = delta <= tolerance ? 255 : edge(delta)
-                    }
-                }
-                return
-            }
-
-            // 254 marks a tested outside pixel until the antialias pass.
-            func match(_ x: Int, _ y: Int) -> Bool {
-                let i = y * width + x
-                guard coverage[i] == 0 else { return false }
-                guard selected(x, y), distance(x, y) <= tolerance else {
-                    coverage[i] = 254
-                    return false
-                }
-                coverage[i] = 255
+    func coverage(contiguous: Bool, antialias: Bool, shouldContinue: () -> Bool = { true },
+                  distance: (Int, Int) -> Float) -> FloodCoverage {
+        var mask = FloodCoverage(size: area.size)
+        let matcher = ColorMatch(tolerance: tolerance, antialias: antialias)
+        func match(_ x: Int, _ y: Int) -> Bool {
+            guard (selection?[x + area.x, y + area.y] ?? 255) != 0 else { return false }
+            let delta = distance(x, y)
+            if delta <= tolerance {
+                mask.mark(x, y, 255)
                 return true
             }
-            ConnectedPaintRegion.visit(from: start, in: IntRect(size: area.size), match: match)
-            for y in 0..<height {
-                for x in 0..<width where coverage[y * width + x] == 254 {
-                    coverage[y * width + x] = antialias && selected(x, y) ? edge(distance(x, y)) : 0
-                }
+            if antialias, delta.isFinite {
+                mask.mark(x, y, UInt8(matcher.weight(distance: delta) * 254))
+            }
+            return false
+        }
+
+        if contiguous {
+            ConnectedPaintRegion.visit(from: seed - area.origin, in: IntRect(size: area.size), shouldContinue: shouldContinue) { x, y in
+                mask[x, y] == 0 && match(x, y)
+            }
+        } else {
+            for y in 0..<area.height {
+                guard shouldContinue() else { break }
+                for x in 0..<area.width { _ = match(x, y) }
             }
         }
         return mask

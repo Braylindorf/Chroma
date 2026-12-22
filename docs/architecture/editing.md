@@ -188,9 +188,10 @@ or target raster’s format.
   Writeback retains hidden RGB when coverage rounds to zero and projects
   edited Gray pixels through the working profile before encoding. The deterministic references
   check word-mask and raster outputs within one UInt16 code.
-- Image Size, Canvas Size and New Document share `DocumentSizeLimit`: at most 300,000 pixels each way, and one flat copy
-  of the pixels has to fit in the Mac's memory. The dialogs turn off OK with its reason, and the session and
-  `AppModel.createDocument` ask it again.
+- `ImageOps.maximumSide` limits each document side to 300,000 pixels. Rotate Canvas, Crop and Perspective Crop
+  check the output dimensions before mapping pixels. Image Size, Canvas Size and New Document also use
+  `DocumentSizeLimit` to ensure one flat copy fits in memory. The dialogs disable OK with the reason,
+  and the session and `AppModel.createDocument` check again.
 - Image Size maps exact raster planes and word masks with the inverse pixel-center mapping in
   `ImageResampler`. Nearest neighbor carries the selected straight sample and weights its alpha
   by the footprint coverage. Bilinear and clamped Catmull–Rom bicubic filter associated Float32
@@ -475,7 +476,9 @@ The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the sa
 always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
 Hidden ink under zero alpha does not count as a hit or extend snap bounds.
 
-Move and arrow-key nudges share integral placement across modes. In native CMYK, whole-layer moves
+Move and arrow-key nudges share integral placement across modes. An integer translation copies only
+the visible rows within the shifted selection bounds. Other transforms resample coverage.
+In native CMYK, whole-layer moves
 change raster offsets and linked mask placement while retaining the same plate storage. A selected-ink
 drag previews the shifted selection bounds and cuts and composites native samples once on commit,
 using the original selection weights. Free Transform, its box and its numeric fields are unavailable
@@ -580,6 +583,10 @@ In 8-bit and half-float documents, a Sample All Layers stroke or fill reads the 
 [`PaintComposite`](../../Sources/ChromaTools/Paint/PaintComposite.swift), which composites a 512-pixel block when the
 tool first reads it. `ToolContext.paintCompositeRegions` supplies the renderer for a snapshot of the document. A stroke
 costs what it touches, whatever the size of the canvas.
+
+Paint Bucket reads the active raster directly and stores coverage in tiles as the flood reaches them.
+Float32 All Layers uses a bounded composite tile cache. A failed composite discards the fill and reports
+the error on the main actor, including when a worker prepared the edit.
 
 | Tool | Paint behavior |
 | --- | --- |
