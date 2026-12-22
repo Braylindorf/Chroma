@@ -58,6 +58,8 @@ when a document opens and returns when the last one closes.
 - `StartView` owns navigation and the sheet. The stored selection `recent` opens Home with Quick start and
   recent files. `recentFiles` opens just the gallery, `templates` opens the catalog, and a project UUID
   opens that project. An unknown value or missing project returns to Home.
+- After half a second of reading a file, Start and the active document's status bar show the filename and
+  progress indicator. The notice clears when the read finishes or fails, and pauses during page selection.
 - `StartTemplates` and `QuickStart` draw on `TemplateCategory` and `DocumentTemplates`. A choice goes through
   `DialogHost` to the New Document sheet. Built-ins set the size, units, resolution and pixel aspect ratio.
   Saved templates also supply mode, depth, profile and background. `TemplateCard` draws a template in both places.
@@ -189,7 +191,8 @@ commit writes.
   selects the first row and opens the selection with Return. Escape cancels that file. The next chooser waits
   for the current decision. Rows request thumbnails at display size on a serial worker only while visible.
   The sheet attaches to a window when one is available and opens in a panel otherwise.
-- Status messages have one place: `session.showMessage(_:)`, shown in the status bar. Failures that need a
+- The status bar shows temporary messages from `session.showMessage(_:)` and file progress from
+  `AppModel.openingMessage`, which also appears in [Start](#start-window). Failures that need a
   decision use sheets and alerts from `DocumentActions`. A running profile or mode conversion shows a spinner
   there; when it runs on the cancellable conversion worker the status bar offers Cancel and Esc on the canvas
   cancels it (`EditorSession.cancelRunningConversion`).

@@ -119,44 +119,61 @@ public enum DocumentActions {
         openNextFile(app, choose: RasterPagesDialog.present)
     }
 
+    /// The serial open queue owns one notice. A page chooser pauses the read and has its own feedback.
+    static func withOpeningNotice<T>(_ url: URL, app: AppModel, read: () async throws -> T) async rethrows -> T {
+        let notice = Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(500))
+            try Task.checkCancellation()
+            app.openingMessage = "Opening “\(url.lastPathComponent)”…"
+        }
+        defer {
+            notice.cancel()
+            app.openingMessage = nil
+        }
+        return try await read()
+    }
+
+    private enum OpenResult {
+        case opened(EditorSession)
+        case choosePages(RasterPages)
+    }
+
     /// Opens the waiting files one at a time, in order, reading each away from the main thread.
     private static func openNextFile(_ app: AppModel, choose: @escaping ChooseRasterPages) {
         guard !app.isOpeningFile, !app.pendingFileOpens.isEmpty else { return }
         app.isOpeningFile = true
         let file = app.pendingFileOpens.removeFirst(), url = file.url
-        let finish = {
-            app.isOpeningFile = false
-            openNextFile(app, choose: choose)
-        }
         Task { @MainActor in
-            let notice = Task { @MainActor in
-                try await Task.sleep(for: .milliseconds(500))
-                (app.activeSession ?? app.startSession).showMessage("Opening “\(url.lastPathComponent)”…")
+            defer {
+                app.isOpeningFile = false
+                openNextFile(app, choose: choose)
             }
             do {
-                if file.asksForPages, app.session(for: url) == nil,
-                   let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(url) }).value,
-                   inventory.pages.count > 1 {
-                    notice.cancel()
-                    choose(inventory) { choice in
-                        Task { @MainActor in
-                            defer { finish() }
-                            guard let choice else { return }
-                            do {
-                                finishOpen(try await app.open(inventory, choice: choice, colors: file.colors), url: url, app: app)
-                            } catch { showOpenError(error, url: url, app: app, window: nil) }
-                        }
+                let result: OpenResult = try await withOpeningNotice(url, app: app) {
+                    if file.asksForPages, app.session(for: url) == nil,
+                       let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(url) }).value,
+                       inventory.pages.count > 1 {
+                        return .choosePages(inventory)
                     }
-                    return
+                    return .opened(try await app.openInBackground(url, colors: file.colors))
                 }
-                let session = try await app.openInBackground(url, colors: file.colors)
-                notice.cancel()
+                let session: EditorSession
+                switch result {
+                case .opened(let opened):
+                    session = opened
+                case .choosePages(let inventory):
+                    let choice = await withCheckedContinuation { reply in
+                        choose(inventory) { reply.resume(returning: $0) }
+                    }
+                    guard let choice else { return }
+                    session = try await withOpeningNotice(url, app: app) {
+                        try await app.open(inventory, choice: choice, colors: file.colors)
+                    }
+                }
                 finishOpen(session, url: url, app: app)
             } catch {
-                notice.cancel()
                 showOpenError(error, url: url, app: app, window: file.asksForPages ? nil : NSApp.keyWindow)
             }
-            finish()
         }
     }
 

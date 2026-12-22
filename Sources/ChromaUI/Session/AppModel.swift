@@ -70,6 +70,8 @@ public final class AppModel {
     @ObservationIgnored var pendingFileOpens: [FileOpen] = []
     /// A file is being read or its page chooser is up. Files opened meanwhile wait in `pendingFileOpens`.
     @ObservationIgnored var isOpeningFile = false
+    /// Visible in Start or the active document for the duration of a slow read.
+    var openingMessage: String?
 
     public private(set) var sessions: [EditorSession] = []
     public var toolOptions = ToolOptions()

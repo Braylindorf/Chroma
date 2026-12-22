@@ -155,6 +155,13 @@ struct StartView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Projects")
+            if let message = app.openingMessage {
+                HStack(spacing: Theme.space2) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(message).font(Theme.textLabel).lineLimit(2).truncationMode(.middle)
+                }
+                .help(message)
+            }
             if let problem = library.storageProblem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .font(Theme.textLabel).foregroundStyle(Theme.danger)

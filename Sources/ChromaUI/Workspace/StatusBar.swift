@@ -209,15 +209,20 @@ private struct StatusMessage: View {
         let deadline = session.statusMessageDeadline
         let hasExpired = deadline.map { $0 <= .now } ?? false
         let analyzing = visible && session.foregroundAnalysisInProgress
+        let opening = visible && session.app.activeSession === session ? session.app.openingMessage : nil
         let filling = visible ? session.contentAwareProgress : nil
         let converting = visible && session.isConvertingMode
         // Only the profile and ink conversion worker can be cancelled; a plain mode change just finishes.
         let cancellable = converting && session.inkConversion != nil
         HStack(spacing: Theme.space1) {
-            if (visible && session.isSaving) || analyzing || filling != nil || converting { ProgressView().controlSize(.mini) }
+            if (visible && session.isSaving) || analyzing || filling != nil || converting || opening != nil {
+                ProgressView().controlSize(.mini)
+            }
             Text(filling.map { "\($0)… Press Esc to cancel." }
                  ?? (converting ? (cancellable ? "Converting colors… Press Esc to cancel." : "Converting colors…") : nil)
-                 ?? (analyzing ? "Finding foreground objects…" : hasExpired && !session.isSaving ? "" : message ?? ""))
+                 ?? (analyzing ? "Finding foreground objects…" : nil)
+                 ?? (session.isSaving ? message : opening)
+                 ?? (hasExpired ? "" : message ?? ""))
                 .font(Theme.textLabel)
                 .foregroundStyle(Theme.fg)
                 .lineLimit(1)
