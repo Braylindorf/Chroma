@@ -139,11 +139,17 @@ import Testing
         #expect(await eventually { isDone })
         #expect(isInverted() && session.history.entries.map(\.name) == ["Open", "Invert"])
 
-        // Cancel while OK is waiting wins.
+        // Cancel wins even after OK starts a worker that won't stop until it returns its pixels.
         let cancelled = LayerPreview()
         #expect(cancelled.begin(session) == nil)
         cancelled.update(session, delay: .seconds(60), edit)
-        cancelled.commit(session, name: "Invert", edit) { Issue.record("OK finished after Cancel") }
+        let started = Mutex(false)
+        let applying = LayerPreview.Edit(pixels: { [apply = edit.pixels] in
+            started.withLock { $0 = true }
+            try apply(&$0, $1, $2)
+        })
+        cancelled.commit(session, name: "Invert", applying) { Issue.record("OK finished after Cancel") }
+        #expect(await eventually { started.withLock { $0 } })
         #expect(cancelled.isCommitting)
         cancelled.cancel(session)
         gate.signal()
