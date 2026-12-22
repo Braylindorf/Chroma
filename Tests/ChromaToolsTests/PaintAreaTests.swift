@@ -270,7 +270,7 @@ import Testing
         #expect(ctx.foregroundColor == paintBlue)
         #expect(tool.keyDown(.escape, modifiers: [], ctx))
         #expect(abs(ctx.foregroundColor.r - 1 / 9) < 0.0001)
-        #expect(ctx.composites == 1)
+        #expect(ctx.composites == 0 && ctx.compositeSamples == 1, "it reads only the sample square")
         #expect(ctx.actions.isEmpty)
     }
 

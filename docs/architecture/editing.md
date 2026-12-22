@@ -63,8 +63,8 @@ or target raster’s format.
   selection and native sample handling.
 - [`Eyedropper.mouseDown`](../../Sources/ChromaTools/Paint/Eyedropper.swift) finishes released paint
   before capturing its sample source. Sampling an active UInt16 raster averages straight device
-  codes, including hidden color. Sample All Layers composites the sample square in Float32. Composite
-  samples agree with the Double reference within one UInt16 code.
+  codes, including hidden color. Sample All Layers composites only the sample square, at every bit depth and in Float32
+  where the document is 16- or 32-bit. Composite samples agree with the Double reference within one UInt16 code.
 - Profile conversion passes packed straight device codes to PrismColor and carries coverage separately.
   Uniform tiles evaluate one sample, and a combined profile and depth change quantizes once to the
   requested storage. Conversion, separation and proof agree with the scalar ICC evaluator within one

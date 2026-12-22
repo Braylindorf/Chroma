@@ -30,8 +30,7 @@ final class Eyedropper: Tool {
         let doc = ctx.document
         let source: Source
         if options.eyedropperSampleAllLayers {
-            let precise = doc.pixelFormat == .rgba32f || doc.exact16BitEditingUnavailableReason != nil
-            source = precise ? .composite(doc) : .image(.buffer(ctx.compositeImage()))
+            source = .composite(doc)
         } else if let layer = doc.activeLayer {
             if ctx.paintTarget == .mask, let mask = layer.mask {
                 source = .image(.mask(mask))
