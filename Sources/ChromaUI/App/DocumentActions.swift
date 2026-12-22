@@ -150,12 +150,13 @@ public enum DocumentActions {
             }
             do {
                 let result: OpenResult = try await withOpeningNotice(url, app: app) {
-                    if file.asksForPages, app.session(for: url) == nil,
-                       let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(url) }).value,
+                    let target = await DocumentFile.resolve(url)
+                    if file.asksForPages, app.session(for: target) == nil,
+                       let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(target.url) }).value,
                        inventory.pages.count > 1 {
                         return .choosePages(inventory)
                     }
-                    return .opened(try await app.openInBackground(url, colors: file.colors))
+                    return .opened(try await app.openInBackground(target, colors: file.colors))
                 }
                 let session: EditorSession
                 switch result {
@@ -197,8 +198,6 @@ public enum DocumentActions {
         let name: String
 
         nonisolated init?(_ url: URL) {
-            // Saving through a link replaces the file it names.
-            let url = url.resolvingSymlinksInPath()
             let parent = url.deletingLastPathComponent()
             var metadata = stat()
             guard stat(parent.path, &metadata) == 0,
@@ -215,7 +214,7 @@ public enum DocumentActions {
         let id: UUID
         let url: URL
         let format: SaveFormat
-        let destination: Task<SaveDestination?, Never>
+        let destination: Task<(file: DocumentFile, key: SaveDestination?), Never>
         let task: Task<Void, Never>
     }
     // Two windows may name the same file, and Save As can change one window's target.
@@ -299,13 +298,21 @@ public enum DocumentActions {
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let destination = Task.detached(priority: .userInitiated) { SaveDestination(url) }
+        let destination: Task<(file: DocumentFile, key: SaveDestination?), Never>
+        if let pending = sessionWrites[s.id], pending.url == url {
+            destination = pending.destination
+        } else {
+            destination = Task.detached(priority: .userInitiated) {
+                let file = DocumentFile(url)
+                return (file, SaveDestination(file.url))
+            }
+        }
         let predecessors = Array(writes.values)
         let previousSession = sessionWrites[s.id]?.id
         let task = Task {
-            let key = await destination.value
+            let (file, key) = await destination.value
             for prior in predecessors {
-                let priorKey = await prior.destination.value
+                let priorKey = await prior.destination.value.key
                 // If a provider cannot identify its volume, conservatively preserve submission order.
                 if prior.id == previousSession || key == nil || priorKey == nil || key == priorKey {
                     await prior.task.value
@@ -313,8 +320,8 @@ public enum DocumentActions {
             }
             let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    if let writer { try writer(doc, format, url) }
-                    else { try writeSnapshot(doc, format, url, labConversion: labConversion) }
+                    if let writer { try writer(doc, format, file.url) }
+                    else { try writeSnapshot(doc, format, file.url, labConversion: labConversion) }
                     return .success(())
                 } catch { return .failure(error) }
             }.value
@@ -323,8 +330,8 @@ public enum DocumentActions {
             s.isSaving = sessionWrites[s.id] != nil
             switch result {
             case .success:
-                s.markSaved(to: url, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
-                RecentDocuments.shared.add(url)
+                s.markSaved(to: file.url, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
+                RecentDocuments.shared.add(file.url)
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
             case .failure(let error):

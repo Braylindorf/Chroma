@@ -52,6 +52,40 @@ import Testing
         #expect(try files.destinationOfSymbolicLink(atPath: link.path) == file.path)
     }
 
+    @Test func aQueuedSaveUsesTheDestinationItWaitedFor() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let file = folder.appending(path: "Picture.chroma"), link = folder.appending(path: "Alias.chroma")
+        let other = folder.appending(path: "Other.chroma")
+        let app = AppModel(), session = app.createDocument(.init(size: .init(width: 4, height: 4)))
+        try DocumentIO.writeNative(session.document, to: file)
+        try files.copyItem(at: file, to: other)
+        try files.createSymbolicLink(at: link, withDestinationURL: file)
+        session.newLayer()
+        let started = AsyncStream<Void>.makeStream(), release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        DocumentActions.write(session, to: link, format: .chroma, writer: { doc, _, target in
+            started.continuation.yield(())
+            release.wait()
+            try DocumentIO.writeNative(doc, to: target)
+        }, completion: nil)
+        var begin = started.stream.makeAsyncIterator()
+        _ = await begin.next()
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(at: link, withDestinationURL: other)
+        session.newLayer()
+        let saved = await withCheckedContinuation { reply in
+            DocumentActions.save(session) { reply.resume(returning: $0) }
+            release.signal()
+        }
+        #expect(saved)
+        #expect(try DocumentIO.read(from: file).layers.count == 3)
+        #expect(try DocumentIO.read(from: other).layers.count == 1)
+        #expect(try app.open(file) === session)
+    }
+
     private func checkOrderedSaves(sameSession: Bool, differentSpelling: Bool) async throws {
         let spec = NewDocumentSpec(size: .init(width: 4, height: 4), background: .white, colorMode: .cmyk)
         let app = AppModel()

@@ -56,6 +56,26 @@ public struct NewDocumentSpec: Hashable, Sendable {
     ]
 }
 
+/// Keep the resolved directory entry for the lifetime of an open file or a queued save.
+/// A link can be redirected, and two hard links are separate destinations for atomic replacement.
+nonisolated struct DocumentFile: Sendable {
+    let url: URL
+
+    init(_ requested: URL) {
+        // Ask a fresh URL for the spelling on disk, without reusing a resource value from a previous open.
+        let file = URL(filePath: requested.path, directoryHint: .notDirectory)
+        if let path = try? file.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath {
+            url = URL(filePath: path, directoryHint: .notDirectory).resolvingSymlinksInPath()
+        } else {
+            // Some volumes don't supply a canonical path. For a new file, only its parent exists.
+            let resolved = file.resolvingSymlinksInPath()
+            url = resolved.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: resolved.lastPathComponent)
+        }
+    }
+
+    @concurrent static func resolve(_ url: URL) async -> Self { Self(url) }
+}
+
 /// App-wide state shared by every window: open documents, tool options, colors, swatches.
 @Observable
 @MainActor
@@ -235,32 +255,30 @@ public final class AppModel {
         return try .generic()
     }
 
-    /// The session that has the file at `url` open, however either path is spelled.
-    func session(for url: URL) -> EditorSession? {
-        let file = Self.fileIdentity(url)
-        return sessions.first { $0.fileURL.map(Self.fileIdentity) == file }
-    }
-
-    /// The path of the file itself: links resolved, and the case as it is on disk where the volume ignores it.
-    private static func fileIdentity(_ url: URL) -> String {
-        let file = url.standardizedFileURL.resolvingSymlinksInPath()
-        return (try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? file.path
+    /// The sessions already hold their resolved paths, so this lookup never consults the filesystem.
+    func session(for file: DocumentFile) -> EditorSession? {
+        sessions.first { $0.fileURL?.path == file.url.path }
     }
 
     /// Reads on the caller's thread. The app opens files with `openInBackground`.
     @discardableResult
     public func open(_ url: URL) throws -> EditorSession {
-        if let existing = session(for: url) { showWindow(existing.id); return existing }
-        return presentOpened(try Self.read(url, with: openingColors), from: url)
+        let file = DocumentFile(url)
+        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        return presentOpened(try Self.read(file.url, with: openingColors), from: file.url)
     }
 
     /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
     func openInBackground(_ url: URL, colors: OpeningColors? = nil) async throws -> EditorSession {
-        if let existing = session(for: url) { showWindow(existing.id); return existing }
         let colors = colors ?? openingColors
-        let document = try await Task.detached(priority: .userInitiated) { try Self.read(url, with: colors) }.value
-        if let existing = session(for: url) { showWindow(existing.id); return existing }
-        return presentOpened(document, from: url)
+        return try await openInBackground(DocumentFile.resolve(url), colors: colors)
+    }
+
+    func openInBackground(_ file: DocumentFile, colors: OpeningColors) async throws -> EditorSession {
+        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        let document = try await Task.detached(priority: .userInitiated) { try Self.read(file.url, with: colors) }.value
+        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        return presentOpened(document, from: file.url)
     }
 
     /// The color settings also give a file a profile where it had none.

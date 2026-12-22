@@ -21,6 +21,10 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 
 For `UserDefaults` keys and the Start window’s Projects store, see [Interface](ui.md#persisted-user-state).
 
+Open resolves links and the spelling on disk off the main thread before checking for an existing window.
+The window keeps that resolved path, so redirecting a link later cannot change which document Save replaces.
+A queued save uses the same destination for ordering and writing, including a second Save during Save As.
+
 ### Multipage pictures
 
 [`RasterPages`](../../Sources/ChromaIO/RasterPages.swift) inventories TIFF pages, GIF, APNG and WebP frames,
