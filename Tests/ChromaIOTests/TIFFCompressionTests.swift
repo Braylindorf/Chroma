@@ -147,7 +147,8 @@ import UniformTypeIdentifiers
     func compressedStripsStayInOrderAcrossLateAlpha(compression: TIFFCompression) throws {
         try withIOTestDirectory { folder in
             let url = folder.appendingPathComponent("late.tiff")
-            let width = 17, height = (ParallelIO.workers + 1) * 64 + 3
+            // After the first strip and a full batch, reveal alpha with a strip still queued.
+            let width = 17, height = (ParallelIO.workers + 2) * 64 + 3
             var pixels = Data()
             for i in 0..<(width * height) {
                 pixels.appendBE(UInt16(truncatingIfNeeded: i * 23))
