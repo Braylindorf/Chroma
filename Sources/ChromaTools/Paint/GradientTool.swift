@@ -122,6 +122,8 @@ final class GradientTool: Tool {
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {
         guard let g = gesture, !g.finishing else { return }
         g.pointer = event.location
+        // An axis without length puts every pixel on the first stop. A click, or a drag back to its start, draws nothing.
+        guard g.pointer != g.origin else { discard(g, ctx); return }
         g.finishing = true
         preview(event.modifiers, ctx)
         if g.renderedEndpoint == g.endpoint { finish(g, ctx) }
@@ -144,6 +146,7 @@ final class GradientTool: Tool {
 
     func commitPending(_ ctx: any ToolContext) {
         guard let g = gesture, validate(g, ctx) else { return }
+        guard g.endpoint != g.origin else { discard(g, ctx); return }
         g.worker?.drain()
         publish(g, ctx)
         finish(g, ctx)

@@ -116,6 +116,29 @@ import Testing
         #expect(tool.overlay(ctx).isEmpty)
     }
 
+    /// A click, or a drag back to its start, has no axis to paint along.
+    @Test(arguments: [false, true])
+    func gradientWithoutLengthDrawsNothing(draggedBack: Bool) throws {
+        for style in GradientStyle.allCases {
+            let ctx = MockToolContext(width: 24, height: 16, background: paintBlue)
+            ctx.foregroundColor = paintRed
+            ctx.options.paint.gradientStyle = style
+            let before = ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version)
+            let tool = try #require(PaintTools.make(.gradient))
+            tool.mouseDown(paintEvent(8.5, 8.5), ctx)
+            if draggedBack {
+                tool.mouseDragged(paintEvent(16.5, 8.5), ctx)
+                #expect(ctx.color(8, 8) != paintBlue)
+                tool.mouseDragged(paintEvent(8.5, 8.5), ctx)
+            }
+            tool.mouseUp(paintEvent(8.5, 8.5), ctx)
+            #expect(ctx.actions.isEmpty)
+            #expect(!tool.hasPendingState)
+            for (x, y) in [(1, 1), (8, 8), (20, 12)] { #expect(ctx.color(x, y) == paintBlue) }
+            if !draggedBack { #expect(ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version) == before) }
+        }
+    }
+
     @Test func gradientPreviewResetsBaseAndShiftConstrainsAngle() throws {
         let ctx = MockToolContext(width: 48, height: 24)
         ctx.foregroundColor = paintRed
