@@ -8,7 +8,7 @@ extension ShaderSources {
     struct CanvasRegionUniforms {
         float3x3 viewToDoc;
         float2 docSize;
-        float2 pointPerDrawablePixel;
+        float2 pointsPerDocumentPixel;
         float4 pasteboard;
         float4 selectionRect;
         float zoom;
@@ -55,7 +55,8 @@ extension ShaderSources {
             return float4(u.pasteboard.rgb * (1.0 - shadow), 1.0);
         }
 
-        const int2 cell = int2(floor(viewPx * u.pointPerDrawablePixel / 8.0));
+        // Align to the document axes while keeping an eight-point square on screen.
+        const int2 cell = int2(floor(dp * u.pointsPerDocumentPixel / 8.0));
         const float checker = ((cell.x + cell.y) & 1) ? u.checker.x : u.checker.y;
         constexpr sampler nearest(filter::nearest, address::clamp_to_edge);
         constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
