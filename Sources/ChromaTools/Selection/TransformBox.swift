@@ -77,7 +77,8 @@ class TransformBox {
     func turn(_ turn: LayerTurn, in ctx: any ToolContext) {
         endDrag()
         let affine = affine(of: turn)
-        if present(quad.map { $0.applying(affine) }, wholePixels: true, in: ctx), let count = quarterTurns {
+        guard present(quad.map { $0.applying(affine) }, wholePixels: true, in: ctx) else { return }
+        if let count = quarterTurns {
             let steps = turn == .half ? 2 : turn == .clockwise90 ? 1 : 3
             quarterTurns = (count + steps) % 4
         }
