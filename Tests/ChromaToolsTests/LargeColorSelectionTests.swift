@@ -26,7 +26,8 @@ import Testing
     }
 
     private func wait(for tool: any Tool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        // Every step waits its turn among the other tests on the main actor.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(600))
         while tool.hasPendingState, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         #expect(!tool.hasPendingState)
     }

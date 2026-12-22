@@ -25,14 +25,19 @@ jobs:
         include:
           - name: units
             tests: --skip ^ChromaIntegrationTests
+            targets: 4
           - name: integration A–D
             tests: --filter ^ChromaIntegrationTests\.[A-D]
+            targets: 1
           - name: integration E–M
             tests: --filter ^ChromaIntegrationTests\.[E-M]
+            targets: 1
           - name: integration N–R
             tests: --filter ^ChromaIntegrationTests\.[N-R]
+            targets: 1
           - name: integration, the rest
             tests: --filter ^ChromaIntegrationTests\.[^A-R]
+            targets: 1
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
@@ -45,9 +50,12 @@ jobs:
       - name: Test
         env:
           TESTS: ${{ matrix.tests }}
+          TARGETS: ${{ matrix.targets }}
         run: |
-          set -f  # The brackets are part of a pattern, not of a file name.
-          swift test --skip-build $TESTS
+          set -f -o pipefail  # The brackets are part of a pattern, not of a file name.
+          swift test --skip-build $TESTS 2>&1 | tee tests.log
+          # A test process that ends early can still report success. Each target prints this line when it finishes.
+          test "$(grep -cE 'Test run with [1-9][0-9]* tests? .* passed' tests.log)" -eq "$TARGETS"
 
   app:
     name: Build the app
