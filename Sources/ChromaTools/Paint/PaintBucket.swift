@@ -43,7 +43,8 @@ final class PaintBucket: Tool {
             return
         }
         let preciseComposite = merged && floatDocument ? ctx.contentAwareCompositeSource() : nil
-        let source = merged && !exactDocument && !floatDocument ? ctx.paintCompositeSource() : nil
+        let regions = merged && !exactDocument && !floatDocument ? ctx.paintCompositeRegions() : nil
+        let canvas = ctx.document.size
         let render: @Sendable (IntPoint) -> AreaPaintResult = { seed in
             var layer = base
             let fill = FloodFill(area: area, selection: destination.selection, seed: seed,
@@ -55,10 +56,8 @@ final class PaintBucket: Tool {
                     return AreaPaintResult(destination: destination, layer: layer, dirty: nil)
                 }
                 image = .raster(composite)
-            } else if let source {
-                let composite = source()
-                guard !composite.size.isEmpty else { return AreaPaintResult(destination: destination, layer: layer, dirty: nil) }
-                image = .buffer(composite)
+            } else if let regions {
+                image = .composite(PaintComposite(size: canvas, sample: regions))
             } else {
                 image = destination.original
             }
@@ -73,6 +72,7 @@ final class PaintBucket: Tool {
             } else {
                 mask = fill.coverage(from: image, contiguous: options.fillContiguous, antialias: options.fillAntiAlias)
             }
+            guard !image.failed else { return AreaPaintResult(destination: destination, layer: layer, dirty: nil) }
             let damage = mask.nonZeroBounds().flatMap { bounds in
                 destination.render(into: &layer, in: bounds.offset(by: area.origin), mode: options.fillBlendMode,
                                    opacity: opacity) { x, y in

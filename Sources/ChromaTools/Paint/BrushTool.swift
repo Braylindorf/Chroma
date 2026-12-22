@@ -481,11 +481,8 @@ final class BrushTool: Tool {
                          anchor: BrushSample, input: CanvasGestureInput?, loadOnly: Bool) -> BrushStroke.Ink? {
         func ink(_ merged: Bool, make: @escaping @Sendable (PaintImage) -> BrushStroke.Ink) -> BrushStroke.Ink {
             guard merged, !destination.isMask else { return make(destination.original) }
-            let source = ctx.paintCompositeSource()
-            return .deferred {
-                let image = source()
-                return image.size.isEmpty ? .unavailable : make(.buffer(image))
-            }
+            let size = ctx.document.size, sample = ctx.paintCompositeRegions()
+            return .deferred { make(.composite(PaintComposite(size: size, sample: sample))) }
         }
         func pigment(_ color: RGBA) -> SIMD4<Float> {
             let pixel = (destination.exact16Gray?.constrain(color) ?? color).premultiplied

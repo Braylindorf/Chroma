@@ -42,6 +42,14 @@ final class BrushStroke {
         case sampled(SampledBrushInk)
         case deferred(@Sendable () -> Ink)
         case unavailable
+
+        var compositeFailed: Bool {
+            switch self {
+            case .fixed(.clone(let image, _, _)), .blur(let image, _, _), .heal(let image): image.failed
+            case .smudge(let smudge): smudge.merged?.failed == true
+            default: false
+            }
+        }
     }
 
     init(destination: PaintDestination, settings: BrushSettings, start: BrushSample,
@@ -119,6 +127,7 @@ final class BrushStroke {
         if case .smudge(let smudge) = ink, smudge.preciseMerged?.failed == true {
             return "Couldn’t sample the precise composite for retouching."
         }
+        if ink.compositeFailed { return "Couldn’t sample the composite for this stroke." }
         if case .preciseClone(let samples, _) = ink, samples.failed {
             return "Couldn’t sample the precise composite for the Clone Stamp."
         }
@@ -246,6 +255,7 @@ final class BrushStroke {
                     return .pattern { x, y in pixels[x + offset.x, y + offset.y] }
                 }
             }
+            if case .clone(.composite(let composite), let offset, _) = paint { composite.prepare(area.offset(by: offset)) }
             return paint
         case .blur(let image, let strength, let sharpen):
             return RetouchInk.blurOrSharpen(image, rect: area, canvas: destination.bounds,

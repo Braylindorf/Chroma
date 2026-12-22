@@ -575,6 +575,11 @@ paint target and selection match. A command discards unfinished work without dra
 in Healing Brush and Magic Eraser. Red Eye and Color Replacement require a color document and a pixel
 target. Native CMYK has its own paint dispatch.
 
+In 8-bit and half-float documents, a Sample All Layers stroke or fill reads the visible image through
+[`PaintComposite`](../../Sources/ChromaTools/Paint/PaintComposite.swift), which composites a 512-pixel block when the
+tool first reads it. `ToolContext.paintCompositeRegions` supplies the renderer for a snapshot of the document. A stroke
+costs what it touches, whatever the size of the canvas.
+
 | Tool | Paint behavior |
 | --- | --- |
 | Mixer Brush | `MixerBrushInk` uses Smudge’s live-pickup pipeline at every diameter. It carries a foreground or Option-click load and blends it with pickup from the active target or the visible composite. Wet controls pickup, Load controls available pigment, Mix controls the pickup proportion, and Flow controls deposit per dab. Digit shortcuts adjust Flow. Load and Clean apply after every completed stroke, including strokes that leave the pixels unchanged. Commands finish released strokes and abandon strokes still under the pointer. |
