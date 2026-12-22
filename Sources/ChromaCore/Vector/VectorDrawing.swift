@@ -48,7 +48,8 @@ package struct VectorDrawing {
     }
 
     /// Draws half-float bands and packs each into tiles of `format`, so a large drawing never needs all its pixels at once.
-    /// Quartz rounds edge coverage per drawing, so a few edge pixels can differ by a code or two from a single drawing.
+    /// Quartz places an edge less exactly the longer it runs through a drawing, so bands differ from a single drawing along
+    /// long edges, where they are closer to the geometry.
     func rasterizing(in rect: IntRect, colorSpace: CGColorSpace, format: PixelFormat) -> RasterContent? {
         var raster = RasterContent(format: format, at: rect.origin)
         for band in Self.bands(of: rect, bytesPerPixel: PixelBuffer.bytesPerPixel) {
