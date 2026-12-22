@@ -320,7 +320,9 @@ private struct Manifest: Codable {
         pixelAspectRatio = extended ? document.pixelAspectRatio : nil
         layers = try document.layers.map { try StoredLayer($0, write: write) }
         patterns = write.patterns.isEmpty ? nil : write.patterns
-        selection = try document.selection.map { try StoredGray($0.mask, write: write) }
+        selection = try document.selection.flatMap {
+            $0.size == document.size ? try StoredGray($0.mask, write: write) : nil
+        }
         activeLayerID = document.activeLayerID
         selectedLayerIDs = document.selectedLayerIDs
         guides = document.guides
@@ -430,8 +432,13 @@ private struct Manifest: Codable {
         } else if document.colorMode == .cmyk || document.allLayers.contains(where: { $0.inkRaster != nil }) {
             throw IOError.unsupportedFormat("CMYK data without a native CMYK profile and raster layout")
         }
-        // A selection of another canvas can't be used, and the artwork is intact without it.
-        document.selection = try selection.flatMap { $0.size == size ? try Selection(mask: $0.buffer(read: read)) : nil }
+        if let selection {
+            if selection.size == size {
+                document.selection = try Selection(mask: selection.buffer(read: read))
+            } else {
+                try read.discardSelection(legacy: selection.chunk, bands: selection.bands)
+            }
+        }
         document.activeLayerID = activeLayerID
         document.selectedLayerIDs = selectedLayerIDs
         document.guides = guides

@@ -8,12 +8,12 @@ import Testing
 @Suite struct NativeDamageTests {
     private static let size = IntSize(width: 40, height: 30)
 
-    private func document() -> Document {
+    private func document(format: PixelFormat = .rgba8) -> Document {
         var buffer = PixelBuffer(width: 40, height: 30)
         buffer.fill(RGBA(r: 1, g: 0, b: 0))
-        var layer = Layer.pixels("Paint", buffer: buffer, at: .zero, format: .rgba8)
+        var layer = Layer.pixels("Paint", buffer: buffer, at: .zero, format: format)
         layer.mask = LayerMask(size: Self.size, fill: 200)
-        var doc = Document(size: Self.size, layers: [layer])
+        var doc = Document(size: Self.size, pixelFormat: format, layers: [layer])
         doc.slices = [Slice(rect: IntRect(x: 0, y: 0, width: 20, height: 10)), Slice(rect: IntRect(x: 20, y: 0, width: 20, height: 10))]
         var selection = GrayBuffer(size: Self.size)
         for i in 0..<100 { selection.data[i] = 255 }
@@ -22,11 +22,11 @@ import Testing
     }
 
     /// Writes the document, changes its manifest and reads it back.
-    private func reading(_ change: (inout [String: Any]) throws -> Void) throws -> Document {
+    private func reading(from original: Document? = nil, _ change: (inout [String: Any]) throws -> Void) throws -> Document {
         var read: Document?
         try withIOTestDirectory { dir in
             let url = dir.appendingPathComponent("a.chroma")
-            try DocumentIO.writeNative(document(), to: url)
+            try DocumentIO.writeNative(original ?? document(), to: url)
             let bytes = try Data(contentsOf: url)
             var manifest = try NativeAnnotationsTests.manifest(url)
             try change(&manifest)
@@ -51,9 +51,11 @@ import Testing
         } catch IOError.corrupt { return true }
     }
 
-    @Test func anUnchangedManifestReads() throws {
-        let read = try reading { _ in }
-        #expect(read.slices.count == 2 && read.selection != nil && read.layers.first?.mask != nil)
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u])
+    func anUnchangedManifestReads(format: PixelFormat) throws {
+        let original = document(format: format)
+        let read = try reading(from: original) { _ in }
+        #expect(read.slices.count == 2 && read.selection?.mask == original.selection?.mask && read.layers.first?.mask != nil)
     }
 
     @Test(arguments: [(4_000_000_000, 4_000_000_000), (Int.max, 1), (-1, 5), (500_000_000, 500_000_000)])
@@ -103,13 +105,33 @@ import Testing
         #expect(try reading { $0["resolution"] = resolution }.resolution == 72)
     }
 
-    @Test func aSelectionOfAnotherCanvasIsLeftOut() throws {
-        let read = try reading { manifest in
+    @Test(arguments: [(PixelFormat.rgba8, false), (.rgba16u, false), (.rgba16u, true)])
+    func aSelectionOfAnotherCanvasIsLeftOut(format: PixelFormat, wordMask: Bool) throws {
+        var original = document(format: format)
+        if wordMask { original.layers[0].mask?.promoteTo16Bit() }
+        let read = try reading(from: original) { manifest in
             var selection = try #require(manifest["selection"] as? [String: Any])
             selection["size"] = ["width": 30, "height": 40]
             manifest["selection"] = selection
         }
+        #expect(read.selection == nil && read.layers.count == 1 && read.pixelFormat == format)
+        #expect(read.layers.first?.mask?.size == Self.size)
+        #expect(read.layers.first?.raster?.pixel(atDocument: .zero) == SIMD4(1, 0, 0, 1))
+    }
+
+    @Test func saveOmitsASelectionOfAnotherCanvas() throws {
+        var original = document(format: .rgba16u)
+        original.selection = .all(IntSize(width: 30, height: 40))
+        let read = try reading(from: original) { manifest in
+            #expect(manifest["selection"] == nil)
+        }
         #expect(read.selection == nil && read.layers.count == 1)
+    }
+
+    @Test func aMissingSelectionCannotLeaveUnreferencedChunks() throws {
+        #expect(throws: IOError.self) {
+            try reading(from: document(format: .rgba16u)) { $0.removeValue(forKey: "selection") }
+        }
     }
 
     /// Text placed where no raster can be draws nothing.
