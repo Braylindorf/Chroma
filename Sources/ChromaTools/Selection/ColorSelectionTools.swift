@@ -57,6 +57,8 @@ public extension SelectionOptions {
     static let quickSelectionDiameters: ClosedRange<Double> = 1...2048
 }
 
+/// Strokes queue behind the one that is flooding. Each starts from the selection the one before it made and is a step of
+/// its own.
 @MainActor
 final class QuickSelectionTool: Tool {
     let id = ToolID.quickSelection
@@ -65,149 +67,187 @@ final class QuickSelectionTool: Tool {
         let size: IntSize
         let runsInline: Bool
         /// Where the pointer went and no flood has started for yet.
-        var queued: [QuickSelectionFlood.Segment]
+        var queued: [QuickSelectionFlood.Segment] = []
         /// What the worker is flooding.
         var running: [QuickSelectionFlood.Segment] = []
         var last: CGPoint
+        /// Whether it is this stroke's turn and it has its base.
+        var started = false
         /// Revision of the selection this stroke last wrote, to notice changes made by anything else.
         var written: UInt64?
         var changed = false
         var released = false
     }
-    private var stroke: Stroke?
+    /// In input order. Only the first floods and shows its result, and only the last can be under the pointer.
+    private var strokes: [Stroke] = []
     private let work = SelectionWork()
 
-    var hasPendingState: Bool { stroke != nil }
-    var isReleased: Bool { stroke?.released == true }
+    var hasPendingState: Bool { !strokes.isEmpty }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
         .brush(diameter: diameter(ctx.options.selection.quickSelectionDiameter))
     }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
-        commitPending(ctx)
+        release(ctx)
         let options = ctx.options.selection
         guard let colors = SelectionGesture.colors(ctx, allLayers: options.quickSelectionSampleAllLayers) else { return }
         // New adds too: a selection is usually built from several strokes.
         let mode = SelectionMode(starting: e.modifiers, fallback: options.mode == .replace ? .add : options.mode)
-        let base = ctx.document.selection, size = ctx.document.size
-        var state = Stroke(flood: QuickSelectionFlood(size: size, colors: colors, base: base, mode: mode,
-                                                      diameter: diameter(options.quickSelectionDiameter)),
-                           size: size, runsInline: size.area <= SelectionGesture.inlineColorArea,
-                           queued: [], last: e.location, written: base?.revision)
-        if mode == .intersect, base != nil {
-            // Intersecting starts from nothing and grows with the brush.
-            ctx.document.selection = nil
-            state.written = nil
-            state.changed = true
-            ctx.invalidate(base?.bounds)
-            ctx.invalidateOverlay()
-        }
-        stroke = state
+        let size = ctx.document.size
+        strokes.append(Stroke(flood: QuickSelectionFlood(size: size, colors: colors, mode: mode,
+                                                         diameter: diameter(options.quickSelectionDiameter)),
+                              size: size, runsInline: size.area <= SelectionGesture.inlineColorArea, last: e.location))
         mouseDragged(e, ctx)
     }
 
     func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
-        guard let state = stroke, !state.released else { return }
-        stroke?.queued.append(.init(from: state.last, to: e.location))
-        stroke?.last = e.location
+        guard let last = strokes.indices.last, !strokes[last].released else { return }
+        strokes[last].queued.append(.init(from: strokes[last].last, to: e.location))
+        strokes[last].last = e.location
         advance(ctx)
     }
 
     func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
-        guard stroke?.released == false else { return }
         mouseDragged(e, ctx)
-        stroke?.released = true
-        if !work.isRunning { commitPending(ctx) }
+        release(ctx)
     }
 
-    /// Floods what is queued, one batch at a time, and shows the result.
+    private func release(_ ctx: any ToolContext) {
+        guard let last = strokes.indices.last, !strokes[last].released else { return }
+        strokes[last].released = true
+        advance(ctx)
+    }
+
+    /// Floods what is queued, one batch at a time, shows the result and goes on to the next stroke.
     private func advance(_ ctx: any ToolContext) {
-        guard !work.isRunning, stroke?.queued.isEmpty == false, resume(ctx), let state = stroke else { return }
-        stroke?.queued = []
-        let flood = state.flood, segments = state.queued
-        if state.runsInline {
-            do { try flood.run(segments) } catch { return fail(error, ctx) }
-            return publish(ctx)
+        while !work.isRunning, let stroke = strokes.first {
+            guard !stroke.queued.isEmpty else {
+                guard stroke.released else { return }
+                commitFirst(ctx)
+                continue
+            }
+            guard resume(ctx) else { continue }
+            if stroke.runsInline { floodFirst(ctx) } else { startFirst(ctx) }
         }
-        stroke?.running = segments
+    }
+
+    private func startFirst(_ ctx: any ToolContext) {
+        let flood = strokes[0].flood, segments = strokes[0].queued
+        strokes[0].queued = []
+        strokes[0].running = segments
         work.start(in: ctx, operation: {
             try flood.run(segments)
             return .unchanged
         }) { [weak self] outcome, ctx in
-            guard let self, stroke?.flood === flood else { return }
-            stroke?.running = []
+            guard let self, strokes.first?.flood === flood else { return }
+            strokes[0].running = []
             switch outcome {
             case .success: publish(ctx)
-            case .failure(let error): return fail(error, ctx)
+            case .failure(let error): fail(error, ctx)
             // The document changed meanwhile. Flood again from the selection it has now.
-            case nil: stroke?.queued.insert(contentsOf: segments, at: 0)
+            case nil: strokes[0].queued.insert(contentsOf: segments, at: 0)
             }
-            if stroke?.queued.isEmpty == false { advance(ctx) }
-            else if stroke?.released == true { commitPending(ctx) }
+            advance(ctx)
         }
     }
 
-    /// Whether the stroke can go on in the document as it is now. Ends it if not.
+    private func floodFirst(_ ctx: any ToolContext) {
+        let segments = strokes[0].queued
+        strokes[0].queued = []
+        do { try strokes[0].flood.run(segments) } catch { return fail(error, ctx) }
+        publish(ctx)
+    }
+
+    /// Whether the first stroke can go on in the document as it is now. Drops it if not.
     private func resume(_ ctx: any ToolContext) -> Bool {
-        guard let state = stroke else { return false }
-        guard ctx.document.size == state.size else {
-            // Canvas size, crop or rotation mid-stroke: the sampled colors no longer line up. That command
+        guard ctx.document.size == strokes[0].size else {
+            // Canvas size, crop or rotation since the press: the sampled colors no longer line up. That command
             // recorded the selection so far; the stroke ends.
-            stroke = nil
+            strokes.removeFirst()
             return false
         }
-        if ctx.document.selection?.revision != state.written {
+        let base = ctx.document.selection
+        if !strokes[0].started {
+            strokes[0].started = true
+            strokes[0].written = base?.revision
+            if strokes[0].flood.start(from: base) {
+                ctx.document.selection = nil
+                strokes[0].written = nil
+                strokes[0].changed = true
+                ctx.invalidate(base?.bounds)
+                ctx.invalidateOverlay()
+            }
+        } else if base?.revision != strokes[0].written {
             // Deselect, Select All, undo… changed the selection mid-stroke: continue from what it is now
             // instead of writing the stroke's old base back.
-            state.flood.restart(from: ctx.document.selection)
-            stroke?.written = ctx.document.selection?.revision
-            stroke?.changed = false
+            strokes[0].flood.restart(from: base)
+            strokes[0].written = base?.revision
+            strokes[0].changed = false
         }
         return true
     }
 
     private func publish(_ ctx: any ToolContext) {
-        guard let (selection, dirty) = stroke?.flood.takeResult() else { return }
+        guard let (selection, dirty) = strokes.first?.flood.takeResult() else { return }
         ctx.document.selection = selection
-        stroke?.written = selection?.revision
-        stroke?.changed = true
+        strokes[0].written = selection?.revision
+        strokes[0].changed = true
         ctx.invalidate(dirty)
         ctx.invalidateOverlay()
     }
 
+    /// Drops the first stroke. The ones behind it go on without it.
     private func fail(_ error: any Error, _ ctx: any ToolContext) {
-        cancelPending(ctx)
+        if strokes.removeFirst().changed {
+            ctx.revert()
+            ctx.invalidateOverlay()
+        }
         if !(error is CancellationError) { ctx.showMessage("\(error)") }
     }
 
+    /// Escape takes back the stroke under the pointer, and the released ones before it go on. With the pointer up it
+    /// drops everything still waiting.
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         guard key == .escape, hasPendingState else { return false }
-        cancelPending(ctx)
+        if strokes.count > 1, strokes.last?.released == false { strokes.removeLast() } else { cancelPending(ctx) }
         return true
     }
 
-    /// Finishes the flood on the calling thread, so a command sees the selection the brush made.
+    /// Finishes every stroke on the calling thread, in order, so a command sees the selection the brush made.
     func commitPending(_ ctx: any ToolContext) {
-        guard let state = stroke else { return }
+        while !strokes.isEmpty { finishFirst(ctx) }
+    }
+
+    /// Before a step in the history: finishes the released strokes. Undo has nothing to finish when a stroke is alone. What
+    /// is left is for the caller to cancel.
+    func finishReleased(undoing: Bool, _ ctx: any ToolContext) {
+        guard !undoing || strokes.count > 1 else { return }
+        while strokes.first?.released == true { finishFirst(ctx) }
+    }
+
+    private func finishFirst(_ ctx: any ToolContext) {
         work.cancel()
-        let rest = state.running + state.queued
-        stroke?.running = []
-        stroke?.queued = []
-        if !rest.isEmpty, resume(ctx) {
-            do { try state.flood.run(rest) } catch { return fail(error, ctx) }
-            publish(ctx)
+        strokes[0].queued.insert(contentsOf: strokes[0].running, at: 0)
+        strokes[0].running = []
+        if !strokes[0].queued.isEmpty {
+            guard resume(ctx) else { return }
+            let flood = strokes[0].flood
+            floodFirst(ctx)
+            guard strokes.first?.flood === flood else { return }
         }
-        guard let changed = stroke?.changed else { return }
-        stroke = nil
-        if changed { ctx.commit(id.displayName) }
+        commitFirst(ctx)
+    }
+
+    private func commitFirst(_ ctx: any ToolContext) {
+        if strokes.removeFirst().changed { ctx.commit(id.displayName) }
     }
 
     func cancelPending(_ ctx: any ToolContext) {
         work.cancel()
-        guard let state = stroke else { return }
-        stroke = nil
-        if state.changed {
+        let changed = strokes.first?.changed == true
+        strokes.removeAll()
+        if changed {
             ctx.revert()
             ctx.invalidateOverlay()
         }
@@ -246,13 +286,20 @@ private final class QuickSelectionFlood: Sendable {
     private let colors: @Sendable () throws -> SelectionColors
     private let state: Mutex<State>
 
-    init(size: IntSize, colors: @escaping @Sendable () throws -> SelectionColors, base: Selection?, mode: SelectionMode, diameter: Double) {
+    init(size: IntSize, colors: @escaping @Sendable () throws -> SelectionColors, mode: SelectionMode, diameter: Double) {
         self.size = size
         self.colors = colors
         self.mode = mode
         self.diameter = diameter
-        // Intersecting starts from nothing and grows with the brush.
-        state = Mutex(State(base: base, selection: mode == .intersect ? nil : base))
+        state = Mutex(State())
+    }
+
+    /// Takes the selection the stroke adds to. Returns whether the stroke clears it first: intersecting starts from
+    /// nothing and grows with the brush.
+    func start(from base: Selection?) -> Bool {
+        let clears = mode == .intersect && base != nil
+        state.withLock { $0 = State(base: base, selection: clears ? nil : base) }
+        return clears
     }
 
     /// Starts over from a selection something else made.

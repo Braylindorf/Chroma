@@ -43,7 +43,7 @@ public enum SelectionTools {
     /// any other, so it finishes. Undo drops one that is alone instead of waiting for it.
     public static func finishMatchesForHistory(in ctx: any ToolContext, undoing: Bool) {
         if let wand = ctx.pendingTool(for: .magicWand) as? WandTool, !undoing || wand.hasSeveralEdits { wand.commitPending(ctx) }
-        if !undoing, let brush = ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool, brush.isReleased { brush.commitPending(ctx) }
+        (ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool)?.finishReleased(undoing: undoing, ctx)
     }
 
     /// Interrupts Grow or Similar while another tool is active.

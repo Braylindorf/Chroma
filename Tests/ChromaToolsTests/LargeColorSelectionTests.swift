@@ -1,6 +1,8 @@
 import ChromaCore
 @testable import ChromaTools
 import CoreGraphics
+import Foundation
+import Synchronization
 import Testing
 
 /// Magic Wand, Grow, Similar and Quick Selection on a canvas too large to match inside an event: the event only queues
@@ -108,6 +110,149 @@ import Testing
         #expect(tool.keyDown(.escape, modifiers: [], ctx))
         #expect(!tool.hasPendingState && ctx.document.selection?.mask == before)
         #expect(ctx.commits.count == 1)
+    }
+
+    /// Records the threads that draw the composite, and holds each of them until the test lets it go.
+    private final class CompositeGate: Sendable {
+        private let onMain = Mutex<[Bool]>([])
+        private let gate: DispatchSemaphore?
+
+        init(holds: Bool) { gate = holds ? DispatchSemaphore(value: 0) : nil }
+
+        var threads: [Bool] { onMain.withLock { $0 } }
+        /// Gives up after a while, so a tool that waits for it on the main thread fails instead of hanging.
+        func read() {
+            onMain.withLock { $0.append(Thread.isMainThread) }
+            _ = gate?.wait(timeout: .now() + 3)
+        }
+        func open() { for _ in 0..<16 { gate?.signal() } }
+    }
+
+    private func compositeContext(holds: Bool = false) -> (SelectionTestContext, any Tool, CompositeGate) {
+        let ctx = context(), gate = CompositeGate(holds: holds)
+        ctx.options.selection.quickSelectionSampleAllLayers = true
+        ctx.onCompositeRead = { gate.read() }
+        return (ctx, ctx.tool(for: .quickSelection), gate)
+    }
+
+    private func stroke(_ x: Double, _ y: Double, _ modifiers: ToolModifiers = [], with tool: any Tool, _ ctx: SelectionTestContext) {
+        tool.mouseDown(pointer(x, y, modifiers), ctx)
+        tool.mouseUp(pointer(x, y, modifiers), ctx)
+    }
+
+    private func started(_ gate: CompositeGate) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(600))
+        while gate.threads.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        try #require(!gate.threads.isEmpty)
+    }
+
+    @Test func aPressRightAfterAQuickSelectionStrokeOnlyQueues() async throws {
+        let (ctx, tool, gate) = compositeContext()
+        stroke(20, 20, with: tool, ctx)
+        tool.mouseDown(pointer(800, 20), ctx)
+        #expect(gate.threads.isEmpty && ctx.commits.isEmpty && ctx.document.selection == nil, "the press finished the first stroke")
+        tool.mouseUp(pointer(800, 20), ctx)
+        try await wait(for: tool)
+        #expect(gate.threads == [false, false])
+        #expect(ctx.commits == ["Quick Selection", "Quick Selection"])
+        #expect(ctx.document.selection?.coverage(20, 20) == 1 && ctx.document.selection?.coverage(800, 20) == 1)
+        #expect(ctx.document.selection?.coverage(1050, 350) == 0)
+    }
+
+    @Test func aPressDoesNotWaitForAQuickSelectionStrokeInFlight() async throws {
+        let (ctx, tool, gate) = compositeContext(holds: true)
+        stroke(20, 20, with: tool, ctx)
+        try await started(gate)
+        tool.mouseDown(pointer(800, 20), ctx)
+        tool.mouseDragged(pointer(1050, 350), ctx)
+        #expect(ctx.commits.isEmpty && gate.threads == [false], "the press waited for the first stroke")
+        gate.open()
+        tool.mouseUp(pointer(1050, 350), ctx)
+        try await wait(for: tool)
+        #expect(gate.threads == [false, false] && ctx.commits.count == 2)
+        #expect(ctx.document.selection?.bounds == ctx.document.bounds)
+    }
+
+    /// Each stroke works on the selection the one before it made, and one that changes nothing is no step.
+    @Test func queuedQuickSelectionStrokesFollowEachOther() async throws {
+        let (ctx, tool, gate) = compositeContext(holds: true)
+        stroke(20, 20, with: tool, ctx)
+        stroke(800, 20, with: tool, ctx)
+        stroke(300, 700, with: tool, ctx)           // Already selected.
+        stroke(20, 20, .option, with: tool, ctx)
+        stroke(1050, 350, with: tool, ctx)
+        stroke(700, 700, [.shift, .option], with: tool, ctx)
+        #expect(ctx.commits.isEmpty)
+        gate.open()
+        try await wait(for: tool)
+        #expect(gate.threads == Array(repeating: false, count: 6))
+        #expect(ctx.commits == Array(repeating: "Quick Selection", count: 5))
+        #expect([(20, 20), (800, 20), (1050, 350)].map { ctx.document.selection?.coverage($0.0, $0.1) } == [0, 1, 0])
+    }
+
+    @Test func aCommandFinishesQueuedQuickSelectionStrokes() async throws {
+        let (ctx, tool, _) = compositeContext()
+        stroke(20, 20, with: tool, ctx)
+        tool.mouseDown(pointer(800, 20), ctx)
+        tool.commitPending(ctx)
+        #expect(!tool.hasPendingState && ctx.commits.count == 2)
+        #expect(ctx.document.selection?.coverage(20, 20) == 1 && ctx.document.selection?.coverage(800, 20) == 1)
+        tool.mouseDragged(pointer(1050, 350), ctx)
+        tool.mouseUp(pointer(1050, 350), ctx)
+        #expect(!tool.hasPendingState && ctx.document.selection?.coverage(1050, 350) == 0, "the ended stroke went on")
+    }
+
+    /// Escape takes back the stroke being drawn. With the pointer up it drops everything still waiting.
+    @Test(arguments: [true, false]) func escapeWithQueuedQuickSelectionStrokes(held: Bool) async throws {
+        let (ctx, tool, gate) = compositeContext(holds: true)
+        stroke(20, 20, with: tool, ctx)
+        try await started(gate)
+        tool.mouseDown(pointer(800, 20), ctx)
+        if !held { tool.mouseUp(pointer(800, 20), ctx) }
+        #expect(tool.keyDown(.escape, modifiers: [], ctx))
+        #expect(tool.hasPendingState == held)
+        tool.mouseDragged(pointer(1050, 350), ctx)
+        tool.mouseUp(pointer(1050, 350), ctx)
+        gate.open()
+        try await wait(for: tool)
+        #expect(ctx.commits == (held ? ["Quick Selection"] : []))
+        #expect(ctx.document.selection?.bounds == (held ? IntRect(x: 0, y: 0, width: 500, height: 800) : nil))
+    }
+
+    @Test func queuedQuickSelectionStrokesKeepAChangeMadeMeanwhileAndEndWithTheirCanvas() async throws {
+        let (ctx, tool, gate) = compositeContext(holds: true)
+        stroke(20, 20, with: tool, ctx)
+        try await started(gate)
+        stroke(20, 20, .option, with: tool, ctx)
+        stroke(1050, 350, with: tool, ctx)
+        ctx.modifyWithoutHistory { $0.selection = Selection(rect: IntRect(x: 1100, y: 0, width: 20, height: 20), canvas: size) }
+        gate.open()
+        try await wait(for: tool)
+        #expect(ctx.commits.count == 3)
+        #expect([(1110, 10), (20, 20), (1050, 350)].map { ctx.document.selection?.coverage($0.0, $0.1) } == [1, 0, 1])
+
+        stroke(20, 20, with: tool, ctx)
+        stroke(800, 20, with: tool, ctx)
+        ctx.modifyWithoutHistory { $0 = Document(size: IntSize(width: 1000, height: 900), background: nil) }
+        try await wait(for: tool)
+        #expect(ctx.commits.count == 3 && ctx.document.selection == nil)
+    }
+
+    @Test func smallCanvasQuickSelectionStrokesFinishInsideTheirEvents() {
+        let ctx = SelectionTestContext(Document(size: IntSize(width: 512, height: 512), background: nil))
+        var image = PixelBuffer(width: 512, height: 512, fill: selectionBlue)
+        image.paste(PixelBuffer(width: 200, height: 512, fill: selectionRed), at: .zero)
+        ctx.compositeOverride = image
+        ctx.options.selection.quickSelectionSampleAllLayers = true
+        ctx.options.selection.quickSelectionDiameter = 10
+        let tool = ctx.tool(for: .quickSelection)
+        for x in [20.0, 400] {
+            tool.mouseDown(pointer(x, 20), ctx)
+            #expect(ctx.document.selection?.coverage(Int(x), 20) == 1)
+            tool.mouseUp(pointer(x, 20), ctx)
+            #expect(!tool.hasPendingState)
+        }
+        #expect(ctx.commits.count == 2 && ctx.document.selection?.bounds == ctx.document.bounds)
     }
 
     /// Matching on every core gives each pixel what comparing it alone gives.

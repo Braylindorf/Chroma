@@ -97,6 +97,87 @@ import Testing
         }
     }
 
+    private func brush(_ x: Double, _ modifiers: ToolModifiers = [], releases: Bool = true, in session: EditorSession) {
+        click(x, modifiers, in: session)
+        if releases { session.activeTool.mouseUp(ToolEvent(location: CGPoint(x: x, y: 400), modifiers: modifiers), session) }
+    }
+
+    private func brushed() -> EditorSession {
+        let session = session()
+        session.setActiveTool(.quickSelection)
+        session.options.selection.quickSelectionSampleAllLayers = true
+        return session
+    }
+
+    /// Quick Selection strokes queue the same way: Undo and Redo right after them do what they do once both are done.
+    @Test(arguments: [900.0, 300]) func undoTakesBackTheNewestOfTwoStrokes(second: Double) async {
+        func run(waits: Bool) async -> EditorSession {
+            let session = brushed()
+            for x in [300, second] {
+                brush(x, in: session)
+                if waits { #expect(await eventually { !session.tool(for: .quickSelection).hasPendingState }) }
+            }
+            if !waits { #expect(session.history.entries.count == 2, "the second press finished the first stroke") }
+            session.undo()
+            return session
+        }
+        let slow = await run(waits: true), fast = await run(waits: false)
+        #expect(slow.document.selection?.bounds == (second == 900 ? red : IntRect(x: 10, y: 10, width: 5, height: 5)))
+        for _ in 0..<2 {
+            #expect(fast.document.selection?.mask == slow.document.selection?.mask)
+            #expect(fast.history.entries.map(\.name) == slow.history.entries.map(\.name) && fast.history.canRedo == slow.history.canRedo)
+            #expect(!fast.tool(for: .quickSelection).hasPendingState)
+            fast.redo()
+            slow.redo()
+        }
+    }
+
+    @Test func undoDropsASingleStrokeWhole() {
+        let session = brushed()
+        brush(300, in: session)
+        session.undo()
+        #expect(!session.activeTool.hasPendingState && session.document.selection?.bounds?.width == 5)
+        #expect(session.history.entries.map(\.name) == ["Open", "Select"])
+    }
+
+    /// The stroke under the pointer is cancelled. The released one before it is a step.
+    @Test(arguments: ["Undo", "Redo", "History"]) func historyDuringASecondStrokeKeepsTheFirst(command: String) {
+        let session = brushed()
+        brush(300, in: session)
+        brush(900, releases: false, in: session)
+        switch command {
+        case "Undo": session.undo()
+        case "Redo": session.redo()
+        default: session.jumpToHistory(1)
+        }
+        #expect(!session.activeTool.hasPendingState)
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", "Quick Selection"])
+        #expect(session.document.selection?.bounds == (command == "History" ? IntRect(x: 10, y: 10, width: 5, height: 5) : red))
+        session.activeTool.mouseUp(ToolEvent(location: CGPoint(x: 900, y: 400)), session)
+        #expect(!session.activeTool.hasPendingState && session.history.entries.count == 3)
+    }
+
+    @Test func eachQueuedStrokeIsAStepAndACommandOrToolSwitchComesAfterThem() async {
+        let session = brushed()
+        for x in [300.0, 900] { brush(x, in: session) }
+        #expect(await eventually { !session.activeTool.hasPendingState })
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", "Quick Selection", "Quick Selection"])
+        session.undo()
+        #expect(session.document.selection?.bounds == red)
+        session.undo()
+        #expect(session.document.selection?.bounds?.width == 5)
+
+        for x in [300.0, 900] { brush(x, in: session) }
+        session.deselect()
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", "Quick Selection", "Quick Selection", "Deselect"])
+        #expect(session.document.selection == nil)
+
+        for x in [300.0, 900] { brush(x, in: session) }
+        session.setActiveTool(.move)
+        #expect(!session.tool(for: .quickSelection).hasPendingState)
+        #expect(session.document.selection?.bounds == session.document.bounds && session.history.entries.count == 7)
+    }
+
     @Test func undoDropsASingleClickWhole() {
         let session = session()
         session.setActiveTool(.magicWand)
