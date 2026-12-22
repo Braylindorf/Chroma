@@ -1,6 +1,7 @@
 import ChromaCore
 import ChromaRender
-import ChromaTools
+@testable import ChromaTools
+import CoreGraphics
 @testable import ChromaUI
 import Testing
 
@@ -92,10 +93,58 @@ import Testing
             layer.mask = mask
             let doc = Document(size: size, pixelFormat: .rgba16f, layers: [layer])
             let resized = ImageOps.resizeImage(doc, to: oversized, interpolation: .bilinear)
-            #expect(resized.activeLayer?.mask?.bounds == mask.bounds)
-            #expect(resized.activeLayer?.mask?.revision == mask.revision)
+            // Past its limit the whole edit is refused. Below it the mask follows the canvas.
             #expect(resized.size == (mask.is16Bit ? size : oversized))
+            #expect(resized.activeLayer?.mask?.bounds.size == resized.size)
+            #expect((resized.activeLayer?.mask?.revision == mask.revision) == mask.is16Bit)
+            if !mask.is16Bit { #expect(resized.activeLayer?.mask?.buffer.data.last == 171) }
         }
+        #expect(!ImageOps.canMapMask(byte, mapping: ImageMapping(CGAffineTransform(scaleX: 40_000, y: 40_000))))
+        #expect(ImageOps.canMapMask(byte, mapping: ImageMapping(CGAffineTransform(scaleX: 32_768, y: 32_768))))
+    }
+
+    /// Flips and quarter turns keep the mask's size, so no limit may leave it behind the pixels.
+    @Test(arguments: [false, true])
+    func flipsAndTurnsCarryALargeMask(word: Bool) throws {
+        let size = IntSize(width: 8200, height: 8200)
+        var samples = GrayBuffer(size: size, value: 255)
+        samples[0, 0] = 7
+        samples[8199, 0] = 90
+        var mask = LayerMask(size: size, fill: 255)
+        if word {
+            mask.setWordBuffer(GrayMask16(size: size, data: samples.data.map { UInt16($0) * 257 }))
+        } else {
+            mask.buffer = samples
+        }
+        var layer = Layer.pixels("Mask", format: word ? .rgba16u : .rgba8)
+        layer.withPixels { $0.surface.fill(premultiplied: SIMD4(1, 0, 0, 1), in: IntRect(x: 0, y: 0, width: 1, height: 1)) }
+        layer.mask = mask
+        let session = EditorSession(document: Document(size: size, pixelFormat: word ? .rgba16u : .rgba8, layers: [layer]),
+                                    name: "Large mask", app: AppModel())
+        session.flipCanvas(horizontal: true)
+        #expect(session.history.current.name == "Flip Canvas Horizontal")
+        func sample(_ x: Int, _ y: Int) -> Int? {
+            guard let mask = session.document.activeLayer?.mask else { return nil }
+            return mask.wordBuffer.map { Int($0.data[y * size.width + x]) / 257 } ?? Int(mask.buffer[x, y])
+        }
+        #expect(sample(8199, 0) == 7 && sample(0, 0) == 90)
+        session.rotateCanvas(.clockwise90)
+        #expect(sample(8199, 8199) == 7 && sample(8199, 0) == 90)
+    }
+
+    @Test func aTurnThatCannotCarryItsMaskSaysSoAndChangesNothing() throws {
+        let size = IntSize(width: 8000, height: 8000)
+        var mask = LayerMask(size: size, fill: 255)
+        mask.setWordBuffer(GrayMask16(size: size, value: 44171))
+        var layer = Layer.pixels("Mask", format: .rgba16u)
+        layer.mask = mask
+        let session = EditorSession(document: Document(size: size, pixelFormat: .rgba16u, layers: [layer]),
+                                    name: "Large mask", app: AppModel())
+        let steps = session.history.entries.count
+        session.rotateCanvas(.arbitrary(degrees: 30))
+        #expect(session.document.size == size)
+        #expect(session.history.entries.count == steps)
+        #expect(session.statusMessage?.contains("mask") == true)
     }
 
 }

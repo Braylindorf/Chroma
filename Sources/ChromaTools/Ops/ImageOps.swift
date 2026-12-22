@@ -124,17 +124,28 @@ public enum ImageOps {
 
     /// Rotates the canvas around its center and expands it to contain the rotated image.
     public static func rotateCanvas(_ doc: Document, _ rotation: CanvasRotation, interpolation: Interpolation = .bicubic) -> Document {
+        rotatingCanvas(doc, rotation, interpolation: interpolation) ?? doc
+    }
+
+    /// `rotateCanvas`, or nil when a layer or its mask is too large to turn with the canvas.
+    package static func rotatingCanvas(_ doc: Document, _ rotation: CanvasRotation,
+                                       interpolation: Interpolation = .bicubic) -> Document? {
         guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               let geometry = rotationGeometry(doc.size, rotation), !geometry.size.isEmpty else { return doc }
         guard !geometry.transform.isIdentity else { return doc }
         return mapped(doc, to: geometry.size, mapping: ImageMapping(geometry.transform), interpolation: interpolation,
-                      boundedSolidFills: !geometry.isQuarterTurn) ?? doc
+                      boundedSolidFills: !geometry.isQuarterTurn)
     }
 
     /// Mirrors the image, including masks and selection, about the canvas center.
     public static func flipCanvas(_ doc: Document, horizontal: Bool) -> Document {
-        return mapped(doc, to: doc.size, mapping: ImageMapping(flip(doc.size, horizontal: horizontal)),
-                      interpolation: .nearestNeighbor) ?? doc
+        flippingCanvas(doc, horizontal: horizontal) ?? doc
+    }
+
+    /// `flipCanvas`, or nil when part of the document can't be mirrored.
+    package static func flippingCanvas(_ doc: Document, horizontal: Bool) -> Document? {
+        mapped(doc, to: doc.size, mapping: ImageMapping(flip(doc.size, horizontal: horizontal)),
+               interpolation: .nearestNeighbor)
     }
 
     /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
@@ -503,8 +514,8 @@ public enum ImageOps {
     static func mapMask(_ mask: inout LayerMask, mapping: ImageMapping, interpolation: Interpolation, area: Bool = false) {
         if let delta = mapping.integerTranslation {
             mask.origin = mask.origin + delta
-        } else if let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)),
-                  Double(output.width) * Double(output.height) <= 67_108_864 {
+        } else if canMapMask(mask, mapping: mapping),
+                  let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)) {
             let scale = VectorMask.featherScale(of: mapping.forward, at: mask.bounds.offset(by: mask.origin))
             let settings = mask.adjustments.scaled(by: scale)
             if let words = mask.wordBuffer {
@@ -530,8 +541,9 @@ public enum ImageOps {
         if size == doc.size, mapping.integerTranslation == .zero { return doc }
         // Plates aren't resampled, so nothing else may move without them.
         guard doc.inkFormat == nil else { return nil }
-        if doc.layers.contains(where: { $0.contains16BitLayerMask }), mapping.integerTranslation == nil,
-           !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return nil }
+        // Pixels may not move without their mask either.
+        if mapping.integerTranslation == nil,
+           !doc.allLayers.allSatisfy({ canMapMask($0.mask, mapping: mapping) }) { return nil }
         var out = doc
         out.size = size
         let bounds = out.bounds
@@ -597,17 +609,20 @@ public enum ImageOps {
         layer.content = .gradientFill(fill.applying(transform, from: oldBounds, to: newBounds))
     }
 
-    static func canMapExactMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {
-        guard let mask, mask.is16Bit, !mask.bounds.isEmpty, mapping.integerTranslation == nil else { return true }
+    /// Whether `mapMask` can move the mask. Flips and quarter turns keep its size, so they always fit. Resampling
+    /// writes one buffer: at most 67,108,864 word samples or 1 GiB of bytes.
+    static func canMapMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {
+        guard let mask, !mask.bounds.isEmpty, mapping.integerTranslation == nil else { return true }
         guard let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)) else { return false }
-        return Double(output.width) * Double(output.height) <= 67_108_864
+        return mapping.isPixelPermutation
+            || Double(output.width) * Double(output.height) <= (mask.is16Bit ? 67_108_864 : 1_073_741_824)
     }
 
     @discardableResult
     private static func mapLayer(_ layer: inout Layer, mapping: ImageMapping, interpolation: Interpolation, area: Bool,
                                  colorSpace: CGColorSpace, format: PixelFormat, scale: CGSize? = nil,
                                  linkedMasksOnly: Bool = false, linkedPatternOnly: Bool = false) -> Bool {
-        if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapExactMask(layer.mask, mapping: mapping) { return false }
+        if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapMask(layer.mask, mapping: mapping) { return false }
         var mappedRaster = true
         layer.withPixels { raster in
             if raster.surface.format == .rgba16u {

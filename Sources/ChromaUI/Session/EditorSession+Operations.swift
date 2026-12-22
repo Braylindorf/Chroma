@@ -894,6 +894,20 @@ public extension EditorSession {
         performImmediately(name) { d in d = op(d) }
     }
 
+    /// Turns or mirrors the whole document, or says why it can't. Returns whether it did.
+    func mapCanvas(_ name: String, exactPermutation: Bool = false, operation: InkOperation = .transform,
+                   _ op: (Document) -> Document?) -> Bool {
+        guard (exactPermutation && document.colorMode != .cmyk) || allows(operation) else { return false }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard let mapped = op(document) else {
+            showMessage("\(name) exceeds the supported raster or mask dimensions.")
+            return false
+        }
+        performImmediately(name) { $0 = mapped }
+        return true
+    }
+
     func resizeImage(to size: IntSize, interpolation: Interpolation, resolution: Double) {
         guard allows(.imageSize) else { return }
         endPreviewIfNeeded()

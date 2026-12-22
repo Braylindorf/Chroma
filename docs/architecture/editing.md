@@ -198,9 +198,10 @@ or target raster’s format.
 - Arbitrary canvas rotation and Straighten Layer use the same sampler for raster planes and word
   masks. Quarter turns with integer grid alignment permute words. The
   arbitrary rotation test checks bilinear color, alpha and mask results within one UInt16 code.
-  A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Byte and word
-  mask maps share a 67,108,864-sample limit. A geometry edit requiring a larger word mask stops
-  before publication so a stale mask cannot remain over moved pixels. Trim finds its bounds from
+  A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Flips and
+  quarter turns move a mask of any size. Resampling writes at most 67,108,864 word samples or 1 GiB of byte samples
+  (`ImageOps.canMapMask`). A geometry edit that needs a larger mask stops before publication, so a stale mask cannot
+  remain over moved pixels. Trim finds its bounds from
   the Float32 CPU composite before cropping the native pixels and masks.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and

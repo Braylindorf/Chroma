@@ -404,12 +404,15 @@ public extension EditorSession {
         case .arbitrary: "Rotate Canvas"
         }
         let interp = options.selection.interpolation
-        transformDocument(name, operation: .rotate) { ImageOps.rotateCanvas($0, rotation, interpolation: interp) }
-        fitOnScreen(animated: false)
+        if mapCanvas(name, operation: .rotate, { ImageOps.rotatingCanvas($0, rotation, interpolation: interp) }) {
+            fitOnScreen(animated: false)
+        }
     }
 
     func flipCanvas(horizontal: Bool) {
-        transformDocument(horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical", exactPermutation: true) { ImageOps.flipCanvas($0, horizontal: horizontal) }
+        _ = mapCanvas(horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical", exactPermutation: true) {
+            ImageOps.flippingCanvas($0, horizontal: horizontal)
+        }
     }
 
     /// Image ▸ Duplicate: opens a copy in a new window.
