@@ -455,6 +455,8 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
     private var range: ClosedRange<Double> = 0...1
     private var enabled = true
     private var refreshText = false
+    /// The text `show` last put in the field. While it stands, nobody has typed.
+    private var shownText = ""
     private var focused = false { didSet { box.focused = focused } }
     private var invalid = false { didSet { if invalid != oldValue { box.invalid = invalid; updateHelp() } } }
     private var reason: String?
@@ -498,12 +500,7 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
         self.precision = precision
         self.range = range
         if suffix.stringValue != unit { suffix.stringValue = unit; needsLayout = true }
-        if !focused || refreshText {
-            refreshText = false
-            let t = NumberText.format(v, precision: precision)
-            if field.stringValue != t { field.stringValue = t }
-            invalid = false
-        }
+        if !focused || refreshText || field.stringValue == shownText { display(v) }
         if enabled != self.enabled {
             self.enabled = enabled
             field.isEnabled = enabled
@@ -512,6 +509,13 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
         }
         self.reason = enabled ? nil : reason
         updateHelp()
+    }
+
+    private func display(_ v: Double) {
+        refreshText = false
+        shownText = NumberText.format(v, precision: precision)
+        if field.stringValue != shownText { field.stringValue = shownText }
+        invalid = false
     }
 
     private func updateHelp() {
@@ -534,8 +538,7 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)): finish(); textView.selectAll(nil); return true
         case #selector(NSResponder.cancelOperation(_:)):
-            field.stringValue = NumberText.format(value, precision: precision)
-            invalid = false
+            display(value)
             return true
         case #selector(NSResponder.moveUp(_:)): step(shift ? 10 : 1); return true
         case #selector(NSResponder.moveDown(_:)): step(shift ? -10 : -1); return true
@@ -552,6 +555,7 @@ final class UnitFieldView: NSView, NSTextFieldDelegate {
     }
 
     private func finish() {
+        guard field.stringValue != shownText else { invalid = false; return }
         guard let v = NumberText.parse(field.stringValue), v.isFinite else { invalid = true; return }
         let q = NumberText.quantize(min(max(v, range.lowerBound), range.upperBound), precision: precision)
         invalid = false

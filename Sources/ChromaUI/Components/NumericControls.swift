@@ -32,7 +32,8 @@ enum SliderScale: Equatable {
 enum NumberText {
     static func format(_ v: Double, precision: Int) -> String {
         if precision <= 0 { return Int(exactly: v.rounded()).map(String.init) ?? String(format: "%.0f", v) }
-        var s = String(format: "%.\(precision)f", v)
+        // C rounds halves to even and `quantize` away from zero. A field compares the two, so they have to agree.
+        var s = String(format: "%.\(precision)f", quantize(v, precision: precision))
         while s.contains("."), s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         if s == "-0" { s = "0" }
@@ -201,6 +202,9 @@ struct NumericField: View {
     var onCommit: () -> Void = {}
 
     @State private var text = ""
+    /// The text the field last put there, and whether a person has changed it since.
+    @State private var shown = ""
+    @State private var typed = false
     @State private var invalid = false
     /// The field changed the number and hasn't reported the end of that edit.
     @State private var edited = false
@@ -237,20 +241,28 @@ struct NumericField: View {
                 .strokeBorder(invalid ? Theme.danger : (focused ? Theme.accent : Theme.line), lineWidth: focused || invalid ? 1.5 : 1)
         )
         .foregroundStyle(isEnabled ? Theme.fg : Theme.muted)
-        .onAppear { text = NumberText.format(value, precision: precision) }
-        .onChange(of: value) { _, v in if !focused || (followsOtherChanges && !isEntered(v)) { text = NumberText.format(v, precision: precision); invalid = false } }
+        .onAppear { show(value) }
+        .onChange(of: value) { _, v in if !focused || isUntouched || (followsOtherChanges && !isEntered(v)) { show(v) } }
         .onChange(of: focused) { _, f in if !f { finish() } }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
             stepBy((press.key == .upArrow ? 1 : -1) * (press.modifiers.contains(.shift) ? 10 : 1))
             return .handled
         }
         .onExitCommand {
-            let shown = NumberText.format(value, precision: precision)
-            if text == shown, !invalid { escape?(); return }
-            text = shown; invalid = false
+            if text == NumberText.format(value, precision: precision), !invalid { escape?(); return }
+            show(value)
         }
         .accessibilityValue("\(text) \(unit)")
     }
+
+    private func show(_ v: Double) {
+        shown = NumberText.format(v, precision: precision)
+        text = shown
+        typed = false
+        invalid = false
+    }
+
+    private var isUntouched: Bool { !typed && text == shown }
 
     /// Whether the text being typed already says `v`.
     private func isEntered(_ v: Double) -> Bool {
@@ -260,7 +272,9 @@ struct NumericField: View {
     private var isTall: Bool { height >= Theme.hitMin }
 
     private func liveParse(_ t: String) {
-        guard focused, appliesWhileTyping else { return }
+        // The text also changes when the field shows a number set elsewhere, which can be finer than its text.
+        if t != shown { typed = true }
+        guard typed, focused, appliesWhileTyping else { return }
         if let v = NumberText.parse(t), range.contains(v) {
             invalid = false
             let q = entered(v)
@@ -275,13 +289,14 @@ struct NumericField: View {
     }
 
     private func finish() {
-        if let v = NumberText.parse(text) {
-            invalid = false
-            // Text that says what the field already shows enters nothing: a finer stored value stays as it is.
-            let kept = NumberText.quantize(v, precision: precision) == NumberText.quantize(value, precision: precision)
-            let q = kept ? value : entered(clamp(v, range.lowerBound, range.upperBound))
+        if isUntouched {
+            // Something else may have changed the number since the field showed it.
+            show(value)
+            endEdit()
+        } else if let v = NumberText.parse(text) {
+            let q = entered(clamp(v, range.lowerBound, range.upperBound))
             if q != value { write(q) }
-            text = NumberText.format(q, precision: precision)
+            show(q)
             endEdit()
         } else {
             invalid = true
@@ -292,8 +307,7 @@ struct NumericField: View {
         let base = NumberText.parse(text) ?? value
         let v = entered(clamp(base + steps * step, range.lowerBound, range.upperBound))
         write(v)
-        text = NumberText.format(v, precision: precision)
-        invalid = false
+        show(v)
         keyTask?.cancel()
         keyTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))

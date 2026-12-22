@@ -67,6 +67,9 @@ final class LayersHeaderController {
         apply(LayersHeaderState(model.active, inkMode: session.document.colorMode == .cmyk), force: false)
     }
 
+    /// 53 for the Float nearest to 0.53, not 52.999996, so that a typed percentage is the one that comes back.
+    private static func percentage(_ fraction: Float) -> Double { NumberText.quantize(Double(fraction) * 100, precision: 3) }
+
     private func apply(_ s: LayersHeaderState, force: Bool) {
         guard let v = view, force || s != state else { return }
         let old = force ? nil : state
@@ -76,10 +79,10 @@ final class LayersHeaderController {
             v.showBlend(s.blendMode, includesPassThrough: s.isGroup, inkMode: s.inkMode, enabled: s.hasLayer, reason: reason)
         }
         if old?.opacity != s.opacity || old?.hasLayer != s.hasLayer {
-            v.percent(.opacity).show(s.hasLayer ? Double(s.opacity * 100) : 100, enabled: s.hasLayer, reason: reason)
+            v.percent(.opacity).show(s.hasLayer ? Self.percentage(s.opacity) : 100, enabled: s.hasLayer, reason: reason)
         }
         if old?.fillOpacity != s.fillOpacity || old?.hasLayer != s.hasLayer || old?.fillUnavailable != s.fillUnavailable {
-            v.percent(.fill).show(s.hasLayer ? Double(s.fillOpacity * 100) : 100, enabled: s.hasLayer && s.fillUnavailable == nil,
+            v.percent(.fill).show(s.hasLayer ? Self.percentage(s.fillOpacity) : 100, enabled: s.hasLayer && s.fillUnavailable == nil,
                                   reason: reason ?? s.fillUnavailable)
         }
         if old?.locks != s.locks || old?.hasLayer != s.hasLayer {
@@ -271,6 +274,8 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     private var draft: (start: Double, current: Double)?
     private var enabled = true
     private var keyTask: Task<Void, Never>?
+    /// The text the control last put in the field. While it stands, nobody has typed.
+    private var shownText = ""
     private var focused = false { didSet { box.focused = focused } }
     private var invalid = false { didSet { box.invalid = invalid; warning.isHidden = !invalid; needsLayout = true } }
 
@@ -319,7 +324,7 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     func show(_ v: Double, enabled: Bool, reason: String?) {
         value = v
         if let d = draft, d.current == v { draft = nil }
-        if draft == nil, !focused { field.stringValue = NumberText.format(v, precision: 0); invalid = false }
+        if draft == nil, !focused || field.stringValue == shownText { display(v) }
         if enabled != self.enabled {
             self.enabled = enabled
             field.isEnabled = enabled
@@ -333,10 +338,17 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         field.toolTip = reason
     }
 
+    private func display(_ v: Double) {
+        shownText = NumberText.format(v, precision: 0)
+        if field.stringValue != shownText { field.stringValue = shownText }
+        invalid = false
+    }
+
     /// Drops an open edit without committing (the layer it belonged to is no longer active).
     func dropDraft() {
         guard draft != nil else { return }
         draft = nil
+        display(value)
         keyTask?.cancel()
         popover?.close()
     }
@@ -346,7 +358,7 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         let start = draft?.start ?? value
         guard q != (draft?.current ?? value) else { return }
         draft = (start, q)
-        if !focused || field.stringValue != NumberText.format(q, precision: 0) { field.stringValue = NumberText.format(q, precision: 0) }
+        display(q)
         live?(q)
     }
 
@@ -386,8 +398,7 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)): finish(); return true
         case #selector(NSResponder.cancelOperation(_:)):
-            field.stringValue = NumberText.format(draft?.current ?? value, precision: 0)
-            invalid = false
+            display(draft?.current ?? value)
             return true
         case #selector(NSResponder.moveUp(_:)): step(shift ? 10 : 1); return true
         case #selector(NSResponder.moveDown(_:)): step(shift ? -10 : -1); return true
@@ -398,20 +409,19 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     }
 
     private func finish() {
+        guard field.stringValue != shownText else { display(draft?.current ?? value); endEdit(); return }
         guard let v = NumberText.parse(field.stringValue) else { invalid = true; return }
         let q = NumberText.quantize(clamp(v, 0, 100), precision: 0)
-        invalid = false
         // A finer stored value than the field shows stays as it is until another number is entered.
         if q != NumberText.quantize(draft?.current ?? value, precision: 0) { setLive(q) }
-        field.stringValue = NumberText.format(q, precision: 0)
+        display(q)
         endEdit()
     }
 
     private func step(_ n: Double) {
         let base = NumberText.parse(field.stringValue) ?? (draft?.current ?? value)
         setLive(base + n)
-        field.stringValue = NumberText.format(draft?.current ?? value, precision: 0)
-        invalid = false
+        display(draft?.current ?? value)
         keyTask?.cancel()
         keyTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))

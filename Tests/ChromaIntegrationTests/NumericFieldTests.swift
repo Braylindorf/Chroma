@@ -21,54 +21,92 @@ import Testing
         }
     }
 
-    private func spin() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002)) }
-
-    private func pump(_ seconds: Double = 0.1) async {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            spin()
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-    }
-
     private func field(in view: NSView?) -> NSTextField? {
         (view as? NSTextField) ?? view?.subviews.lazy.compactMap { field(in: $0) }.first
     }
 
-    /// Focuses the field, types `text` if there is any, and leaves the field.
-    private func edit(_ model: Model, typing text: String?) async throws {
-        _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 200, height: 60), styleMask: [.titled],
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Host(model: model))
-        window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
-        await pump()
-        let field = try #require(field(in: window.contentView))
-        #expect(field.stringValue == "50")
-        #expect(window.makeFirstResponder(field))
-        await pump()
+    /// Focuses the field, types `text` over what is there if there is any, and leaves the field. With `change`, Return
+    /// ends the typing and the number changes elsewhere while the field still has the focus.
+    private func edit(_ model: Model, typing text: String?, then change: Double? = nil) throws {
+        let panel = HostedPanel(Host(model: model), size: CGSize(width: 200, height: 60), hasKeyboard: true)
+        defer { panel.close() }
+        var found: NSTextField?
+        #expect(panel.wait { found = field(in: panel.host); return found?.window != nil })
+        let field = try #require(found)
+        #expect(field.stringValue == NumberText.format(model.value, precision: 0))
+        #expect(panel.window.makeFirstResponder(field))
+        panel.settle()
+        let editor = try #require(panel.window.firstResponder as? NSTextView)
         if let text {
-            let editor = try #require(window.firstResponder as? NSTextView)
-            editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
-            await pump()
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+            #expect(panel.wait { field.stringValue.isEmpty })
+            panel.settle()
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            #expect(panel.wait { model.value == NumberText.parse(text) })
         }
-        window.makeFirstResponder(nil)
-        await pump()
+        if let change {
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            panel.settle()
+            model.value = change
+            #expect(panel.wait { field.stringValue == NumberText.format(change, precision: 0) })
+        }
+        panel.settle()
+        try #require(panel.window.firstResponder === editor, "the field lost the focus before it was left")
+        panel.window.makeFirstResponder(nil)
+        panel.settle()
     }
 
-    @Test func leavingWithoutTypingKeepsAFinerStoredValue() async throws {
+    @Test func leavingWithoutTypingKeepsAFinerStoredValue() throws {
         let model = Model(128.0 / 255 * 100)
-        try await edit(model, typing: nil)
+        try edit(model, typing: nil)
         #expect(model.value == 128.0 / 255 * 100)
         #expect(model.writes == 0 && model.commits == 0)
     }
 
-    @Test func aTypedNumberIsWrittenAndCommittedOnce() async throws {
+    /// Halfway between two numbers a field can show, such as 1⅛ inches with two decimals.
+    @Test(arguments: [(1.125, 2), (0.25, 1), (-0.625, 2), (1.115, 2), (10.5, 0), (128.0 / 255 * 100, 1)])
+    func theShownNumberIsTheRoundedOne(value: Double, precision: Int) throws {
+        let shown = try #require(NumberText.parse(NumberText.format(value, precision: precision)))
+        #expect(shown == NumberText.quantize(value, precision: precision))
+    }
+
+    @Test func aTypedNumberIsWrittenAndCommittedOnce() throws {
         let model = Model(128.0 / 255 * 100)
-        try await edit(model, typing: "33")
+        try edit(model, typing: "33")
         #expect(model.value == 33)
         #expect(model.commits == 1)
+    }
+
+    /// The number the field shows is entered on purpose, over the finer one behind it.
+    @Test func typingTheShownNumberReplacesAFinerOne() throws {
+        let model = Model(5.4)
+        try edit(model, typing: "5")
+        #expect(model.value == 5 && model.commits == 1)
+    }
+
+    /// Another layer, undo or a command changes the number while the field still has the focus.
+    @Test(arguments: [nil, "33"], [80, 128.0 / 255 * 100]) func aNumberSetElsewhereStaysWhenTheFieldIsLeft(typed: String?, change: Double) throws {
+        let model = Model(45)
+        try edit(model, typing: typed, then: change)
+        #expect(model.value == change)
+        #expect(model.commits == (typed == nil ? 0 : 1))
+    }
+
+    /// The AppKit field of the Properties panel: a canvas width is typed, then the canvas is turned.
+    @Test func aSizeSetElsewhereStaysWhenThePropertiesFieldIsLeft() {
+        let field = UnitFieldView(name: "Width")
+        var commits: [Double] = []
+        func show(_ v: Double) { field.show(v, precision: 0, unit: "px", range: 1...1000) }
+        field.onCommit = { commits.append($0); show($0) }
+        show(300)
+        let note = Notification(name: NSControl.textDidEndEditingNotification)
+        field.controlTextDidBeginEditing(note)
+        field.enter("500")
+        #expect(commits == [500] && field.text == "500")
+        show(200)
+        #expect(field.text == "200")
+        field.controlTextDidEndEditing(note)
+        #expect(commits == [500] && field.text == "200")
     }
 }
