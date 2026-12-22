@@ -27,6 +27,18 @@ public enum CanvasRotation: Sendable, Equatable {
 }
 
 public enum ImageOps {
+    package static let maximumSide = 300_000
+
+    static func fitsCanvas(_ size: IntSize) -> Bool {
+        size.width <= maximumSide && size.height <= maximumSide
+    }
+
+    struct CanvasSizeError: LocalizedError {
+        var errorDescription: String? {
+            "The document can be at most \(ImageOps.maximumSide.formatted()) pixels each way."
+        }
+    }
+
     /// Resamples every layer, its mask, and the selection to `size`.
     public static func resizeImage(_ doc: Document, to size: IntSize, interpolation: Interpolation, resolution: Double? = nil) -> Document {
         guard InkOperation.imageSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
@@ -124,15 +136,16 @@ public enum ImageOps {
 
     /// Rotates the canvas around its center and expands it to contain the rotated image.
     public static func rotateCanvas(_ doc: Document, _ rotation: CanvasRotation, interpolation: Interpolation = .bicubic) -> Document {
-        rotatingCanvas(doc, rotation, interpolation: interpolation) ?? doc
+        (try? rotatingCanvas(doc, rotation, interpolation: interpolation)) ?? doc
     }
 
-    /// `rotateCanvas`, or nil when a layer or its mask is too large to turn with the canvas.
+    /// Throws for an oversized canvas. Returns nil when a layer or mask is too large to turn.
     package static func rotatingCanvas(_ doc: Document, _ rotation: CanvasRotation,
-                                       interpolation: Interpolation = .bicubic) -> Document? {
+                                       interpolation: Interpolation = .bicubic) throws -> Document? {
         guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               let geometry = rotationGeometry(doc.size, rotation), !geometry.size.isEmpty else { return doc }
         guard !geometry.transform.isIdentity else { return doc }
+        guard fitsCanvas(geometry.size) else { throw CanvasSizeError() }
         return mapped(doc, to: geometry.size, mapping: ImageMapping(geometry.transform), interpolation: interpolation,
                       boundedSolidFills: !geometry.isQuarterTurn)
     }
@@ -150,6 +163,12 @@ public enum ImageOps {
 
     /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
     public static func crop(_ doc: Document, to rect: IntRect, deletePixels: Bool = true) -> Document {
+        guard fitsCanvas(rect.size) else { return doc }
+        return cropFrame(doc, to: rect, deletePixels: deletePixels)
+    }
+
+    /// A sized crop can use a larger intermediate frame before resampling to its validated output.
+    static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool) -> Document {
         guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !rect.isEmpty else { return doc }
         let delta = IntPoint(x: -rect.x, y: -rect.y)
@@ -216,10 +235,9 @@ public enum ImageOps {
                                                                 exact16Reason: doc.exact16BitEditingUnavailableReason) {
             throw PerspectiveCropError(reason: reason)
         }
-        let maxSide = 300_000
         let output = IntRect(size: size)
         let docBounds = doc.bounds.cgRect
-        guard !output.isEmpty, size.width <= maxSide, size.height <= maxSide,
+        guard !output.isEmpty, fitsCanvas(size),
               resolution.isFinite, resolution > 0,
               corners.allSatisfy({ $0.x >= 0 && $0.y >= 0 && $0.x <= docBounds.maxX && $0.y <= docBounds.maxY }),
               let mapping = ImageMapping(rectifying: corners, to: output) else {

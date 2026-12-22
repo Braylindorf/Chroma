@@ -3,7 +3,7 @@ import ChromaCore
 import ChromaTools
 import SwiftUI
 
-let maxDocumentSide = 300_000.0
+let maxDocumentSide = Double(ImageOps.maximumSide)
 
 /// A width or height field shown in `unit`, stored in pixels.
 private struct SizeField: View {

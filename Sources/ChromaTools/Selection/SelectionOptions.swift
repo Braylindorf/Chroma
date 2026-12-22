@@ -112,7 +112,7 @@ public struct CropOutput: Codable, Sendable, Equatable {
     }
 
     static func dimension(_ value: Double) -> Int? {
-        guard value.isFinite, value > 0, value <= 300_000 else { return nil }
+        guard value.isFinite, value > 0, value <= Double(ImageOps.maximumSide) else { return nil }
         return max(1, Int(value.rounded()))
     }
 }

@@ -394,7 +394,7 @@ public extension EditorSession {
         case .arbitrary: "Rotate Canvas"
         }
         let interp = options.selection.interpolation
-        if mapCanvas(name, operation: .rotate, { ImageOps.rotatingCanvas($0, rotation, interpolation: interp) }) {
+        if mapCanvas(name, operation: .rotate, { try ImageOps.rotatingCanvas($0, rotation, interpolation: interp) }) {
             fitOnScreen(animated: false)
         }
     }

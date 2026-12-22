@@ -5,6 +5,15 @@ import ChromaCore
 import Testing
 
 @MainActor @Suite(.serialized) struct CropOptionsTests {
+    @Test func oversizedRotationExplainsTheLimitWithoutCommitting() {
+        let size = IntSize(width: 220_000, height: 220_000)
+        let session = makeSession(Document(size: size, background: nil))
+        session.rotateCanvas(.arbitrary(degrees: 45))
+        #expect(session.document.size == size)
+        #expect(session.history.entries.count == 1)
+        #expect(session.statusMessage?.contains(300_000.formatted()) == true)
+    }
+
     @Test(arguments: [false, true])
     func straightensEitherAxisInARotatedView(vertical: Bool) throws {
         let size = IntSize(width: 120, height: 100)

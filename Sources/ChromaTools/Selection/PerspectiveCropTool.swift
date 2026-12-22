@@ -192,8 +192,7 @@ final class PerspectiveCropTool: Tool {
         guard corners.count == 4 else { return nil }
         func dimension(_ requested: Double, _ first: Double, _ second: Double) -> Int? {
             let value = requested == 0 ? max(first, second) : requested
-            guard value.isFinite, value > 0, value <= 300_000 else { return nil }
-            return max(1, Int(value.rounded()))
+            return CropOutput.dimension(value)
         }
         guard let width = dimension(options.perspectiveWidth, corners[0].distance(to: corners[1]), corners[3].distance(to: corners[2])),
               let height = dimension(options.perspectiveHeight, corners[0].distance(to: corners[3]), corners[1].distance(to: corners[2]))

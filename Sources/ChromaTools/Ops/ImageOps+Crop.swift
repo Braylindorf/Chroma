@@ -25,10 +25,11 @@ extension ImageOps {
         if output.width != 0 || output.height != 0 {
             guard let width = CropOutput.dimension(output.width == 0 ? output.height * aspect : output.width),
                   let height = CropOutput.dimension(output.height == 0 ? output.width / aspect : output.height) else {
-                throw CropError(reason: "The output dimensions must be between 1 and 300,000 pixels.")
+                throw CropError(reason: "The output dimensions must be between 1 and \(maximumSide.formatted()) pixels.")
             }
             size = IntSize(width: width, height: height)
         }
+        guard fitsCanvas(size) else { throw CanvasSizeError() }
         let resolution = output.resolution == 0 ? doc.resolution : output.resolution
         guard output.resolution == 0 || (resolution.isFinite && resolution > 0) else { throw CropError(reason: "Enter a positive resolution.") }
         let scaling = size != rect.size
@@ -64,7 +65,7 @@ extension ImageOps {
                 else { throw invalidExtent }
                 result = aligned
             }
-            if cropping { result = crop(result, to: rect, deletePixels: deletePixels) }
+            if cropping { result = cropFrame(result, to: rect, deletePixels: deletePixels) }
             if scaling { result = resizeImage(result, to: size, interpolation: interpolation) }
             guard result.size == size else { throw invalidExtent }
         }
