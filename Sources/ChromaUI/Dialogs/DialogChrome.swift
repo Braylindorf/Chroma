@@ -146,7 +146,12 @@ final class LayerPreview {
         guard isCurrent(in: session), !isCommitting else { return }
         version += 1
         task?.cancel()
-        guard isEnabled else { clear(session); return }
+        guard isEnabled else {
+            // A failure belongs to the old parameters. OK will evaluate the new ones.
+            error = nil
+            clear(session)
+            return
+        }
         let v = version
         task = Task { [weak self, weak session] in
             try? await Task.sleep(for: delay)

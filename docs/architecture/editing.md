@@ -375,6 +375,9 @@ Commands and readers that require a settled document use the pending-edit bounda
 - **Changes without a history step** (selecting a layer, expanding a group) use `modifyWithoutHistory`,
   `changeLayerFocus` or `setGroupDisclosure`. They update the committed document too, so a later `revert` does
   not undo them.
+- **Layers header edits** to Opacity or Fill preview on the layer where they began. The command and history
+  boundaries call `LayersHeaderController.finishEdit()` before changing layers or taking another snapshot, so
+  an interrupted field or slider edit keeps its own undo step.
 - **Readers** that need a consistent document (save, export, close and quit in `DocumentActions` and
   `ChromaAppDelegate`) call `endPendingToolEdits()` or `afterPendingToolEdits { … }` before taking their copy.
   The boundary runs synchronously, so a command immediately after mouse-up can wait for the RGB or native-ink
@@ -1093,6 +1096,7 @@ touch the session. A newer value, turning the preview off, OK, Cancel or closing
 an older result never reaches the canvas. A replaced edit that can't stop at once goes on beside the newest. The newest
 waits when two are still at work, and a value replaced while it waits is never worked out. When the final value isn't on the canvas yet,
 OK waits for it on the worker too, ignores later slider reports, and closes the dialog once the step is recorded.
+With Preview off, changing a parameter clears any previous preview error so OK can evaluate the new settings.
 
 Filter and Image ▸ Adjustments use the selected layer thumbnail or mask thumbnail as their target.
 Masks accept the grayscale adjustments Brightness/Contrast, Levels, Curves, Exposure, Invert, Posterize

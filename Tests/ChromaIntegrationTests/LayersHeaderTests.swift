@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 /// The AppKit Layers header (`LayersHeaderController`): shows the active layer, previews Opacity/Fill edits on
-/// the layer they started on and records one step, drops an edit when the selection changes, toggles locks.
+/// the layer they started on and records one step, finishes edits when the selection changes, toggles locks.
 @MainActor
 @Suite(.serialized) struct LayersHeaderTests {
     private func make() -> (LayersHeaderController, EditorSession, [LayerID]) {
@@ -82,6 +82,7 @@ import Testing
             #expect(s.document.activeLayer?.opacity == 0.5)
             if pressesReturn { editor.doCommand(by: #selector(NSResponder.insertNewline(_:))) }
             s.newLayer()
+            #expect(s.history.entries.dropLast().last?.name == "Opacity")
             let steps = s.history.entries.count
             #expect(percent.displayedText == "100")
             editor.window?.makeFirstResponder(nil)
@@ -122,11 +123,30 @@ import Testing
 
     @Test func anEditBelongsToTheLayerItStartedOn() {
         let (c, s, ids) = make()
+        let steps = s.history.entries.count
         c.live(.fill, 50)
         #expect(c.draftLayer(.fill) == ids[0])
         s.selectLayer(ids[1])
-        #expect(c.draftLayer(.fill) == nil, "selecting another layer drops the edit")
+        #expect(c.draftLayer(.fill) == nil)
+        #expect(s.document.layer(ids[0])?.fillOpacity == 0.5)
+        #expect(s.history.current.document.layer(ids[0])?.fillOpacity == 0.5)
+        #expect(s.history.entries.count == steps + 1)
         #expect(s.document.layer(ids[1])?.fillOpacity == 1)
+        s.undo()
+        #expect(s.document.layer(ids[0])?.fillOpacity == 1)
+        s.redo()
+        #expect(s.document.layer(ids[0])?.fillOpacity == 0.5)
+    }
+
+    @Test func returningToTheStartingOpacityBeforeChangingLayersAddsNoStep() {
+        let (c, s, ids) = make()
+        let steps = s.history.entries.count
+        c.live(.opacity, 40)
+        c.live(.opacity, 100)
+        s.selectLayer(ids[1])
+        #expect(c.draftLayer(.opacity) == nil)
+        #expect(s.history.entries.count == steps)
+        #expect(s.document.layer(ids[0])?.opacity == 1)
     }
 
     @Test func lockButtonsToggle() throws {

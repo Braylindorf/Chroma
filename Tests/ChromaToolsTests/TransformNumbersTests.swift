@@ -6,6 +6,19 @@ import Testing
 
 /// The arithmetic between corners and numbers.
 @Suite struct TransformNumbersTests {
+    @MainActor @Test func aRefusedTurnKeepsTheBoxAndReadout() {
+        let readout = TransformReadout(), ctx = MockToolContext()
+        // The base box refuses every proposal.
+        let box = TransformBox(source: CGRect(x: 5, y: 6, width: 20, height: 10),
+                               projectiveRefusal: nil, mode: .scale, readout: readout)
+        let start = readout.numbers
+        for turn in [LayerTurn.clockwise90, .counterClockwise90, .half] {
+            box.turn(turn, in: ctx)
+            #expect(!box.changed)
+            #expect(box.numbers == start && readout.numbers == start)
+        }
+    }
+
     private struct Random {
         var state: UInt64
         mutating func next(_ range: ClosedRange<Double>) -> Double {

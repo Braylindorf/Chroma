@@ -270,6 +270,9 @@ A Swatches panel swatch is an sRGB color: RGB, Lab, Bitmap and 32-bit Grayscale 
 a native CMYK pixel target, using one separates it into an ink recipe (`EditorSession.setInk(separating:target:)`)
 and adding one stores the recipe's press preview (`AppModel.useSwatch` and `foregroundSwatch`, `Panels/SwatchesPanel.swift`).
 
+The color picker and Solid Color properties share an `HSBDraft` between the numeric fields and the square and
+strips. Hue survives gray and saturation survives black, even though the corresponding RGB value stays the same.
+
 The Color panel (`Panels/ColorPanel.swift`) edits the same swatches with the square and hue strip or with a slider
 and number per channel in RGB, HSB, Grayscale, CMYK or Lab. `ColorModelConverter` (`Components/ColorModels.swift`)
 gives the numbers the document's meaning: RGB and HSB are the swatch's own numbers, K goes through the document's gray
@@ -577,7 +580,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
 | Slice marks, Color Sampler marks, and Artboard Outlines | `chroma.showSlices`, `chroma.showColorSamplers`, `chroma.showArtboardOutlines` | `Canvas/CanvasMarkPreferences.swift` |
 | Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
-| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
+| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1`. The first save after a partial or failed read keeps the original list under its key with `.unreadable` appended. | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift`, `PresetStorage.swift` |
 | Swatches, their names, groups and open groups | `chroma.swatchPresets.v1`. An entry that can't be read is skipped, and the first save after that adds the original data to `chroma.swatchPresets.v1.unreadable`. Only `AppModel.shared` uses the person's defaults; `AppModel()` keeps its swatches in memory. | `Panels/SwatchStore.swift` |
 | Layer-style defaults | `chroma.layerStyleDefaults` | `Panels/EditorSession+Styles.swift` |
 | Recent documents, Start window layout | `chroma.recentDocuments`, `chroma.start.*` | `App/RecentDocuments.swift`, `StartView.swift` |

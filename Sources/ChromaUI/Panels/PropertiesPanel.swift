@@ -510,9 +510,11 @@ private struct SolidColorProperties: View {
                 session.updateSolidColor(layerID, v, commit: commit)
             } content: { b, commit in
                 StoredColorPicker(color: b) { value in
-                    VStack(alignment: .leading, spacing: Theme.space2) {
-                        HSBPicker(color: value, showsAlpha: false, squareHeight: 120, onCommit: commit)
-                        ColorFields(color: value, onCommit: commit)
+                    HSBDraft(color: value) { hsb in
+                        VStack(alignment: .leading, spacing: Theme.space2) {
+                            HSBPicker(hsb: hsb, showsAlpha: false, squareHeight: 120, onCommit: commit)
+                            ColorFields(color: value, hsb: hsb, onCommit: commit)
+                        }
                     }
                 }
             }
@@ -685,8 +687,10 @@ struct FillColorPopover: View {
         VStack(alignment: .leading, spacing: Theme.space3) {
             Text("Background Fill").font(Theme.textHeading).foregroundStyle(Theme.fg)
             StoredColorPicker(color: $color) { value in
-                HSBPicker(color: value, showsAlpha: false, squareHeight: 150) { onCommit(color) }
-                ColorFields(color: value, showsHSB: false) { onCommit(color) }
+                HSBDraft(color: value) { hsb in
+                    HSBPicker(hsb: hsb, showsAlpha: false, squareHeight: 150) { onCommit(color) }
+                }
+                ColorFields(color: value) { onCommit(color) }
             }
         }
         .padding(Theme.space3)

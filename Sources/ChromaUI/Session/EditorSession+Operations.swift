@@ -948,18 +948,29 @@ public extension EditorSession {
             copyExact16Merged(to: pasteboard)
             return
         }
+        _ = copyRaster(merged: merged, to: pasteboard)
+    }
+
+    /// Exact integer and native ink copies have their own paths. Cut needs to know the clipboard accepted the image.
+    private func copyRaster(merged: Bool, to pasteboard: NSPasteboard) -> Bool {
         if document.pixelFormat == .rgba32f || (!merged && document.activeLayer?.raster?.surface.format == .rgba32f) {
-            _ = copyFloat32(merged: merged, to: pasteboard)
-            return
+            return copyFloat32(merged: merged, to: pasteboard)
         }
         let d = document
         let source: RasterContent?
         if merged { source = d.makeRaster(compositeImage()) } else { source = d.activeLayer?.raster }
         guard let r = source, let (buf, _) = PixelOps.copy(r, canvas: d.size, selection: d.selection),
-              let png = DocumentIO.encodePNG(buf, workingProfile: d.colorProfile) else { NSSound.beep(); return }
+              let png = DocumentIO.encodePNG(buf, workingProfile: d.colorProfile) else {
+            showMessage("Couldn’t copy the image.")
+            return false
+        }
         pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
-        if pasteboard.name == .general { app.imageClipboardRevision &+= 1 }
+        defer { if pasteboard.name == .general { app.imageClipboardRevision &+= 1 } }
+        guard pasteboard.setData(png, forType: .png) else {
+            showMessage("Couldn’t put the image on the clipboard.")
+            return false
+        }
+        return true
     }
 
     func cut() { cut(to: .general) }
@@ -973,13 +984,8 @@ public extension EditorSession {
             copyExact16(cut: true, to: pasteboard)
             return
         }
-        if document.activeLayer?.raster?.surface.format == .rgba32f {
-            guard copyFloat32(merged: false, to: pasteboard) else { return }
-            clearActivePixelRaster(action: "Cut")
-        } else {
-            copy(to: pasteboard)
-            clearActivePixelRaster()
-        }
+        guard copyRaster(merged: false, to: pasteboard) else { return }
+        clearActivePixelRaster(action: "Cut")
     }
 
     /// Layer via Copy (⌘J) / Layer via Cut (⇧⌘J).

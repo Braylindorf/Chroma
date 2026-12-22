@@ -5,7 +5,7 @@
 //
 // Controls act on the layer active when they're used. An Opacity/Fill edit (scrub, typing,
 // ↑/↓, slider) previews live on the layer it started on and records one history step when it ends; selecting
-// another layer mid-edit drops the edit; disabled controls say why in their help tag.
+// another layer first finishes the edit. Disabled controls say why in their help tag.
 import AppKit
 import ChromaCore
 import SwiftUI
@@ -53,16 +53,17 @@ final class LayersHeaderController {
     }
 
     func detach() {
+        finishEdit()
         if let listener { model.removeListener(listener) }
         listener = nil
     }
 
     private func modelChanged(_ change: LayerRowsChange) {
         if change.activeChanged {
-            // An edit belongs to the layer it started on: another selection drops it.
+            // A delayed field callback must never reach the new layer.
             view?.percent(.opacity).dropDraft()
             view?.percent(.fill).dropDraft()
-            drafts = [:]
+            clearDraft()
         }
         apply(LayersHeaderState(model.active, inkMode: session.document.colorMode == .cmyk), force: false)
     }
@@ -101,23 +102,42 @@ final class LayersHeaderController {
         session.setBlendMode(id, m)
     }
 
-    /// Layer each open Opacity/Fill edit belongs to.
-    private var drafts: [PercentKind: LayerID] = [:]
+    private var draft: (kind: PercentKind, id: LayerID)?
+
+    private func clearDraft() {
+        draft = nil
+        if session.editingLayerHeader === self { session.editingLayerHeader = nil }
+    }
 
     func live(_ kind: PercentKind, _ value: Double) {
-        if drafts[kind] == nil { drafts[kind] = model.active?.id }
-        guard let id = drafts[kind] else { return }
+        guard let id = model.active?.id else { return }
+        // The setter settles other pending edits, including a different percentage field.
+        if draft?.kind == kind { clearDraft() }
         set(kind, id, value, commit: false)
+        draft = (kind, id)
+        session.editingLayerHeader = self
     }
 
     /// The layer an open Opacity/Fill edit belongs to (diagnostics and tests).
-    func draftLayer(_ kind: PercentKind) -> LayerID? { drafts[kind] }
+    func draftLayer(_ kind: PercentKind) -> LayerID? { draft?.kind == kind ? draft?.id : nil }
 
     func commit(_ kind: PercentKind, _ value: Double) {
-        let id = drafts[kind] ?? model.active?.id
-        drafts[kind] = nil
-        guard let id else { return }
+        guard let id = draftLayer(kind) else { return }
+        clearDraft()
         set(kind, id, value, commit: true)
+    }
+
+    /// Settle before another command sees the live value. The next layer may have the same number.
+    func finishEdit() {
+        guard let (kind, id) = draft else { return }
+        clearDraft()
+        view?.percent(kind).dropDraft()
+        guard let before = session.committedDocument.layer(id), let after = session.document.layer(id) else { return }
+        switch kind {
+        case .opacity where before.opacity != after.opacity: session.commit("Opacity")
+        case .fill where before.fillOpacity != after.fillOpacity: session.commit("Fill Opacity")
+        default: break
+        }
     }
 
     private func set(_ kind: PercentKind, _ id: LayerID, _ value: Double, commit: Bool) {
