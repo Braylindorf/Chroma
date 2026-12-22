@@ -60,6 +60,58 @@ import Testing
         #expect(recorder.area == size.area)
     }
 
+    @Test(arguments: [false, true])
+    func contiguousBucketReadsOnlyTheBlocksReachedByTheFlood(crossesBlock: Bool) throws {
+        let side = PaintComposite.blockSide
+        let size = IntSize(width: 3 * side, height: 2 * side)
+        let seed = IntPoint(x: crossesBlock ? side - 1 : side + 40, y: side + 20)
+        var image = PixelBuffer(width: size.width, height: size.height, fill: .white)
+        image.paste(PixelBuffer(width: 9, height: 5, fill: .black), at: seed)
+        image.setPixel(seed.x + 9, seed.y, RGBA(white: 2 / 255).premultiplied)
+        image.setPixel(2 * side + 30, 10, RGBA.black.premultiplied)
+        let recorder = Recorder(image)
+        let ctx = MockToolContext(Document(size: size, pixelFormat: .rgba8, background: nil))
+        ctx.regionSource = recorder.read
+        ctx.foregroundColor = paintRed
+        ctx.options.paint.fillSampleAllLayers = true
+        ctx.options.paint.fillContiguous = true
+        ctx.options.paint.fillAntiAlias = true
+        ctx.options.paint.fillTolerance = 0
+        let bucket = try #require(PaintTools.make(.paintBucket))
+        click(bucket, paintEvent(Double(seed.x), Double(seed.y)), ctx)
+
+        #expect(ctx.actions == ["Paint Bucket Tool"])
+        #expect(ctx.composites == 0)
+        #expect(recorder.area == (crossesBlock ? 2 : 1) * side * side)
+        let raster = try #require(ctx.document.activeLayer?.raster)
+        let actual = SelectionOps.fromAlpha(of: raster, canvas: size).mask
+        let flood = FloodFill(area: image.bounds, selection: nil, seed: seed, tolerance: 0)
+        let expected = flood.coverage(from: .buffer(image), contiguous: true, antialias: true)
+        #expect(actual == expected)
+        #expect(ctx.color(seed.x, seed.y) == paintRed)
+        #expect((1...254).contains(actual[seed.x + 9, seed.y]))
+        #expect(actual[2 * side + 30, 10] == 0)
+    }
+
+    @Test func contiguousBucketDiscardsTheFillWhenTheNextBlockFails() throws {
+        struct Failure: Error {}
+        let side = PaintComposite.blockSide
+        let recorder = Recorder(PixelBuffer(width: side, height: 1, fill: .black))
+        let ctx = MockToolContext(width: side + 1, height: 1, background: .white)
+        ctx.regionSource = { rect in
+            guard rect.maxX <= side else { throw Failure() }
+            return try recorder.read(rect)
+        }
+        ctx.options.paint.fillSampleAllLayers = true
+        ctx.options.paint.fillContiguous = true
+        let bucket = try #require(PaintTools.make(.paintBucket))
+        click(bucket, paintEvent(Double(side - 1), 0), ctx)
+
+        #expect(recorder.area == side)
+        #expect(ctx.actions.isEmpty && ctx.dirty.isEmpty)
+        #expect(ctx.color(side - 1, 0) == .white)
+    }
+
     @Test(arguments: [ToolID.smudge, .blur, .cloneStamp, .spotHealing])
     func strokesCompositeOnlyWhatTheyTouch(_ id: ToolID) throws {
         let size = IntSize(width: 2600, height: 2600)

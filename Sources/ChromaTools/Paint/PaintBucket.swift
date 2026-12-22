@@ -135,13 +135,21 @@ struct FloodFill {
     let seed: IntPoint
     let tolerance: Float
     func coverage(from image: PaintImage, contiguous: Bool, antialias: Bool) -> GrayBuffer {
-        let start = seed - area.origin
+        // Only the connected runs and their fringe need composite blocks, even when the area is the whole canvas.
+        if contiguous, case .composite(let composite) = image {
+            let reference = composite.pixel(seed.x, seed.y)
+            guard !composite.failed else { return GrayBuffer(size: .zero) }
+            return coverage(contiguous: true, antialias: antialias) { x, y in
+                ColorMatch.distance(composite.pixel(x + area.x, y + area.y), reference)
+            }
+        }
         if image.usesExact16Storage {
             let distance = image.matchingDistance(from: seed)
             return coverage(contiguous: contiguous, antialias: antialias) { x, y in
                 distance(x + area.x, y + area.y)
             }
         }
+        let start = seed - area.origin
         let source = image.read(area)
         let reference = source.pixel(start.x, start.y)
         let exactByteSource = image.hasByteChannels
