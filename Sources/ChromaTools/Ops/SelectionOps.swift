@@ -70,9 +70,7 @@ public enum SelectionOps {
             }
             region = (flooded ?? IntRect(x: seed.x, y: seed.y, width: 1, height: 1)).insetBy(dx: -1, dy: -1).intersection(mask.bounds)
         } else {
-            for i in mask.data.indices where SelectionColors.distance(colors[i], target) <= limit {
-                mask.data[i] = 255
-            }
+            mask = colors.map { SelectionColors.distance($0, target) <= limit ? 255 : 0 }
         }
         if antiAlias { mask = colors.antialias(mask, target: target, limit: limit, in: region) }
         return Selection(mask: mask, nonZeroWithin: region)
@@ -338,7 +336,7 @@ public enum SelectionOps {
         match(s, colors: SelectionColors(raster: raster, canvas: canvas), tolerance: tolerance, contiguous: contiguous)
     }
 
-    private static func match(_ s: Selection, colors: SelectionColors, tolerance: Double, contiguous: Bool) -> Selection {
+    static func match(_ s: Selection, colors: SelectionColors, tolerance: Double, contiguous: Bool) -> Selection {
         guard !s.isEmpty, colors.size == s.size else { return s }
         let model = SelectionColorModel(colors: colors, mask: s.mask, tolerance: colors.tolerance(tolerance))
         var mask = s.mask
@@ -353,7 +351,8 @@ public enum SelectionOps {
             for i in mask.data.indices where mask.data[i] > 0 { mask.data[i] = 255 }
             colors.flood(from: seeds, into: &mask.data) { _, next in model.contains(colors[next]) }
         } else {
-            for i in mask.data.indices where model.contains(colors[i]) { mask.data[i] = 255 }
+            // Every selected pixel's color is in the model, so this keeps the selection too.
+            mask = colors.map { model.contains($0) ? 255 : 0 }
         }
         return Selection(mask: mask)
     }

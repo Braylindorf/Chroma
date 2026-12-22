@@ -672,9 +672,10 @@ public final class EditorSession: Identifiable, ToolContext {
         for tool in toolCache.values { tool.resolvePendingPaint(self, includeInProgress: false) }
         // Select ▸ Subject runs Object Selection's analysis while another tool is active; undo consumes it too.
         let cancelledAnalysis = SelectionTools.cancelObjectAnalysis(in: self)
+        let cancelledMatch = SelectionTools.cancelMatch(in: self)
         let cancelledFill = ContentAwareTools.cancelFill(in: self)
         if isTransferringImage { cancelInkConversion() }
-        var cancelledActive = cancelledAnalysis || cancelledFill || isTransferringImage
+        var cancelledActive = cancelledAnalysis || cancelledMatch || cancelledFill || isTransferringImage
         for (id, tool) in toolCache where tool.hasPendingState {
             tool.cancelPending(self)
             if id == app.activeToolID { cancelledActive = true }

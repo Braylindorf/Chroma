@@ -195,6 +195,7 @@ import Testing
         let wand = s.tool(for: .magicWand)
         wand.mouseDown(e, s)
         #expect(!brush.hasPendingState)
+        s.endPendingToolEdits()
         #expect(s.history.entries.count == 3)
         #expect(s.document.selection?.mask[point.x, point.y] == 255)
         #expect(s.document.selection?.mask[0, 0] == 0)

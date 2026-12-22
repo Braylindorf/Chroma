@@ -5,9 +5,8 @@ import Testing
 
 /// Per-event work of the selection tools on a large document: what each input event redraws and rewrites.
 @Suite(.serialized) @MainActor struct SelectionToolPerEventTests {
-    /// 1500×1000, vertical stripes 100 px wide alternating red / blue, so every brush step floods a new stripe.
-    func stripes() -> Document {
-        let size = IntSize(width: 1500, height: 1000)
+    /// Vertical stripes 100 px wide alternating red / blue, so every brush step floods a new stripe.
+    func stripes(_ size: IntSize = IntSize(width: 1500, height: 1000)) -> Document {
         var buffer = PixelBuffer(width: size.width, height: size.height, fill: RGBA(r: 0, g: 0, b: 1))
         for x in stride(from: 0, to: size.width, by: 200) {
             buffer.paste(PixelBuffer(width: 100, height: size.height, fill: RGBA(r: 1, g: 0, b: 0)), at: IntPoint(x: x, y: 0))
@@ -21,21 +20,22 @@ import Testing
     /// Bug: every drag event that grew the selection rebuilt and compared the whole canvas-sized mask and
     /// invalidated the whole document. Now only the newly flooded area is rewritten and redrawn.
     @Test func quickSelectionRedrawsOnlyWhatEachEventAdds() {
-        let ctx = SelectionTestContext(stripes())
+        // Small enough to flood inside each event.
+        let ctx = SelectionTestContext(stripes(IntSize(width: 1000, height: 250)))
         ctx.options.selection.quickSelectionDiameter = 10
         let tool = QuickSelectionTool()
-        tool.mouseDown(ToolEvent(location: CGPoint(x: 50, y: 500)), ctx)
-        for x in stride(from: 60.0, through: 760, by: 20) { tool.mouseDragged(ToolEvent(location: CGPoint(x: x, y: 500)), ctx) }
-        tool.mouseUp(ToolEvent(location: CGPoint(x: 760, y: 500)), ctx)
+        tool.mouseDown(ToolEvent(location: CGPoint(x: 50, y: 125)), ctx)
+        for x in stride(from: 60.0, through: 760, by: 20) { tool.mouseDragged(ToolEvent(location: CGPoint(x: x, y: 125)), ctx) }
+        tool.mouseUp(ToolEvent(location: CGPoint(x: 760, y: 125)), ctx)
         #expect(ctx.commits == ["Quick Selection"])
         #expect(!ctx.invalidations.isEmpty)
         #expect(ctx.invalidations.allSatisfy { $0 != nil }, "an event invalidated the whole document")
         let documentArea = ctx.document.size.area
-        #expect(ctx.invalidations.allSatisfy { ($0?.area ?? documentArea) <= 100 * 1000 })
+        #expect(ctx.invalidations.allSatisfy { ($0?.area ?? documentArea) <= 100 * 250 })
         let selection = ctx.document.selection
-        #expect(selection?.bounds == IntRect(x: 0, y: 0, width: 800, height: 1000))
+        #expect(selection?.bounds == IntRect(x: 0, y: 0, width: 800, height: 250))
         #expect(selection?.bounds == selection?.mask.nonZeroBounds())
-        #expect(selection?.coverage(150, 500) == 1 && selection?.coverage(850, 500) == 0)
+        #expect(selection?.coverage(150, 125) == 1 && selection?.coverage(850, 125) == 0)
     }
 
     /// A tool that rewrites only part of a selection mask keeps exact bounds (grow, interior subtract, edge subtract).

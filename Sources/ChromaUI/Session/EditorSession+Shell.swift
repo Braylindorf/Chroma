@@ -127,19 +127,9 @@ public extension EditorSession {
     func growSelection(similar: Bool) {
         guard allows(.colorSelection) else { return }
         endPendingToolEdits()
-        guard let s = document.selection else { showMessage("Make a selection first."); return }
-        let tol = options.selection.wandTolerance
-        let result: Selection
-        if let source = exactCompositeSource() {
-            do {
-                let raster = try source(document.bounds)
-                result = SelectionOps.match(s, raster: raster, canvas: document.size, tolerance: tol, contiguous: !similar)
-            } catch { showMessage("Couldn’t sample the composite: \(error)"); return }
-        } else {
-            let image = compositeImage()
-            result = similar ? SelectionOps.similar(s, image: image, tolerance: tol) : SelectionOps.grow(s, image: image, tolerance: tol)
-        }
-        setSelection(result, name: similar ? "Similar" : "Grow")
+        guard document.selection != nil else { showMessage("Make a selection first."); return }
+        endPreviewIfNeeded()
+        SelectionTools.matchSelection(similar: similar, in: self)
     }
 
     /// Reads the image Color Range works on, off the main actor.
