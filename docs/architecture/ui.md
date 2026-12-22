@@ -182,6 +182,7 @@ commit writes.
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
   live-preview plumbing is in `DialogChrome.swift`. What a dialog shows on the canvas ends when `activeDialog` changes,
   not in `onDisappear`: SwiftUI may not call that for a closed sheet, and calls it only after the closing animation.
+  A dialog that edits the document itself (Layer Style, Global Light) gives the session `revertDialogEdits` for this.
 - File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
   the main thread on a value copy of the document; see [Files](files.md).
 - Open, Finder and Open Recent queue multipicture files through `DocumentActions`. [`RasterPagesDialog`](../../Sources/ChromaUI/Dialogs/RasterPagesDialog.swift)

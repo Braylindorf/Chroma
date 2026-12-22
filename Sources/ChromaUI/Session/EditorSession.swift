@@ -137,6 +137,9 @@ public final class EditorSession: Identifiable, ToolContext {
     /// Boards (nil: the next new one) whose size menu was set to Custom. The options bar and Properties both show it.
     var customSizedArtboards: Set<LayerID?> = []
     private var presentedDialog: DialogRequest?
+    /// Takes back what the dialog on screen changed live in the document. The dialog sets it with its first live edit, and
+    /// `activeDialog` calls it once as that dialog goes away. It does nothing after the dialog's own OK or Cancel.
+    @ObservationIgnored var revertDialogEdits: (() -> Void)?
     @ObservationIgnored private(set) var pickerInk: PaintInk?
     /// A new document's flat background, shown by the canvas until its first frame reaches the screen.
     @ObservationIgnored var openingFill: CGColor?
@@ -159,6 +162,9 @@ public final class EditorSession: Identifiable, ToolContext {
                 // SwiftUI may not call `onDisappear` for the content of a closed sheet, and never before its closing animation ends.
                 selectionPreview = nil
                 endPreviewIfNeeded()
+                let revert = revertDialogEdits
+                revertDialogEdits = nil
+                revert?()
             }
             presentedDialog = newValue
         }
