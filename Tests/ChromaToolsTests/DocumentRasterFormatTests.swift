@@ -4,6 +4,28 @@ import Testing
 @testable import ChromaTools
 
 @Suite struct DocumentRasterFormatTests {
+    @Test func integralMovesPreserveSelectionCoverageAndClipTheEdges() throws {
+        let size = IntSize(width: 40, height: 24)
+        let layer = Layer.pixels("Dot", buffer: PixelBuffer(width: 9, height: 9, fill: .white), format: .rgba8)
+        var doc = Document(size: size, pixelFormat: .rgba8, layers: [layer])
+        var mask = GrayBuffer(size: size)
+        mask[1, 2] = 255
+        mask[4, 4] = 127
+        mask[7, 5] = 34
+        let selection = Selection(mask: mask)
+        let lifted = try #require(LiftedPixels(layer: layer, selection: selection, format: .rgba8))
+        for delta in [IntPoint.zero, .init(x: -3, y: 2), .init(x: 35, y: 17), .init(x: 50, y: 0)] {
+            let affine = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
+            let quad = lifted.sourceRect.cgRect.corners.map { $0.applying(affine) }
+            lifted.apply(to: &doc, quad: quad, mapping: ImageMapping(affine), interpolation: .nearestNeighbor)
+            var expected = GrayBuffer(size: size)
+            expected.paste(mask, at: delta)
+            #expect(doc.selection?.bounds == expected.nonZeroBounds())
+            if let moved = doc.selection { #expect(moved.mask == expected) }
+            if delta == .zero { #expect(doc.selection?.revision == selection.revision) }
+        }
+    }
+
     @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f])
     func imageOperationsAndVectorCachesUseTheDocumentFormat(_ format: PixelFormat) throws {
         let size = IntSize(width: 96, height: 96)

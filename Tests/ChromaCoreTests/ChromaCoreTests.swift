@@ -104,6 +104,33 @@ import Testing
         #expect(r?.layers.count == 2)
     }
 
+    @Test func disjointSubtractionKeepsTheSharedMask() {
+        let size = IntSize(width: 512, height: 512)
+        let initial = Selection(rect: IntRect(x: 1, y: 1, width: 6, height: 8), canvas: size)
+        var edit = initial
+        let far = Selection(rect: IntRect(x: 490, y: 480, width: 14, height: 9), canvas: size)
+        edit.combine(far, mode: .subtract)
+        let shared = initial.mask.data.withUnsafeBufferPointer { old in
+            edit.mask.data.withUnsafeBufferPointer { old.baseAddress == $0.baseAddress }
+        }
+        #expect(shared)
+        #expect(edit.revision != initial.revision)
+        edit.combine(far, mode: .intersect)
+        #expect(edit.bounds == nil && edit.mask.nonZeroBounds() == nil)
+    }
+
+    @Test func fractionalSelectionCombinationsKeepTightBounds() {
+        let a = GrayBuffer(width: 5, height: 2, data: [0, 0, 0, 0, 0, 100, 128, 255, 40, 0])
+        let b = GrayBuffer(width: 5, height: 2, data: [0, 0, 0, 0, 0, 255, 128, 0, 0, 70])
+        for (mode, row) in [(SelectionMode.add, [255, 128, 255, 40, 70]),
+                            (.subtract, [0, 63, 255, 40, 0]), (.intersect, [100, 64, 0, 0, 0])] {
+            var edit = Selection(mask: a)
+            edit.combine(Selection(mask: b), mode: mode)
+            #expect(edit.mask.data.suffix(5).map(Int.init) == row)
+            #expect(edit.bounds == edit.mask.nonZeroBounds())
+        }
+    }
+
     @Test func selectionCombine() {
         let c = IntSize(width: 10, height: 10)
         var s = Selection(rect: IntRect(x: 0, y: 0, width: 5, height: 5), canvas: c)

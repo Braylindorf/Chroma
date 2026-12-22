@@ -122,6 +122,10 @@ struct LiftedPixels: Sendable {
     }
 
     private func mapSelection(in doc: inout Document, mapping: ImageMapping, interpolation: Interpolation) {
+        if let delta = mapping.integerTranslation {
+            doc.selection = selection.translated(by: delta, canvas: doc.size)
+            return
+        }
         let mask = selection.mask.coverage(in: sourceRect)
         let result = Selection(mask: ImageResampler.gray(mask, origin: sourceRect.origin, output: doc.bounds,
                                                          mapping: mapping, interpolation: interpolation))

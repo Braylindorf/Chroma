@@ -8,8 +8,8 @@ extension GrayBuffer {
         return out
     }
 
-    mutating func placeCoverage(_ source: GrayBuffer, at origin: IntPoint) {
-        let rect = IntRect(origin: origin, size: source.size).intersection(bounds)
+    mutating func placeCoverage(_ source: GrayBuffer, at origin: IntPoint, within region: IntRect? = nil) {
+        let rect = IntRect(origin: origin, size: source.size).intersection(region ?? bounds).intersection(bounds)
         guard !rect.isEmpty else { return }
         let stride = width
         data.withUnsafeMutableBufferPointer { dest in
@@ -22,5 +22,19 @@ extension GrayBuffer {
                 }
             }
         }
+    }
+}
+
+extension Selection {
+    /// Translate selected rows, keeping the canvas-sized mask required by the document.
+    func translated(by delta: IntPoint, canvas: IntSize) -> Selection? {
+        guard let bounds else { return nil }
+        if delta == .zero && canvas == size { return self }
+        let visible = bounds.offset(by: delta).intersection(IntRect(size: canvas))
+        guard !visible.isEmpty else { return nil }
+        var shifted = GrayBuffer(size: canvas)
+        shifted.placeCoverage(mask, at: delta, within: visible)
+        let result = Selection(mask: shifted, nonZeroWithin: visible)
+        return result.isEmpty ? nil : result
     }
 }

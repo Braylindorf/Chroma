@@ -486,10 +486,10 @@ private struct MoveGesture {
                 picked.apply(to: &doc, quad: quad, mapping: ImageMapping(affine), interpolation: .nearestNeighbor)
             case .exactSelection(let id, let selection):
                 doc.updateLayer(id) { $0.withPixels { $0 = $0.movingExact16(selection, by: delta) } }
-                doc.selection = shiftedSelection(selection, in: doc.bounds)
+                doc.selection = selection.translated(by: delta, canvas: doc.size)
             case .inkSelection(let id, let selection):
                 doc.updateLayer(id) { $0.withInks { $0 = $0.moving(selection, by: delta) } }
-                doc.selection = shiftedSelection(selection, in: doc.bounds)
+                doc.selection = selection.translated(by: delta, canvas: doc.size)
             case .layers(let ids):
                 let colorSpace = doc.colorSpace
                 let format = doc.pixelFormat
@@ -507,12 +507,6 @@ private struct MoveGesture {
         ctx.document = doc
         ctx.invalidate(nil)
         ctx.invalidateOverlay()
-    }
-
-    private func shiftedSelection(_ selection: Selection, in bounds: IntRect) -> Selection? {
-        let shifted = selection.mask.coverage(in: bounds.offset(by: .zero - delta))
-        let result = Selection(mask: shifted)
-        return result.isEmpty ? nil : result
     }
 }
 
