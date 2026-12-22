@@ -226,7 +226,10 @@ tiles keep their samples and word-mask bands decode directly into the word plane
 
 [`FileIO.atomically`](../../Sources/ChromaIO/BinaryIO.swift) creates a temporary sibling, writes, synchronizes and closes it, then
 renames it over the destination. Keep any operation that can fail during encoding inside this transaction
-so a failed save preserves the previous file. The cleanup path removes the temporary file.
+so a failed save preserves the previous file. The cleanup path removes the temporary file, and a later save in the same
+folder removes one that a crash left there a day or more ago. The replaced file's tags and other extended attributes,
+access list, group, permissions and creation date go to the new file just before the rename. A symbolic link stays
+in place, and the file it points to is replaced. A hard link to the old file keeps the old contents.
 
 `StoredLayer.artboard` in `NativeDocument.swift` optionally stores a root group's rectangle and background. Its name and
 children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects

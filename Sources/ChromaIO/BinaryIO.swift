@@ -98,16 +98,47 @@ enum FileIO {
         return bytes
     }
 
+    private static let temporaryPrefix = ".chroma-save-"
+
+    /// Gives a file about to replace `original` its tags and other extended attributes, access list, group, permissions
+    /// and creation date. The rest is the new file's: its modification date and size. What the volume can't store is left.
+    private static func keepMetadata(of original: URL, on replacement: URL) {
+        var info = stat()
+        guard lstat(original.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
+        copyfile(original.path, replacement.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL))
+        chown(replacement.path, info.st_uid, info.st_gid)
+        chmod(replacement.path, info.st_mode & 0o777)
+        let born = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
+        try? FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: replacement.path)
+    }
+
+    /// Removes what a save left in `directory` when the app or the Mac stopped in the middle of it. A save in progress
+    /// keeps writing to its file, so one that is a day old belongs to none.
+    static func removeAbandonedFiles(in directory: URL, before limit: Date = Date(timeIntervalSinceNow: -86_400)) {
+        let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])
+        for file in files ?? [] where file.lastPathComponent.hasPrefix(temporaryPrefix) {
+            guard UUID(uuidString: String(file.lastPathComponent.dropFirst(temporaryPrefix.count))) != nil,
+                  let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true, let modified = values.contentModificationDate, modified < limit else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     static func atomically(to url: URL, _ write: (FileHandle) throws -> Void) throws {
         try atomically(to: url, withTemporaryURL: { file, _ in try write(file) })
     }
 
     static func atomically(to url: URL, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
-        let directory = url.deletingLastPathComponent()
-        let temporary = directory.appendingPathComponent(".chroma-save-\(UUID().uuidString)")
+        // A link stays a link: its file is the one replaced.
+        let destination = url.resolvingSymlinksInPath()
+        let directory = destination.deletingLastPathComponent()
+        let temporary = directory.appendingPathComponent(temporaryPrefix + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         do {
-            guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+            // The person's alone until it has the permissions of the file it replaces.
+            let replaces = FileManager.default.fileExists(atPath: destination.path)
+            guard FileManager.default.createFile(atPath: temporary.path, contents: nil,
+                                                 attributes: replaces ? [.posixPermissions: 0o600] : nil) else {
                 throw IOError.writeFailed("cannot create a temporary file")
             }
             let file = try FileHandle(forWritingTo: temporary)
@@ -115,10 +146,12 @@ enum FileIO {
             try write(file, temporary)
             try file.synchronize()
             try file.close()
+            keepMetadata(of: destination, on: temporary)
             // Both paths are on the same volume. rename replaces an existing file atomically.
-            guard rename(temporary.path, url.path) == 0 else {
+            guard rename(temporary.path, destination.path) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+            DispatchQueue.global(qos: .utility).async { removeAbandonedFiles(in: directory) }
         } catch let error as IOError {
             throw error
         } catch {
