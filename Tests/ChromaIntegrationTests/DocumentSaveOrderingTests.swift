@@ -18,6 +18,40 @@ import Testing
         try await checkOrderedSaves(sameSession: false, differentSpelling: true)
     }
 
+    /// A save through a link replaces the linked file, so it has to wait for a save that names the file itself.
+    @Test(arguments: [true, false])
+    func savesThroughALinkWaitForTheFileItNames(linkFirst: Bool) async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let links = folder.appending(path: "Links")
+        try files.createDirectory(at: links, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let file = folder.appending(path: "Picture.chroma"), link = links.appending(path: "Alias.chroma")
+        let app = AppModel(), spec = NewDocumentSpec(size: .init(width: 4, height: 4), background: .white)
+        let older = app.createDocument(spec), newer = app.createDocument(spec)
+        try DocumentIO.writeNative(older.document, to: file)
+        try files.createSymbolicLink(at: link, withDestinationURL: file)
+        newer.newLayer()
+
+        let release = DispatchSemaphore(value: 0)
+        let started = AsyncStream<Void>.makeStream(), completed = AsyncStream<Int>.makeStream()
+        DocumentActions.write(older, to: linkFirst ? link : file, format: .chroma, writer: { doc, _, target in
+            started.continuation.yield(())
+            release.wait()
+            try DocumentIO.writeNative(doc, to: target)
+        }) { _ in completed.continuation.yield(1) }
+        var begin = started.stream.makeAsyncIterator()
+        _ = await begin.next()
+        DocumentActions.write(newer, to: linkFirst ? file : link, format: .chroma) { _ in completed.continuation.yield(2) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(newer.isSaving, "the newer save didn't wait")
+        release.signal()
+        var done = completed.stream.makeAsyncIterator()
+        #expect(await [done.next(), done.next()] == [1, 2])
+        #expect(try DocumentIO.read(from: file).layers.count == 2, "the older save replaced the newer one")
+        #expect(try files.destinationOfSymbolicLink(atPath: link.path) == file.path)
+    }
+
     private func checkOrderedSaves(sameSession: Bool, differentSpelling: Bool) async throws {
         let spec = NewDocumentSpec(size: .init(width: 4, height: 4), background: .white, colorMode: .cmyk)
         let app = AppModel()

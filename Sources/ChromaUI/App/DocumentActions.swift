@@ -180,6 +180,8 @@ public enum DocumentActions {
         let name: String
 
         nonisolated init?(_ url: URL) {
+            // Saving through a link replaces the file it names.
+            let url = url.resolvingSymlinksInPath()
             let parent = url.deletingLastPathComponent()
             var metadata = stat()
             guard stat(parent.path, &metadata) == 0,
