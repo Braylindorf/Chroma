@@ -349,6 +349,8 @@ public enum SelectionOps {
                 return (left >= 0 && s.mask.data[left] == 0) || (right >= 0 && s.mask.data[right] == 0)
                     || (up >= 0 && s.mask.data[up] == 0) || (down >= 0 && s.mask.data[down] == 0)
             }
+            // Every selected pixel's color is in the model, so a soft edge fills in like any other match.
+            for i in mask.data.indices where mask.data[i] > 0 { mask.data[i] = 255 }
             colors.flood(from: seeds, into: &mask.data) { _, next in model.contains(colors[next]) }
         } else {
             for i in mask.data.indices where model.contains(colors[i]) { mask.data[i] = 255 }

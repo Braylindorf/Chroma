@@ -81,6 +81,16 @@ import Testing
         #expect(range.mask[5, 0] > 0 && range.mask[5, 0] < 255)
     }
 
+    /// The old edge of an anti-aliased or feathered selection must not stay behind as a partly selected ring.
+    @Test func growFillsInTheSoftEdgeItStartsFrom() {
+        let size = IntSize(width: 32, height: 32)
+        let image = PixelBuffer(width: 32, height: 32, fill: selectionRed)
+        let ellipse = CGPath(ellipseIn: CGRect(x: 8.3, y: 9.1, width: 14.6, height: 12.2), transform: nil)
+        let seed = SelectionOps.rasterize(ellipse, canvas: size, antiAlias: true, feather: 2)
+        #expect(seed.mask.data.contains { $0 > 0 && $0 < 255 })
+        #expect(SelectionOps.grow(seed, image: image, tolerance: 12).mask.data.allSatisfy { $0 == 255 })
+    }
+
     @Test func fromAlphaMaskAndSmoothingUseDocumentCoordinates() {
         let halfRed = RGBA(r: 1, g: 0, b: 0, a: 0.5)
         let raster = RasterContent(buffer: PixelBuffer(width: 3, height: 2, fill: halfRed), at: IntPoint(x: -1, y: 4))
