@@ -247,7 +247,8 @@ extension FilterEngine {
         }
         try frame.complete()
         let bytes = output.contents().assumingMemoryBound(to: UInt8.self)
-        if area == stored {
+        // An earlier tile can have made the result larger than the mask it came from.
+        if area == stored, area == result.bounds.offset(by: result.origin) {
             let same = result.buffer.data.withUnsafeBytes { memcmp($0.baseAddress!, bytes, area.area) == 0 }
             if !same {
                 result.buffer = GrayBuffer(width: area.width, height: area.height,

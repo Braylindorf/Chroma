@@ -109,6 +109,29 @@ import Testing
         #expect(mask.buffer.data == expectedMask.buffer.data && mask.buffer.data != coverage.data)
     }
 
+    /// A mask stores only part of the canvas, and one tile can cover exactly that part after an earlier tile made the
+    /// mask larger.
+    @Test(arguments: [IntPoint(x: 128, y: 0), IntPoint(x: 64, y: 64), .zero])
+    func tiledMaskEditsMatchWholeOnesAroundTheStoredPart(origin: IntPoint) throws {
+        let canvas = IntSize(width: 192, height: 128)
+        var mask = LayerMask(size: IntSize(width: 64, height: 64), fill: 255)
+        mask.origin = origin
+        for i in mask.buffer.data.indices { mask.buffer.data[i] = UInt8(i * 7 % 256) }
+        let whole = FilterEngine(), tiled = FilterEngine(tileLimit: 64)
+        func codes(_ mask: LayerMask) -> [UInt8] {
+            (0..<canvas.area).map { mask.value(atDocument: IntPoint(x: $0 % canvas.width, y: $0 / canvas.width)) }
+        }
+        var expected = mask, actual = mask
+        #expect(try whole.applyAdjustment(.invert, to: &expected, canvas: canvas, selection: nil))
+        #expect(try tiled.applyAdjustment(.invert, to: &actual, canvas: canvas, selection: nil))
+        #expect(codes(actual) == codes(expected))
+        #expect(codes(actual) == codes(mask).map { 255 - $0 })
+        expected = mask; actual = mask
+        #expect(try whole.apply(.addNoise(amount: 40, gaussian: false, monochromatic: true, seed: 3), to: &expected, canvas: canvas, selection: nil))
+        #expect(try tiled.apply(.addNoise(amount: 40, gaussian: false, monochromatic: true, seed: 3), to: &actual, canvas: canvas, selection: nil))
+        #expect(codes(actual) == codes(expected))
+    }
+
     /// Wider than a Metal texture can be.
     @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f])
     func adjustmentsReachPastTheTextureLimit(format: PixelFormat) throws {
