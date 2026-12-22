@@ -202,6 +202,8 @@ struct NumericField: View {
 
     @State private var text = ""
     @State private var invalid = false
+    /// The field changed the number and hasn't reported the end of that edit.
+    @State private var edited = false
     @State private var keyTask: Task<Void, Never>?
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var isEnabled
@@ -262,7 +264,7 @@ struct NumericField: View {
         if let v = NumberText.parse(t), range.contains(v) {
             invalid = false
             let q = entered(v)
-            if q != value { value = q }
+            if q != value { write(q) }
         }
         // A bad value is reported when the person leaves the field; once shown, it clears as they fix it.
     }
@@ -274,11 +276,13 @@ struct NumericField: View {
 
     private func finish() {
         if let v = NumberText.parse(text) {
-            let q = entered(clamp(v, range.lowerBound, range.upperBound))
-            if q != value { value = q }
-            text = NumberText.format(q, precision: precision)
             invalid = false
-            onCommit()
+            // Text that says what the field already shows enters nothing: a finer stored value stays as it is.
+            let kept = NumberText.quantize(v, precision: precision) == NumberText.quantize(value, precision: precision)
+            let q = kept ? value : entered(clamp(v, range.lowerBound, range.upperBound))
+            if q != value { write(q) }
+            text = NumberText.format(q, precision: precision)
+            endEdit()
         } else {
             invalid = true
         }
@@ -287,15 +291,27 @@ struct NumericField: View {
     private func stepBy(_ steps: Double) {
         let base = NumberText.parse(text) ?? value
         let v = entered(clamp(base + steps * step, range.lowerBound, range.upperBound))
-        value = v
+        write(v)
         text = NumberText.format(v, precision: precision)
         invalid = false
         keyTask?.cancel()
         keyTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            onCommit()
+            endEdit()
         }
+    }
+
+    private func write(_ v: Double) {
+        value = v
+        edited = true
+    }
+
+    private func endEdit() {
+        keyTask?.cancel()
+        guard edited else { return }
+        edited = false
+        onCommit()
     }
 }
 

@@ -401,7 +401,8 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         guard let v = NumberText.parse(field.stringValue) else { invalid = true; return }
         let q = NumberText.quantize(clamp(v, 0, 100), precision: 0)
         invalid = false
-        if q != (draft?.current ?? value) { setLive(q) }
+        // A finer stored value than the field shows stays as it is until another number is entered.
+        if q != NumberText.quantize(draft?.current ?? value, precision: 0) { setLive(q) }
         field.stringValue = NumberText.format(q, precision: 0)
         endEdit()
     }

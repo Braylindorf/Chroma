@@ -39,6 +39,22 @@ import Testing
         #expect(v.percent(.opacity).displayedText == "60")
     }
 
+    /// A layer at opacity byte 128 is at 50.196%, which the field shows as 50.
+    @Test func leavingAFieldWithoutTypingKeepsAFinerStoredValue() throws {
+        let (c, s, ids) = make()
+        let stored: Float = 128 / 255
+        s.setOpacity(ids[0], stored, commit: true)
+        let field = try #require(c.view).percent(.opacity)
+        #expect(field.displayedText == "50")
+        let steps = s.history.entries.count
+        let note = Notification(name: NSControl.textDidEndEditingNotification)
+        field.controlTextDidBeginEditing(note)
+        field.controlTextDidEndEditing(note)
+        #expect(s.document.layer(ids[0])?.opacity == stored)
+        #expect(s.history.entries.count == steps)
+        #expect(field.displayedText == "50")
+    }
+
     @Test func editsPreviewLiveAndRecordOneStep() {
         let (c, s, ids) = make()
         let steps = s.history.entries.count
