@@ -38,6 +38,42 @@ import Testing
         }
     }
 
+    @Test(arguments: ["execute", "read"])
+    func aSaveKeepsTheAccessListOrLeavesTheFileAlone(denied: String) throws {
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("art.chroma")
+            defer { unlink(url.path) }
+            try Data("old".utf8).write(to: url)
+            let tag = try PropertyListSerialization.data(fromPropertyList: ["Red\n6"], format: .binary, options: 0)
+            try #require(tag.withUnsafeBytes { setxattr(url.path, Self.tag, $0.baseAddress, tag.count, 0, 0) } == 0)
+            let acl = try #require(acl_from_text("!#acl 1\ngroup::everyone::deny:\(denied)\n"))
+            defer { acl_free(UnsafeMutableRawPointer(acl)) }
+            try #require(acl_set_file(url.path, ACL_TYPE_EXTENDED, acl) == 0)
+
+            func save() throws {
+                try FileIO.atomically(to: url) { try $0.write(contentsOf: Data("new".utf8)) }
+            }
+            if denied == "read" {
+                // The metadata copy needs read access. The original must still be at this path.
+                var before = stat(), after = stat()
+                try #require(lstat(url.path, &before) == 0)
+                #expect(throws: IOError.self) { try save() }
+                try #require(lstat(url.path, &after) == 0)
+                #expect(after.st_ino == before.st_ino)
+            } else {
+                try save()
+                #expect(try Data(contentsOf: url) == Data("new".utf8))
+            }
+            #expect(attribute(Self.tag, of: url) == tag)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["art.chroma"])
+            let saved = try #require(acl_get_file(url.path, ACL_TYPE_EXTENDED))
+            defer { acl_free(UnsafeMutableRawPointer(saved)) }
+            let text = try #require(acl_to_text(saved, nil))
+            defer { acl_free(text) }
+            #expect(String(cString: text).contains("deny:\(denied)"))
+        }
+    }
+
     @Test func savingThroughALinkReplacesTheFileItPointsTo() throws {
         try withIOTestDirectory { dir in
             let folder = dir.appendingPathComponent("elsewhere")

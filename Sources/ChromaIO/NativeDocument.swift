@@ -731,9 +731,13 @@ private struct StoredRaster: Codable {
     }
 
     fileprivate static func validate(offset: IntPoint) throws {
-        guard valid(coordinate: 0, offset: offset.x), valid(coordinate: 0, offset: offset.y) else {
+        guard valid(offset: offset) else {
             throw IOError.corrupt("invalid Chroma raster offset")
         }
+    }
+
+    fileprivate static func valid(offset: IntPoint) -> Bool {
+        valid(coordinate: 0, offset: offset.x) && valid(coordinate: 0, offset: offset.y)
     }
 
     fileprivate static func valid(coordinate: Int, offset: Int) -> Bool {
@@ -790,6 +794,9 @@ private struct StoredMask: Codable {
     let feather: Double?
 
     init(_ mask: LayerMask, write: NativeChunks.Writer) throws {
+        guard StoredRaster.valid(offset: mask.origin) else {
+            throw IOError.writeFailed("a layer mask is too far from the canvas")
+        }
         buffer = mask.is16Bit ? nil : try StoredGray(mask.buffer, write: write)
         wordBuffer = try mask.wordBuffer.map { try StoredGray($0, write: write) }
         origin = mask.origin

@@ -100,15 +100,23 @@ enum FileIO {
     private static let temporaryPrefix = ".chroma-save-"
 
     /// Gives a file about to replace `original` its tags and other extended attributes, access list, group, permissions
-    /// and creation date. The rest is the new file's: its modification date and size. What the volume can't store is left.
-    private static func keepMetadata(of original: URL, on replacement: URL) {
+    /// and creation date. A failed transfer must stop the rename while the original is still intact.
+    private static func keepMetadata(of original: URL, on replacement: URL) throws {
         var info = stat()
-        guard lstat(original.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
-        copyfile(original.path, replacement.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL))
-        chown(replacement.path, info.st_uid, info.st_gid)
-        chmod(replacement.path, info.st_mode & 0o777)
-        let born = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
-        try? FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: replacement.path)
+        guard lstat(original.path, &info) == 0 else {
+            if errno == ENOENT { return }
+            throw IOError.writeFailed("could not read the existing file’s attributes")
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { return }
+        if info.st_birthtimespec.tv_sec != 0 || info.st_birthtimespec.tv_nsec != 0 {
+            let born = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
+            try FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: replacement.path)
+        }
+        guard copyfile(original.path, replacement.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL)) == 0,
+              chown(replacement.path, info.st_uid, info.st_gid) == 0,
+              chmod(replacement.path, info.st_mode & 0o777) == 0 else {
+            throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
+        }
     }
 
     /// Removes what a save left in `directory` when the app or the Mac stopped in the middle of it. A save in progress
@@ -145,7 +153,7 @@ enum FileIO {
             try write(file, temporary)
             try file.synchronize()
             try file.close()
-            keepMetadata(of: destination, on: temporary)
+            try keepMetadata(of: destination, on: temporary)
             // Both paths are on the same volume. rename replaces an existing file atomically.
             guard rename(temporary.path, destination.path) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

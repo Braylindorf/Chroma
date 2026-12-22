@@ -29,6 +29,26 @@ import Testing
 
     func flat(_ s: EditorSession) -> PixelBuffer { s.compositor.flatten(s.document) }
 
+    @Test func resizingPastTheMaskOriginLimitPreservesTheLastReadableSave() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = IntSize(width: 8, height: 8), origin = IntPoint(x: Int.max / 4, y: 0)
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 8, height: 8, fill: .white), at: .zero, format: .rgba8)
+        layer.mask = LayerMask(size: size, fill: 255, origin: origin)
+        try DocumentIO.writeNative(Document(size: size, layers: [layer]), to: url)
+        let bytes = try Data(contentsOf: url)
+        let opened = try DocumentIO.read(from: url)
+        try #require(opened.layers.first?.mask?.origin == origin)
+        let edited = ImageOps.resizeCanvas(opened, to: .init(width: 10, height: 8), anchor: .center, fill: nil)
+        try #require(edited.layers.first?.mask?.origin.x == origin.x + 1)
+        do {
+            try DocumentIO.writeNative(edited, to: url)
+            Issue.record("Saved a mask that cannot be reopened")
+        } catch IOError.writeFailed {}
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(try DocumentIO.read(from: url).layers.first?.mask?.origin == origin)
+    }
+
     @Test func brushPaintsOnNewLayerAndUndoRestores() {
         let s = makeSession()
         s.newLayer()
