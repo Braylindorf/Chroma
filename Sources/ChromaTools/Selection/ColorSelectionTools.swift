@@ -206,11 +206,10 @@ final class QuickSelectionTool: Tool {
         if !(error is CancellationError) { ctx.showMessage("\(error)") }
     }
 
-    /// Escape takes back the stroke under the pointer, and the released ones before it go on. With the pointer up it
-    /// drops everything still waiting.
+    /// Only the first stroke can have published a preview. Escape drops the newest and lets earlier ones finish.
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         guard key == .escape, hasPendingState else { return false }
-        if strokes.count > 1, strokes.last?.released == false { strokes.removeLast() } else { cancelPending(ctx) }
+        if strokes.count > 1 { strokes.removeLast() } else { cancelPending(ctx) }
         return true
     }
 

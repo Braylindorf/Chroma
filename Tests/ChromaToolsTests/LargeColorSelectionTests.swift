@@ -123,7 +123,9 @@ import Testing
         /// Gives up after a while, so a tool that waits for it on the main thread fails instead of hanging.
         func read() {
             onMain.withLock { $0.append(Thread.isMainThread) }
-            _ = gate?.wait(timeout: .now() + 3)
+            if gate?.wait(timeout: .now() + 10) == .timedOut {
+                Issue.record("The next event did not return while the worker was reading the composite")
+            }
         }
         func open() { for _ in 0..<16 { gate?.signal() } }
     }
@@ -202,7 +204,7 @@ import Testing
         #expect(!tool.hasPendingState && ctx.document.selection?.coverage(1050, 350) == 0, "the ended stroke went on")
     }
 
-    /// Escape takes back the stroke being drawn. With the pointer up it drops everything still waiting.
+    /// Escape takes back only the latest stroke, even when the previous one is still running.
     @Test(arguments: [true, false]) func escapeWithQueuedQuickSelectionStrokes(held: Bool) async throws {
         let (ctx, tool, gate) = compositeContext(holds: true)
         stroke(20, 20, with: tool, ctx)
@@ -210,13 +212,13 @@ import Testing
         tool.mouseDown(pointer(800, 20), ctx)
         if !held { tool.mouseUp(pointer(800, 20), ctx) }
         #expect(tool.keyDown(.escape, modifiers: [], ctx))
-        #expect(tool.hasPendingState == held)
+        #expect(tool.hasPendingState)
         tool.mouseDragged(pointer(1050, 350), ctx)
         tool.mouseUp(pointer(1050, 350), ctx)
         gate.open()
         try await wait(for: tool)
-        #expect(ctx.commits == (held ? ["Quick Selection"] : []))
-        #expect(ctx.document.selection?.bounds == (held ? IntRect(x: 0, y: 0, width: 500, height: 800) : nil))
+        #expect(ctx.commits == ["Quick Selection"])
+        #expect(ctx.document.selection?.bounds == IntRect(x: 0, y: 0, width: 500, height: 800))
     }
 
     @Test func queuedQuickSelectionStrokesKeepAChangeMadeMeanwhileAndEndWithTheirCanvas() async throws {
