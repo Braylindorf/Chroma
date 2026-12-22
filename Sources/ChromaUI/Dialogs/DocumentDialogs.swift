@@ -31,7 +31,8 @@ private func unitPicker(_ selection: Binding<LengthUnit>, allowPercent: Bool) ->
 // MARK: - New Document (see NewDocumentDialog.swift)
 
 func memory(_ w: Int, _ h: Int, format: PixelFormat) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(w) * Int64(h) * Int64(format.bytesPerPixel), countStyle: .memory)
+    // Shown for a size being refused too, which can be past what an integer holds.
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: UInt64(min(Double(w) * Double(h) * Double(format.bytesPerPixel), 0x1p63))), countStyle: .memory)
 }
 
 // MARK: - Image Size

@@ -57,6 +57,20 @@ import Testing
         #expect(reason(290_001, 280_000, from: large) != nil)
     }
 
+    /// Image Size shows the size it refuses. 300,000 pixels at 1 ppi, in inches, become 3 billion at 10,000 ppi.
+    @Test func aRefusedSizeCanBeShown() {
+        #expect(memory(4000, 3000, format: .rgba8) == ByteCountFormatter.string(fromByteCount: 48_000_000, countStyle: .memory))
+        #expect(!memory(3_000_000_000, 3_000_000_000, format: .rgba8).isEmpty)
+        #expect(!memory(Int.max, Int.max, format: .rgba32f).isEmpty)
+        // The same change again and again, with the resolution put back in pixels each time.
+        var scaling = ResolutionScaling(), side = 1000.0
+        for _ in 0..<8 {
+            side = scaling.size(side, side, from: 1, to: 10_000, unit: .inches) { max(1, $0.rounded()) }.0
+            side = scaling.size(side, side, from: 10_000, to: 1, unit: .pixels) { max(1, $0.rounded()) }.0
+        }
+        #expect(Int(exactly: side) != nil && side > maxDocumentSide)
+    }
+
     /// The commands refuse what the dialogs don't offer.
     @Test func resizingPastTheLimitChangesNothingAndSaysWhy() {
         let app = AppModel()
