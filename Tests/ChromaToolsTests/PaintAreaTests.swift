@@ -6,6 +6,17 @@ import Testing
 
 @MainActor
 @Suite struct PaintAreaTests {
+    @Test(arguments: [IntSize(width: 1, height: 65_536), IntSize(width: 65_536, height: 1),
+                      IntSize(width: 256, height: 256), IntSize(width: 259, height: 263)])
+    func bucketClipsCoverageToTheFillArea(size: IntSize) {
+        let area = IntRect(origin: IntPoint(x: 17, y: 21), size: size)
+        let flood = FloodFill(area: area, selection: nil, seed: area.origin, tolerance: 0)
+        let mask = flood.coverage(contiguous: false, antialias: false) { _, _ in 0 }
+        #expect(mask.bounds == IntRect(size: size))
+        #expect(mask.storedBytes == area.area)
+        #expect((0..<size.height).allSatisfy { y in (0..<size.width).allSatisfy { x in mask[x, y] == 255 } })
+    }
+
     @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f])
     func bucketLimitsCoverageToTheReachedIsland(format: PixelFormat) throws {
         let size = IntSize(width: 8192, height: 8192)
