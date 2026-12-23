@@ -689,7 +689,28 @@ import Testing
         return url
     }
 
-    @Test(arguments: [100_001, 300_002], [ExportFormat.tiff, .png])
+    @Test func aTIFFPastTheStripLimitCannotReplaceAnEarlierSlice() throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var doc = Document(size: IntSize(width: 25_001, height: 25_000), background: nil)
+        doc.slices = [Slice(rect: IntRect(x: 0, y: 0, width: 1, height: 1), name: "First"),
+                      Slice(rect: IntRect(x: 1, y: 0, width: 25_000, height: 25_000), name: "Large")]
+        let first = folder.appending(path: "Doc-First.tiff")
+        let original = Data("previous export".utf8)
+        try original.write(to: first)
+        var options = ExportOptions()
+        options.tiffCompression = .lzw
+        do {
+            _ = try SliceExport.write(doc, baseName: "Doc", format: .tiff, options: options, to: folder)
+            Issue.record("Accepted a TIFF exceeding its strip limit")
+        } catch {
+            #expect(error.localizedDescription.contains("4 GiB"))
+        }
+        #expect(try Data(contentsOf: first) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [first.lastPathComponent])
+    }
+
+    @Test(arguments: [100_001, 300_002], [ExportFormat.tiff, .png, .jpeg])
     func oversizedSliceCannotExportTheWholeCanvasOrReplaceEarlierFiles(width: Int, format: ExportFormat) throws {
         let folder = try Self.exportFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -708,7 +729,7 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [first.lastPathComponent])
     }
 
-    @Test(arguments: [ExportFormat.png, .jpeg])
+    @Test(arguments: [ExportFormat.png, .jpeg, .tiff])
     func exportSlicesWritesEachSliceOfTheFlattenedImage(_ format: ExportFormat) throws {
         var doc = Document(size: IntSize(width: 60, height: 40), background: RGBA(r: 1, g: 0, b: 0, a: 1))
         var blue = Layer.pixels("Blue")

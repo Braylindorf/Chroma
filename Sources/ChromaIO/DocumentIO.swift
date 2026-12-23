@@ -42,10 +42,29 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
     }
 
     /// Check the writer's output dimensions before any slice in a batch replaces a file.
-    package func validateSliceSize(_ input: IntSize, options: ExportOptions) throws {
-        let size = try ScaledExportBands.outputSize(input, scale: options.scale)
-        if self == .tiff { try TIFFStripWriter.checkSize(size) }
-        if self == .png && options.sixteenBit { try Exact16PNG.checkSize(size) }
+    package func validateSliceSizes(in document: Document, options: ExportOptions) throws {
+        let sizes = try document.slices.map { try ScaledExportBands.outputSize($0.rect.size, scale: options.scale) }
+        if self == .tiff {
+            let layout = RasterExportLayout(format: .tiff, profile: document.colorProfile, options: options,
+                                            documentMode: document.colorMode, bitDepth: document.bitDepth)
+            let profile = document.colorMode == .lab ? try TIFFLab.outputProfile(options)
+                : (options.embedColorProfile ? layout.exportProfile.bytes : nil)
+            let metadata = PhotoMetadataIO.export(document.photoMetadata, options: options)?.xmpPacket
+            let overhead = (profile?.count ?? 0) + (metadata?.count ?? 0)
+            // As in the writer, allow for alpha until the pixel bands prove the image opaque.
+            let channels = document.colorMode == .bitmap ? 1 : layout.colorChannels + 1
+            for size in sizes {
+                _ = try TIFFStripWriter.plan(size: size, channels: channels, depth: layout.depth,
+                                             profileSize: overhead, compression: options.tiffCompression)
+            }
+        } else if self == .jpeg {
+            // JPEG frame headers use 16-bit dimensions even when the encoder streams rows.
+            guard sizes.allSatisfy({ $0.width <= UInt16.max && $0.height <= UInt16.max }) else {
+                throw IOError.writeFailed("JPEG dimensions cannot exceed 65,535 pixels")
+            }
+        } else if self == .png && options.sixteenBit {
+            for size in sizes { try Exact16PNG.checkSize(size) }
+        }
     }
 
     /// Why the export dialog fixes the color metadata setting.

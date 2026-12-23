@@ -71,8 +71,8 @@ enum SliceExport {
         // A refused crop returns the original canvas. Check the entire batch before replacing any file.
         for slice in document.slices {
             if let reason = ImageOps.cropSizeRefusal(slice.rect.size) { throw IOError.writeFailed(reason) }
-            try format.validateSliceSize(slice.rect.size, options: options)
         }
+        try format.validateSliceSizes(in: document, options: options)
         let outputs = destinations(document.slices, baseName: baseName, format: format, in: folder)
         return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
             try outputs.map { slice, url in

@@ -145,15 +145,11 @@ enum TIFFStripWriter {
 
     private static var tooLarge: IOError { .writeFailed("the TIFF could exceed the classic 4 GiB file limit") }
 
-    static func checkSize(_ size: IntSize) throws {
+    static func plan(size: IntSize, channels: Int, depth: Int, profileSize: Int,
+                     compression: TIFFCompression) throws -> (rowBytes: Int, rows: Int) {
         guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else {
             throw IOError.writeFailed("invalid TIFF dimensions")
         }
-    }
-
-    private static func plan(size: IntSize, channels: Int, depth: Int, profileSize: Int,
-                             compression: TIFFCompression) throws -> (rowBytes: Int, rows: Int) {
-        try checkSize(size)
         let rowBytes = (size.width * channels * depth + 7) / 8
         let rows = max(1, min(64, (1 << 20) / rowBytes))
         let strips = (size.height + rows - 1) / rows
