@@ -189,8 +189,10 @@ store the local canvas in `initialPathFillBounds`. Documents with no declared fe
 base version and omit the feature fields. PSD exports editable text through its rendered layer pixels. Vector
 clipping uses a pixel mask combined with any enabled pixel mask, except for representable vector masks on
 editable Gradient Fill and Pattern Fill layers or layers carrying styles or live mask settings.
+When either mask is disabled, the writer keeps the vector path separate wherever PSD can store it.
 PSD and PSB store independent effect clipping in the one-byte `lmgm` and `vmgm` blocks, with absence
-or zero meaning the mask shapes effects and one meaning it clips the finished result.
+or zero meaning the mask shapes effects and one meaning it clips the finished result. The writer emits
+`vmgm` even at zero for an editable vector mask so the reader uses its path on an unstyled layer.
 
 [`NativeDocument.read`](../../Sources/ChromaIO/NativeDocument.swift) accepts 1.0 through 1.9. Versions 1.0 and 1.1
 use raw or LZFSE chunks, half-float rasters and single-chunk masks. Versions 1.2–1.8 use tagged tile formats and
@@ -336,8 +338,11 @@ encoding and the layers of a Bitmap document, including what a single layer carr
 pixels or pixels past the canvas. It shares the writer's own checks for pattern fills
 (`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`) and adjustments.
 `DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save or Save As writes
-such a file, with the choice of a Chroma document, the PSD or neither. Agreeing to the PSD covers those kinds
-until the document closes (`EditorSession.acceptedPSDLosses`). Export makes a copy and doesn't ask. When the writer
+such a file, with the choice of a Chroma document, the PSD or neither. Converting a vector mask and merging
+two enabled masks are distinct losses. Agreement covers each kind until the document closes
+(`EditorSession.acceptedPSDLosses`), except when a path cannot be stored and the writer would omit a vector
+mask or overwrite a disabled pixel mask. Those losses require approval on every save.
+Export makes a copy and doesn't ask. When the writer
 starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
 
 | Feature | What survives |

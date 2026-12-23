@@ -12,6 +12,12 @@ public enum PSDSaveLoss: Hashable, Sendable {
     case patternFills
     /// Vector masks the format or the layer can't carry are rendered into the pixel mask.
     case vectorMasks
+    /// Enabled vector and pixel masks are combined into a single pixel mask.
+    case mergedMasks
+    /// A disabled pixel mask is replaced by the rasterized vector mask.
+    case replacedPixelMasks
+    /// A disabled or empty vector mask has no coverage and no encodable path.
+    case omittedVectorMasks
     /// The writer leaves out an adjustment layer it cannot encode.
     case adjustment(AdjustmentKind)
 }
@@ -40,9 +46,11 @@ public extension DocumentIO {
                 }
             default: break
             }
-            if let vector = layer.vectorMask, !vector.path.isEmpty,
+            if let vector = layer.vectorMask,
                PSDWriter.vectorMaskBlock(for: layer, keepsPattern: keepsPattern, size: document.size) == nil {
-                add(.vectorMasks)
+                if !vector.affectsCoverage { add(.omittedVectorMasks) }
+                else if let mask = layer.mask { add(mask.isEnabled ? .mergedMasks : .replacedPixelMasks) }
+                else { add(.vectorMasks) }
             }
         }
         return losses

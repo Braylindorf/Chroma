@@ -64,6 +64,51 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func disabledMasksStaySeparate(vectorEnabled: Bool, paintedEnabled: Bool) throws {
+        let size = IntSize(width: 8, height: 8)
+        let points = [CGPoint(x: 1, y: 1), CGPoint(x: 7, y: 1), CGPoint(x: 7, y: 7)]
+        let triangle = Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)
+        let path = VectorPath(name: "Clip", subpaths: [triangle])
+        let vector = try #require(VectorMask(path: path, isEnabled: vectorEnabled, isLinked: false))
+        var pixel = LayerMask(size: size, fill: 255)
+        pixel.buffer[5, 2] = 73
+        pixel.isEnabled = paintedEnabled
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 8, height: 8, fill: .white))
+        layer.vectorMask = vector
+        layer.mask = pixel
+        let original = document([layer])
+        let restored = try #require(try reopen(original).layers.first)
+        #expect(restored.mask?.value(atDocument: IntPoint(x: 5, y: 2)) == 73)
+        #expect(restored.mask?.isEnabled == paintedEnabled)
+        if vectorEnabled && paintedEnabled {
+            #expect(restored.vectorMask == nil)
+            #expect(restored.mask?.value(atDocument: .zero) == 0)
+            #expect(DocumentIO.psdSaveLosses(in: original) == [.mergedMasks])
+        } else {
+            #expect(DocumentIO.psdSaveLosses(in: original).isEmpty)
+            #expect(restored.vectorMask?.path.subpaths == path.subpaths)
+            #expect(restored.vectorMask?.isEnabled == vectorEnabled)
+            #expect(restored.vectorMask?.isLinked == false)
+            #expect(restored.mask?.value(atDocument: .zero) == 255)
+        }
+    }
+
+    /// The vector mask reader cannot reopen an empty contour, even when other contours have anchors.
+    @Test func unsupportedContoursAreReportedBeforeWriting() throws {
+        let triangle = Subpath(anchors: [CGPoint(x: 1, y: 1), CGPoint(x: 7, y: 1), CGPoint(x: 7, y: 7)]
+            .map { PathAnchor($0) }, isClosed: true)
+        for contours in [[], [triangle, Subpath()]] {
+            var layer = Layer(name: "Gradient", content: .gradientFill(GradientFill()))
+            let mask = try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: contours), isEnabled: false))
+            layer.vectorMask = mask
+            let original = document([layer])
+            #expect(DocumentIO.psdSaveLosses(in: original) == [.omittedVectorMasks])
+            let restored = try #require(try reopen(original).layers.first)
+            #expect(restored.kind == .gradientFill && restored.vectorMask == nil)
+        }
+    }
+
     @Test func patternFillsAreListedWhenTheFileReturnsPixels() throws {
         let fill = PatternFill(pattern: Pattern(name: "Tile", width: 1, height: 1, rgba8: Data([255, 0, 0, 255])))
         let stretched = fill.applying(CGAffineTransform(scaleX: 2, y: 1))

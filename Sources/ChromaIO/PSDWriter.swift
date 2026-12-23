@@ -404,7 +404,8 @@ enum PSDWriter {
         }
     }
 
-    /// The `vmsk` data that keeps a vector mask editable. Without it the writer renders the mask into the pixel mask.
+    /// A disabled mask contributes no coverage, so baking the visible result would erase it.
+    /// Keep the vector path and painted channel independent whenever either mask is disabled.
     static func vectorMaskBlock(for layer: Layer, keepsPattern: Bool, size: IntSize) -> Data? {
         guard let vector = layer.vectorMask else { return nil }
         if needsSeparateMasks(layer) {
@@ -417,6 +418,7 @@ enum PSDWriter {
 
     private static func needsSeparateMasks(_ layer: Layer) -> Bool {
         layer.style?.hasVisibleEffects == true || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
+            || layer.vectorMask?.isEnabled == false || layer.mask?.isEnabled == false
     }
 
     /// Refuses a raster that `PSDReader` would not open again.
@@ -493,7 +495,8 @@ enum PSDWriter {
         if (layer.mask != nil && layer.style != nil) || layer.layerMaskHidesEffects {
             try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
         }
-        if (layer.vectorMask != nil && layer.style != nil) || layer.vectorMaskHidesEffects {
+        // An explicit clipping flag tells the reader to use the path even on an unstyled pixel layer.
+        if layer.vectorMask != nil || layer.vectorMaskHidesEffects {
             try PSDStructure.appendTaggedBlock("vmgm", Data([layer.vectorMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
         }
         for (key, data) in blocks { try PSDStructure.appendTaggedBlock(key, data, to: &extra) }

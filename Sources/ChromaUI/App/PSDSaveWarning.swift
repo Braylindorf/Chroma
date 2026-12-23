@@ -40,6 +40,9 @@ enum PSDSaveWarning {
             sentences.append("\(names.prefix(1).uppercased())\(names.dropFirst()) layers will become pixels.")
         }
         if losses.contains(.vectorMasks) { sentences.append("Vector masks will become pixel masks.") }
+        if losses.contains(.mergedMasks) { sentences.append("Vector and pixel masks on the same layer will merge into one pixel mask.") }
+        if losses.contains(.replacedPixelMasks) { sentences.append("Some disabled pixel masks will be replaced by rasterized vector masks.") }
+        if losses.contains(.omittedVectorMasks) { sentences.append("Some vector masks will be left out entirely.") }
         let adjustments = losses.compactMap { if case .adjustment(let kind) = $0 { kind.displayName } else { nil } }
         if !adjustments.isEmpty {
             sentences.append("Adjustment layers PSD can't store will be left out: \(adjustments.formatted(.list(type: .and))).")

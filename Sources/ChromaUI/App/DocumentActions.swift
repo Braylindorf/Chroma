@@ -277,8 +277,8 @@ public enum DocumentActions {
         write(s, to: url, format: format, confirm: confirm, completion: completion)
     }
 
-    /// Asks before a PSD drops something editable, then writes. Agreeing covers that kind of loss for as long as
-    /// the document stays open, so repeated saves ask once.
+    /// Ask once per kind of conversion while the document stays open. Discarding a mask
+    /// outright always needs approval for the current snapshot.
     static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
                       completion: ((Bool) -> Void)?) {
         // Save uses the open file or pending destination. Save As resolves the panel choice at acceptance.
@@ -303,7 +303,7 @@ public enum DocumentActions {
         confirm(s, url, losses) { choice in
             switch choice {
             case .savePSD:
-                s.acceptedPSDLosses.formUnion(losses)
+                s.acceptedPSDLosses.formUnion(losses.filter { $0 != .omittedVectorMasks && $0 != .replacedPixelMasks })
                 submit()
             case .saveChroma: saveAs(s, format: .chroma, completion: completion)
             case .cancel: completion?(false)

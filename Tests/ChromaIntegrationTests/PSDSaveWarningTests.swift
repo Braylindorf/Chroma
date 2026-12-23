@@ -156,6 +156,68 @@ import Testing
         }
     }
 
+    private func maskedLayer() throws -> (Layer, VectorPath) {
+        let points = [CGPoint(x: 1, y: 1), CGPoint(x: 7, y: 1), CGPoint(x: 7, y: 7)]
+        let clip = VectorPath(name: "Clip", subpaths: [Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)])
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 8, height: 8, fill: .white))
+        let mask = try #require(VectorMask(path: clip))
+        layer.vectorMask = mask
+        return (layer, clip)
+    }
+
+    @Test func disablingAVectorMaskAfterConversionKeepsItsPath() async throws {
+        try await withDirectory { directory in
+            let (layer, clip) = try maskedLayer()
+            let session = session(directory, layers: [layer])
+            let url = try #require(session.fileURL)
+            let first = await save(session, choice: .savePSD)
+            try #require(first.asked == [[.vectorMasks]] && first.saved)
+            #expect(try DocumentIO.read(from: url).layers.first?.mask != nil)
+            session.toggleVectorMaskEnabled(layer.id)
+            try #require(session.isDirty)
+            let second = await save(session, choice: .cancel)
+            #expect(second.asked.isEmpty && second.saved && !session.isDirty)
+            let restored = try #require(try DocumentIO.read(from: url).layers.first?.vectorMask)
+            #expect(!restored.isEnabled && restored.path.subpaths == clip.subpaths)
+        }
+    }
+
+    /// A path beyond PSD's fixed-point range cannot live alongside a disabled painted mask.
+    @Test(arguments: [false, true])
+    func vectorConversionApprovalCannotDiscardAMask(vectorEnabled: Bool) async throws {
+        try await withDirectory { directory in
+            let (layer, clip) = try maskedLayer()
+            let session = session(directory, layers: [layer])
+            let url = try #require(session.fileURL)
+            let first = await save(session, choice: .savePSD)
+            try #require(first.asked == [[.vectorMasks]] && first.saved)
+            let previous = try Data(contentsOf: url)
+            var distant = clip
+            distant.subpaths[0].anchors[0] = PathAnchor(CGPoint(x: 1024, y: 1))
+            let vector = try #require(VectorMask(path: distant, isEnabled: vectorEnabled))
+            session.perform("Change Masks") { document in
+                document.updateLayer(layer.id) {
+                    $0.vectorMask = vector
+                    $0.mask = LayerMask(size: IntSize(width: 8, height: 8), fill: 73)
+                    $0.mask?.isEnabled = false
+                }
+            }
+            let cancelled = await save(session, choice: .cancel)
+            #expect(!cancelled.saved && session.isDirty)
+            #expect(try Data(contentsOf: url) == previous)
+            let losses = try #require(cancelled.asked.first)
+            #expect(losses == [vectorEnabled ? .replacedPixelMasks : .omittedVectorMasks])
+            let saved = await save(session, choice: .savePSD)
+            #expect(saved.saved && saved.asked == [losses] && !session.isDirty)
+            let restored = try #require(try DocumentIO.read(from: url).layers.first)
+            #expect(restored.vectorMask == nil)
+            #expect(restored.mask?.isEnabled == vectorEnabled)
+            if !vectorEnabled { #expect(restored.mask?.value(atDocument: .zero) == 73) }
+            session.newLayer()
+            #expect(await save(session, choice: .cancel).asked == [losses])
+        }
+    }
+
     @Test func layersThePSDKeepsAreSavedWithoutAsking() async throws {
         try await withDirectory { directory in
             let result = await save(session(directory, layers: [.pixels("Pixels")]), choice: .cancel)
@@ -177,6 +239,10 @@ import Testing
         #expect(PSDSaveWarning.explanation(of: [.vectorMasks, .patternFills, .text, .shapes])
             == "Text, shape, and pattern fill layers will become pixels. Vector masks will become pixel masks. "
              + "A Chroma document keeps them all.")
+        #expect(PSDSaveWarning.explanation(of: [.mergedMasks, .replacedPixelMasks, .omittedVectorMasks])
+            == "Vector and pixel masks on the same layer will merge into one pixel mask. "
+             + "Some disabled pixel masks will be replaced by rasterized vector masks. "
+             + "Some vector masks will be left out entirely. A Chroma document keeps them all.")
         #expect(PSDSaveWarning.explanation(of: [.layers])
             == "A Bitmap PSD holds one image, so layers, masks, and effects will be merged. A Chroma document keeps them all.")
     }
