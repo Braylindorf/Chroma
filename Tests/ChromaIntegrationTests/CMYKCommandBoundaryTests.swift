@@ -156,6 +156,65 @@ import Testing
 
 #if DEBUG
 extension CMYKCommandBoundaryTests {
+    @Test(arguments: [ToolID.selectionBrush, .singleColumnMarquee], [false, true])
+    func deleteUsesTheReleasedSelection(_ tool: ToolID, mask: Bool) throws {
+        let s = try make(400, 200)
+        s.newLayer()
+        let layer = try #require(s.document.activeLayerID)
+        let ink = picked
+        s.perform("Fill") { doc in
+            let bounds = doc.bounds
+            doc.updateLayer(layer) { $0.withInks { $0.fill(bounds, with: ink) } }
+        }
+        if mask {
+            s.addMask(layer, .revealAll)
+            s.paintTarget = .mask
+        }
+        s.setActiveTool(tool)
+        s.options.selection.selectionBrushDiameter = 20
+        s.options.selection.selectionBrushHardness = 1
+        let canvas = CanvasNSView(session: s)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 400, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        defer { window.close() }
+        let previous = CanvasNSView.selfTestIgnoresKeyWindow
+        CanvasNSView.selfTestIgnoresKeyWindow = true
+        defer { CanvasNSView.selfTestIgnoresKeyWindow = previous }
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
+                                               isARepeat: false, keyCode: 51))
+        stroke(s, p)
+        try #require(s.activeTool.hasPendingState && s.document.selection == nil)
+        #expect(canvas.handleKey(key))
+        try #require(s.document.layer(layer) != nil)
+        #expect(s.document.activeLayerID == layer && s.document.layers.count == 2)
+        #expect(s.history.current.name == "Clear" && !s.activeTool.hasPendingState)
+        #expect(sample(s, p) == (mask ? picked : .clear))
+        #expect(sample(s, q) == picked)
+        if mask {
+            #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 0)
+            #expect(s.document.activeLayer?.mask?.value(atDocument: q) == 255)
+        }
+        s.undo()
+        #expect(sample(s, p) == picked && s.document.selection != nil)
+        if mask { #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 255) }
+
+        // Include the brush's antialiased edge. With no selection left, Delete removes the layer.
+        s.options.selection.selectionBrushDiameter = 24
+        var subtract = event(p)
+        subtract.modifiers = .option
+        s.activeTool.mouseDown(subtract, s)
+        s.activeTool.mouseUp(subtract, s)
+        try #require(s.activeTool.hasPendingState)
+        #expect(canvas.handleKey(key))
+        #expect(s.document.selection == nil && s.document.layer(layer) == nil)
+        s.undo()
+        #expect(s.document.layer(layer) != nil && s.document.selection == nil)
+    }
+
     @Test(arguments: [ToolID.brush, .pencil, .paintBucket])
     func canvasToolsUseTemporaryOptionPick(_ tool: ToolID) async throws {
         let s = try make()
