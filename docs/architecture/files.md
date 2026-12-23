@@ -241,7 +241,7 @@ The access list is applied in full and checked again after setting permissions, 
 If the transfer fails, the original stays in place and the save reports an error. An explicitly chosen
 symbolic link resolves to its target. A hard link to the old file keeps the old contents.
 
-`DocumentIO.withFixedDestinations` protects already resolved saves and generated slice and artboard names.
+`DocumentIO.withFixedDestinations` protects resolved saves, exports and generated slice and artboard names.
 It checks every output before the batch starts. The synchronous writers use the bound paths directly
 and reject links, including dangling links, when transferring metadata. A link substituted for an open
 document’s resolved entry or its containing folder causes Save to fail and leaves the edits unsaved.
@@ -602,6 +602,9 @@ previous save from the same session and previous writes to the same destination 
 `SaveDestination` identifies the parent directory by device/inode plus a filename folded only on a
 case-insensitive volume. This works for a new filename. Unknown destination identities conservatively
 serialize. Save during a pending Save As follows its destination.
+The PSD warning keeps the same resolved destination, document and history entry through the decision,
+even if an earlier Save As finishes while it is open. Any subsequent edits stay unsaved.
+Export and Quick Export resolve the selected path before waiting for edits.
 
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the

@@ -54,6 +54,59 @@ import Testing
         }
     }
 
+    @Test func saveAsCannotBeRedirectedWhileThePSDWarningIsOpen() async throws {
+        try await withDirectory { directory in
+            let session = session(directory, layers: [text], file: "Original.chroma")
+            let original = session.fileURL
+            let chosen = directory.appending(path: "Chosen.psd"), other = directory.appending(path: "Other.psd")
+            let files = FileManager.default, untouched = Data("unrelated".utf8)
+            try Data("old".utf8).write(to: chosen)
+            try untouched.write(to: other)
+            let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            SessionWindows.shared.register(window, for: session)
+            defer {
+                if let sheet = window.attachedSheet { window.endSheet(sheet) }
+                SessionWindows.shared.unregister(window)
+                window.close()
+            }
+            let saved = await withCheckedContinuation { done in
+                DocumentActions.write(session, to: chosen, format: .psd, confirm: { _, _, _, decide in
+                    do {
+                        try files.moveItem(at: chosen, to: directory.appending(path: "Moved.psd"))
+                        try files.createSymbolicLink(at: chosen, withDestinationURL: other)
+                        decide(.savePSD)
+                    } catch {
+                        Issue.record(error)
+                        decide(.cancel)
+                    }
+                }, completion: { done.resume(returning: $0) })
+            }
+            #expect(!saved && session.isDirty && session.fileURL == original)
+            #expect(try files.destinationOfSymbolicLink(atPath: chosen.path) == other.path)
+            #expect(try Data(contentsOf: other) == untouched)
+        }
+    }
+
+    @Test func thePSDWarningCoversOnlyTheSnapshotBeingSaved() async throws {
+        try await withDirectory { directory in
+            let session = session(directory, layers: [text])
+            let url = try #require(session.fileURL)
+            let count = session.document.layers.count
+            let saved = await withCheckedContinuation { done in
+                DocumentActions.save(session, confirm: { _, _, losses, decide in
+                    #expect(losses == [.text])
+                    session.perform("Add Shape") { $0.layers.append(shape) }
+                    decide(.savePSD)
+                }, completion: { done.resume(returning: $0) })
+            }
+            #expect(saved && session.isDirty)
+            #expect(try DocumentIO.read(from: url).layers.count == count)
+            #expect(session.document.layers.count == count + 1)
+        }
+    }
+
     @Test func agreeingSavesAndAsksAgainOnlyForANewKindOfLoss() async throws {
         try await withDirectory { directory in
             let session = session(directory, layers: [text])

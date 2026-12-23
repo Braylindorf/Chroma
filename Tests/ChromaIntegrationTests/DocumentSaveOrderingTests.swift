@@ -7,6 +7,23 @@ import Synchronization
 import Testing
 
 @MainActor @Suite(.serialized) struct DocumentSaveOrderingTests {
+    @Test func exportRefusesARedirectedPanelDestination() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let target = DocumentFile(folder.appending(path: "Chosen.png")).url
+        let other = folder.appending(path: "Other.chroma")
+        let original = Data("unrelated".utf8)
+        try original.write(to: other)
+        try files.createSymbolicLink(at: target, withDestinationURL: other)
+        let document = Document(size: .init(width: 4, height: 4))
+        #expect(throws: IOError.self) {
+            try DocumentActions.exportDocument(document, format: .png, options: .init(), to: target)
+        }
+        #expect(try Data(contentsOf: other) == original)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func saveRefusesALinkSubstitutedForTheResolvedEntry(queued: Bool, redirectFolder: Bool) async throws {
         let files = FileManager.default

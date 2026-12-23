@@ -220,11 +220,35 @@ public enum DocumentActions {
         }
     }
 
+    private typealias Destination = Task<(url: URL, key: SaveDestination?), Never>
+
+    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false) -> Destination {
+        if let pending = sessionWrites[s.id], pending.url == url { return pending.destination }
+        let bound = resolved || s.fileURL?.path == url.path
+        return Task.detached(priority: .userInitiated) {
+            let target = bound ? url : DocumentFile(url).url
+            return (target, SaveDestination(target))
+        }
+    }
+
+    private struct SaveSnapshot {
+        let document: Document
+        let entry: UUID
+        let conversion: InkConversionSettings
+
+        init(_ session: EditorSession) {
+            session.endPendingToolEdits()
+            document = session.committedDocument
+            entry = session.history.current.id
+            conversion = session.app.colorSettings.conversion
+        }
+    }
+
     private struct PendingSave {
         let id: UUID
         let url: URL
         let format: SaveFormat
-        let destination: Task<(url: URL, key: SaveDestination?), Never>
+        let destination: Destination
         let task: Task<Void, Never>
     }
     // Two windows may name the same file, and Save As can change one window's target.
@@ -255,19 +279,24 @@ public enum DocumentActions {
 
     /// Asks before a PSD drops something editable, then writes. Agreeing covers that kind of loss for as long as
     /// the document stays open, so repeated saves ask once.
-    private static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
-                              completion: ((Bool) -> Void)?) {
-        s.endPendingToolEdits()
-        let losses = format == .psd ? DocumentIO.psdSaveLosses(in: s.committedDocument) : []
+    static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
+                      completion: ((Bool) -> Void)?) {
+        // Save uses the open file or pending destination. Save As resolves the panel choice at acceptance.
+        let bound = destination(for: s, url: url, resolved: true)
+        let snapshot = SaveSnapshot(s)
+        let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
+        func submit() {
+            enqueueWrite(s, snapshot: snapshot, to: url, format: format, destination: bound, completion: completion)
+        }
         guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
-            write(s, to: url, format: format, completion: completion)
+            submit()
             return
         }
         confirm(s, url, losses) { choice in
             switch choice {
             case .savePSD:
                 s.acceptedPSDLosses.formUnion(losses)
-                write(s, to: url, format: format, completion: completion)
+                submit()
             case .saveChroma: saveAs(s, format: .chroma, completion: completion)
             case .cancel: completion?(false)
             }
@@ -290,7 +319,7 @@ public enum DocumentActions {
         panel.accessoryView = picker.view
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { completion?(false); return }
+            guard response == .OK, let url = panel.url?.resolvingSymlinksInPath() else { completion?(false); return }
             panel.orderOut(nil) // The PSD warning can follow on the same window.
             write(s, to: url, format: picker.selected, confirm: PSDSaveWarning.present, completion: completion)
         }
@@ -302,23 +331,19 @@ public enum DocumentActions {
     static func write(_ s: EditorSession, to url: URL, format: SaveFormat,
                       writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
                       completion: ((Bool) -> Void)?) {
-        s.endPendingToolEdits()
-        let doc = s.committedDocument, entry = s.history.current.id
-        let labConversion = s.app.colorSettings.conversion
+        enqueueWrite(s, snapshot: SaveSnapshot(s), to: url, format: format, destination: destination(for: s, url: url),
+                     writer: writer, completion: completion)
+    }
+
+    private static func enqueueWrite(_ s: EditorSession, snapshot: SaveSnapshot, to url: URL, format: SaveFormat,
+                                     destination: Destination,
+                                     writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
+                                     completion: ((Bool) -> Void)?) {
+        let doc = snapshot.document, entry = snapshot.entry
+        let labConversion = snapshot.conversion
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let destination: Task<(url: URL, key: SaveDestination?), Never>
-        if let pending = sessionWrites[s.id], pending.url == url {
-            destination = pending.destination
-        } else {
-            let inPlace = s.fileURL?.path == url.path
-            destination = Task.detached(priority: .userInitiated) {
-                // Open and Save As bind a path once. Save must never follow a replacement link.
-                let target = inPlace ? url : DocumentFile(url).url
-                return (target, SaveDestination(target))
-            }
-        }
         let predecessors = Array(writes.values)
         let previousSession = sessionWrites[s.id]?.id
         let task = Task {
@@ -398,7 +423,7 @@ public enum DocumentActions {
         if let type = format.imageIODestinationType { panel.allowedContentTypes = [type] }
         panel.nameFieldStringValue = s.displayName + "." + format.fileExtension
         let run: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
             s.endPendingToolEdits()
             let doc = s.committedDocument
             var sharing = ExportOptions()
@@ -438,6 +463,13 @@ public enum DocumentActions {
     /// Runs on the file worker with the snapshot captured by the initiating action.
     nonisolated static func exportDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
                                            to url: URL) throws {
+        try DocumentIO.withFixedDestinations([url]) {
+            try encodeDocument(document, format: format, options: options, to: url)
+        }
+    }
+
+    nonisolated private static func encodeDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
+                                                   to url: URL) throws {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
         if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
             return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
