@@ -183,18 +183,26 @@ public enum DocumentIO {
     /// Opens a file with the designated RGB carrier and conversion policy for Lab channels.
     public static func read(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
                             labConversion: InkConversionSettings) throws -> Document {
+        try readForEditing(from: url, labProfile: labProfile, labConversion: labConversion).document
+    }
+
+    /// A recognized file may have a misleading extension. Only replace it in its original container.
+    package static func readForEditing(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
+                                       labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let signature = try file.read(upToCount: 8) ?? Data()
         let ext = url.pathExtension.lowercased()
         if ext == "chroma" || signature == NativeDocument.magic {
-            return try NativeDocument.read(Data(contentsOf: url, options: .mappedIfSafe))
+            return (try NativeDocument.read(Data(contentsOf: url, options: .mappedIfSafe)), ext == "chroma")
         }
         if ext == "psd" || ext == "psb" || signature.starts(with: "8BPS".utf8) {
-            return try PSDReader.read(Data(contentsOf: url, options: .mappedIfSafe),
-                                      labProfile: labProfile, labConversion: labConversion)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let document = try PSDReader.read(data, labProfile: labProfile, labConversion: labConversion)
+            // Version 2 is PSB, even if the filename says PSD.
+            return (document, ext == "psd" && data.starts(with: "8BPS\0\u{1}".utf8))
         }
-        return try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion)
+        return (try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion), false)
     }
 
     /// Reads placement files with their native source precision, including Lab composite channels.

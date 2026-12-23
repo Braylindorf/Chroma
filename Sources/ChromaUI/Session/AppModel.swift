@@ -265,7 +265,8 @@ public final class AppModel {
     public func open(_ url: URL) throws -> EditorSession {
         let file = DocumentFile(url)
         if let existing = session(for: file) { showWindow(existing.id); return existing }
-        return presentOpened(try Self.read(file.url, with: openingColors), from: file.url)
+        let input = try Self.read(file.url, with: openingColors)
+        return presentOpened(input.document, from: file.url, canSaveInPlace: input.canSaveInPlace)
     }
 
     /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
@@ -276,20 +277,22 @@ public final class AppModel {
 
     func openInBackground(_ file: DocumentFile, colors: OpeningColors) async throws -> EditorSession {
         if let existing = session(for: file) { showWindow(existing.id); return existing }
-        let document = try await Task.detached(priority: .userInitiated) { try Self.read(file.url, with: colors) }.value
+        let input = try await Task.detached(priority: .userInitiated) { try Self.read(file.url, with: colors) }.value
         if let existing = session(for: file) { showWindow(existing.id); return existing }
-        return presentOpened(document, from: file.url)
+        return presentOpened(input.document, from: file.url, canSaveInPlace: input.canSaveInPlace)
     }
 
     /// The color settings also give a file a profile where it had none.
-    nonisolated private static func read(_ url: URL, with colors: OpeningColors) throws -> Document {
-        colors.assumed.applied(to: try DocumentIO.read(from: url, labProfile: colors.labProfile, labConversion: colors.conversion))
+    nonisolated private static func read(_ url: URL, with colors: OpeningColors) throws -> (document: Document, canSaveInPlace: Bool) {
+        let input = try DocumentIO.readForEditing(from: url, labProfile: colors.labProfile, labConversion: colors.conversion)
+        return (colors.assumed.applied(to: input.document), input.canSaveInPlace)
     }
 
     /// Opens a window for a document that was read from `url`.
-    func presentOpened(_ document: Document, from url: URL) -> EditorSession {
+    func presentOpened(_ document: Document, from url: URL, canSaveInPlace: Bool) -> EditorSession {
         let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
         session.fileURL = url
+        session.requiresSaveAs = !canSaveInPlace
         return present(session)
     }
 

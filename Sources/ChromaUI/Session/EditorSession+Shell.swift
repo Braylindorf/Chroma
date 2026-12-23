@@ -538,8 +538,7 @@ public extension EditorSession {
 
     /// Formats `File ▸ Save` writes in place. Others need Save As.
     var canSaveInPlace: Bool {
-        guard let ext = fileURL?.pathExtension.lowercased() else { return false }
-        return ext == "chroma" || ext == "psd"
+        !requiresSaveAs && fileURL.flatMap(SaveFormat.init(url:)) != nil
     }
 }
 

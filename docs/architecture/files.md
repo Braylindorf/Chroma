@@ -27,6 +27,8 @@ so reopening the same multipage file offers the choice again. Single-picture fil
 If inspection fails because the file moved or became unreadable, an open session can still show its window.
 With no matching session the error reaches the caller.
 The window keeps that resolved path, so redirecting a link later cannot change which document Save replaces.
+The reader also reports whether the source can be saved in place. Imported pages and mismatched
+file types keep their URL for reopening but require Save As until a new file has been saved successfully.
 A queued save uses the same destination for ordering and writing, including a second Save during Save As.
 
 ### Multipage pictures

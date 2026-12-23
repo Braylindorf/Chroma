@@ -40,6 +40,22 @@ import UniformTypeIdentifiers
         #expect(choices == [.selected(0), nil])
     }
 
+    @Test(arguments: ["psd", "chroma"])
+    func importedPagesNeverSaveOverTheirContainer(ext: String) async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = try writeTIFF(in: folder, name: "pictures")
+        let renamed = folder.appending(path: "pictures." + ext)
+        try FileManager.default.moveItem(at: source, to: renamed)
+        let inventory = try #require(try RasterPages.inspect(renamed))
+        let app = appModel()
+        for choice in [RasterPageChoice.selected(0), .layers] {
+            let session = try await app.open(inventory, choice: choice)
+            #expect(session.fileURL == renamed)
+            #expect(!session.canSaveInPlace)
+        }
+    }
+
     @Test func allPagesOpenInAFlatUndoHistoryWithOnlyTheFirstVisible() async throws {
         _ = NSApplication.shared
         let folder = try scratchFolder()

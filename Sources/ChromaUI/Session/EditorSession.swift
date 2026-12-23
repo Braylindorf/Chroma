@@ -26,6 +26,8 @@ public final class EditorSession: Identifiable, ToolContext {
     public let id = UUID()
     public var displayName: String
     public var fileURL: URL?
+    /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
+    var requiresSaveAs = false
     /// Unsaved changes since the last save/open (undoing back to the saved state clears it). Stored and
     /// written only when it flips, so the window's edited dot doesn't re-render on every commit.
     public private(set) var isDirty = false
@@ -874,9 +876,7 @@ public final class EditorSession: Identifiable, ToolContext {
     // MARK: Saving
 
     public func markSaved(to url: URL) {
-        fileURL = url
-        displayName = url.deletingPathExtension().lastPathComponent
-        markSavedAtCurrentState()
+        markSaved(to: url, at: history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
 
     /// Records that the current history state matches the file on disk (clears `isDirty`).

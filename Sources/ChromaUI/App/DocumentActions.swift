@@ -313,7 +313,8 @@ public enum DocumentActions {
 
     /// File ▸ Save As: Chroma or PSD.
     public static func saveAs(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
-        saveAs(s, format: s.fileURL.flatMap(SaveFormat.init(url:)) ?? .chroma, completion: completion)
+        let initial = s.canSaveInPlace ? s.fileURL.flatMap(SaveFormat.init(url:)) : nil
+        saveAs(s, format: initial ?? .chroma, completion: completion)
     }
 
     private static func saveAs(_ s: EditorSession, format initial: SaveFormat, completion: ((Bool) -> Void)?) {
@@ -633,6 +634,7 @@ extension EditorSession {
     /// Marks the state at history entry `entry` (when the save started) as the one on disk.
     func markSaved(to url: URL, at entry: UUID, pixelAspectRatio: PixelAspectRatio) {
         fileURL = url
+        requiresSaveAs = false
         displayName = url.deletingPathExtension().lastPathComponent
         setSavedEntry(entry, pixelAspectRatio: pixelAspectRatio)
     }

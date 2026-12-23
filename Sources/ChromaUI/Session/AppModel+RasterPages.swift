@@ -49,6 +49,6 @@ extension AppModel {
             result.setActiveLayer(firstLayer.id)
             return result
         }.value
-        return presentOpened(document, from: inventory.url)
+        return presentOpened(document, from: inventory.url, canSaveInPlace: false)
     }
 }
