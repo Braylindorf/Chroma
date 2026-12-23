@@ -43,7 +43,14 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
 
     /// Check the writer's output dimensions before any slice in a batch replaces a file.
     package func validateSliceSizes(in document: Document, options: ExportOptions) throws {
-        let sizes = try document.slices.map { try ScaledExportBands.outputSize($0.rect.size, scale: options.scale) }
+        try validateBatchSizes(document.slices.map { $0.rect.size }, in: document, options: options)
+    }
+
+    package func validateBatchSizes(_ inputs: [IntSize], in document: Document, options: ExportOptions) throws {
+        let sizes = try inputs.map { try ScaledExportBands.outputSize($0, scale: options.scale) }
+        guard sizes.allSatisfy({ $0.width <= 300_000 && $0.height <= 300_000 }) else {
+            throw IOError.writeFailed("invalid export dimensions")
+        }
         if self == .tiff {
             let layout = RasterExportLayout(format: .tiff, profile: document.colorProfile, options: options,
                                             documentMode: document.colorMode, bitDepth: document.bitDepth)

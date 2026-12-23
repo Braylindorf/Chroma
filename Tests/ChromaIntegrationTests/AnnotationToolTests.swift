@@ -42,6 +42,51 @@ import Testing
         #expect(try Data(contentsOf: outside) == original)
     }
 
+    @Test(arguments: [false, true])
+    func batchRefusesDirectoryBeforeReplacingAnEarlierFile(artboards: Bool) throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var document = Document(size: IntSize(width: 8, height: 4))
+        let slices = [Slice(rect: IntRect(x: 0, y: 0, width: 4, height: 4), name: "Left"),
+                      Slice(rect: IntRect(x: 4, y: 0, width: 4, height: 4), name: "Right")]
+        let batch: SliceExport.Batch = artboards ? .artboards : .slices
+        if artboards {
+            document.layers = slices.map { Layer.artboard($0.name ?? "", Artboard(rect: $0.rect)) }
+        } else {
+            document.slices = slices
+        }
+        let targets = batch.targets(document, baseName: "Doc", format: .png, in: folder)
+        try #require(targets.count == 2)
+        let original = Data("previous export".utf8)
+        try original.write(to: targets[0])
+        try FileManager.default.createDirectory(at: targets[1], withIntermediateDirectories: false)
+        #expect(throws: IOError.self) { try batch.write(document, baseName: "Doc", format: .png, to: folder) }
+        #expect(try Data(contentsOf: targets[0]) == original)
+    }
+
+    @Test(arguments: [ExportFormat.jpeg, .png])
+    func oversizedArtboardCannotReplaceAnEarlierFile(_ format: ExportFormat) throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = Layer.artboard("First", Artboard(rect: IntRect(x: 0, y: 0, width: 1, height: 1)))
+        let large = Layer.artboard("Wide", Artboard(rect: IntRect(x: 1, y: 0, width: 100_001, height: 1)))
+        var doc = Document(size: IntSize(width: 100_002, height: 1), layers: [large, small])
+        let first = folder.appending(path: "Doc-First." + format.fileExtension)
+        let original = Data("previous export".utf8)
+        try original.write(to: first)
+        var options = ExportOptions()
+        options.sixteenBit = true
+        #expect(throws: (any Error).self) {
+            try ArtboardExport.write(doc, baseName: "Doc", format: format, options: options, to: folder)
+        }
+        #expect(try Data(contentsOf: first) == original)
+        // Only the on-canvas part of a board is exported.
+        doc.size = IntSize(width: 4, height: 1)
+        let urls = try ArtboardExport.write(doc, baseName: "Doc", format: format, options: options, to: folder)
+        try #require(urls.count == 2)
+        #expect(try DocumentIO.read(from: urls[1]).size == IntSize(width: 3, height: 1))
+    }
+
     // MARK: Fixtures
 
     static func session(size: IntSize = IntSize(width: 120, height: 90), format: PixelFormat = .rgba8,

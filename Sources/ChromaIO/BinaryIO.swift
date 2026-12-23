@@ -94,6 +94,9 @@ extension DocumentIO {
             var info = stat()
             if lstat(url.path, &info) == 0 {
                 guard info.st_mode & S_IFMT != S_IFLNK else { throw FileIO.linkError(url) }
+                guard info.st_mode & S_IFMT == S_IFREG else {
+                    throw IOError.writeFailed("“\(url.lastPathComponent)” is not a regular file. Choose a different name or folder.")
+                }
             } else if errno != ENOENT {
                 throw IOError.writeFailed("could not check the destination “\(url.lastPathComponent)”")
             }

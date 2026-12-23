@@ -252,9 +252,10 @@ between PSD and PSB because the supplied filename already determined the contain
 Save As checks before asking about PSD losses, so an invalid destination cannot record consent.
 
 `DocumentIO.withFixedDestinations` protects resolved saves, exports and generated slice and artboard names.
-It checks every output before the batch starts. Slice export checks crop dimensions, scaled JPEG, TIFF and
-16-bit PNG dimensions and the classic TIFF 4 GiB limit before replacing any files. Otherwise a refused crop
-can export the entire canvas, or a late refusal can leave earlier files replaced. The synchronous writers
+It rejects links and other nonregular destinations before the batch starts. Both batches check output sizes
+before replacing any files, including the scaled JPEG and 16-bit PNG limits. Artboards use the portion
+inside the canvas. Slices also check the crop dimensions and classic TIFF size limits. A refused crop
+can return the entire canvas, and a late refusal can leave earlier files replaced. The synchronous writers
 use the bound paths directly and reject links, including dangling links, when transferring metadata.
 If a link replaces an open document’s resolved entry or its containing folder, Save fails and the edits
 stay unsaved.
