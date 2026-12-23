@@ -177,8 +177,18 @@ private actor Worker {
         case .composite(let document), .pixels(_, let document):
             return try histograms.read(document, maxDimension: CompositeSampler.previewSide)
         case .mask(let mask, let canvas):
-            let bins = mask.counts(in: canvas)
-            return Histogram(red: bins, green: bins, blue: bins, luminosity: bins, pixelCount: bins.reduce(0) { $0 + Int($1) })
+            let counts = mask.counts(in: canvas)
+            // Histogram uses 32-bit bins. Keep the same scale for every level so the plot and Auto
+            // see the same proportions, even when most of a large canvas lies outside the mask.
+            let peak = counts.max() ?? 0
+            let bins: [UInt32]
+            if peak > Int(UInt32.max) {
+                let scale = Double(UInt32.max) / Double(peak)
+                bins = counts.map { UInt32((Double($0) * scale).rounded()) }
+            } else {
+                bins = counts.map { UInt32($0) }
+            }
+            return Histogram(red: bins, green: bins, blue: bins, luminosity: bins, pixelCount: canvas.area)
         }
     }
 

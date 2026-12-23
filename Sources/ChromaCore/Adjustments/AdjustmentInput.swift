@@ -76,10 +76,11 @@ extension Document {
 
 extension LayerMask {
     /// How much of `canvas` has each of the 256 coverage levels.
-    package func counts(in canvas: IntRect) -> [UInt32] {
-        var bins = [UInt32](repeating: 0, count: 256)
+    package func counts(in canvas: IntRect) -> [Int] {
+        // The implicit area alone can exceed UInt32.max, even with just one stored pixel.
+        var bins = [Int](repeating: 0, count: 256)
         let stored = bounds.offset(by: origin).intersection(canvas), local = stored.offset(by: .zero - origin)
-        bins[Int(defaultValue)] = UInt32(clamping: canvas.area - stored.area)
+        bins[Int(defaultValue)] = canvas.area - stored.area
         guard !local.isEmpty else { return bins }
         // A live mask materializes the plane and replays its paint tiles on every read.
         if let (words, rect) = wordPlane(for: local) {

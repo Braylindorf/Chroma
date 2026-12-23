@@ -222,6 +222,17 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true]) func sparseMaskHistogramCountsTheEntireCanvas(word: Bool) {
+        var mask = LayerMask(size: IntSize(width: 1, height: 1), fill: 255)
+        if word { mask.promoteTo16Bit() }
+        for height in [65_535, 65_536, 65_537] {
+            let canvas = IntRect(x: 0, y: 0, width: 65_536, height: height)
+            let bins = mask.counts(in: canvas)
+            #expect(bins[255] == canvas.area)
+            #expect(bins.reduce(0, +) == canvas.area)
+        }
+    }
+
     @Test(arguments: [false, true]) func maskCountsCoverTheCanvas(word: Bool) {
         var mask = LayerMask(size: IntSize(width: 3, height: 2), fill: 40, origin: IntPoint(x: -1, y: 1))
         mask.buffer[0, 0] = 200   // outside the canvas
@@ -243,7 +254,7 @@ import Testing
         }
         let canvas = IntRect(size: size)
         let live = mask.counts(in: canvas)
-        #expect(live[90] == 1 && live[0] == 1 && live[40] == UInt32(canvas.area - 2))
+        #expect(live[90] == 1 && live[0] == 1 && live[40] == canvas.area - 2)
         let crop = IntRect(x: 1, y: 1, width: 3, height: 4)
         let cropped = mask.counts(in: crop)
         #expect(cropped[0] == 1 && cropped[40] == 11)
