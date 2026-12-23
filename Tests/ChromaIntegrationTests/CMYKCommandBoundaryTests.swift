@@ -39,6 +39,28 @@ import Testing
         s.options.paint.eyedropperSampleAllLayers = true
     }
 
+    @Test(arguments: ["Invert", "Fill", "Ink fill"])
+    func inkCommandsRespectAReleasedSelection(_ command: String) throws {
+        let s = try make(400, 200)
+        s.fillInks(picked)
+        s.setActiveTool(.singleColumnMarquee)
+        stroke(s, p)
+        try #require(s.activeTool.hasPendingState && s.document.selection == nil)
+        switch command {
+        case "Invert": s.runAdjustment(.invert)
+        case "Fill": FillDialog.applyInkFill(.black, to: s, opacity: 1, preserve: false)
+        default: s.fillInks(black)
+        }
+        let inverted = CMYKSample(ink: SIMD4(repeating: UInt16.max) &- picked.ink, alpha: picked.alpha)
+        #expect(sample(s, p) == (command == "Invert" ? inverted : black))
+        #expect(sample(s, q) == picked)
+        s.undo()
+        #expect(s.document.selection?.bounds == IntRect(x: p.x, y: 0, width: 1, height: 200))
+        #expect(sample(s, p) == picked && sample(s, q) == picked)
+        s.undo()
+        #expect(s.document.selection == nil)
+    }
+
     @Test(arguments: [false, true])
     func fillUsesTheLatestSample(background: Bool) async throws {
         let s = try make()

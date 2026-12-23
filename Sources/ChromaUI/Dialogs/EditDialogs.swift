@@ -118,9 +118,10 @@ struct FillDialog: View {
 
     static func applyInkFill(_ contents: Contents, to session: EditorSession, opacity: Float, preserve: Bool) {
         guard let format = session.document.inkFormat else { return }
-        let target = CanvasGestureInput(tool: .paintBucket, format: format, context: session)
+        // Keep the requested ink, but take the selection only once the preceding gesture has committed.
         let recipe = session.paintInk(format: format, background: contents == .background)
         session.afterPendingToolEdits {
+            let target = CanvasGestureInput(tool: .paintBucket, format: format, context: session)
             let sample: CMYKSample
             switch contents {
             case .foreground, .background: sample = recipe.resolved()
