@@ -251,6 +251,8 @@ Save As checks before asking about PSD losses, so an invalid destination cannot 
 It checks every output before the batch starts. The synchronous writers use the bound paths directly
 and reject links, including dangling links, when transferring metadata. A link substituted for an open
 document’s resolved entry or its containing folder causes Save to fail and leaves the edits unsaved.
+The first successful rename in each output folder schedules a background scan for abandoned saves.
+Nested writes share the batch’s cleanup schedule. A later batch can scan the same folder again.
 
 `StoredLayer.artboard` in `NativeDocument.swift` optionally stores a root group's rectangle and background. Its name and
 children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects

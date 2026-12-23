@@ -1,6 +1,7 @@
 import Compression
 import Darwin
 import Foundation
+import Synchronization
 
 /// A bounded view into a file. Sections keep the original storage and their own read limit.
 struct ByteReader: Sendable {
@@ -97,12 +98,25 @@ extension DocumentIO {
                 throw IOError.writeFailed("could not check the destination “\(url.lastPathComponent)”")
             }
         }
-        return try FileIO.$fixedDestinations.withValue(true, operation: write)
+        // Each slice checks its destination again. Keep the outer batch's cleanup schedule.
+        if FileIO.fixedDestinations { return try write() }
+        let scheduled = Mutex(Set<String>())
+        let schedule = FileIO.scheduleCleanup
+        return try FileIO.$fixedDestinations.withValue(true) {
+            try FileIO.$scheduleCleanup.withValue({ directory in
+                let path = directory.standardizedFileURL.path
+                if scheduled.withLock({ $0.insert(path).inserted }) { schedule(directory) }
+            }, operation: write)
+        }
     }
 }
 
 enum FileIO {
     @TaskLocal fileprivate static var fixedDestinations = false
+
+    @TaskLocal static var scheduleCleanup: @Sendable (URL) -> Void = { directory in
+        DispatchQueue.global(qos: .utility).async { removeAbandonedFiles(in: directory) }
+    }
 
     fileprivate static func linkError(_ url: URL) -> IOError {
         .writeFailed("“\(url.lastPathComponent)” is now a symbolic link. Choose a different name or folder.")
@@ -213,7 +227,7 @@ enum FileIO {
             guard rename(temporary.path, destination.path) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
-            DispatchQueue.global(qos: .utility).async { removeAbandonedFiles(in: directory) }
+            scheduleCleanup(directory)
         } catch let error as IOError {
             throw error
         } catch {

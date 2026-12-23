@@ -1,6 +1,7 @@
 import ChromaCore
 @testable import ChromaIO
 import Foundation
+import Synchronization
 import Testing
 
 /// Saving replaces a file's contents and leaves the rest of it as it was.
@@ -217,6 +218,62 @@ import Testing
             #expect(throws: IOError.self) { try FileIO.atomically(to: url) { _ in throw IOError.writeFailed("stop") } }
             #expect(try Data(contentsOf: url) == Data("old".utf8))
             #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["art.chroma"])
+        }
+    }
+
+    @Test func aTIFFBatchSchedulesOneCleanupPerOutputFolder() throws {
+        try withIOTestDirectory { dir in
+            let first = dir.resolvingSymlinksInPath(), second = first.appending(path: "Other")
+            try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+            let outputs = [first, first, second, first].enumerated().map { index, folder in
+                folder.appending(path: "slice-\(index).tiff")
+            }
+            let image = PixelBuffer(width: 4, height: 4, fill: .white)
+            let scans = Mutex([String]())
+            try FileIO.$scheduleCleanup.withValue({ folder in
+                scans.withLock { $0.append(folder.path) }
+                FileIO.removeAbandonedFiles(in: folder)
+            }) {
+                try DocumentIO.withFixedDestinations(outputs) {
+                    for output in outputs {
+                        // Slice export also checks each destination again in the individual encoder.
+                        try DocumentIO.withFixedDestinations([output]) {
+                            try DocumentIO.export(image, workingProfile: .sRGB, resolution: 72, format: .tiff,
+                                                  options: .init(), to: output)
+                        }
+                    }
+                }
+                for output in outputs {
+                    #expect(try DocumentIO.read(from: output).size == IntSize(width: 4, height: 4))
+                }
+                #expect(scans.withLock { $0.sorted() } == [first.path, second.path].sorted())
+            }
+        }
+    }
+
+    @Test func cleanupFollowsSuccessfulWritesEvenInAPartialBatch() throws {
+        try withIOTestDirectory { dir in
+            let file = dir.resolvingSymlinksInPath().appending(path: "art.chroma")
+            let count = Mutex(0)
+            func partialBatch() throws {
+                try DocumentIO.withFixedDestinations([file]) {
+                    #expect(throws: IOError.self) {
+                        try FileIO.atomically(to: file) { _ in throw IOError.writeFailed("stop") }
+                    }
+                    #expect(count.withLock { $0 } == 0)
+                    try FileIO.atomically(to: file) { _ in }
+                    throw IOError.writeFailed("interrupted batch")
+                }
+            }
+            try FileIO.$scheduleCleanup.withValue({ _ in count.withLock { $0 += 1 } }) {
+                #expect(throws: IOError.self) { try partialBatch() }
+                #expect(count.withLock { $0 } == 1)
+                try DocumentIO.withFixedDestinations([file]) {
+                    try FileIO.atomically(to: file) { _ in }
+                }
+                try FileIO.atomically(to: file) { _ in }
+                #expect(count.withLock { $0 } == 3)
+            }
         }
     }
 
