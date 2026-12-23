@@ -236,9 +236,13 @@ so a failed save preserves the previous file. The cleanup path removes the tempo
 folder removes one that a crash left there a day or more ago. The replaced file's tags and other extended attributes,
 access list, owner, group, permissions and creation date go to the new file just before the rename.
 The access list is applied in full and checked again after setting permissions, including inherited entries.
-If the transfer fails, the original stays in place and the save reports an error. A symbolic link to an
-existing file stays in place. Only a dangling link can be replaced when resolution fails. A hard link to
-the old file keeps the old contents.
+If the transfer fails, the original stays in place and the save reports an error. An explicitly chosen
+symbolic link resolves to its target. A hard link to the old file keeps the old contents.
+
+`DocumentIO.withFixedDestinations` protects already resolved saves and generated slice and artboard names.
+It checks every output before the batch starts. The synchronous writers use the bound paths directly
+and reject links, including dangling links, when transferring metadata. A link substituted for an open
+document’s resolved entry or its containing folder causes Save to fail and leaves the edits unsaved.
 
 `StoredLayer.artboard` in `NativeDocument.swift` optionally stores a root group's rectangle and background. Its name and
 children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects

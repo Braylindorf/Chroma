@@ -107,6 +107,28 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func aFixedDestinationRejectsLinksIntroducedAfterPreflight(duringEncoding: Bool) throws {
+        try withIOTestDirectory { dir in
+            let files = FileManager.default
+            let url = dir.appending(path: "art.chroma"), other = dir.appending(path: "other.chroma")
+            let original = Data("original".utf8)
+            try original.write(to: other)
+            try DocumentIO.withFixedDestinations([url]) {
+                if !duringEncoding { try files.createSymbolicLink(at: url, withDestinationURL: other) }
+                #expect(throws: IOError.self) {
+                    try FileIO.atomically(to: url) { output in
+                        try output.write(contentsOf: Data("changed".utf8))
+                        if duringEncoding { try files.createSymbolicLink(at: url, withDestinationURL: other) }
+                    }
+                }
+            }
+            #expect(isLink(url))
+            #expect(try Data(contentsOf: other) == original)
+            #expect(try files.contentsOfDirectory(atPath: dir.path).count == 2)
+        }
+    }
+
     @Test func aFailedSaveKeepsTheFile() throws {
         try withIOTestDirectory { dir in
             let url = dir.appendingPathComponent("art.chroma")

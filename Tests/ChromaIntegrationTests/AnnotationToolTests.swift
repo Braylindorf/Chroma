@@ -11,6 +11,37 @@ import Testing
 /// samplers and slices, the Info panel's readings, Straighten Layer and Export Slices.
 @MainActor
 @Suite(.serialized) struct AnnotationToolTests {
+    @Test(arguments: [false, true])
+    func batchExportRefusesLinkedOutputsBeforeWritingAnyFile(artboards: Bool) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = root.appending(path: "Output")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let outside = root.appending(path: "Original.chroma")
+        var document = Document(size: .init(width: 8, height: 4))
+        try DocumentIO.writeNative(document, to: outside)
+        let original = try Data(contentsOf: outside)
+        let slices = [Slice(rect: IntRect(x: 0, y: 0, width: 4, height: 4), name: "Left"),
+                      Slice(rect: IntRect(x: 4, y: 0, width: 4, height: 4), name: "Right")]
+        if artboards {
+            document.layers = slices.map {
+                Layer.artboard($0.name ?? "", Artboard(rect: $0.rect, background: .white), children: [])
+            }
+        } else {
+            document.slices = slices
+        }
+        let batch: SliceExport.Batch = artboards ? .artboards : .slices
+        let format: ExportFormat = artboards ? .png : .tiff
+        let targets = batch.targets(document, baseName: "Mock", format: format, in: folder)
+        try #require(targets.count == 2)
+        try files.createSymbolicLink(at: targets[1], withDestinationURL: outside)
+        #expect(throws: IOError.self) { try batch.write(document, baseName: "Mock", format: format, to: folder) }
+        #expect(!files.fileExists(atPath: targets[0].path))
+        #expect(try files.destinationOfSymbolicLink(atPath: targets[1].path) == outside.path)
+        #expect(try Data(contentsOf: outside) == original)
+    }
+
     // MARK: Fixtures
 
     static func session(size: IntSize = IntSize(width: 120, height: 90), format: PixelFormat = .rgba8,

@@ -85,7 +85,29 @@ extension Data {
     }
 }
 
+extension DocumentIO {
+    /// An open document already names its resolved entry. A batch names entries in the chosen folder.
+    /// Check the whole batch before writing its first file, then keep that policy through the synchronous encoders.
+    package static func withFixedDestinations<T>(_ urls: [URL], write: () throws -> T) throws -> T {
+        for url in urls {
+            var info = stat()
+            if lstat(url.path, &info) == 0 {
+                guard info.st_mode & S_IFMT != S_IFLNK else { throw FileIO.linkError(url) }
+            } else if errno != ENOENT {
+                throw IOError.writeFailed("could not check the destination “\(url.lastPathComponent)”")
+            }
+        }
+        return try FileIO.$fixedDestinations.withValue(true, operation: write)
+    }
+}
+
 enum FileIO {
+    @TaskLocal fileprivate static var fixedDestinations = false
+
+    fileprivate static func linkError(_ url: URL) -> IOError {
+        .writeFailed("“\(url.lastPathComponent)” is now a symbolic link. Choose a different name or folder.")
+    }
+
     /// Cap allocations from a single raster or channel while allowing much larger sparse documents.
     static let maximumRasterBytes = 1 << 30
 
@@ -108,6 +130,7 @@ enum FileIO {
             throw IOError.writeFailed("could not read the existing file’s attributes")
         }
         if info.st_mode & S_IFMT == S_IFLNK {
+            if fixedDestinations { throw linkError(original) }
             // Resolution can fail when the target denies access. Only replace a genuinely dangling link.
             var target = stat()
             if stat(original.path, &target) != 0, errno == ENOENT { return }
@@ -163,9 +186,13 @@ enum FileIO {
     }
 
     static func atomically(to url: URL, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
-        // A link stays a link: its file is the one replaced.
-        let destination = url.resolvingSymlinksInPath()
+        // Never resolve a bound entry again, even if it became a link after the preflight.
+        let destination = fixedDestinations ? url : url.resolvingSymlinksInPath()
         let directory = destination.deletingLastPathComponent()
+        // A replacement link can also be an ancestor of an otherwise ordinary file.
+        if fixedDestinations, directory.resolvingSymlinksInPath().path != directory.standardizedFileURL.path {
+            throw IOError.writeFailed("the destination folder now points elsewhere. Choose a new location.")
+        }
         let temporary = directory.appendingPathComponent(temporaryPrefix + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         do {

@@ -215,7 +215,7 @@ public enum DocumentActions {
         let id: UUID
         let url: URL
         let format: SaveFormat
-        let destination: Task<(file: DocumentFile, key: SaveDestination?), Never>
+        let destination: Task<(url: URL, key: SaveDestination?), Never>
         let task: Task<Void, Never>
     }
     // Two windows may name the same file, and Save As can change one window's target.
@@ -299,19 +299,21 @@ public enum DocumentActions {
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let destination: Task<(file: DocumentFile, key: SaveDestination?), Never>
+        let destination: Task<(url: URL, key: SaveDestination?), Never>
         if let pending = sessionWrites[s.id], pending.url == url {
             destination = pending.destination
         } else {
+            let inPlace = s.fileURL?.path == url.path
             destination = Task.detached(priority: .userInitiated) {
-                let file = DocumentFile(url)
-                return (file, SaveDestination(file.url))
+                // Open and Save As bind a path once. Save must never follow a replacement link.
+                let target = inPlace ? url : DocumentFile(url).url
+                return (target, SaveDestination(target))
             }
         }
         let predecessors = Array(writes.values)
         let previousSession = sessionWrites[s.id]?.id
         let task = Task {
-            let (file, key) = await destination.value
+            let (target, key) = await destination.value
             for prior in predecessors {
                 let priorKey = await prior.destination.value.key
                 // If a provider cannot identify its volume, conservatively preserve submission order.
@@ -321,8 +323,13 @@ public enum DocumentActions {
             }
             let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    if let writer { try writer(doc, format, file.url) }
-                    else { try writeSnapshot(doc, format, file.url, labConversion: labConversion) }
+                    if let key, SaveDestination(target) != key {
+                        throw IOError.writeFailed("the destination folder changed. Choose a new location with Save As.")
+                    }
+                    try DocumentIO.withFixedDestinations([target]) {
+                        if let writer { try writer(doc, format, target) }
+                        else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
+                    }
                     return .success(())
                 } catch { return .failure(error) }
             }.value
@@ -331,8 +338,8 @@ public enum DocumentActions {
             s.isSaving = sessionWrites[s.id] != nil
             switch result {
             case .success:
-                s.markSaved(to: file.url, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
-                RecentDocuments.shared.add(file.url)
+                s.markSaved(to: target, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
+                RecentDocuments.shared.add(target)
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
             case .failure(let error):

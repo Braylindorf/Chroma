@@ -66,25 +66,25 @@ enum SliceExport {
             throw IOError.unsupportedFormat(reason)
         }
         guard formats.contains(format) else { throw IOError.unsupportedFormat("\(format.displayName) slice export") }
-        var written: [URL] = []
-        for (slice, url) in destinations(document.slices, baseName: baseName, format: format, in: folder) {
-            try Task.checkCancellation()
-            if exact {
-                let region = slice.rect.intersection(document.bounds)
-                let source = try Compositor.exportExactRegion(region, in: document)
-                var exactOptions = options
-                exactOptions.sixteenBit = true
-                try DocumentIO.exportExact16Composite(source, document: document, format: format, options: exactOptions, to: url)
-                written.append(url)
-                continue
+        let outputs = destinations(document.slices, baseName: baseName, format: format, in: folder)
+        return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
+            try outputs.map { slice, url in
+                try Task.checkCancellation()
+                if exact {
+                    let region = slice.rect.intersection(document.bounds)
+                    let source = try Compositor.exportExactRegion(region, in: document)
+                    var exactOptions = options
+                    exactOptions.sixteenBit = true
+                    try DocumentIO.exportExact16Composite(source, document: document, format: format, options: exactOptions, to: url)
+                    return url
+                }
+                var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)
+                cropped.colorSamplers = []
+                cropped.slices = []
+                try DocumentActions.exportDocument(cropped, format: format, options: options, to: url)
+                return url
             }
-            var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)
-            cropped.colorSamplers = []
-            cropped.slices = []
-            try DocumentActions.exportDocument(cropped, format: format, options: options, to: url)
-            written.append(url)
         }
-        return written
     }
 
     /// Asks for a folder and a format, then exports on a worker. Existing files are replaced only after asking.
@@ -141,7 +141,7 @@ enum SliceExport {
         panel.isAccessoryViewDisclosed = true
         let baseName = (s.displayName as NSString).deletingPathExtension
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let folder = panel.url else { return }
+            guard response == .OK, let folder = panel.url?.resolvingSymlinksInPath() else { return }
             guard formats.indices.contains(popup.indexOfSelectedItem) else { return }
             let format = formats[popup.indexOfSelectedItem]
             s.endPendingToolEdits()

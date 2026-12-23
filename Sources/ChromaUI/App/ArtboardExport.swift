@@ -34,17 +34,20 @@ enum ArtboardExport {
         if let reason = unavailableReason(in: document) ?? format.unavailableReason(in: document.colorMode) {
             throw IOError.unsupportedFormat(reason)
         }
-        return try destinations(document, baseName: baseName, format: format, in: folder).map { id, url in
-            try Task.checkCancellation()
-            let composite = try Compositor.exportArtboard(id, in: document)
-            if document.exact16BitEditingUnavailableReason != nil {
-                var exactOptions = options
-                exactOptions.sixteenBit = true
-                try DocumentIO.exportExact16Composite(composite, document: document, format: format, options: exactOptions, to: url)
-            } else {
-                try DocumentIO.export(document: document, composite: composite, format: format, options: options, to: url)
+        let outputs = destinations(document, baseName: baseName, format: format, in: folder)
+        return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
+            try outputs.map { id, url in
+                try Task.checkCancellation()
+                let composite = try Compositor.exportArtboard(id, in: document)
+                if document.exact16BitEditingUnavailableReason != nil {
+                    var exactOptions = options
+                    exactOptions.sixteenBit = true
+                    try DocumentIO.exportExact16Composite(composite, document: document, format: format, options: exactOptions, to: url)
+                } else {
+                    try DocumentIO.export(document: document, composite: composite, format: format, options: options, to: url)
+                }
+                return url
             }
-            return url
         }
     }
 }
