@@ -483,9 +483,10 @@ import Testing
         let before = try #require(session.document.activeLayer?.mask)
         session.runAdjustment(.levels)
         try await host(session) { window in
-            #expect(session.isPreviewing)
-            #expect(await press(.ok, in: window))
-            #expect(session.activeDialog == nil)
+            try #require(await eventually(within: 5, step: spin) { session.isPreviewing })
+            try #require(send(.ok, to: window))
+            // OK can finish asynchronously when the preview worker is still running.
+            try #require(await eventually(within: 5, step: spin) { session.activeDialog == nil && !session.isPreviewing })
             #expect(session.history.entries.count == 1)
             #expect(session.document.activeLayer?.mask?.revision == before.revision)
         }
