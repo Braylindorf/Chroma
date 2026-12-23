@@ -2,6 +2,7 @@ import AppKit
 import ChromaCore
 import ChromaTools
 @testable import ChromaUI
+import SwiftUI
 import Testing
 
 /// Magic Wand clicks, Grow and Similar are matched after the event or command returns. What the person does next comes
@@ -78,6 +79,94 @@ import Testing
         session.undo()
         #expect(session.document.selection?.bounds == red)
         #expect(session.document.activeLayer?.raster?.pixel(atDocument: edge) == SIMD4(0, 0, 1, 1))
+        session.undo()
+        #expect(session.document.selection?.bounds == IntRect(x: 10, y: 10, width: 5, height: 5))
+    }
+
+    @Test(arguments: [false, true])
+    func freeTransformKeepsTheMatchedBox(similar: Bool) async throws {
+        let session = session()
+        session.setActiveTool(.move)
+        session.growSelection(similar: similar)
+        try #require(session.tool(for: .magicWand).hasPendingState)
+        session.beginLayerTransform()
+        let readout = try #require(SelectionTools.transformReadout(session))
+        #expect(readout.numbers.x == 250 && readout.numbers.y == 400)
+        await settle(session)
+        _ = session.activeTool.overlay(session)
+        let box = try #require(readout.box)
+        SelectionTools.enterTransformNumber(251, for: .x, box: box, in: session)
+        session.activeTool.commitPending(session)
+        #expect(session.document.selection?.bounds == IntRect(x: 1, y: 0, width: 500, height: 800))
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", similar ? "Similar" : "Grow", "Free Transform"])
+        session.undo()
+        #expect(session.document.selection?.bounds == red)
+        session.undo()
+        #expect(session.document.selection?.bounds == IntRect(x: 10, y: 10, width: 5, height: 5))
+    }
+
+    @Test(arguments: [false, true])
+    func addLayerMaskUsesTheFirstWandClick(contextMenu: Bool) throws {
+        let session = session()
+        session.deselect()
+        session.setActiveTool(.magicWand)
+        let id = try #require(session.document.activeLayerID)
+        let panel = HostedPanel(LayersPanel().environment(session).environment(session.app), size: CGSize(width: 340, height: 420))
+        defer { panel.close() }
+        let row = try #require(session.layerRows.row(id))
+        let menu = LayerMenus.layer(row, session: session, rename: {})
+        click(300, in: session)
+        try #require(session.activeTool.hasPendingState)
+        if contextMenu {
+            let item = try #require(menu.item(withTitle: "Add Layer Mask"))
+            menu.performActionForItem(at: menu.index(of: item))
+        } else {
+            try #require(panel.press("Add layer mask"))
+        }
+        let mask = try #require(session.document.layer(id)?.mask)
+        #expect(mask.buffer[300, 400] == 255)
+        #expect(mask.buffer[900, 400] == 0)
+        session.undo()
+        #expect(session.document.layer(id)?.mask == nil)
+        #expect(session.document.selection?.bounds == red)
+        session.undo()
+        #expect(session.document.selection == nil)
+    }
+
+    @Test func addLayerMaskFallsBackToRevealAllAndHonorsExplicitChoices() throws {
+        let session = session()
+        let id = try #require(session.document.activeLayerID)
+        session.deselect()
+        let row = try #require(session.layerRows.row(id))
+        let menu = LayerMenus.layer(row, session: session, rename: {})
+        let item = try #require(menu.item(withTitle: "Add Layer Mask"))
+        menu.performActionForItem(at: menu.index(of: item))
+        #expect(session.document.layer(id)?.mask?.buffer[900, 400] == 255)
+        session.undo()
+        session.setActiveTool(.magicWand)
+        click(300, in: session)
+        try #require(session.activeTool.hasPendingState)
+        session.addMask(id, .revealAll)
+        #expect(session.document.selection?.bounds == red)
+        #expect(session.document.layer(id)?.mask?.buffer[900, 400] == 255)
+    }
+
+    @Test(arguments: [false, true])
+    func expandModifiesTheMatchedSelection(similar: Bool) throws {
+        let session = session()
+        let request = DialogRequest.modifySelection(.expand)
+        // Host before the match so drawing the sheet cannot give the worker time to publish.
+        let panel = HostedPanel(DialogHost(request: request).environment(session).environment(session.app),
+                                size: CGSize(width: 340, height: 240))
+        defer { panel.close() }
+        session.growSelection(similar: similar)
+        try #require(session.tool(for: .magicWand).hasPendingState)
+        session.activeDialog = request
+        try #require(panel.press("OK"))
+        #expect(session.document.selection?.bounds == IntRect(x: 0, y: 0, width: 502, height: 800))
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", similar ? "Similar" : "Grow", "Expand Selection"])
+        session.undo()
+        #expect(session.document.selection?.bounds == red)
         session.undo()
         #expect(session.document.selection?.bounds == IntRect(x: 10, y: 10, width: 5, height: 5))
     }

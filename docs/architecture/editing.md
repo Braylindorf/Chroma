@@ -396,6 +396,10 @@ Rules that follow:
   `ctx.structureRevision` with the snapshot and treat a different value as stale.
 - A new command goes through `perform` or one of the no-history helpers. A session operation that must
   commit by hand (as several in `Panels/EditorSession+*.swift` do) calls `endPendingToolEdits()` first.
+- Finish pending edits before reading the selection for a command. Modify Selection does this before
+  computing the new mask. Both Layers panel actions pass `.revealSelection` to `addMask`, which reveals
+  the whole layer if no selection remains. Free Transform calls `SelectionTools.finishMatches` before
+  checking the layer target so a mode change can keep the current transform box open.
 - A new kind of pending work joins the existing boundary: implement `resolvePendingPaint` or
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
 

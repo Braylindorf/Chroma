@@ -314,6 +314,8 @@ public extension EditorSession {
             PathTools.beginTransform(with: activeToolID, mode: mode, in: self)
             return
         }
+        // Grow or Similar can be running with Move already active. Keep an open transform when changing modes.
+        SelectionTools.finishMatches(in: self)
         if let reason = SelectionTools.layerTransformReason(in: document, mode: mode) {
             showMessage(reason)
             return

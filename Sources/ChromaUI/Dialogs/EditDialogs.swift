@@ -253,6 +253,7 @@ struct ModifySelectionDialog: View {
     }
 
     private func ok() {
+        session.endPendingToolEdits()
         guard let sel = session.document.selection else { return }
         let a = amount ?? defaultAmount
         let out: Selection = switch kind {

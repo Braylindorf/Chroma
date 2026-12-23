@@ -494,9 +494,14 @@ public extension EditorSession {
                 case .revealAll: l.mask = LayerMask(size: size, fill: 255)
                 case .hideAll: l.mask = LayerMask(size: size, fill: 0)
                 case .revealSelection:
-                    var m = LayerMask(size: size, fill: 0)
-                    if let s = sel { m.buffer = s.mask } else { m = LayerMask(size: size, fill: 255) }
-                    l.mask = m
+                    // Add Layer Mask reveals everything only when the finished selection is empty.
+                    if let sel {
+                        var mask = LayerMask(size: .zero, fill: 0)
+                        mask.buffer = sel.mask
+                        l.mask = mask
+                    } else {
+                        l.mask = LayerMask(size: size, fill: 255)
+                    }
                 case .hideSelection:
                     var m = LayerMask(size: size, fill: 255)
                     if let s = sel { m.buffer = s.mask.inverted() }

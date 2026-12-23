@@ -119,6 +119,7 @@ public enum SelectionTools {
     /// Opens the transform bounds or changes how the next drag manipulates the open bounds.
     public static func beginFreeTransform(_ ctx: any ToolContext, mode: TransformMode?) {
         ctx.finishReleasedPaint()
+        finishMatches(in: ctx)
         if let reason = layerTransformReason(in: ctx.document, mode: mode) {
             ctx.showMessage(reason)
             return
