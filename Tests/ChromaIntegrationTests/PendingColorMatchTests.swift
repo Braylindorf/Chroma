@@ -63,6 +63,25 @@ import Testing
         #expect(session.document.activeLayer?.raster?.pixel(atDocument: IntPoint(x: 300, y: 400)) != SIMD4(1, 0, 0, 1))
     }
 
+    @Test(arguments: [false, true])
+    func aNudgeMovesTheMatchedPixelsAndUndoesSeparately(similar: Bool) throws {
+        let session = session()
+        session.setActiveTool(.move)
+        session.growSelection(similar: similar)
+        try #require(session.tool(for: .magicWand).hasPendingState)
+        #expect(session.activeTool.keyDown(.right, modifiers: [], session))
+        #expect(!session.tool(for: .magicWand).hasPendingState)
+        #expect(session.document.selection?.bounds == IntRect(x: 1, y: 0, width: 500, height: 800))
+        #expect(session.history.entries.map(\.name) == ["Open", "Select", similar ? "Similar" : "Grow", "Move"])
+        let edge = IntPoint(x: 500, y: 400)
+        #expect(session.document.activeLayer?.raster?.pixel(atDocument: edge) == SIMD4(1, 0, 0, 1))
+        session.undo()
+        #expect(session.document.selection?.bounds == red)
+        #expect(session.document.activeLayer?.raster?.pixel(atDocument: edge) == SIMD4(0, 0, 1, 1))
+        session.undo()
+        #expect(session.document.selection?.bounds == IntRect(x: 10, y: 10, width: 5, height: 5))
+    }
+
     private func click(_ x: Double, _ modifiers: ToolModifiers = [], in session: EditorSession) {
         session.activeTool.mouseDown(ToolEvent(location: CGPoint(x: x, y: 400), modifiers: modifiers), session)
     }

@@ -480,7 +480,8 @@ The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the sa
 always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
 Hidden ink under zero alpha does not count as a hit or extend snap bounds.
 
-Move and arrow-key nudges share integral placement across modes. An integer translation copies only
+Move drags and arrow-key nudges finish pending color matches before reading the selection.
+They share integral placement across modes. An integer translation copies only
 the visible rows within the shifted selection bounds. Other transforms resample coverage.
 In native CMYK, whole-layer moves
 change raster offsets and linked mask placement while retaining the same plate storage. A selected-ink

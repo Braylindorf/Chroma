@@ -212,6 +212,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         }
         guard !hasPendingState else { return false }
         guard let delta = key.nudgeDelta(modifiers: modifiers) else { return false }
+        // Grow and Similar can still be matching while Move is active. A nudge needs the same selection as a drag.
+        SelectionTools.finishMatches(in: ctx)
         if ctx.document.inkFormat != nil { ctx.finishReleasedPaint() }
         if var gesture = makeMove(ctx, from: .zero, snapping: false) {
             gesture.delta = gesture.clamped(delta)
