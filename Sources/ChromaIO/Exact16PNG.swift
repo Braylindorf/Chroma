@@ -176,14 +176,18 @@ enum Exact16PNG {
         try output(chunk("IEND", Data()))
     }
 
-    /// Consume each composite band once. Scratch holds converted rows while opacity is resolved.
-    static func write(_ source: any CompositeBandSource, layout: RasterExportLayout,
-                      profile: Data?, resolution: Double, xmpPacket: Data? = nil, to url: URL) throws {
-        let size = source.size
+    static func checkSize(_ size: IntSize) throws {
         guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else {
             throw IOError.writeFailed("invalid 16-bit PNG dimensions")
         }
         _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 8)
+    }
+
+    /// Consume each composite band once. Scratch holds converted rows while opacity is resolved.
+    static func write(_ source: any CompositeBandSource, layout: RasterExportLayout,
+                      profile: Data?, resolution: Double, xmpPacket: Data? = nil, to url: URL) throws {
+        let size = source.size
+        try checkSize(size)
         let rowBytes = layout.rowBytes(size.width)
         let colors = layout.colorChannels
         try FileIO.withScratch { scratch in

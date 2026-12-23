@@ -189,7 +189,9 @@ or target raster’s format.
   edited Gray pixels through the working profile before encoding. The deterministic references
   check word-mask and raster outputs within one UInt16 code.
 - `ImageOps.maximumSide` limits each document side to 300,000 pixels. Rotate Canvas, Crop and Perspective Crop
-  check the output dimensions before mapping pixels. Image Size, Canvas Size and New Document also use
+  check the output dimensions before mapping pixels. Image ▸ Crop checks the selection bounds after
+  pending edits finish and reports a refusal without changing the view or undo history.
+  Image Size, Canvas Size and New Document also use
   `DocumentSizeLimit` to ensure one flat copy fits in memory. Image Size and Canvas Size may keep or
   shrink a side already over the limit. The dialogs disable OK with the reason, and the session and
   `AppModel.createDocument` check again.

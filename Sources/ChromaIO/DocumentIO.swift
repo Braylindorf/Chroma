@@ -41,6 +41,13 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         return nil
     }
 
+    /// Check the writer's output dimensions before any slice in a batch replaces a file.
+    package func validateSliceSize(_ input: IntSize, options: ExportOptions) throws {
+        let size = try ScaledExportBands.outputSize(input, scale: options.scale)
+        if self == .tiff { try TIFFStripWriter.checkSize(size) }
+        if self == .png && options.sixteenBit { try Exact16PNG.checkSize(size) }
+    }
+
     /// Why the export dialog fixes the color metadata setting.
     package func profileReason(in mode: ColorMode) -> String? {
         if self == .chroma { return "\(displayName) always keeps the document's color profile." }

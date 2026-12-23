@@ -5,6 +5,34 @@ import ChromaCore
 import Testing
 
 @MainActor @Suite(.serialized) struct CropOptionsTests {
+    @Test(arguments: [300_000, 300_002])
+    func cropToSelectionChecksTheLimitBeforeChangingHistory(width: Int) throws {
+        let size = IntSize(width: 300_004, height: 2)
+        let rect = IntRect(x: 1, y: 0, width: width, height: 1)
+        var document = Document(size: size, background: nil)
+        document.selection = Selection(rect: rect, canvas: size)
+        let session = makeSession(document)
+        session.newLayer()
+        session.undo()
+        try #require(session.history.canRedo && !session.isDirty)
+        let view = session.viewport
+        session.cropToSelection()
+        if width == 300_000 {
+            #expect(session.document.size == rect.size)
+            #expect(session.history.entries.last?.name == "Crop")
+            #expect(!session.history.canRedo)
+            session.undo()
+        } else {
+            #expect(session.statusMessage?.contains(300_000.formatted()) == true)
+            #expect(session.viewport == view)
+            let canRedo = session.history.canRedo
+            #expect(canRedo)
+        }
+        #expect(session.document.size == size)
+        #expect(session.document.selection?.bounds == rect)
+        #expect(!session.isDirty)
+    }
+
     @Test func oversizedRotationExplainsTheLimitWithoutCommitting() {
         let size = IntSize(width: 220_000, height: 220_000)
         let session = makeSession(Document(size: size, background: nil))

@@ -162,9 +162,15 @@ public enum ImageOps {
                interpolation: .nearestNeighbor)
     }
 
+    /// Check before recording a history step or exporting a cropped copy. A refused crop returns the input.
+    package static func cropSizeRefusal(_ size: IntSize) -> String? {
+        if size.isEmpty { return "The crop frame is too small." }
+        return fitsCanvas(size) ? nil : CanvasSizeError().localizedDescription
+    }
+
     /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
     public static func crop(_ doc: Document, to rect: IntRect, deletePixels: Bool = true) -> Document {
-        guard fitsCanvas(rect.size) else { return doc }
+        guard cropSizeRefusal(rect.size) == nil else { return doc }
         return cropFrame(doc, to: rect, deletePixels: deletePixels)
     }
 

@@ -66,6 +66,13 @@ enum SliceExport {
             throw IOError.unsupportedFormat(reason)
         }
         guard formats.contains(format) else { throw IOError.unsupportedFormat("\(format.displayName) slice export") }
+        var options = options
+        if exact { options.sixteenBit = true }
+        // A refused crop returns the original canvas. Check the entire batch before replacing any file.
+        for slice in document.slices {
+            if let reason = ImageOps.cropSizeRefusal(slice.rect.size) { throw IOError.writeFailed(reason) }
+            try format.validateSliceSize(slice.rect.size, options: options)
+        }
         let outputs = destinations(document.slices, baseName: baseName, format: format, in: folder)
         return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
             try outputs.map { slice, url in
@@ -73,9 +80,7 @@ enum SliceExport {
                 if exact {
                     let region = slice.rect.intersection(document.bounds)
                     let source = try Compositor.exportExactRegion(region, in: document)
-                    var exactOptions = options
-                    exactOptions.sixteenBit = true
-                    try DocumentIO.exportExact16Composite(source, document: document, format: format, options: exactOptions, to: url)
+                    try DocumentIO.exportExact16Composite(source, document: document, format: format, options: options, to: url)
                     return url
                 }
                 var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)

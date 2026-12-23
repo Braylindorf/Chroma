@@ -689,6 +689,25 @@ import Testing
         return url
     }
 
+    @Test(arguments: [100_001, 300_002], [ExportFormat.tiff, .png])
+    func oversizedSliceCannotExportTheWholeCanvasOrReplaceEarlierFiles(width: Int, format: ExportFormat) throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var doc = Document(size: IntSize(width: 300_004, height: 2), background: nil)
+        doc.slices = [Slice(rect: IntRect(x: 0, y: 0, width: 1, height: 1), name: "First"),
+                      Slice(rect: IntRect(x: 1, y: 0, width: width, height: 1), name: "Wide")]
+        let first = folder.appending(path: "Doc-First." + format.fileExtension)
+        let original = Data("previous export".utf8)
+        try original.write(to: first)
+        var options = ExportOptions()
+        options.sixteenBit = true
+        #expect(throws: IOError.self) {
+            try SliceExport.write(doc, baseName: "Doc", format: format, options: options, to: folder)
+        }
+        #expect(try Data(contentsOf: first) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [first.lastPathComponent])
+    }
+
     @Test(arguments: [ExportFormat.png, .jpeg])
     func exportSlicesWritesEachSliceOfTheFlattenedImage(_ format: ExportFormat) throws {
         var doc = Document(size: IntSize(width: 60, height: 40), background: RGBA(r: 1, g: 0, b: 0, a: 1))

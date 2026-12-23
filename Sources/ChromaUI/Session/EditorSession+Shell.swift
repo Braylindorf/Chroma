@@ -373,6 +373,7 @@ public extension EditorSession {
         endPreviewIfNeeded()
         endPendingToolEdits()
         guard let r = document.selection?.bounds else { showMessage("Make a selection first."); return }
+        if let reason = ImageOps.cropSizeRefusal(r.size) { showMessage(reason); return }
         let delete = options.selection.deleteCroppedPixels
         transformDocument("Crop", exactPermutation: true, operation: .crop) { ImageOps.crop($0, to: r, deletePixels: delete) }
         fitOnScreen(animated: false)
