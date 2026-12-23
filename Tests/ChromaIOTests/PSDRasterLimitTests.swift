@@ -5,6 +5,25 @@ import Testing
 
 /// The writer and the reader hold a layer to the same size, so a saved file always opens again.
 @Suite struct PSDRasterLimitTests {
+    @Test func excessiveGroupDepthCannotReplaceAReadablePSD() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("groups.psd")
+            let size = IntSize(width: 1, height: 1)
+            let image = PixelBuffer(width: 1, height: 1, fill: .white)
+            var layer = Layer.pixels("Content", buffer: image)
+            for _ in 0..<255 { layer = .group("Group", children: [layer]) }
+            try DocumentIO.writePSD(Document(size: size, layers: [layer]), flattened: image, to: url)
+            let original = try Data(contentsOf: url)
+            let restored = try DocumentIO.read(from: url)
+            #expect(restored.layerTree.map(\.depth) == Array(0...255))
+            #expect(restored.allLayers.last?.name == "Content")
+            let deeper = Document(size: size, layers: [.group("Outer", children: [layer])])
+            #expect(throws: IOError.self) { try DocumentIO.writePSD(deeper, flattened: image, to: url) }
+            #expect(try Data(contentsOf: url) == original)
+            _ = try DocumentIO.read(from: url)
+        }
+    }
+
     /// A layer that covers `size` with two painted pixels, one in each far corner.
     private func document(layer size: IntSize, depth: BitDepth) -> Document {
         let format = ColorMode.rgb.pixelFormat(for: depth)

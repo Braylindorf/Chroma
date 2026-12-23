@@ -2,6 +2,8 @@ import ChromaCore
 import Foundation
 
 enum PSDStructure {
+    static let maximumGroupDepth = 255
+
     static let keys = [
         "pass", "norm", "diss", "dark", "mul ", "idiv", "lbrn", "dkCl",
         "lite", "scrn", "div ", "lddg", "lgCl", "over", "sLit", "hLit", "vLit",

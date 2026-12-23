@@ -481,6 +481,7 @@ public enum DocumentActions {
     nonisolated private static func encodeDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
                                                    to url: URL) throws {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
+        if format == .psd { try DocumentIO.validatePSDGroupDepth(document) }
         if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
             return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
         }

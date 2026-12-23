@@ -519,7 +519,10 @@ enum PSDReader {
         for (divider, var layer, artboard) in decoded {
             switch divider {
             case 3:
-                guard stack.count < 256 else { throw IOError.corrupt("PSD groups are nested too deeply") }
+                // The initial stack entry represents the document, outside any group.
+                guard stack.count - 1 < PSDStructure.maximumGroupDepth else {
+                    throw IOError.corrupt("PSD groups are nested too deeply")
+                }
                 stack.append([])
             case 1, 2:
                 if stack.count > 1, let children = stack.popLast(), case .group(var group) = layer.content {

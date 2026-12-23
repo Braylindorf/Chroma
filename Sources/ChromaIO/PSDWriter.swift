@@ -194,6 +194,7 @@ enum PSDWriter {
     }
 
     private static func validate(_ document: Document, compositeSize: IntSize) throws {
+        try DocumentIO.validatePSDGroupDepth(document)
         let size = document.size
         guard compositeSize == size, (1...300_000).contains(size.width), (1...300_000).contains(size.height) else {
             throw IOError.writeFailed("PSD export requires a matching composite and dimensions from 1 to 300,000 pixels")
@@ -210,7 +211,7 @@ enum PSDWriter {
         }
         let layout = try PSDColorLayout(document: document, options: options)
         let depth = layout.depth
-        if depth != 16, document.allLayers.contains(where: { $0.mask?.is16Bit == true }) {
+        if depth != 16, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
             throw IOError.writeFailed("Export at 16 bits to retain the layer mask words.")
         }
         if document.pixelFormat == .rgba16u || document.containsExact16BitRasters {
@@ -313,9 +314,19 @@ enum PSDWriter {
         }
     }
 
-    private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool, root: Bool = true,
+    private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool,
                                       patterns: inout PSDPatterns.Writer, into records: inout [Record]) throws {
-        for original in layers {
+        // PSD stores each group's divider after its children. Keep the pending records off the
+        // thread stack so even the deepest readable group can be written on a worker.
+        var parents: [(siblings: ArraySlice<Layer>, divider: Record)] = []
+        var remaining = layers[...]
+        while true {
+            guard let original = remaining.popFirst() else {
+                guard let parent = parents.popLast() else { break }
+                records.append(parent.divider)
+                remaining = parent.siblings
+                continue
+            }
             var layer = original
             let patternDescriptor: Data?
             if case .patternFill(let fill) = layer.content {
@@ -363,16 +374,16 @@ enum PSDWriter {
             if case .group(let group) = layer.content {
                 let end = Layer.pixels("</Layer group>")
                 records.append(try record(end, layout: layout, large: large, divider: 3))
-                try appendRecords(group.children, canvas: canvas, layout: layout, large: large, root: false, patterns: &patterns, into: &records)
                 let divider: UInt32 = group.isExpanded ? 1 : 2
-                if root, layout.mode != .cmyk, let board = group.artboard, board.isValid {
-                    var isolated = layer
-                    if isolated.blendMode == .passThrough { isolated.blendMode = .normal }
-                    let block = PSDArtboardDescriptor.write(board, layout: layout)
-                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)] + vectorBlocks, stylePattern: stylePattern))
-                } else {
-                    records.append(try record(layer, layout: layout, large: large, divider: divider, blocks: vectorBlocks, stylePattern: stylePattern))
+                var groupBlocks = vectorBlocks
+                if parents.isEmpty, layout.mode != .cmyk, let board = group.artboard, board.isValid {
+                    if layer.blendMode == .passThrough { layer.blendMode = .normal }
+                    groupBlocks.insert(("artb", PSDArtboardDescriptor.write(board, layout: layout)), at: 0)
                 }
+                let opening = try record(layer, layout: layout, large: large, divider: divider,
+                                         blocks: groupBlocks, stylePattern: stylePattern)
+                parents.append((remaining, opening))
+                remaining = group.children[...]
             } else {
                 let bounds: IntRect
                 var solid: RGBA?

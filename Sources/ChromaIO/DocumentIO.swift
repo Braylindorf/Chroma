@@ -264,6 +264,14 @@ public enum DocumentIO {
         try NativeDocument.write(copy, flattened: flattened, workingPreview: workingPreview, to: url)
     }
 
+    /// Check before compositing as well as at the writer boundary. Bitmap stores no group records.
+    package static func validatePSDGroupDepth(_ document: Document) throws {
+        guard document.colorMode != .bitmap else { return }
+        for (layer, depth) in document.layerTree where depth >= PSDStructure.maximumGroupDepth && layer.children != nil {
+            throw IOError.writeFailed("Chroma can reopen a PSD with at most \(PSDStructure.maximumGroupDepth) nested groups.")
+        }
+    }
+
     /// Writes a layered 8-bit PSD. `flattened` is the document composite.
     public static func writePSD(_ document: Document, flattened: PixelBuffer, to url: URL) throws {
         try writePSD(document, flattened: flattened, options: ExportOptions(), to: url)
