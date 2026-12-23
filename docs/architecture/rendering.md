@@ -68,6 +68,8 @@ geometry once per gesture. It adds ink outside the stored cache to display damag
 chunks in the destination grid. Raster layers, lifted selections and the 16-bit vector caches a commit resamples
 (`VectorGeometry.redraws`) use immutable preview sources. When the commit permutes stored vector pixels,
 `TransformPreview.drawingAffine` skips redrawing geometry so half-pixel edges stay on the same samples.
+At full resolution, a stored vector plane too large for the source budget is sampled one visible chunk
+at a time. The inverse permutation gives the source crop, which needs no mipmaps or filtering halo.
 Linked patterns still follow `vectorAffine`. Large layer sets share a source-texture budget and can use a coarser
 viewport grid during the preview. The canvas presents the entire sample and its handles together and
 returns to the requested viewport grid after commit or cancel.

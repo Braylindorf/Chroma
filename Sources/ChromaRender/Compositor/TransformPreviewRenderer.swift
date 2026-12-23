@@ -82,6 +82,15 @@ final class TransformPreviewRenderer {
             let plane: CompositePlane
             if let drawn = try drawVector(preview, vector: cached.vector, region: occupied, grid: grid, context: context) {
                 plane = drawn
+            } else if grid == .full, preview.preservesVectorPixels, let affine = preview.vectorAffine,
+                      Self.sourceGrid(for: IntRect(size: source.bounds.size), areaLimit: sourceAreaLimit) != .full {
+                // An exact flip or turn needs only the pixels behind this chunk. Reducing the whole
+                // layer to fit the source budget would average adjacent rows before the permutation.
+                let crop = IntRect(enclosing: occupied.cgRect.applying(affine.inverted())).intersection(source.bounds)
+                let piece = try assemble(source.raster, rect: crop, context: context, command: command,
+                                         pyramid: pyramid, mipmapped: false)
+                plane = try warp(piece, using: preview, region: occupied, grid: grid, context: context,
+                                 command: command, net: &cached.rasterNet)
             } else {
                 if cached.raster == nil {
                     cached.raster = try assemble(source.raster, rect: source.bounds, context: context,
@@ -218,14 +227,14 @@ final class TransformPreviewRenderer {
     }
 
     private func assemble(_ raster: RasterContent, rect: IntRect, context: MetalContext, command: FrameCommand,
-                          pyramid: LayerPyramid) throws -> Source {
+                          pyramid: LayerPyramid, mipmapped: Bool = true) throws -> Source {
         let local = IntRect(size: rect.size)
         let grid = Self.sourceGrid(for: local, areaLimit: sourceAreaLimit)
         let region = grid.covering(local)
         guard max(region.width, region.height) <= Compositor.textureLimit else {
             throw RenderError.canvasSize(region.size, limit: Compositor.textureLimit)
         }
-        let texture = try context.makeCompositeTexture(region.size, storage: .private, mipmapped: true,
+        let texture = try context.makeCompositeTexture(region.size, storage: .private, mipmapped: mipmapped,
                                                        forDisplay: command.usesMetal4)
         let plane = CompositePlane(texture: texture, origin: region.origin,
                                   residency: context.registerDisplayResource(texture))

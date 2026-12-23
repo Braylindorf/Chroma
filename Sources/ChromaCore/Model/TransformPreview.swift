@@ -41,7 +41,7 @@ public struct TransformPreview: Sendable {
     /// Document-space transform for vector geometry and linked patterns.
     public let vectorAffine: CGAffineTransform?
     /// A flip can move a linked pattern while the layer itself keeps its stored pixels.
-    private let preservesVectorPixels: Bool
+    package let preservesVectorPixels: Bool
     package var drawingAffine: CGAffineTransform? { preservesVectorPixels ? nil : vectorAffine }
     public private(set) var bounds: IntRect
     public let linkedMaskBounds: IntRect?
