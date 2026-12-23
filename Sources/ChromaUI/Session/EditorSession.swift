@@ -737,6 +737,7 @@ public final class EditorSession: Identifiable, ToolContext {
         SelectionTools.finishMatches(in: self)
         // Disclosure changes the structure revision that queued selections check before publishing.
         releasedSelectionTool?.resolvePendingBeforeCommand(removing: [], self)
+        SelectionTools.finishSubmittedCrop(in: self)
         func update(_ doc: inout Document) {
             doc.updateLayer(id) { layer in
                 if case .group(var group) = layer.content { group.isExpanded = expanded; layer.content = .group(group) }

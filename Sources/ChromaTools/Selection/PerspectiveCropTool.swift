@@ -112,6 +112,11 @@ final class PerspectiveCropTool: Tool {
     func resolvePendingBeforeCommand(removing _: Set<LayerID>, _ ctx: any ToolContext) { finishReleased(ctx) }
     func deactivate(_ ctx: any ToolContext) { finishReleased(ctx) }
 
+    /// Disclosure changes the checkpoint. Keep a frame the user has not submitted yet.
+    func finishSubmittedCrop(_ ctx: any ToolContext) {
+        if let job { job.wait(); publish(job, ctx) }
+    }
+
     func cancelPending(_ ctx: any ToolContext) {
         job?.cancel()
         job = nil
@@ -183,7 +188,7 @@ final class PerspectiveCropTool: Tool {
     }
 
     private func finishReleased(_ ctx: any ToolContext) {
-        if let job { job.wait(); publish(job, ctx) }
+        finishSubmittedCrop(ctx)
         resetFrame()
         ctx.invalidateOverlay()
     }

@@ -3,6 +3,10 @@ import CoreGraphics
 
 @MainActor
 public enum SelectionTools {
+    package static func finishSubmittedCrop(in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .perspectiveCrop) as? PerspectiveCropTool)?.finishSubmittedCrop(ctx)
+    }
+
     /// Creates a tool in the selection, transform, crop, or navigation family.
     public static func make(_ id: ToolID) -> (any Tool)? {
         switch id {

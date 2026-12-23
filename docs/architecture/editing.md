@@ -1067,6 +1067,7 @@ notice. Perspective Crop supports Float32 rasters. Native CMYK is gated because 
 resample the ink plates.
 Ordinary commands discard a frame that has not been submitted with Return. Commands and tool switches
 finish an already submitted crop before acting, and Undo and Redo cancel a crop still pending on the worker.
+Expanding or collapsing a group finishes a submitted crop and preserves an unsubmitted frame.
 
 ## History
 
