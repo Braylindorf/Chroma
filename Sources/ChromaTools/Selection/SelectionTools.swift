@@ -46,12 +46,10 @@ public enum SelectionTools {
         (ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool)?.finishReleased(undoing: undoing, ctx)
     }
 
-    /// Interrupts Grow or Similar while another tool is active.
+    /// Cancels the newest Magic Wand click, Grow or Similar, even while another tool is active.
     @discardableResult
     public static func cancelMatch(in ctx: any ToolContext) -> Bool {
-        guard let tool = ctx.pendingTool(for: .magicWand), tool.hasPendingState else { return false }
-        tool.cancelPending(ctx)
-        return true
+        ctx.pendingTool(for: .magicWand)?.keyDown(.escape, modifiers: [], ctx) ?? false
     }
 
     /// Interrupts foreground analysis, including Select Subject while another tool is active.

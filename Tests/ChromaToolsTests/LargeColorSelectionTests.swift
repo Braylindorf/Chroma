@@ -48,6 +48,20 @@ import Testing
         #expect(ctx.document.selection?.coverage(1050, 350) == (contiguous ? 0 : 1))
     }
 
+    @Test func escapeKeepsEarlierMatchesInOrder() async throws {
+        let ctx = context()
+        let wand = ctx.tool(for: .magicWand)
+        ctx.document.selection = Selection(rect: IntRect(x: 10, y: 10, width: 5, height: 5), canvas: size)
+        SelectionTools.matchSelection(similar: false, in: ctx)
+        wand.mouseDown(pointer(800, 20, .shift), ctx)
+        wand.mouseDown(pointer(1050, 350, .shift), ctx)
+        #expect(wand.keyDown(.escape, modifiers: [], ctx))
+        try await wait(for: wand)
+        #expect(ctx.commits == ["Grow", "Magic Wand"])
+        #expect(ctx.document.selection?.coverage(20, 20) == 1 && ctx.document.selection?.coverage(800, 20) == 1)
+        #expect(ctx.document.selection?.coverage(1050, 350) == 0)
+    }
+
     @Test func aCommandSeesTheClickAndEscapeDropsIt() {
         let ctx = context()
         let wand = ctx.tool(for: .magicWand)

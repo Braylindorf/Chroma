@@ -44,7 +44,7 @@ final class WandTool: Tool {
 
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         guard key == .escape, hasPendingState else { return false }
-        cancelPending(ctx)
+        edits.cancelLatest()
         return true
     }
 

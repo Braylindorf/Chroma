@@ -109,6 +109,11 @@ final class SelectionEditQueue<Preview> {
 
     func matches(_ ctx: any ToolContext) -> Bool { checkpoint == SelectionCheckpoint(ctx) }
 
+    /// Escape drops one edit. Only the oldest edit can be running on the worker.
+    func cancelLatest() {
+        if queued.isEmpty { cancel() } else { queued.removeLast() }
+    }
+
     func cancel() {
         work.cancel()
         queued.removeAll()

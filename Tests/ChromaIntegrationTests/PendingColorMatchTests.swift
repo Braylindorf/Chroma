@@ -181,6 +181,30 @@ import Testing
 
     private let red = IntRect(x: 0, y: 0, width: 500, height: 800)
 
+    @Test(arguments: [false, true])
+    func escapeKeepsTheFirstWandClick(waits: Bool) async throws {
+        let session = session()
+        session.setActiveTool(.magicWand)
+        session.undo()
+        try #require(session.document.selection == nil)
+        click(300, in: session)
+        if waits { await settle(session) }
+        click(900, .shift, in: session)
+        try #require(SelectionTools.cancelMatch(in: session))
+        #expect(session.activeTool.hasPendingState == !waits)
+        await settle(session)
+        #expect(session.document.selection?.bounds == red)
+        // Pass through the worker again. Adding red is a no-op and blue must never appear.
+        click(300, .shift, in: session)
+        await settle(session)
+        #expect(session.document.selection?.bounds == red)
+        #expect(session.history.entries.map(\.name) == ["Open", "Magic Wand"])
+        session.undo()
+        #expect(session.document.selection == nil)
+        session.redo()
+        #expect(session.document.selection?.bounds == red)
+    }
+
     /// What Undo and Redo do right after two clicks is what they do once both are done.
     @Test(arguments: [900.0, 300]) func undoTakesBackTheNewestOfTwoClicks(second: Double) async throws {
         func run(waits: Bool) async -> EditorSession {
