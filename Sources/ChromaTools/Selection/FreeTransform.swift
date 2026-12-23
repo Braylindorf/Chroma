@@ -106,7 +106,8 @@ final class FreeTransform: TransformBox {
         quad = proposed
         warp = next
         let interpolation = ctx.options.selection.interpolation
-        let nearest = interpolation == .nearestNeighbor || (preferPermutation && surface == nil && mapping.isPixelPermutation)
+        let permutation = surface == nil && mapping.isPixelPermutation
+        let nearest = interpolation == .nearestNeighbor || (preferPermutation && permutation)
         let identity = !changed
         func sample(_ member: TransformContent) -> TransformPreview? {
             guard let previewSource = member.previewSource else { return nil }
@@ -123,12 +124,15 @@ final class FreeTransform: TransformBox {
                     return outline.adjustments.scaled(by: scale).expanded(rect)
                 }
             }
+            // VectorGeometry also permutes exact 16-bit caches when the gesture didn't request a discrete turn.
+            let preserve = permutation && previewSource.vectorContent != nil
+                && (preferPermutation || previewSource.raster.surface.format == .rgba16u)
             return TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse,
                                     bounds: previewSource.bounds.isEmpty ? .zero : destination,
-                                    linkedMaskBounds: member.mappedMaskBounds(mapping, surface), nearest: nearest,
+                                    linkedMaskBounds: member.mappedMaskBounds(mapping, surface), nearest: nearest || preserve,
                                     isIdentity: identity,
                                     vectorAffine: surface == nil && (previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay)
-                                        ? mapping.affine : nil)
+                                        ? mapping.affine : nil, preservesVectorPixels: preserve)
                 .adjustingLinkedMask(member.previewMaskAdjustments(mapping, surface))
                 .includingVectorMaskBounds(vectorMaskBounds)
                 .warped(by: surface)

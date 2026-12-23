@@ -66,7 +66,9 @@ ordinary render plan. Clipping, group isolation, blend modes and layer styles us
 a committed edit. `TransformPreviewRenderer` prepares drawing commands from captured text and shape
 geometry once per gesture. It adds ink outside the stored cache to display damage and draws affected
 chunks in the destination grid. Raster layers, lifted selections and the 16-bit vector caches a commit resamples
-(`VectorGeometry.redraws`) use immutable preview sources. Large layer sets share a source-texture budget and can use a coarser
+(`VectorGeometry.redraws`) use immutable preview sources. When the commit permutes stored vector pixels,
+`TransformPreview.drawingAffine` skips redrawing geometry so half-pixel edges stay on the same samples.
+Linked patterns still follow `vectorAffine`. Large layer sets share a source-texture budget and can use a coarser
 viewport grid during the preview. The canvas presents the entire sample and its handles together and
 returns to the requested viewport grid after commit or cancel.
 

@@ -127,6 +127,28 @@ import Testing
         compare(preview, committed, tolerance: 0.008)
     }
 
+    /// Redrawing a half-pixel edge after reflection rounds it onto the other side of a pixel center.
+    @Test(arguments: [TransformField.width, .height])
+    func flippingAHardShapePreviewsTheStoredPixels(_ field: TransformField) throws {
+        var shape = ShapeContent(kind: .rectangle(cornerRadius: 0),
+                                 rect: CGRect(x: 20.5, y: 20.5, width: 40, height: 40), fill: .black)
+        shape.antialiased = false
+        let raster = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)
+        let session = session(Layer(name: "Rectangle", content: .shape(shape, rendered: raster)))
+        let worker = CanvasPreparation(compositor: Compositor())
+        SelectionTools.beginFreeTransform(session)
+        let box = try #require(SelectionTools.transformReadout(session)?.box)
+        SelectionTools.enterTransformNumber(-100, for: field, box: box, in: session)
+        _ = try #require(session.transformPreview)
+        let preview = try read(frame(session, using: worker))
+        session.tool(for: .move).commitPending(session)
+        let committed = try read(frame(session, using: worker))
+        #expect(committed.opaqueBounds() == raster.planeBounds())
+        compare(preview, committed, tolerance: 0)
+        session.undo()
+        #expect(session.document.activeLayer?.shapeContent == shape)
+    }
+
     /// An imported 16-bit plane is resampled by the commit, so the preview may not redraw it.
     @Test func importedExactPlanesPreviewTheirStoredPixels() throws {
         let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 35, y: 34, width: 21, height: 11), fill: .black)

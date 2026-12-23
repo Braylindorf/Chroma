@@ -52,7 +52,7 @@ final class TransformPreviewRenderer {
     /// Use the captured vector geometry for both drawing and damage. A stored cache
     /// may be smaller than the live glyphs, for example after a font is removed.
     func includingVectorBounds(_ preview: TransformPreview, colorSpace: CGColorSpace) -> TransformPreview {
-        guard let affine = preview.vectorAffine, let content = preview.source.vectorContent else { return preview }
+        guard let affine = preview.drawingAffine, let content = preview.source.vectorContent else { return preview }
         let cached = sources(for: preview)
         // The commit enforces the one-pixel minimum after scaling. Only hard strokes depend on that scale.
         var scale: CGFloat = 1
@@ -167,7 +167,7 @@ final class TransformPreviewRenderer {
     private func drawVector(_ preview: TransformPreview, vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?,
                             region: IntRect,
                             grid: DisplayGrid, context: MetalContext) throws -> CompositePlane? {
-        guard let affine = preview.vectorAffine, let vector else { return nil }
+        guard let affine = preview.drawingAffine, let vector else { return nil }
         let scale = 1 / CGFloat(grid.factor)
         let transform = affine.concatenating(CGAffineTransform(scaleX: scale, y: scale))
         guard let pixels = vector.drawing.pixels(in: region, colorSpace: vector.colorSpace,
