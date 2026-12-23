@@ -22,7 +22,8 @@ their buffering behavior are covered in [Files](files.md).
    viewport may present a coarser initial frame. Subsequent slices prioritize visible regions.
    A small dab can update a settled coarse level while a finer target waits. Transform previews and
    native inks have their own branches. If preparation throws, the renderer keeps the last frame and
-   retries once with full damage. A second failure waits for new input. See
+   retries once with full damage. A coarse preview during that retry can still need refinement.
+   A second failure waits for new input even if an intermediate frame succeeded. See
    [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
 4. [`CanvasRenderer.draw(in:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pairs the captured view size with its drawable size,
    viewport and prepared frame. Panning can reproject available pixels while new coverage is prepared.

@@ -44,7 +44,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var selection: Selection? {
         didSet {
             guard oldValue?.revision != selection?.revision else { return }
-            needsPreparation = true
+            invalidatePreparation()
             if selection?.isEmpty != false {
                 ants?.hide()
                 antsFrame = nil
@@ -73,7 +73,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var transformPreview: TransformPreview? {
         didSet {
             guard oldValue?.revision != transformPreview?.revision else { return }
-            needsPreparation = true
+            invalidatePreparation()
             requestRedraw()
         }
     }
@@ -210,7 +210,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         let extended = document?.pixelFormat == .rgba32f && document?.colorMode != .cmyk
         let rangeChanged = requestsExtendedRange != extended
         requestsExtendedRange = extended
-        needsPreparation = true
+        invalidatePreparation()
         if previous?.bounds != document?.bounds { updateTarget(drawableSize: view?.drawableSize) }
         if rangeChanged || Self.changesDisplayEncoding(from: previous, to: document) {
             // A queued frame belongs to the previous display encoding.
@@ -250,7 +250,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             pendingDirty = rect
             hasPendingDirty = true
         }
-        needsPreparation = true
+        invalidatePreparation()
         if smallEdit(pendingDirty), presentedViewport == viewport, !frameReady, !settlingViewport {
             // The preparation callback can draw this revision as soon as its pixels are ready.
             // Leave the display link asleep while the worker is catching up with dabs.
@@ -303,6 +303,12 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
            !needsPresentation || presenting || preparing {
             presentationLink?.isPaused = true
         }
+    }
+
+    /// Changed input gets its own retry even if it arrives between refinement slices.
+    private func invalidatePreparation() {
+        needsPreparation = true
+        prepared.resetRetry()
     }
 
     private func schedulePreparation() {
@@ -445,7 +451,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         }
         if next != target {
             target = next
-            needsPreparation = true
+            invalidatePreparation()
         }
     }
 
@@ -622,13 +628,16 @@ struct PreparedCanvas {
     private(set) var frame: CanvasFrame?
     private(set) var retry = false
 
+    mutating func resetRetry() { retry = false }
+
     /// A new request already queued during preparation gets its own attempt and one retry.
     /// A successful nil frame clears the document. A failure leaves the last frame visible.
     mutating func accept(_ result: Result<CanvasFrame?, any Error>, pending: Bool = false) -> Bool {
         switch result {
         case .success(let next):
             frame = next
-            retry = false
+            // A cold restart can show another coarse frame before the same fine allocation fails.
+            if pending || next?.isFinal != false { retry = false }
             return true
         case .failure:
             retry = !pending && !retry

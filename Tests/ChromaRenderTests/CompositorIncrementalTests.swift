@@ -111,6 +111,46 @@ import Testing
     #expect(canvas.frame == nil)
 }
 
+@Test func aCoarseFrameDoesNotRenewTheRetryForFailedRefinement() throws {
+    let compositor = Compositor()
+    let worker = CanvasPreparation(compositor: compositor)
+    let document = Document(size: IntSize(width: 8000, height: 8000))
+    let target = CanvasTarget(rect: IntRect(x: 0, y: 0, width: 3072, height: 2048), grid: DisplayGrid(factor: 2))
+    var canvas = PreparedCanvas()
+    for attempt in 0..<2 {
+        let frame = try worker.prepare(document, dirty: document.bounds, selection: nil,
+                                       pixelFormat: .rgba16Float, target: target, viewport: Viewport())
+        let coarse = try #require(frame)
+        try #require(!coarse.isFinal)
+        let installed = canvas.accept(.success(coarse))
+        try #require(installed)
+        // A failed fine allocation drops the viewport cache, so the next attempt starts coarse again.
+        compositor.purgeCaches()
+        let replaced = canvas.accept(.failure(RenderError.textureAllocation(target.size)))
+        #expect(!replaced)
+        #expect(canvas.frame?.image === coarse.image)
+        #expect(canvas.retry == (attempt == 0))
+    }
+}
+
+@Test func newCanvasInputGetsItsOwnRetry() {
+    let failed: Result<CanvasFrame?, any Error> = .failure(RenderError.commandFailure(nil))
+    var canvas = PreparedCanvas()
+    _ = canvas.accept(failed)
+    #expect(canvas.retry)
+    // New input between attempts supersedes the old retry.
+    canvas.resetRetry()
+    _ = canvas.accept(failed)
+    #expect(canvas.retry)
+    // A change during preparation queues a fresh request, so this failure needs no retry.
+    _ = canvas.accept(failed, pending: true)
+    #expect(!canvas.retry)
+    _ = canvas.accept(failed)
+    #expect(canvas.retry)
+    _ = canvas.accept(.success(nil))
+    #expect(!canvas.retry)
+}
+
 @Test func canvasDimensionLimitHasAClearError() throws {
     let layer = Layer(name: "Solid", content: .solidColor(.white))
     let maxCanvas = Document(size: IntSize(width: 16_384, height: 1), layers: [layer])
