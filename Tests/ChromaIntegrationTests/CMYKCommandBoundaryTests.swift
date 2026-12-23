@@ -178,8 +178,8 @@ import Testing
 
 #if DEBUG
 extension CMYKCommandBoundaryTests {
-    @Test(arguments: [ToolID.selectionBrush, .singleColumnMarquee], [false, true])
-    func deleteUsesTheReleasedSelection(_ tool: ToolID, mask: Bool) throws {
+    @Test(arguments: [ToolID.selectionBrush, .singleColumnMarquee, .rectangularMarquee, .ellipticalMarquee, .lasso], [false, true])
+    func deleteUsesThePendingSelection(_ tool: ToolID, mask: Bool) throws {
         let s = try make(400, 200)
         s.newLayer()
         let layer = try #require(s.document.activeLayerID)
@@ -208,9 +208,24 @@ extension CMYKCommandBoundaryTests {
                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
                                                isARepeat: false, keyCode: 51))
-        stroke(s, p)
+        let released = tool == .selectionBrush || tool == .singleColumnMarquee
+        let start = event(IntPoint(x: p.x - 10, y: p.y - 10))
+        if released {
+            stroke(s, p)
+        } else {
+            s.options.selection.marqueeStyle = .fixedSize
+            s.options.selection.fixedWidth = 20
+            s.options.selection.fixedHeight = 20
+            s.activeTool.mouseDown(start, s)
+            if tool == .lasso {
+                for offset in [(10, -10), (10, 10), (-10, 10)] {
+                    s.activeTool.mouseDragged(event(IntPoint(x: p.x + offset.0, y: p.y + offset.1)), s)
+                }
+            }
+        }
         try #require(s.activeTool.hasPendingState && s.document.selection == nil)
         #expect(canvas.handleKey(key))
+        if !released { s.activeTool.mouseUp(start, s) }
         try #require(s.document.layer(layer) != nil)
         #expect(s.document.activeLayerID == layer && s.document.layers.count == 2)
         #expect(s.history.current.name == "Clear" && !s.activeTool.hasPendingState)
@@ -224,6 +239,17 @@ extension CMYKCommandBoundaryTests {
         #expect(sample(s, p) == picked && s.document.selection != nil)
         if mask { #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 255) }
 
+        if !released {
+            // A press alone has no area. It can deselect, but must not turn Delete into layer removal.
+            s.options.selection.marqueeStyle = .normal
+            s.activeTool.mouseDown(start, s)
+            try #require(s.activeTool.hasPendingState && s.document.selection != nil)
+            #expect(canvas.handleKey(key))
+            s.activeTool.mouseUp(start, s)
+            #expect(s.document.layer(layer) != nil)
+            #expect(sample(s, q) == picked)
+            return
+        }
         // Include the brush's antialiased edge. With no selection left, Delete removes the layer.
         s.options.selection.selectionBrushDiameter = 24
         var subtract = event(p)

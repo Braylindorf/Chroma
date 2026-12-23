@@ -1117,9 +1117,14 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         case .escape where tool.hasPendingState: tool.cancelPending(session); return true
         case .return where tool.hasPendingState: session.endPendingToolEdits(); return true
         case .delete:
-            // A released selection can still be running. Let the command settle it before deciding
-            // between clearing pixels and deleting layers, even when the key carries an ink snapshot.
-            if session.releasedSelectionTool != nil {
+            // A marquee or lasso can commit its shape at command entry, before mouse-up.
+            // Decide between clearing pixels and deleting layers only after the selection settles.
+            if tool.hasPendingState, tool.id.group == .marquee || tool.id.group == .lasso {
+                if session.releasedSelectionTool == nil {
+                    // A press without a drag can deselect. Never remove a layer mid-gesture.
+                    session.endPendingToolEdits()
+                    guard session.document.selection != nil else { return true }
+                }
                 return session.deleteSelectedPixelsIfPossible()
             }
             guard let input else { return session.deleteSelectedPixelsIfPossible() }
