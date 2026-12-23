@@ -84,6 +84,28 @@ import UniformTypeIdentifiers
         #expect(colors[1].x > 0.61)
     }
 
+    @Test func reopeningAPictureOffersOtherPagesAndTheLayerStack() async throws {
+        _ = NSApplication.shared
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try writeTIFF(in: folder, name: "pictures")
+        let app = appModel()
+        let choices: [RasterPageChoice?] = [.selected(0), nil, .selected(1), .layers]
+        var prompts = 0
+        for choice in choices {
+            DocumentActions.open([url], app: app) { _, reply in
+                prompts += 1
+                reply(choice)
+            }
+            try #require(await eventually { !app.isOpeningFile })
+        }
+        #expect(prompts == choices.count)
+        #expect(app.sessions.map(\.document.size) == [
+            IntSize(width: 24, height: 18), IntSize(width: 32, height: 12), IntSize(width: 32, height: 18)
+        ])
+        #expect(app.sessions.last?.document.layers.map(\.name) == ["Page 2", "Page 1"])
+    }
+
     @Test func openingMultipleFilesWaitsForEachDecision() async throws {
         _ = NSApplication.shared
         let folder = try scratchFolder()

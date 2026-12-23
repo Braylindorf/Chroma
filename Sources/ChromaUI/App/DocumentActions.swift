@@ -151,7 +151,8 @@ public enum DocumentActions {
             do {
                 let result: OpenResult = try await withOpeningNotice(url, app: app) {
                     let target = await DocumentFile.resolve(url)
-                    if file.asksForPages, app.session(for: target) == nil,
+                    // Different pages and the layer stack share a URL. Offer the choice before reusing a window.
+                    if file.asksForPages,
                        let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(target.url) }).value,
                        inventory.pages.count > 1 {
                         return .choosePages(inventory)

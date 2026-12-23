@@ -22,6 +22,8 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 For `UserDefaults` keys and the Start window’s Projects store, see [Interface](ui.md#persisted-user-state).
 
 Open resolves links and the spelling on disk off the main thread before checking for an existing window.
+Page-aware opens inspect the file before reusing a window. Each page and the layer stack share the file URL,
+so reopening the same multipage file offers the choice again. Single-picture files still reuse their window.
 The window keeps that resolved path, so redirecting a link later cannot change which document Save replaces.
 A queued save uses the same destination for ordering and writing, including a second Save during Save As.
 
