@@ -190,8 +190,9 @@ or target raster’s format.
   check word-mask and raster outputs within one UInt16 code.
 - `ImageOps.maximumSide` limits each document side to 300,000 pixels. Rotate Canvas, Crop and Perspective Crop
   check the output dimensions before mapping pixels. Image Size, Canvas Size and New Document also use
-  `DocumentSizeLimit` to ensure one flat copy fits in memory. The dialogs disable OK with the reason,
-  and the session and `AppModel.createDocument` check again.
+  `DocumentSizeLimit` to ensure one flat copy fits in memory. Image Size and Canvas Size may keep or
+  shrink a side already over the limit. The dialogs disable OK with the reason, and the session and
+  `AppModel.createDocument` check again.
 - Image Size maps exact raster planes and word masks with the inverse pixel-center mapping in
   `ImageResampler`. Nearest neighbor carries the selected straight sample and weights its alpha
   by the footprint coverage. Bilinear and clamped Catmull–Rom bicubic filter associated Float32

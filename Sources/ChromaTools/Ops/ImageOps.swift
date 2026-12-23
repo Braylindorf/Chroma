@@ -29,8 +29,9 @@ public enum CanvasRotation: Sendable, Equatable {
 public enum ImageOps {
     package static let maximumSide = 300_000
 
-    static func fitsCanvas(_ size: IntSize) -> Bool {
-        size.width <= maximumSide && size.height <= maximumSide
+    /// A resize may keep or shrink a side that was already over the limit when the file opened.
+    package static func fitsCanvas(_ size: IntSize, from current: IntSize = .zero) -> Bool {
+        size.width <= max(maximumSide, current.width) && size.height <= max(maximumSide, current.height)
     }
 
     struct CanvasSizeError: LocalizedError {
@@ -96,12 +97,12 @@ public enum ImageOps {
     private static func resizeCanvas(_ doc: Document, to size: IntSize, anchor: Anchor,
                                      extending: (([IntRect], inout Document) -> Void)?) -> Document {
         guard InkOperation.canvasSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
-              !size.isEmpty, size != doc.size else { return doc }
+              !size.isEmpty, size != doc.size, fitsCanvas(size, from: doc.size) else { return doc }
         let fraction = anchor.fraction
         let offset = IntPoint(x: anchoredDelta(size.width - doc.size.width, fraction.x),
                               y: anchoredDelta(size.height - doc.size.height, fraction.y))
-        var out = crop(doc, to: IntRect(x: -offset.x, y: -offset.y, width: size.width, height: size.height),
-                       deletePixels: false)
+        var out = cropFrame(doc, to: IntRect(origin: .zero - offset, size: size), deletePixels: false)
+        guard out.size == size else { return doc }
         if let extending {
             let oldBounds = doc.bounds.offset(by: offset).intersection(out.bounds)
             let additions = [
@@ -167,7 +168,7 @@ public enum ImageOps {
         return cropFrame(doc, to: rect, deletePixels: deletePixels)
     }
 
-    /// A sized crop can use a larger intermediate frame before resampling to its validated output.
+    /// The caller checks the side limits. A sized crop can use a larger intermediate frame before resampling.
     static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool) -> Document {
         guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !rect.isEmpty else { return doc }

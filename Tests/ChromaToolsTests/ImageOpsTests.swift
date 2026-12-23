@@ -24,6 +24,18 @@ import Testing
         #expect(ImageOps.rotateCanvas(cropped, .clockwise90).size.height == 300_000)
     }
 
+    @Test func canvasSizeCanKeepOrReduceAnOversizedSideButCannotExtendIt() {
+        let original = IntSize(width: 300_004, height: 2)
+        let doc = Document(size: original, background: nil)
+        for width in [300_004, 300_002] {
+            let target = IntSize(width: width, height: 1)
+            #expect(ImageOps.resizeCanvas(doc, to: target, anchor: .topLeft, fill: nil).size == target)
+        }
+        let wider = IntSize(width: 300_005, height: 2)
+        let refused = ImageOps.resizeCanvas(doc, to: wider, anchor: .topLeft, fill: .white)
+        #expect(refused.size == original && refused.layers.count == doc.layers.count)
+    }
+
     @Test func perspectiveCropClipsOffsetMaskEquallyAtBothDepths() throws {
         let canvas = IntSize(width: 112, height: 104)
         let output = IntSize(width: 61, height: 52)

@@ -71,6 +71,21 @@ import Testing
         #expect(Int(exactly: side) != nil && side > maxDocumentSide)
     }
 
+    @Test func canvasSizeCanShrinkAnOversizedSideAndFillOnlyTheNewRows() throws {
+        let original = IntSize(width: 300_004, height: 2)
+        let document = Document(size: original, background: nil)
+        let session = EditorSession(document: document, name: "Wide", app: AppModel())
+        let target = IntSize(width: 300_002, height: 4)
+        session.resizeCanvas(to: target, anchor: .center, interfaceFill: .white)
+        #expect(session.document.size == target)
+        #expect(session.history.entries.map(\.name) == ["Open", "Canvas Size"])
+        let fill = try #require(session.document.layers.first?.raster)
+        #expect((0...3).map { fill.pixel(atDocument: IntPoint(x: 100, y: $0)).w } == [1, 0, 0, 1])
+        session.undo()
+        #expect(session.document.size == original)
+        #expect(session.document.layers.count == 1)
+    }
+
     /// The commands refuse what the dialogs don't offer.
     @Test func resizingPastTheLimitChangesNothingAndSaysWhy() {
         let app = AppModel()

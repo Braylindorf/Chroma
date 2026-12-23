@@ -1,5 +1,6 @@
 // Size rules that New Document, Image Size and Canvas Size share.
 import ChromaCore
+import ChromaTools
 import Foundation
 
 /// Keeps a physical size while its resolution changes: the pixels follow, always from the size as it was entered.
@@ -40,9 +41,8 @@ enum DocumentSizeLimit {
     static func reason(_ size: IntSize, bytesPerPixel: Int, from current: IntSize = .zero,
                        memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> String? {
         guard size.width > 0, size.height > 0 else { return "The document must be at least 1 pixel each way." }
-        let side = Int(maxDocumentSide)
-        guard size.width <= max(side, current.width), size.height <= max(side, current.height) else {
-            return "The document can be at most \(side.formatted()) pixels each way."
+        guard ImageOps.fitsCanvas(size, from: current) else {
+            return "The document can be at most \(ImageOps.maximumSide.formatted()) pixels each way."
         }
         let area = size.width.multipliedReportingOverflow(by: size.height)
         if !area.overflow, area.partialValue <= current.width * current.height { return nil }
