@@ -22,7 +22,7 @@ final class MenuWindowState {
     /// Undo has an unfinished tool edit to cancel and no history step to take back. False whenever there is a step,
     /// so a stroke in a document with history doesn't rebuild the Edit menu.
     private(set) var hasEditToCancel = false
-    /// The target whose Quick Selection strokes or Magic Wand clicks can supply a selection before a command runs.
+    /// The target whose queued edits can supply a selection before a command runs.
     private(set) var pendingSelectionMatch: UUID?
     private(set) var documentWindow = DocumentWindow()
 
@@ -47,7 +47,7 @@ final class MenuWindowState {
         let pending = target.map { !$0.undoRedo.canUndo && $0.activeTool.hasPendingState } ?? false
         if pending != hasEditToCancel { hasEditToCancel = pending }
         let matching = target?.pendingTool(for: .quickSelection) != nil || target?.pendingTool(for: .magicWand) != nil
-        let selecting = matching ? target?.id : nil
+        let selecting = matching || target?.releasedSelectionTool != nil ? target?.id : nil
         if selecting != pendingSelectionMatch { pendingSelectionMatch = selecting }
         var state = DocumentWindow()
         if let window = AppModel.shared.activeSession.flatMap(SessionWindows.shared.window(for:)) {

@@ -164,8 +164,9 @@ commit writes.
 - A title ends in "…" only when the item asks for something before it acts.
 - Text focus and what the text can do, full screen, the tab bar and a tool's unfinished edit are state that SwiftUI
   can't observe. Menus read them from `MenuWindowState`, which copies them after each event and writes only when an
-  answer changes. Deselect, Grow, Similar and Crop can run while Quick Selection is pending because they
-  finish the strokes first and check the resulting selection. Dialogs that need an existing selection still wait.
+  answer changes. Deselect, Reselect, Grow, Similar and Crop can run while a color match, released selection
+  brush stroke, single-pixel marquee or closed magnetic lasso is pending. They finish the edits first
+  and then check the selection. Dialogs that need an existing selection still wait.
 - `TextResponder` is the one rule for when typing goes to text: an AppKit text view or the inline type editor has the
   keyboard. Undo, Redo, Cut, Copy, Paste and Select ▸ All then act on that text and never on the document. For
   the inline editor they follow its own undo steps, its selection and whether the clipboard has text (`TextActions`),

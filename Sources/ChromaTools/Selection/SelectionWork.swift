@@ -1,6 +1,12 @@
 import ChromaCore
 import Foundation
 
+/// A released mask can finish before a command. A gesture still under the pointer cannot.
+@MainActor
+package protocol QueuedSelectionTool: Tool {
+    var hasReleasedSelection: Bool { get }
+}
+
 /// A selection result is only applicable to the live document it was derived from.
 struct SelectionCheckpoint: Equatable {
     let documentRevision: UInt64

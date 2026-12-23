@@ -2,7 +2,7 @@ import ChromaCore
 import CoreGraphics
 
 @MainActor
-final class StripMarqueeTool: Tool {
+final class StripMarqueeTool: QueuedSelectionTool {
     let id: ToolID
     private struct Gesture {
         let size: IntSize
@@ -19,6 +19,7 @@ final class StripMarqueeTool: Tool {
     }
 
     var hasPendingState: Bool { gesture != nil || edits.isRunning }
+    var hasReleasedSelection: Bool { edits.isRunning }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {

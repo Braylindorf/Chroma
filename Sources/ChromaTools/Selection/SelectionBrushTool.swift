@@ -2,12 +2,13 @@ import ChromaCore
 import CoreGraphics
 
 @MainActor
-final class SelectionBrushTool: Tool {
+final class SelectionBrushTool: QueuedSelectionTool {
     let id: ToolID = .selectionBrush
     private let edits = SelectionEditQueue<SelectionBrushStroke>(name: ToolID.selectionBrush.displayName)
     private var stroke: SelectionBrushStroke?
 
     var hasPendingState: Bool { stroke != nil || edits.isRunning }
+    var hasReleasedSelection: Bool { edits.isRunning }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
         .brush(diameter: stroke?.diameter ?? Self.diameter(ctx.options.selection.selectionBrushDiameter))

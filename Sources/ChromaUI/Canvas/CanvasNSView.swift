@@ -1119,7 +1119,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         case .delete:
             // A released selection can still be running. Let the command settle it before deciding
             // between clearing pixels and deleting layers, even when the key carries an ink snapshot.
-            if tool.hasPendingState, tool.id.group == .marquee || tool.id.group == .lasso {
+            if session.releasedSelectionTool != nil {
                 return session.deleteSelectedPixelsIfPossible()
             }
             guard let input else { return session.deleteSelectedPixelsIfPossible() }

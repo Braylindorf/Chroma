@@ -726,9 +726,17 @@ public final class EditorSession: Identifiable, ToolContext {
         structureDidChange(pixels: false)
     }
 
+    /// These tools finish released edits when deactivated, so only the active one can be waiting.
+    var releasedSelectionTool: (any QueuedSelectionTool)? {
+        guard let tool = toolCache[activeToolID] as? any QueuedSelectionTool, tool.hasReleasedSelection else { return nil }
+        return tool
+    }
+
     func setGroupDisclosure(_ id: LayerID, expanded: Bool) {
         pendingTool(for: .artboard)?.cancelPending(self)
         SelectionTools.finishMatches(in: self)
+        // Disclosure changes the structure revision that queued selections check before publishing.
+        releasedSelectionTool?.resolvePendingBeforeCommand(removing: [], self)
         func update(_ doc: inout Document) {
             doc.updateLayer(id) { layer in
                 if case .group(var group) = layer.content { group.isExpanded = expanded; layer.content = .group(group) }

@@ -207,6 +207,21 @@ import Testing
         }
     }
 
+    @Test func reselectShortcutFollowsQueuedStripSubtraction() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = await bar.withPendingSelection(.singleColumnMarquee) { session in
+                    let event = ToolEvent(location: CGPoint(x: 50, y: 100), modifiers: .option)
+                    session.activeTool.mouseDown(event, session)
+                    session.activeTool.mouseUp(event, session)
+                    #expect(bar.press(2, [.maskCommand, .maskShift]), "⇧⌘D reaches Reselect")
+                }
+                #expect(s.history.current.name == "Reselect")
+                #expect(s.document.selection?.bounds == IntRect(x: 50, y: 0, width: 1, height: 480))
+            }
+        }
+    }
+
     @Test func selectionCommandsFollowTheFirstPendingWandClick() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

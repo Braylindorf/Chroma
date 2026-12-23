@@ -383,6 +383,36 @@ import Testing
         #expect(session.history.entries.map(\.name) == ["Open", tool.displayName])
     }
 
+    @Test(arguments: [ToolID.singleRowMarquee, .singleColumnMarquee, .selectionBrush, .magneticLasso])
+    func groupDisclosureKeepsTheReleasedMaskBeforeInvert(tool: ToolID) throws {
+        let session = session()
+        session.deselect()
+        let id = try #require(session.document.activeLayerID)
+        session.newGroup()
+        let group = try #require(session.document.layers.last { $0.children != nil }?.id)
+        session.selectLayer(id)
+        session.setActiveTool(tool)
+        let points = tool == .magneticLasso
+            ? [CGPoint(x: 250, y: 350), CGPoint(x: 350, y: 350), CGPoint(x: 350, y: 450),
+               CGPoint(x: 250, y: 450), CGPoint(x: 250, y: 350)]
+            : [CGPoint(x: 300, y: 400)]
+        for point in points {
+            let event = ToolEvent(location: point)
+            session.activeTool.mouseDown(event, session)
+            session.activeTool.mouseUp(event, session)
+        }
+        try #require(session.releasedSelectionTool != nil && session.document.selection == nil)
+        session.setGroupDisclosure(group, expanded: false)
+        session.runAdjustment(.invert)
+        let image = try #require(session.document.layer(id)?.raster)
+        #expect(image.pixel(atDocument: .init(x: 300, y: 400)).x == 0)
+        #expect(image.pixel(atDocument: .init(x: 100, y: 100)).x == 1)
+        session.undo()
+        #expect(session.document.selection != nil)
+        session.undo()
+        #expect(session.document.selection == nil)
+    }
+
     @Test func openingAGroupKeepsAClick() async throws {
         let session = session()
         session.newGroup()
