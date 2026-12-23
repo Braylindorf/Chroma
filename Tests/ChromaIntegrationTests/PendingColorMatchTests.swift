@@ -181,6 +181,54 @@ import Testing
 
     private let red = IntRect(x: 0, y: 0, width: 500, height: 800)
 
+    @Test(arguments: [false, true], [false, true])
+    func reselectUsesTheSubtractedSelection(resize: Bool, waits: Bool) async throws {
+        let session = session()
+        session.setActiveTool(.magicWand)
+        session.deselect()
+        if resize {
+            session.resizeCanvas(to: IntSize(width: 1201, height: 800), anchor: .center, interfaceFill: .white)
+        }
+        click(300, in: session)
+        await settle(session)
+        let previous = try #require(session.document.selection)
+        try #require(previous.bounds == red)
+        click(300, .option, in: session)
+        try #require(session.activeTool.hasPendingState)
+        if waits { await settle(session) }
+        session.reselect()
+        #expect(!session.activeTool.hasPendingState)
+        try #require(session.document.selection?.revision == previous.revision)
+        #expect(session.history.entries.suffix(2).map(\.name) == ["Magic Wand", "Reselect"])
+
+        // The additive click requires both masks to have the current canvas dimensions.
+        click(900, .shift, in: session)
+        await settle(session)
+        #expect(session.document.selection?.bounds == IntRect(size: size))
+        session.undo()
+        #expect(session.document.selection?.revision == previous.revision)
+        session.undo()
+        #expect(session.document.selection == nil)
+        session.undo()
+        #expect(session.document.selection?.revision == previous.revision)
+    }
+
+    @Test func reselectDiscardsIncompatibleMasksAcrossHistory() throws {
+        let session = session()
+        session.deselect()
+        try #require(session.availability.reselect == nil)
+        session.resizeCanvas(to: IntSize(width: 1201, height: 800), anchor: .center, interfaceFill: .white)
+        try #require(session.document.size.width == 1201)
+        #expect(session.availability.reselect != nil)
+        session.selectAll()
+        session.deselect()
+        try #require(session.lastSelection?.size == session.document.size)
+        session.jumpToHistory(0)
+        #expect(session.availability.reselect != nil)
+        session.reselect()
+        #expect(session.document.selection == nil && session.history.currentIndex == 0 && session.history.canRedo)
+    }
+
     @Test(arguments: [false, true])
     func escapeKeepsTheFirstWandClick(waits: Bool) async throws {
         let session = session()

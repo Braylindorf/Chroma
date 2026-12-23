@@ -760,6 +760,8 @@ public final class EditorSession: Identifiable, ToolContext {
     /// Bumps revisions after a structural change and keeps `paintTarget` valid for the active layer.
     private func structureDidChange(pixels: Bool = true) {
         structureRevision += 1
+        // A resize, crop or history jump can leave the remembered mask on a different canvas.
+        if let lastSelection, lastSelection.size != document.size { self.lastSelection = nil }
         defer {
             layerRows.update(from: document, paintTarget: paintTarget)
             pathRows.update(from: document)

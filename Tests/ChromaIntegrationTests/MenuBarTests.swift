@@ -191,6 +191,22 @@ import Testing
         }
     }
 
+    @Test func reselectShortcutFollowsPendingWandSubtraction() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = await bar.withPendingSelection(.magicWand) { session in
+                    let event = ToolEvent(location: CGPoint(x: 50, y: 100), modifiers: .option)
+                    session.activeTool.mouseDown(event, session)
+                    session.activeTool.mouseUp(event, session)
+                    #expect(session.lastSelection == nil)
+                    #expect(bar.press(2, [.maskCommand, .maskShift]), "⇧⌘D reaches Reselect")
+                }
+                #expect(s.history.entries.map(\.name) == ["Open", "Magic Wand", "Magic Wand", "Reselect"])
+                #expect(s.document.selection?.bounds == IntRect(x: 0, y: 0, width: 300, height: 480))
+            }
+        }
+    }
+
     @Test func selectionCommandsFollowTheFirstPendingWandClick() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

@@ -535,6 +535,10 @@ private extension EditorSession.Availability {
     var needsSelectionAfterPendingEdits: String? {
         MenuWindowState.shared.pendingSelectionMatch == session.id ? nil : needsSelection
     }
+
+    var reselectAfterPendingEdits: String? {
+        MenuWindowState.shared.pendingSelectionMatch == session.id ? nil : reselect
+    }
 }
 
 struct SelectCommands: Commands {
@@ -548,7 +552,7 @@ struct SelectCommands: Commands {
                 .textEditingMenuItem(for: s)
             DocumentItems(session: s) {
                 Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabledMenuItem(because: a?.needsSelectionAfterPendingEdits)
-                Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabledMenuItem(because: a?.reselect)
+                Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabledMenuItem(because: a?.reselectAfterPendingEdits)
                 Button("Inverse") { s?.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Subject") { s?.selectSubject() }
                 Divider()

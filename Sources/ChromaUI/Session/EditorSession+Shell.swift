@@ -119,8 +119,11 @@ public extension EditorSession {
     }
 
     func reselect() {
-        guard let s = lastSelection else { return }
-        setSelection(s, name: "Reselect")
+        endPreviewIfNeeded()
+        // A pending subtraction can supply the very selection being recalled.
+        endPendingToolEdits()
+        guard let selection = lastSelection, selection.size == document.size else { return }
+        setSelection(selection, name: "Reselect")
     }
 
     /// Select ▸ Grow / Similar (uses the Magic Wand tolerance and the merged image).
