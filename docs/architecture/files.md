@@ -241,6 +241,12 @@ The access list is applied in full and checked again after setting permissions, 
 If the transfer fails, the original stays in place and the save reports an error. An explicitly chosen
 symbolic link resolves to its target. A hard link to the old file keeps the old contents.
 
+Each document and image encoder passes its format to the atomic writer. `ExportFormat.validateDestination`
+checks the resolved filename before replacement. Linked and panel-selected outputs require a compatible
+extension, including aliases such as JPG and JPEG. A direct PSD write cannot follow a link that switches
+between PSD and PSB because the supplied filename already determined the container version.
+Save As checks before asking about PSD losses, so an invalid destination cannot record consent.
+
 `DocumentIO.withFixedDestinations` protects resolved saves, exports and generated slice and artboard names.
 It checks every output before the batch starts. The synchronous writers use the bound paths directly
 and reject links, including dangling links, when transferring metadata. A link substituted for an open

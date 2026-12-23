@@ -102,7 +102,7 @@ enum HDRRaster {
                       options: ExportOptions, bitDepth: BitDepth, to url: URL) throws {
         try checkSize(source.size)
         let light = try LinearExport(profile)
-        try FileIO.atomically(to: url) { file in
+        try FileIO.atomically(to: url, format: format) { file in
             switch format {
             case .exr:
                 let precision = options.exrPrecision ?? (bitDepth == .thirtyTwo ? .full : .half)

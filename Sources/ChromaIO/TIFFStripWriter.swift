@@ -14,7 +14,7 @@ enum TIFFStripWriter {
                             profileSize: (profile?.count ?? 0) + (xmpPacket?.count ?? 0), compression: compression)
         let predictor = compression != .none && (depth == 8 || depth == 16)
         let sampleBytes = depth / 8
-        try FileIO.atomically(to: url, withTemporaryURL: { output, temporary in
+        try FileIO.atomically(to: url, format: .tiff, withTemporaryURL: { output, temporary in
             try output.write(contentsOf: Data([0x4d, 0x4d, 0, 42, 0, 0, 0, 0]))
             var strips: [(offset: UInt32, length: UInt32)] = []
             var pending = Data()

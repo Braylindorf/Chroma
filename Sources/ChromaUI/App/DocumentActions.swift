@@ -282,6 +282,14 @@ public enum DocumentActions {
     static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
                       completion: ((Bool) -> Void)?) {
         // Save uses the open file or pending destination. Save As resolves the panel choice at acceptance.
+        do {
+            let output: ExportFormat = format == .chroma ? .chroma : .psd
+            try output.validateDestination(url)
+        } catch {
+            ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
+            completion?(false)
+            return
+        }
         let bound = destination(for: s, url: url, resolved: true)
         let snapshot = SaveSnapshot(s)
         let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
@@ -463,6 +471,7 @@ public enum DocumentActions {
     /// Runs on the file worker with the snapshot captured by the initiating action.
     nonisolated static func exportDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
                                            to url: URL) throws {
+        try format.validateDestination(url)
         try DocumentIO.withFixedDestinations([url]) {
             try encodeDocument(document, format: format, options: options, to: url)
         }

@@ -88,6 +88,35 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         case .jpeg: "jpg"; case .heic: "heic"; case .tiff: "tiff"; default: rawValue
         }
     }
+
+    /// A save panel constrains the chosen name, but resolving a link can give the writer a different one.
+    package func validateDestination(_ url: URL, directWriteTo original: URL? = nil) throws {
+        let ext = url.pathExtension.lowercased()
+        let type: ExportFormat? = switch ext {
+        case "jpg", "jpe", "jfif": .jpeg
+        case "tif": .tiff
+        case "heif": .heic
+        case "psb": .psd
+        case "rgbe": .hdr
+        default: ExportFormat(rawValue: ext)
+        }
+        if let original {
+            // A direct scratch file can have any name, including in a linked folder. A link at the
+            // file itself must identify a compatible format even if the two filenames are identical.
+            if type == nil, original.lastPathComponent == url.lastPathComponent {
+                let folder = original.deletingLastPathComponent().resolvingSymlinksInPath()
+                if original.path == url.path || folder.path == url.deletingLastPathComponent().path { return }
+            }
+            // PSDWriter chooses the container version from the name it receives, before following links.
+            if self == .psd, (original.pathExtension.lowercased() == "psb") != (ext == "psb") {
+                throw IOError.writeFailed("The link changes the PSD or PSB file type. Choose a different name.")
+            }
+        }
+        guard type == self else {
+            throw IOError.writeFailed("“\(url.lastPathComponent)” doesn’t match \(displayName). Choose a name ending in .\(fileExtension).")
+        }
+    }
+
     /// Whether the format keeps layers.
     public var isLayered: Bool { self == .psd || self == .chroma }
     public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp || self == .avif }

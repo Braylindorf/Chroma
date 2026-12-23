@@ -494,7 +494,7 @@ enum RasterIO {
         guard let image = layout.image(size: source.size, provider: provider.makeProvider(sequential: sequential)) else {
             throw IOError.writeFailed("could not create the \(format.displayName) image")
         }
-        try FileIO.atomically(to: url, withTemporaryURL: { file, temporary in
+        try FileIO.atomically(to: url, format: format, withTemporaryURL: { file, temporary in
             let output = ExportRasterOutput(file)
             guard let consumer = output.makeConsumer(),
                   let destination = CGImageDestinationCreateWithDataConsumer(consumer, type.identifier as CFString, 1, nil)

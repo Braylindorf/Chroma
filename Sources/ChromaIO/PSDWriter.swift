@@ -232,7 +232,7 @@ enum PSDWriter {
         let (hasAlpha, writeComposite) = try composite(layout, large, !records.isEmpty)
         let channelCount = layout.colorCount + (hasAlpha ? 1 : 0)
 
-        try FileIO.atomically(to: url) { file in
+        try FileIO.atomically(to: url, format: .psd) { file in
             var header = Data()
             header.appendTag("8BPS")
             header.appendBE(UInt16(large ? 2 : 1))

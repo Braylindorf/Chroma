@@ -193,7 +193,7 @@ enum Exact16PNG {
                 try scratch.write(contentsOf: row)
             }
             try scratch.seek(toOffset: 0)
-            try FileIO.atomically(to: url) { output in
+            try FileIO.atomically(to: url, format: .png) { output in
                 func write(_ bytes: Data) throws { try output.write(contentsOf: bytes) }
                 try writeHeader(size: size, gray: colors == 1, alpha: !opaque, profile: profile,
                                 resolution: resolution, xmpPacket: xmpPacket, output: write)

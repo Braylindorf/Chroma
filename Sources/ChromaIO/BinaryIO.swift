@@ -181,13 +181,14 @@ enum FileIO {
         }
     }
 
-    static func atomically(to url: URL, _ write: (FileHandle) throws -> Void) throws {
-        try atomically(to: url, withTemporaryURL: { file, _ in try write(file) })
+    static func atomically(to url: URL, format: ExportFormat? = nil, _ write: (FileHandle) throws -> Void) throws {
+        try atomically(to: url, format: format, withTemporaryURL: { file, _ in try write(file) })
     }
 
-    static func atomically(to url: URL, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
+    static func atomically(to url: URL, format: ExportFormat?, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
         // Never resolve a bound entry again, even if it became a link after the preflight.
         let destination = fixedDestinations ? url : url.resolvingSymlinksInPath()
+        try format?.validateDestination(destination, directWriteTo: fixedDestinations ? nil : url)
         let directory = destination.deletingLastPathComponent()
         // A replacement link can also be an ancestor of an otherwise ordinary file.
         if fixedDestinations, directory.resolvingSymlinksInPath().path != directory.standardizedFileURL.path {

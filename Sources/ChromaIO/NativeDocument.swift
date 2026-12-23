@@ -52,7 +52,7 @@ enum NativeDocument {
     static func write(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
                       to url: URL) throws {
         let prepared = try prepare(document, flattened: flattened, workingPreview: workingPreview)
-        try FileIO.atomically(to: url) { file in
+        try FileIO.atomically(to: url, format: .chroma) { file in
             let header = try prepared.write {
                 try file.write(contentsOf: $0)
             }

@@ -1,3 +1,4 @@
+import ChromaCore
 @testable import ChromaIO
 import Foundation
 import Testing
@@ -91,6 +92,86 @@ import Testing
             #expect(isLink(link))
             #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == file.path)
             #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 2)
+        }
+    }
+
+    @Test(arguments: [ExportFormat.psd, .png, .tiff, .chroma])
+    func aLinkedOutputCannotReplaceAnotherFormat(_ format: ExportFormat) throws {
+        try withIOTestDirectory { dir in
+            let target = dir.appending(path: format == .chroma ? "Original.psd" : "Original.chroma")
+            let link = dir.appending(path: "Export." + format.fileExtension)
+            let original = Document(size: .init(width: 9, height: 9))
+            if format == .chroma {
+                try DocumentIO.writePSD(original, flattened: PixelBuffer(width: 9, height: 9, fill: .white), to: target)
+            } else {
+                try DocumentIO.writeNative(original, to: target)
+            }
+            let bytes = try Data(contentsOf: target)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            let doc = Document(size: .init(width: 4, height: 4))
+            let image = PixelBuffer(width: 4, height: 4, fill: .white)
+            #expect(throws: IOError.self) {
+                switch format {
+                case .psd: try DocumentIO.writePSD(doc, flattened: image, to: link)
+                case .chroma: try DocumentIO.writeNative(doc, to: link)
+                default:
+                    try DocumentIO.export(image, workingProfile: .sRGB, resolution: 72, format: format,
+                                          options: .init(), to: link)
+                }
+            }
+            #expect(isLink(link))
+            #expect(try Data(contentsOf: target) == bytes)
+            #expect(try DocumentIO.read(from: target).size == original.size)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 2)
+        }
+    }
+
+    @Test func anExtensionlessScratchFileCanLiveInALinkedDirectory() throws {
+        try withIOTestDirectory { dir in
+            let folder = dir.appending(path: "Folder"), link = dir.appending(path: "Alias")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+            let file = folder.appending(path: "Scratch")
+            try Data().write(to: file)
+            let doc = Document(size: .init(width: 4, height: 4))
+            try DocumentIO.writeNative(doc, to: link.appending(path: "Scratch"))
+            #expect(try DocumentIO.read(from: file).size == doc.size)
+        }
+    }
+
+    @Test(arguments: ["Original.psb", "Original", "Original.txt"])
+    func aPSDLinkRequiresACompatibleDestination(_ name: String) throws {
+        try withIOTestDirectory { dir in
+            let target = dir.appending(path: name), link = dir.appending(path: "Export.psd")
+            let bytes = Data("original".utf8)
+            try bytes.write(to: target)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            #expect(throws: IOError.self) {
+                try DocumentIO.writePSD(Document(size: .init(width: 4, height: 4)),
+                                        flattened: PixelBuffer(width: 4, height: 4, fill: .white), to: link)
+            }
+            #expect(try Data(contentsOf: target) == bytes)
+            #expect(isLink(link))
+        }
+    }
+
+    @Test(arguments: [("psd", "PSD"), ("psb", "PSB"), ("jpg", "jpeg"), ("tiff", "TIF")])
+    func matchingLinkTargetsKeepTheirNames(ext: String, targetExt: String) throws {
+        try withIOTestDirectory { dir in
+            let target = dir.appending(path: "Original." + targetExt)
+            let link = dir.appending(path: "Export." + ext)
+            try Data("old".utf8).write(to: target)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            let doc = Document(size: .init(width: 4, height: 4))
+            let image = PixelBuffer(width: 4, height: 4, fill: .white)
+            if ext == "psd" || ext == "psb" {
+                try DocumentIO.writePSD(doc, flattened: image, to: link)
+            } else {
+                try DocumentIO.export(image, workingProfile: .sRGB, resolution: 72,
+                                      format: ext == "jpg" ? .jpeg : .tiff, options: .init(), to: link)
+            }
+            #expect(isLink(link))
+            #expect(try DocumentIO.read(from: target).size == doc.size)
         }
     }
 

@@ -54,6 +54,50 @@ import Testing
         }
     }
 
+    /// Host failed saves as sheets so the alert can be dismissed without entering a modal run loop.
+    private func saveAsPSD(_ session: EditorSession, to url: URL, confirm: PSDSaveWarning.Confirm) async -> Bool {
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        SessionWindows.shared.register(window, for: session)
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            SessionWindows.shared.unregister(window)
+            window.close()
+        }
+        return await withCheckedContinuation { done in
+            DocumentActions.write(session, to: url, format: .psd, confirm: confirm) { done.resume(returning: $0) }
+        }
+    }
+
+    @Test func aResolvedLinkCannotChangeFormatOnSaveAsOrExport() async throws {
+        try await withDirectory { directory in
+            let session = session(directory, layers: [text], file: "Editing.chroma")
+            let original = session.fileURL
+            let target = directory.appending(path: "Other.chroma")
+            let link = directory.appending(path: "Chosen.psd")
+            try DocumentIO.writeNative(Document(size: .init(width: 9, height: 9)), to: target)
+            let bytes = try Data(contentsOf: target)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            // Save As and Export resolve the URL when the panel closes, before queuing the snapshot.
+            let resolved = link.resolvingSymlinksInPath()
+            let saved = await saveAsPSD(session, to: resolved) { _, _, _, decide in
+                Issue.record("A conflicting destination must be refused before PSD approval")
+                decide(.savePSD)
+            }
+            #expect(!saved && session.isDirty && !session.isSaving && session.fileURL == original)
+            #expect(session.acceptedPSDLosses.isEmpty)
+            #expect(try Data(contentsOf: target) == bytes)
+            for format in [ExportFormat.psd, .png] {
+                #expect(throws: IOError.self) {
+                    try DocumentActions.exportDocument(session.document, format: format, options: .init(), to: resolved)
+                }
+                #expect(try Data(contentsOf: target) == bytes)
+            }
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+        }
+    }
+
     @Test func saveAsCannotBeRedirectedWhileThePSDWarningIsOpen() async throws {
         try await withDirectory { directory in
             let session = session(directory, layers: [text], file: "Original.chroma")
@@ -62,26 +106,15 @@ import Testing
             let files = FileManager.default, untouched = Data("unrelated".utf8)
             try Data("old".utf8).write(to: chosen)
             try untouched.write(to: other)
-            let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 300),
-                                  styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            SessionWindows.shared.register(window, for: session)
-            defer {
-                if let sheet = window.attachedSheet { window.endSheet(sheet) }
-                SessionWindows.shared.unregister(window)
-                window.close()
-            }
-            let saved = await withCheckedContinuation { done in
-                DocumentActions.write(session, to: chosen, format: .psd, confirm: { _, _, _, decide in
-                    do {
-                        try files.moveItem(at: chosen, to: directory.appending(path: "Moved.psd"))
-                        try files.createSymbolicLink(at: chosen, withDestinationURL: other)
-                        decide(.savePSD)
-                    } catch {
-                        Issue.record(error)
-                        decide(.cancel)
-                    }
-                }, completion: { done.resume(returning: $0) })
+            let saved = await saveAsPSD(session, to: chosen) { _, _, _, decide in
+                do {
+                    try files.moveItem(at: chosen, to: directory.appending(path: "Moved.psd"))
+                    try files.createSymbolicLink(at: chosen, withDestinationURL: other)
+                    decide(.savePSD)
+                } catch {
+                    Issue.record(error)
+                    decide(.cancel)
+                }
             }
             #expect(!saved && session.isDirty && session.fileURL == original)
             #expect(try files.destinationOfSymbolicLink(atPath: chosen.path) == other.path)
