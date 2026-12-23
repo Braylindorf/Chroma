@@ -138,6 +138,16 @@ public enum DocumentActions {
         case choosePages(RasterPages)
     }
 
+    static func pagesForOpen(_ target: DocumentFile, app: AppModel) async throws -> RasterPages? {
+        do {
+            return try await Task.detached(priority: .userInitiated) { try RasterPages.inspect(target.url) }.value
+        } catch {
+            // A file can move while its window is still open. The existing session needs no disk read.
+            guard app.session(for: target) != nil else { throw error }
+            return nil
+        }
+    }
+
     /// Opens the waiting files one at a time, in order, reading each away from the main thread.
     private static func openNextFile(_ app: AppModel, choose: @escaping ChooseRasterPages) {
         guard !app.isOpeningFile, !app.pendingFileOpens.isEmpty else { return }
@@ -152,8 +162,7 @@ public enum DocumentActions {
                 let result: OpenResult = try await withOpeningNotice(url, app: app) {
                     let target = await DocumentFile.resolve(url)
                     // Different pages and the layer stack share a URL. Offer the choice before reusing a window.
-                    if file.asksForPages,
-                       let inventory = try await Task.detached(priority: .userInitiated, operation: { try RasterPages.inspect(target.url) }).value,
+                    if file.asksForPages, let inventory = try await pagesForOpen(target, app: app),
                        inventory.pages.count > 1 {
                         return .choosePages(inventory)
                     }

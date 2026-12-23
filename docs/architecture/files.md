@@ -24,6 +24,8 @@ For `UserDefaults` keys and the Start window’s Projects store, see [Interface]
 Open resolves links and the spelling on disk off the main thread before checking for an existing window.
 Page-aware opens inspect the file before reusing a window. Each page and the layer stack share the file URL,
 so reopening the same multipage file offers the choice again. Single-picture files still reuse their window.
+If inspection fails because the file moved or became unreadable, an open session can still show its window.
+With no matching session the error reaches the caller.
 The window keeps that resolved path, so redirecting a link later cannot change which document Save replaces.
 A queued save uses the same destination for ordering and writing, including a second Save during Save As.
 
