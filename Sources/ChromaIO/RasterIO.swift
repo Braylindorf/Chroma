@@ -127,7 +127,7 @@ enum RasterIO {
         let hasAlternateColorTags = container == .png || (container == .heif && !useDecoderProfile)
         var colorTag = hasAlternateColorTags ? try RasterColorTag.read(data, container: container, itemID: itemID) : nil
         if case .hdr(let hdr) = colorTag {
-            if let document = try? readHDR(hdr, from: source, index: index) { return document }
+            if let document = try readHDR(hdr, from: source, index: index) { return document }
             colorTag = try RasterColorTag.read(data, container: container, recognizeHDR: false, itemID: itemID)
         }
         let (image, properties) = try decodedImage ?? (
@@ -254,9 +254,10 @@ enum RasterIO {
             let hasAlternateColorTags = container == .png || container == .heif
             var tag = hasAlternateColorTags ? try? RasterColorTag.read(data, container: container) : nil
             if case .hdr(let hdr) = tag {
-                if let input = try? readHDR(hdr, from: source), let raster = input.activeLayer?.raster,
-                   let converted = try? raster.transferring(from: input.colorProfile, to: profile, format: .rgba32f,
-                                                            settings: .init()) {
+                if let input = try readHDR(hdr, from: source) {
+                    guard let raster = input.activeLayer?.raster else { return nil }
+                    let converted = try raster.transferring(from: input.colorProfile, to: profile, format: .rgba32f,
+                                                           settings: .init())
                     return converted.read(documentRect: input.bounds)
                 }
                 tag = nil

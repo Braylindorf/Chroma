@@ -507,8 +507,11 @@ PNG `cICP`, fall through to the next usable characterization.
 ImageIO's integer sample provider with HDR decoding enabled. Open and Place produce premultiplied Float32
 RGB in a linear ICC with the file's primaries. Grayscale codes fill all three RGB channels. PQ uses the
 ST 2084 EOTF. HLG uses the BT.2100 inverse OETF and reference OOTF with gamma 1.2 and a 1000 cd/m² peak.
-Both use BT.2408 reference white at 203 cd/m² for 1.0 and retain values above 1. If the provider layout or
-transfer does not expose usable codes, import falls through to the remaining color sources.
+Both use BT.2408 reference white at 203 cd/m² for 1.0 and retain values above 1. An unsupported provider
+layout or transfer falls through to the remaining color sources. For coded HDR in HEIF containers, Open,
+Place and clipboard decoding serialize the provider copy because ImageIO can report a complete image but
+return no bytes under concurrent load. A missing copy gets one retry. If it still fails, decoding stops
+so the HDR codes cannot be mistaken for ordinary RGB. Tile conversion runs outside the lock.
 
 Supported alternatives to ICC count as embedded color characterizations. PNG, HEIC and AVIF exports embed the
 matching ICC using the same path as an imported ICC. With no usable characterization, `WorkingColorProfile.fileRGB`

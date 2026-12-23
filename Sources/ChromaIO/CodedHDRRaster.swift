@@ -8,13 +8,14 @@ import simd
 struct CodedHDRRaster: Sendable {
     let encoding: RGBEncoding
     let space: String
+    let isHEIF: Bool
 
     var pq: Bool { encoding.tone.transfer == .pq }
 
     func document(from image: CGImage, depth: Int, orientation: Int, resolution: Double) throws -> Document? {
         let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
         try HDRRaster.checkSize(size)
-        guard let samples = Samples(image, depth: depth, pq: pq) else { return nil }
+        guard let samples = try Samples(image, depth: depth, pq: pq, isHEIF: isHEIF) else { return nil }
         let tone = encoding.tone
         let primaries = simd_double3x3(columns: (encoding.red.xyz(), encoding.green.xyz(), encoding.blue.xyz()))
         let luminance = primaries.inverse * tone.white.xyz()
@@ -51,6 +52,20 @@ struct CodedHDRRaster: Sendable {
         return result
     }
 
+    // ImageIO can report a complete HEIC but return nil when concurrent providers
+    // materialize their pixels. Serialize only that copy, never the tile conversion.
+    private static let heifLock = NSLock()
+
+    static func heifSamples(_ copy: () -> CFData?) throws -> CFData {
+        try heifLock.withLock {
+            // An unrelated decode can still temporarily occupy the decoder.
+            guard let bytes = copy() ?? copy() else {
+                throw IOError.unsupportedFormat("reading this image’s HDR samples with the macOS decoder")
+            }
+            return bytes
+        }
+    }
+
     /// Only reads unsigned, unassociated samples from the decoder's provider.
     /// RGB must still carry an HDR transfer. PNG Gray providers carry the original
     /// integer Gray codes but can have a generic Gray color-space handle.
@@ -68,7 +83,7 @@ struct CodedHDRRaster: Sendable {
         let width, height, stride, pixelBytes, channels: Int
         let first, opaque: Bool
 
-        init?(_ image: CGImage, depth: Int, pq: Bool) {
+        init?(_ image: CGImage, depth: Int, pq: Bool, isHEIF: Bool) throws {
             guard let space = image.colorSpace, image.decode == nil, !image.bitmapInfo.contains(.floatComponents)
             else { return nil }
             let channels: Int
@@ -113,8 +128,17 @@ struct CodedHDRRaster: Sendable {
             }
             let stride = image.bytesPerRow
             let (rowBits, overflow) = image.width.multipliedReportingOverflow(by: pixelBits)
-            guard !overflow, rowBits <= Int.max - 7, stride > 0, stride >= (rowBits + 7) / 8,
-                  let bytes = image.dataProvider?.data, CFDataGetLength(bytes) / stride >= image.height else { return nil }
+            guard !overflow, rowBits <= Int.max - 7, stride > 0, stride >= (rowBits + 7) / 8 else { return nil }
+            let bytes: CFData
+            if isHEIF {
+                bytes = try heifSamples { image.dataProvider?.data }
+            } else {
+                guard let data = image.dataProvider?.data else { return nil }
+                bytes = data
+            }
+            guard CFDataGetLength(bytes) / stride >= image.height else {
+                throw IOError.corrupt("truncated HDR image samples")
+            }
             self.layout = layout
             self.data = bytes as Data
             self.width = image.width

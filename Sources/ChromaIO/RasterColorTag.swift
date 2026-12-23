@@ -76,7 +76,7 @@ enum RasterColorTag {
         default: space = "RGB"
         }
         if [.pq, .hlg].contains(encoding.tone.transfer) {
-            return recognizeHDR ? .hdr(CodedHDRRaster(encoding: encoding, space: space)) : nil
+            return recognizeHDR ? .hdr(CodedHDRRaster(encoding: encoding, space: space, isHEIF: !png)) : nil
         }
         switch (signal.primaries, encoding.tone.transfer) {
         case (.bt709, .sRGB): return .named(.sRGB)

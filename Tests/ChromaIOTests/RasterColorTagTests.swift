@@ -201,6 +201,55 @@ import zlib
         #expect(abs(pixels[32].x - (transfer == 16 ? 22.310325 : 2.850264)) < 0.00010)
     }
 
+    @Test func heifProviderRetriesMissingDataOnce() throws {
+        let samples = Data([1, 2, 3, 4])
+        for failures in 0...2 {
+            var calls = 0
+            func copy() -> CFData? {
+                calls += 1
+                return calls <= failures ? nil : samples as CFData
+            }
+            if failures == 2 {
+                #expect(throws: IOError.self) { try CodedHDRRaster.heifSamples(copy) }
+            } else {
+                #expect(try CodedHDRRaster.heifSamples(copy) as Data == samples)
+            }
+            #expect(calls == min(failures + 1, 2))
+        }
+    }
+
+    @Test func concurrentHEICReadsKeepHDRHighlights() throws {
+        let url = try #require(Bundle.module.url(forResource: "CodedPQ10", withExtension: "heic", subdirectory: "Fixtures"))
+        let pq = try Data(contentsOf: url)
+        var hlg = pq
+        let tag = try #require(pq.range(of: Data("nclx".utf8)))
+        hlg[tag.upperBound + 3] = 18
+        try withIOTestDirectory { directory in
+            let hlgURL = directory.appendingPathComponent("HLG.heic")
+            try hlg.write(to: hlgURL)
+            let inputs: [(URL, Data, Float)] = [(url, pq, 22.310325), (hlgURL, hlg, 2.850264)]
+            DispatchQueue.concurrentPerform(iterations: 8) { lane in
+                do {
+                    for i in 0..<8 {
+                        let (file, data, expected) = inputs[(lane + i) % 2]
+                        let opened = try DocumentIO.read(from: file)
+                        let placed = try DocumentIO.readForPlacement(from: file, into: opened, settings: .init())
+                        for doc in [opened, placed] {
+                            let raster = try #require(doc.activeLayer?.raster)
+                            let highlight = raster.readFloatPixels(in: doc.bounds)[32].x
+                            try #require(doc.bitDepth == .thirtyTwo && doc.colorProfile.origin == .embedded)
+                            try #require(abs(highlight - expected) < 0.0001)
+                        }
+                        let clipboard = try #require(DocumentIO.decodeImage(data: data, workingProfile: opened.colorProfile))
+                        try #require(clipboard.pixel(32, 0).x == Float(Float16(expected)))
+                    }
+                } catch {
+                    if !(error is ExpectationFailedError) { Issue.record(error) }
+                }
+            }
+        }
+    }
+
     @Test(.enabled(if: (CGImageSourceCopyTypeIdentifiers() as? [String])?.contains("public.avif") == true,
                    "This macOS ImageIO does not advertise AVIF decoding"))
     func avifPQKeepsUnmatchedRGBSamples() throws {
