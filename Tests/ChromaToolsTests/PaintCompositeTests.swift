@@ -42,7 +42,29 @@ import Testing
         let requests = recorder.rects.withLock { $0.count }
         _ = composite.read(IntRect(size: size))
         #expect(recorder.rects.withLock { $0.count } == requests)
+        #expect(composite.allocatedPixels == size.area)
         #expect(!composite.failed)
+    }
+
+    @Test(arguments: [IntSize(width: 1, height: 65_536), IntSize(width: 65_536, height: 1)])
+    func noncontiguousFloodStoresOnlyCanvasPixels(_ size: IntSize) throws {
+        let recorder = Recorder(Self.picture(size))
+        let composite = PaintComposite(size: size, sample: recorder.read)
+        #expect(composite.pixel(0, 0) == recorder.image.pixel(0, 0))
+        try #require(composite.allocatedPixels == PaintComposite.blockSide)
+
+        let area = IntRect(size: size)
+        let flood = FloodFill(area: area, selection: nil, seed: area.origin, tolerance: 0)
+        let actual = flood.coverage(from: .composite(composite), contiguous: false, antialias: false)
+        let expected = flood.coverage(from: .buffer(recorder.image), contiguous: false, antialias: false)
+        #expect(actual.bounds == expected.bounds)
+        #expect((0..<size.height).allSatisfy { y in
+            (0..<size.width).allSatisfy { x in actual[x, y] == expected[x, y] }
+        })
+        #expect(composite.allocatedPixels == size.area)
+        #expect(composite.pixel(size.width - 1, size.height - 1) == recorder.image.pixel(size.width - 1, size.height - 1))
+        #expect(composite.read(area).data == recorder.image.data)
+        #expect(recorder.area == size.area)
     }
 
     @Test func concurrentReadsShareBlocks() {
