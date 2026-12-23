@@ -256,7 +256,8 @@ Nested writes share the batch’s cleanup schedule. A later batch can scan the s
 
 `StoredLayer.artboard` in `NativeDocument.swift` optionally stores a root group's rectangle and background. Its name and
 children use the ordinary layer fields. A missing artboard field restores a regular group. The reader rejects
-invalid geometry or nesting.
+invalid geometry or nesting. Both the reader and writer require unique layer IDs across the tree,
+including hidden groups, because editing and rendering index all layers by ID.
 
 The manifest has no checksum, so the reader checks every number that later code does arithmetic with. A canvas or mask
 position out of range fails the open. The writer applies the same limits to canvas sizes and layer mask origins

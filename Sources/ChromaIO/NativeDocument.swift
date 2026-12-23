@@ -80,7 +80,7 @@ enum NativeDocument {
                                 includePreview: Bool = true) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
         guard holds(document.size) else { throw IOError.writeFailed("the canvas is larger than a Chroma document can be") }
-        try validateArtboards(document.layers)
+        try validateLayerTree(document.layers)
         if document.colorMode == .cmyk { try document.validateInkStack() }
         let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
         if exact { try validateExactStorage(document) }
@@ -207,13 +207,19 @@ enum NativeDocument {
         }
     }
 
-    fileprivate static func validateArtboards(_ layers: [Layer], isRoot: Bool = true) throws {
-        for layer in layers {
-            if let board = layer.artboard, !isRoot || !board.isValid {
-                throw IOError.corrupt("invalid artboard geometry or placement")
+    fileprivate static func validateLayerTree(_ layers: [Layer]) throws {
+        // Editing and compositing index the entire tree by layer ID, including hidden children.
+        var ids = Set<LayerID>()
+        func visit(_ layers: [Layer], isRoot: Bool) throws {
+            for layer in layers {
+                guard ids.insert(layer.id).inserted else { throw IOError.corrupt("duplicate layer ID") }
+                if let board = layer.artboard, !isRoot || !board.isValid {
+                    throw IOError.corrupt("invalid artboard geometry or placement")
+                }
+                if let children = layer.children { try visit(children, isRoot: false) }
             }
-            if let children = layer.children { try validateArtboards(children, isRoot: false) }
         }
+        try visit(layers, isRoot: true)
     }
 
     static func read(_ data: Data, clipboardImage: Bool = false) throws -> Document {
@@ -383,7 +389,7 @@ private struct Manifest: Codable {
             try read.loadPatterns(patterns ?? [])
         }
         let restored = try layers.map { try $0.layer(read: read, features: features) }
-        try NativeDocument.validateArtboards(restored)
+        try NativeDocument.validateLayerTree(restored)
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
             throw IOError.corrupt("missing working color profile")
         }

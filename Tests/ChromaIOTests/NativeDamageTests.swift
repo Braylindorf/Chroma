@@ -89,6 +89,30 @@ import Testing
         })
     }
 
+    @Test func duplicateLayerIDsAreRefusedAcrossGroupsBeforeOpeningOrReplacingAFile() throws {
+        let child = Layer.pixels("Child")
+        let group = Layer.group("Group", children: [child])
+        let original = Document(size: Self.size, layers: [group, Layer.pixels("Other")])
+        do {
+            _ = try reading(from: original) { manifest in
+                var layers = try #require(manifest["layers"] as? [[String: Any]])
+                layers[1]["id"] = ["raw": child.id.raw.uuidString]
+                manifest["layers"] = layers
+            }
+            Issue.record("Opened a document with duplicate layer IDs")
+        } catch IOError.corrupt {}
+
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("original.chroma")
+            try DocumentIO.writeNative(original, to: url)
+            let bytes = try Data(contentsOf: url)
+            var invalid = original
+            invalid.layers[1].id = child.id
+            #expect(throws: IOError.self) { try DocumentIO.writeNative(invalid, to: url) }
+            #expect(try Data(contentsOf: url) == bytes)
+        }
+    }
+
     @Test(arguments: [["x": Int.max, "y": 0, "width": 10, "height": 10], ["x": 0, "y": 0, "width": 10, "height": Int.max],
                       ["x": 0, "y": Int.min, "width": 10, "height": 10], ["x": 0, "y": 0, "width": -10, "height": 10]])
     func aSliceOutOfRangeIsLeftOut(_ rect: [String: Int]) throws {
