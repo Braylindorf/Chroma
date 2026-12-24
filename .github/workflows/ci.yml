@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # With the app that makes three jobs at a time. GitHub drops a job that waits too long for a free machine.
+      max-parallel: 2
       matrix:
         # Every test is in exactly one part: the last one takes what the others leave.
         include:
@@ -35,8 +37,11 @@ jobs:
           - name: integration N–R
             tests: --filter ^ChromaIntegrationTests\.[N-R]
             targets: 1
+          - name: integration S
+            tests: --filter ^ChromaIntegrationTests\.S
+            targets: 1
           - name: integration, the rest
-            tests: --filter ^ChromaIntegrationTests\.[^A-R]
+            tests: --filter ^ChromaIntegrationTests\.[^A-S]
             targets: 1
     steps:
       - uses: actions/checkout@v7
@@ -52,10 +57,8 @@ jobs:
           TESTS: ${{ matrix.tests }}
           TARGETS: ${{ matrix.targets }}
         run: |
-          set -f -o pipefail  # The brackets are part of a pattern, not of a file name.
-          swift test --skip-build $TESTS 2>&1 | tee tests.log
-          # A test process that ends early can still report success. Each target prints this line when it finishes.
-          test "$(grep -cE 'Test run with [1-9][0-9]* tests? .* passed' tests.log)" -eq "$TARGETS"
+          set -f  # The brackets are part of a pattern, not of a file name.
+          scripts/ci-test.sh "$TARGETS" $TESTS
 
   app:
     name: Build the app

@@ -147,6 +147,7 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
+| `scripts/ci-test.sh <targets> <swift test arguments…>` | Runs built tests for CI, with results as they come. After `CHROMA_TEST_SILENCE` seconds without output (default 480) it lists the tests still running, samples the test process and fails. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
 built with `scripts/bundle.sh debug`. It posts synthetic input, so the instance must be yours and frontmost.
