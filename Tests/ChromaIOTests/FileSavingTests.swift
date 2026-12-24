@@ -80,6 +80,71 @@ import Testing
         }
     }
 
+    /// A file moved into a shared folder keeps its own access. Only files created there inherit the folder's list.
+    @Test func aSaveInASharedFolderAddsNoAccessList() throws {
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("art.chroma")
+            try Data("old".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
+            try setAccessRule("allow,file_inherit:read", on: dir)
+            let control = dir.appendingPathComponent("control")
+            try Data().write(to: control)
+            let inherited = try #require(acl_get_file(control.path, ACL_TYPE_EXTENDED))
+            acl_free(UnsafeMutableRawPointer(inherited))
+
+            try FileIO.atomically(to: url) { try $0.write(contentsOf: Data("new".utf8)) }
+            #expect(try Data(contentsOf: url) == Data("new".utf8))
+            #expect(acl_get_file(url.path, ACL_TYPE_EXTENDED) == nil)
+            #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o640)
+        }
+    }
+
+    /// Files made in /tmp belong to wheel, which most accounts aren't in, and keep that group when they move.
+    private static let canSetWheel = getuid() == 0 || {
+        var groups = [gid_t](repeating: 0, count: Int(getgroups(0, nil)))
+        return getgroups(Int32(groups.count), &groups) >= 0 && groups.contains(0)
+    }()
+
+    @Test(.disabled(if: canSetWheel, "This account can assign the group."),
+          arguments: [(0o640, 0o600), (0o664, 0o644), (0o604, 0o600), (0o755, 0o755)])
+    func aSaveNeverWidensAccessWhenItCannotKeepTheGroup(mode: Int, expected: Int) throws {
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("art.chroma")
+            let source = URL(fileURLWithPath: "/private/tmp/chroma-test-\(UUID().uuidString)")
+            defer { unlink(source.path) }
+            try Data("old".utf8).write(to: source)
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: source.path)
+            try #require(rename(source.path, url.path) == 0)
+            var before = stat(), after = stat()
+            try #require(lstat(url.path, &before) == 0 && before.st_gid == 0)
+
+            try FileIO.atomically(to: url) { try $0.write(contentsOf: Data("new".utf8)) }
+            #expect(try Data(contentsOf: url) == Data("new".utf8))
+            try #require(lstat(url.path, &after) == 0)
+            #expect(after.st_uid == before.st_uid && after.st_gid != before.st_gid)
+            #expect(Int(after.st_mode & 0o777) == expected)
+        }
+    }
+
+    @Test(.disabled(if: canSetWheel, "This account can assign the group."))
+    func anAccessEntryForTheOwningGroupNeverPassesToAnotherGroup() throws {
+        try withIOTestDirectory { dir in
+            let url = dir.appendingPathComponent("art.chroma")
+            let source = URL(fileURLWithPath: "/private/tmp/chroma-test-\(UUID().uuidString)")
+            defer { unlink(source.path) }
+            try Data("old".utf8).write(to: source)
+            let list = try #require(acl_from_text("!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000010:::allow:read\n"))
+            defer { acl_free(UnsafeMutableRawPointer(list)) }
+            try #require(acl_set_file(source.path, ACL_TYPE_EXTENDED, list) == 0)
+            try #require(rename(source.path, url.path) == 0)
+            #expect(throws: IOError.self) {
+                try FileIO.atomically(to: url) { try $0.write(contentsOf: Data("new".utf8)) }
+            }
+            #expect(try Data(contentsOf: url) == Data("old".utf8))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["art.chroma"])
+        }
+    }
+
     @Test func aLinkToAnInaccessibleFileIsNeverOverwritten() throws {
         try withIOTestDirectory { dir in
             let file = dir.appendingPathComponent("art.chroma"), link = dir.appendingPathComponent("link.chroma")

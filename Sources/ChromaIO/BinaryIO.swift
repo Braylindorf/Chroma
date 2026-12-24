@@ -139,7 +139,8 @@ enum FileIO {
     private static let temporaryPrefix = ".chroma-save-"
 
     /// Gives a file about to replace `original` its tags and other extended attributes, access list, group, permissions
-    /// and creation date. A failed transfer must stop the rename while the original is still intact.
+    /// and creation date. A failed transfer must stop the rename while the original is still intact. macOS lets
+    /// few accounts assign an owner or group, so those can differ. Another group gets no access the original didn't give it.
     private static func keepMetadata(of original: URL, on replacement: URL) throws {
         var info = stat()
         guard lstat(original.path, &info) == 0 else {
@@ -162,20 +163,43 @@ enum FileIO {
             throw IOError.writeFailed("could not preserve the existing file’s extended attributes")
         }
         let access = try accessList(of: original, copyingTo: replacement)
-        guard chown(replacement.path, info.st_uid, info.st_gid) == 0,
-              chmod(replacement.path, info.st_mode & 0o777) == 0,
+        if chown(replacement.path, info.st_uid, info.st_gid) != 0 { _ = chown(replacement.path, uid_t.max, info.st_gid) }
+        var saved = stat()
+        var mode = info.st_mode & 0o777
+        guard lstat(replacement.path, &saved) == 0 else {
+            throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
+        }
+        if saved.st_gid != info.st_gid {
+            guard access?.range(of: owningGroup) == nil else {
+                throw IOError.writeFailed("could not preserve the access list of the existing file’s group")
+            }
+            // Members of either group could gain access, so keep only what the group and everyone else both had.
+            let shared = mode >> 3 & mode & 0o007
+            mode = mode & 0o700 | shared << 3 | shared
+        }
+        guard chmod(replacement.path, mode) == 0,
               try accessList(of: replacement) == access else {
             throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
         }
     }
 
+    /// The identifier of an access list entry for whichever group owns the file.
+    private static let owningGroup = Data([0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0, 0, 0, 0x10])
+
     /// COPYFILE_ACL can succeed while omitting inherited entries. Set the whole list and compare its
     /// binary representation after the ownership and mode changes, including the order and inheritance flags.
+    /// Without a list on `file`, clear the one `replacement` inherited from its folder.
     private static func accessList(of file: URL, copyingTo replacement: URL? = nil) throws -> Data? {
         let failure = IOError.writeFailed("could not preserve the existing file’s access list")
         guard let list = acl_get_file(file.path, ACL_TYPE_EXTENDED) else {
-            if errno == ENOENT || errno == ENOTSUP { return nil }
-            throw failure
+            guard errno == ENOENT || errno == ENOTSUP else { throw failure }
+            if let replacement, let inherited = acl_get_file(replacement.path, ACL_TYPE_EXTENDED) {
+                acl_free(UnsafeMutableRawPointer(inherited))
+                guard let empty = acl_init(0) else { throw failure }
+                defer { acl_free(UnsafeMutableRawPointer(empty)) }
+                guard acl_set_file(replacement.path, ACL_TYPE_EXTENDED, empty) == 0 else { throw failure }
+            }
+            return nil
         }
         defer { acl_free(UnsafeMutableRawPointer(list)) }
         if let replacement, acl_set_file(replacement.path, ACL_TYPE_EXTENDED, list) != 0 { throw failure }

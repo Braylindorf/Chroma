@@ -249,7 +249,11 @@ so a failed save preserves the previous file. The cleanup path removes the tempo
 folder removes one that a crash left there a day or more ago. The replaced file's tags and other extended attributes,
 access list, owner, group, permissions and creation date go to the new file just before the rename.
 The access list is applied in full and checked again after setting permissions, including inherited entries.
-If the transfer fails, the original stays in place and the save reports an error. An explicitly chosen
+A file without a list stays without one, even in a folder that passes its own list to new files.
+macOS lets few accounts assign another owner or a group they don't belong to. The save then keeps
+whichever of the two it can. When the group changes, the group and everyone else keep only the permissions they
+both had, and a list with an entry for the owning group stops the save.
+If any other part of the transfer fails, the original stays in place and the save reports an error. An explicitly chosen
 symbolic link resolves to its target. A hard link to the old file keeps the old contents.
 
 Each document and image encoder passes its format to the atomic writer. `ExportFormat.validateDestination`
