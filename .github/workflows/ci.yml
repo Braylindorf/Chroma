@@ -14,30 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # GitHub drops a job that waits 15 minutes for a free Mac, so a run asks for only three and each one does several parts.
+  # GitHub drops a job that waits 15 minutes for a free Mac, so a run asks for only one.
   test:
-    name: ${{ matrix.name }}
+    name: Tests and the app
     runs-on: xcode-27
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every test is in exactly one part: `[^A-S]` takes what the others leave. A part is the number of test targets
-        # it runs and the arguments that choose its tests, and has a process of its own.
-        include:
-          - name: Units, integration S and the app
-            app: true
-            parts: |
-              4 --skip ^ChromaIntegrationTests
-              1 --filter ^ChromaIntegrationTests\.S
-          - name: Integration A–D and T–Z
-            parts: |
-              1 --filter ^ChromaIntegrationTests\.[A-D]
-              1 --filter ^ChromaIntegrationTests\.[^A-S]
-          - name: Integration E–R
-            parts: |
-              1 --filter ^ChromaIntegrationTests\.[E-M]
-              1 --filter ^ChromaIntegrationTests\.[N-R]
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
@@ -46,19 +27,27 @@ jobs:
           xcodebuild -version
           swift --version
       - name: Build
+        id: build
         run: swift build --build-tests
-      - name: Test
-        env:
-          PARTS: ${{ matrix.parts }}
-        run: |
-          set -f  # The brackets are part of a pattern, not of a file name.
-          failed=0
-          while read -r targets tests; do
-            [ -n "$targets" ] || continue
-            echo "== swift test $tests"
-            scripts/ci-test.sh "$targets" $tests || failed=1
-          done <<< "$PARTS"
-          exit $failed
+      # Every test is in exactly one part, and each part has a process of its own. A failed part doesn't stop the next.
+      - name: Test the units
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 4 --skip '^ChromaIntegrationTests'
+      - name: Test integration A–D
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[A-D]'
+      - name: Test integration E–M
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[E-M]'
+      - name: Test integration N–R
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[N-R]'
+      - name: Test integration S
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.S'
+      - name: Test integration, the rest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[^A-S]'
       - name: Build the app
-        if: ${{ matrix.app && !cancelled() }}
+        if: ${{ !cancelled() }}
         run: scripts/bundle.sh
