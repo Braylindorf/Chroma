@@ -14,35 +14,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub drops a job that waits 15 minutes for a free Mac, so a run asks for only three and each one does several parts.
   test:
-    name: Test (${{ matrix.name }})
+    name: ${{ matrix.name }}
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      # With the app that makes three jobs at a time. GitHub drops a job that waits too long for a free machine.
-      max-parallel: 2
       matrix:
-        # Every test is in exactly one part: the last one takes what the others leave.
+        # Every test is in exactly one part: `[^A-S]` takes what the others leave. A part is the number of test targets
+        # it runs and the arguments that choose its tests, and has a process of its own.
         include:
-          - name: units
-            tests: --skip ^ChromaIntegrationTests
-            targets: 4
-          - name: integration A–D
-            tests: --filter ^ChromaIntegrationTests\.[A-D]
-            targets: 1
-          - name: integration E–M
-            tests: --filter ^ChromaIntegrationTests\.[E-M]
-            targets: 1
-          - name: integration N–R
-            tests: --filter ^ChromaIntegrationTests\.[N-R]
-            targets: 1
-          - name: integration S
-            tests: --filter ^ChromaIntegrationTests\.S
-            targets: 1
-          - name: integration, the rest
-            tests: --filter ^ChromaIntegrationTests\.[^A-S]
-            targets: 1
+          - name: Units, integration S and the app
+            app: true
+            parts: |
+              4 --skip ^ChromaIntegrationTests
+              1 --filter ^ChromaIntegrationTests\.S
+          - name: Integration A–D and T–Z
+            parts: |
+              1 --filter ^ChromaIntegrationTests\.[A-D]
+              1 --filter ^ChromaIntegrationTests\.[^A-S]
+          - name: Integration E–R
+            parts: |
+              1 --filter ^ChromaIntegrationTests\.[E-M]
+              1 --filter ^ChromaIntegrationTests\.[N-R]
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
@@ -54,17 +49,16 @@ jobs:
         run: swift build --build-tests
       - name: Test
         env:
-          TESTS: ${{ matrix.tests }}
-          TARGETS: ${{ matrix.targets }}
+          PARTS: ${{ matrix.parts }}
         run: |
           set -f  # The brackets are part of a pattern, not of a file name.
-          scripts/ci-test.sh "$TARGETS" $TESTS
-
-  app:
-    name: Build the app
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
+          failed=0
+          while read -r targets tests; do
+            [ -n "$targets" ] || continue
+            echo "== swift test $tests"
+            scripts/ci-test.sh "$targets" $tests || failed=1
+          done <<< "$PARTS"
+          exit $failed
       - name: Build the app
+        if: ${{ matrix.app && !cancelled() }}
         run: scripts/bundle.sh
