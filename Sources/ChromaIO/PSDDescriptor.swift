@@ -88,6 +88,25 @@ struct PSDDescriptor {
         return try read(&bytes, depth: 0)
     }
 
+    /// Whether the document's layer comps resource lists any. Photoshop can write an empty one.
+    static func listsLayerComps(_ resource: inout ByteReader) throws -> Bool {
+        guard case .list(let comps)? = try readVersioned(&resource).value("list") else { return false }
+        return !comps.isEmpty
+    }
+
+    /// Whether a layer's metadata record holds nothing but the time Photoshop last changed the layer.
+    /// The same record can hold animation frames or a plug-in's data.
+    static func holdsOnlyLayerTime(_ record: inout ByteReader) throws -> Bool {
+        for _ in 0..<(try record.u32()) {
+            guard try record.tag() == "8BIM", try record.tag() == "cust" else { return false }
+            try record.skip(4)
+            var item = try record.section(record.u32())
+            let metadata = try readVersioned(&item)
+            guard metadata.type == "metadata", metadata.entries.allSatisfy({ $0.0 == "layerTime" }) else { return false }
+        }
+        return true
+    }
+
     private static func read(_ bytes: inout ByteReader, depth: Int) throws -> PSDDescriptor {
         guard depth < 24 else { throw IOError.corrupt("PSD descriptor nesting exceeds limit") }
         _ = try bytes.unicode()

@@ -87,6 +87,7 @@ enum PSDReader {
         var samplers: [ColorSampler]?
         var legacySamplers: [ColorSampler]?
         var photoMetadata: PhotoMetadata?
+        var hasLayerComps = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
@@ -123,6 +124,8 @@ enum PSDReader {
                     profileData = Data(try body.bytes(count))
                 case PhotoMetadataIO.psdXMPResource where signature == "8BIM" && count <= PhotoMetadata.maximumByteCount:
                     photoMetadata = PhotoMetadataIO.read(packet: body.data[body.offset..<body.end]) ?? photoMetadata
+                case 1065 where signature == "8BIM":
+                    if (try? PSDDescriptor.listsLayerComps(&body)) != false { hasLayerComps = true }
                 case 1041 where count >= 1:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
@@ -276,6 +279,14 @@ enum PSDReader {
                 case "artb", "artd", "abdd":
                     if let board = try? PSDArtboardDescriptor.read(&block, gray: gray) { artboard = board }
                     else { skippedFeature = true }
+                case "lyid", "lyvr", "lnsr", "fxrp":
+                    break // Photoshop's layer number, version, name source and transform pivot.
+                case "lclr", "infx", "knko":
+                    if try block.bytes(block.remaining).contains(where: { $0 != 0 }) { skippedFeature = true }
+                case "clbl", "tsly":
+                    if block.remaining > 0, try block.u8() != 1 { skippedFeature = true }
+                case "shmd":
+                    if (try? PSDDescriptor.holdsOnlyLayerTime(&block)) != true { skippedFeature = true }
                 default:
                     if PSDAdjustments.keys.contains(key) {
                         do {
@@ -366,7 +377,8 @@ enum PSDReader {
         var alternate: ByteReader?
         var unicodePathNames: [String?] = []
         var markedTransparency = false
-        var skippedRecords = header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty
+        var skippedRecords = settings.hasLayerComps
+            || (header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty)
         var patterns = PSDPatterns.Reader()
         // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
         if section.remaining > 0, header.mode != .bitmap || !settings.savedPaths.isEmpty {
