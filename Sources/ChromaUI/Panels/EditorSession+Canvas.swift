@@ -85,14 +85,23 @@ extension EditorSession {
 
     private func resizeCanvas(to size: IntSize, anchor: Anchor, inkFill: CMYKSample?, name: String = "Canvas Size") {
         guard allows(.canvasSize), !size.isEmpty, size != document.size else { return }
-        if let reason = DocumentSizeLimit.reason(size, in: document) { showMessage(reason); return }
+        guard canResizeCanvas(to: size) else { return }
         performImmediately(name) { $0 = ImageOps.resizeInkCanvas($0, to: size, anchor: anchor, fill: inkFill) }
     }
 
     func resizeCanvas(to size: IntSize, anchor: Anchor, fill: RGBA?, name: String = "Canvas Size") {
         guard allows(.canvasSize), !size.isEmpty, size != document.size else { return }
-        if let reason = DocumentSizeLimit.reason(size, in: document) { showMessage(reason); return }
+        guard canResizeCanvas(to: size) else { return }
         performImmediately(name) { $0 = ImageOps.resizeCanvas($0, to: size, anchor: anchor, fill: fill) }
+    }
+
+    private func canResizeCanvas(to size: IntSize) -> Bool {
+        if let reason = DocumentSizeLimit.reason(size, in: document) { showMessage(reason); return false }
+        guard ImageOps.fitsSelection(size, in: document) else {
+            showMessage("Canvas Size exceeds the supported selection dimensions.")
+            return false
+        }
+        return true
     }
 
     /// Portrait ↔ landscape: swaps width and height about the center (pixels aren't rotated; Image ▸ Image Rotation does that).

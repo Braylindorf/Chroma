@@ -5,26 +5,44 @@ import Synchronization
 
 /// Trim needs the visible pixels, including masks and opacity. ChromaTools has no ChromaRender dependency.
 enum TrimComposite {
-    /// Finds the trim rectangle before encoding, so tiny nonzero coverage and color differences
-    /// survive the same CPU composite used by legacy Trim.
-    static func exactBounds(_ doc: Document, transparent: Bool) -> IntRect? {
+    /// Sample the edges directly. Flattening a sparse canvas can require hundreds of GiB.
+    /// Preserve the previous PixelBuffer comparisons for ordinary documents, and
+    /// compare the unrounded composite for exact 16-bit rasters and word masks.
+    static func bounds(_ doc: Document, transparent: Bool, serial: Bool) -> IntRect? {
         let composite = CPUComposite(doc)
+        let exact = doc.exact16BitEditingUnavailableReason != nil
+        let covered = composite.coveredBounds(in: doc.bounds)
+        guard !covered.isEmpty else { return nil }
         if transparent {
-            return edges(in: composite.coveredBounds(in: doc.bounds)) { composite.pixel(at: $0).w > 0 }
+            return edges(in: covered, serial: serial) { point in
+                let alpha = composite.pixel(at: point).w
+                return exact ? alpha > 0 : Float16(alpha) != 0
+            }
         }
         let corner = composite.pixel(at: .zero)
-        return edges(in: doc.bounds) { composite.pixel(at: $0) != corner }
+        let area = corner == .zero ? covered : doc.bounds
+        if exact { return edges(in: area, serial: serial) { composite.pixel(at: $0) != corner } }
+        let rounded = SIMD4<Float16>(corner)
+        return edges(in: area, serial: serial) { SIMD4<Float16>(composite.pixel(at: $0)) != rounded }
+    }
+
+    private static func scan(_ count: Int, serial: Bool, _ body: @Sendable (Int) -> Void) {
+        if serial {
+            for i in 0..<count { body(i) }
+        } else {
+            DispatchQueue.concurrentPerform(iterations: count, execute: body)
+        }
     }
 
     /// The smallest rectangle with everything in `area` that `isContent` accepts. It reads inward from each edge on every
     /// core, so an image pays for its margins and not for its content.
-    static func edges(in area: IntRect, _ isContent: @Sendable (IntPoint) -> Bool) -> IntRect? {
+    static func edges(in area: IntRect, serial: Bool = false, _ isContent: @Sendable (IntPoint) -> Bool) -> IntRect? {
         guard !area.isEmpty,
-              let top = firstRow(area.minY..<area.maxY, step: 1, in: area, isContent),
-              let bottom = firstRow(area.minY..<area.maxY, step: -1, in: area, isContent) else { return nil }
+              let top = firstRow(area.minY..<area.maxY, step: 1, in: area, serial: serial, isContent),
+              let bottom = firstRow(area.minY..<area.maxY, step: -1, in: area, serial: serial, isContent) else { return nil }
         // The nearest content to each side so far. A row stops there, whichever core found it.
         let left = Atomic(area.maxX), right = Atomic(area.minX - 1)
-        DispatchQueue.concurrentPerform(iterations: bottom - top + 1) { i in
+        scan(bottom - top + 1, serial: serial) { i in
             let y = top + i
             var x = area.minX
             while x < left.load(ordering: .relaxed) {
@@ -42,12 +60,13 @@ enum TrimComposite {
     }
 
     /// The first row with content, from the start of `rows` or, with a step of -1, from their end.
-    private static func firstRow(_ rows: Range<Int>, step: Int, in area: IntRect, _ isContent: @Sendable (IntPoint) -> Bool) -> Int? {
-        let batch = ProcessInfo.processInfo.activeProcessorCount * 2
+    private static func firstRow(_ rows: Range<Int>, step: Int, in area: IntRect, serial: Bool,
+                                 _ isContent: @Sendable (IntPoint) -> Bool) -> Int? {
+        let batch = serial ? 1 : ProcessInfo.processInfo.activeProcessorCount * 2
         for start in stride(from: 0, to: rows.count, by: batch) {
             let count = min(batch, rows.count - start)
             let first = Atomic(Int.max)
-            DispatchQueue.concurrentPerform(iterations: count) { i in
+            scan(count, serial: serial) { i in
                 let y = step > 0 ? rows.lowerBound + start + i : rows.upperBound - 1 - start - i
                 for x in area.minX..<area.maxX {
                     if first.load(ordering: .relaxed) < i { return }

@@ -78,6 +78,19 @@ enum NativeDocument {
 
     private static func prepare(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
                                 includePreview: Bool = true) throws -> PreparedDocument {
+        let deep = try LayerTreeStack.needsWorker(document)
+        // Each stored group adds four JSON containers. Foundation permits 512 in total.
+        guard !deep || !document.layerTree.contains(where: { $0.depth >= 127 && $0.layer.children != nil }) else {
+            throw IOError.writeFailed("Too many nested groups for a Chroma document.")
+        }
+        return try LayerTreeStack.run(ifNeeded: deep) {
+            try prepareManifest(document, flattened: flattened, workingPreview: workingPreview,
+                                includePreview: includePreview, deep: deep)
+        }
+    }
+
+    private static func prepareManifest(_ document: Document, flattened: PixelBuffer?, workingPreview: PixelBuffer?,
+                                        includePreview: Bool, deep: Bool) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
         guard holds(document.size) else { throw IOError.writeFailed("the canvas is larger than a Chroma document can be") }
         try validateLayerTree(document.layers)
@@ -151,14 +164,20 @@ enum NativeDocument {
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
+        try manifest.validatePaths(features: Set(features))
         let version = features.isEmpty ? baseVersion : 9
-        let preview = try chunks.preview(includePreview ? NativePreview.png(document, flattened: flattened, workingPreview: workingPreview) : Data())
+        let preview = try chunks.preview(includePreview ? NativePreview.png(document, serial: deep, flattened: flattened, workingPreview: workingPreview) : Data())
         if !includePreview {
             try manifest.validateClipboardImage(chunkCount: chunks.count, preview: preview, version: version)
         }
         let encoder = JSONEncoder()
         encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
-        return PreparedDocument(chunks: chunks, json: try encoder.encode(manifest), version: version, preview: preview)
+        do {
+            return PreparedDocument(chunks: chunks, json: try encoder.encode(manifest), version: version, preview: preview)
+        } catch EncodingError.invalidValue(_, let context) {
+            // Describing the original error recursively prints the entire associated layer tree.
+            throw IOError.writeFailed("Could not encode the Chroma manifest (\(context.debugDescription))")
+        }
     }
 
     private struct PreparedDocument {
@@ -223,6 +242,11 @@ enum NativeDocument {
     }
 
     static func read(_ data: Data, clipboardImage: Bool = false) throws -> Document {
+        // The group depth is unknown until JSONDecoder has already traversed the tree.
+        try LayerTreeStack.run { try decode(data, clipboardImage: clipboardImage) }
+    }
+
+    private static func decode(_ data: Data, clipboardImage: Bool) throws -> Document {
         var reader = ByteReader(data)
         guard try reader.bytes(magic.count) == magic else { throw IOError.corrupt("missing Chroma signature") }
         let major = try reader.u16()
@@ -458,7 +482,7 @@ private struct Manifest: Codable {
         return document
     }
 
-    private func validatePaths(features: Set<String>) throws {
+    fileprivate func validatePaths(features: Set<String>) throws {
         var ids: Set<UUID> = []
         func validate(_ path: VectorPath) throws {
             guard ids.insert(path.id).inserted else { throw IOError.corrupt("duplicate document path ID") }
@@ -701,14 +725,15 @@ private struct StoredRaster: Codable {
 
     init(_ raster: RasterContent, write: NativeChunks.Writer) throws {
         offset = raster.offset
-        if raster.surface.format == .rgba16u { try Self.validate(offset: offset) }
+        try Self.validate(offset: offset)
         format = raster.surface.format
         declaredExtent = raster.declaredExtent
         try Self.validate(extent: declaredExtent, format: raster.surface.format, offset: offset)
         tiles = try raster.surface.tiles.sorted {
             ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x)
         }.map { coordinate, tile in
-            TileEntry(coordinate: coordinate, chunk: try write.tile(tile))
+            try Self.validate(coordinate, at: raster.offset)
+            return TileEntry(coordinate: coordinate, chunk: try write.tile(tile))
         }
     }
 
@@ -720,8 +745,8 @@ private struct StoredRaster: Codable {
         var coordinates = Set<TileCoord>()
         for entry in tiles {
             let c = entry.coordinate
-            guard coordinates.insert(c).inserted,
-                  Self.valid(coordinate: c.x, offset: offset.x), Self.valid(coordinate: c.y, offset: offset.y) else {
+            try Self.validate(c, at: offset)
+            guard coordinates.insert(c).inserted else {
                 throw IOError.corrupt("invalid Chroma tile coordinate")
             }
         }
@@ -753,7 +778,13 @@ private struct StoredRaster: Codable {
         valid(coordinate: 0, offset: offset.x) && valid(coordinate: 0, offset: offset.y)
     }
 
-    fileprivate static func valid(coordinate: Int, offset: Int) -> Bool {
+    fileprivate static func validate(_ tile: TileCoord, at offset: IntPoint) throws {
+        guard valid(coordinate: tile.x, offset: offset.x), valid(coordinate: tile.y, offset: offset.y) else {
+            throw IOError.corrupt("invalid Chroma tile coordinate")
+        }
+    }
+
+    private static func valid(coordinate: Int, offset: Int) -> Bool {
         let (start, overflow) = coordinate.multipliedReportingOverflow(by: Tile.size)
         let (translated, translatedOverflow) = start.addingReportingOverflow(offset)
         // Leave room to form halves, rectangles, and the difference of opposite coordinates.
@@ -855,8 +886,10 @@ private struct StoredInks: Codable {
     init(_ raster: CMYKRaster, write: NativeChunks.Writer) throws {
         format = raster.format
         offset = raster.offset
+        try StoredRaster.validate(offset: offset)
         tiles = try raster.tiles.sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }.map {
-            try StoredRaster.TileEntry(coordinate: $0.key, chunk: write.inkTile($0.value))
+            try StoredRaster.validate($0.key, at: raster.offset)
+            return try StoredRaster.TileEntry(coordinate: $0.key, chunk: write.inkTile($0.value))
         }
     }
 
@@ -865,8 +898,8 @@ private struct StoredInks: Codable {
         var result = CMYKRaster(format: format, at: offset)
         for entry in tiles {
             let coord = entry.coordinate
-            guard result.tiles[coord] == nil, StoredRaster.valid(coordinate: coord.x, offset: offset.x),
-                  StoredRaster.valid(coordinate: coord.y, offset: offset.y) else {
+            try StoredRaster.validate(coord, at: offset)
+            guard result.tiles[coord] == nil else {
                 throw IOError.corrupt("invalid CMYK tile placement")
             }
             result.setTile(try read.inkTile(entry.chunk, format: format), at: coord)

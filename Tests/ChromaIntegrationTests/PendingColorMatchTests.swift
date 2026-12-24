@@ -49,6 +49,41 @@ import Testing
         }
     }
 
+    @Test(arguments: [ToolID.directSelection, .pathSelection, .sliceSelect], [false, true])
+    func pathAndSliceKeysRespectSelectionHistory(tool: ToolID, wait: Bool) throws {
+        let canvas = IntSize(width: 600, height: 500)
+        let start = CGPoint(x: 20, y: 20)
+        let corners = [start, CGPoint(x: 60, y: 20), CGPoint(x: 60, y: 50), CGPoint(x: 20, y: 50)]
+        var document = Document(size: canvas, pixelFormat: .rgba8, background: .white)
+        document.editPath(VectorPath(name: "Work Path", subpaths: [Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)]))
+        document.slices = [Slice(rect: IntRect(x: 10, y: 10, width: 80, height: 80), name: "Tile")]
+        document.selection = Selection(rect: IntRect(x: 0, y: 0, width: 5, height: 5), canvas: canvas)
+        let press = ToolEvent(location: tool == .sliceSelect ? CGPoint(x: 50, y: 50) : start)
+        for key in [ToolKey.right, .left, .up, .down, .delete] {
+            let similar = key == .left || key == .down || tool == .sliceSelect
+            let session = EditorSession(document: document, name: "Select", app: AppModel())
+            session.setActiveTool(tool)
+            session.activeTool.mouseDown(press, session)
+            session.activeTool.mouseUp(press, session)
+            let initial = session.history.entries.count
+            session.growSelection(similar: similar)
+            try #require(session.tool(for: .magicWand).hasPendingState)
+            if wait { session.endPendingToolEdits() }
+            let modifiers: ToolModifiers = key == .up || key == .left ? .shift : []
+            try #require(session.activeTool.keyDown(key, modifiers: modifiers, session))
+            session.endPendingToolEdits()
+            try #require(session.history.entries.count == initial + 2)
+            #expect(session.history.entries[initial].name == (similar ? "Similar" : "Grow"))
+            #expect(session.document.selection?.bounds == document.bounds)
+            #expect(session.document.workPath != document.workPath || session.document.slices != document.slices)
+            session.undo()
+            #expect(session.document.workPath == document.workPath && session.document.slices == document.slices)
+            #expect(session.document.selection?.bounds == document.bounds)
+            session.undo()
+            #expect(session.document.selection?.mask == document.selection?.mask)
+        }
+    }
+
     @Test(arguments: [false, true])
     func aStrokeAfterGrowPaintsInTheGrownSelection(similar: Bool) async throws {
         let session = session()
@@ -426,7 +461,7 @@ import Testing
     }
 
     #if DEBUG
-    @Test(arguments: [ToolID.brush, .rectangularMarquee, .magicWand])
+    @Test(arguments: [ToolID.brush, .rectangularMarquee, .magicWand, .directSelection, .pathSelection, .sliceSelect])
     func escapeDropsGrowWithAnyTool(tool: ToolID) async throws {
         let view = try CanvasBesidePanel(session().document)
         defer { view.close() }

@@ -278,11 +278,13 @@ enum SelectionGesture {
         guard !size.isEmpty else { return nil }
         if allLayers {
             guard exact else {
+                let source: @Sendable () -> PixelBuffer
                 if size.area <= inlineColorArea {
                     let image = ctx.compositeImage()
-                    return { SelectionColors(image) }
+                    source = { image }
+                } else {
+                    source = ctx.paintCompositeSource()
                 }
-                let source = ctx.paintCompositeSource()
                 return {
                     let image = source()
                     guard image.size == size else { throw SelectionSampleError(reason: "the image couldn’t be drawn") }

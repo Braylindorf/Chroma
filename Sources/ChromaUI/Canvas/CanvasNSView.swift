@@ -1120,8 +1120,9 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             // A marquee or lasso can commit its shape at command entry, before mouse-up.
             // Decide between clearing pixels and deleting layers only after the selection settles.
             if tool.hasPendingState, tool.id.group == .marquee || tool.id.group == .lasso {
-                if session.releasedSelectionTool == nil {
-                    // A press without a drag can deselect. Never remove a layer mid-gesture.
+                // A held press can overlap an earlier subtraction that clears the selection.
+                // Only a released-only queue may fall through to layer removal.
+                if (tool as? any QueuedSelectionTool)?.hasLiveSelection != false {
                     session.endPendingToolEdits()
                     guard session.document.selection != nil else { return true }
                 }

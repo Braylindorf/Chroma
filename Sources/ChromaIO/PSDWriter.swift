@@ -345,7 +345,7 @@ enum PSDWriter {
                 }
                 layer.vectorMask = nil
             }
-            if let mask = layer.mask, (try? PSDStructure.checkMask(mask.size)) == nil {
+            if let mask = layer.mask, (try? PSDStructure.checkMask(mask.size, depth: layout.depth)) == nil {
                 throw IOError.writeFailed("The layer mask of “\(layer.name)” is too large.") // For a Chroma document too.
             }
             let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }

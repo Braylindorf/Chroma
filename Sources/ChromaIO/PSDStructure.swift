@@ -2,7 +2,7 @@ import ChromaCore
 import Foundation
 
 enum PSDStructure {
-    static let maximumGroupDepth = 255
+    static let maximumGroupDepth = LayerTreeStack.maximumDepth
 
     static let keys = [
         "pass", "norm", "diss", "dark", "mul ", "idiv", "lbrn", "dkCl",
@@ -34,12 +34,22 @@ enum PSDStructure {
     /// 32-bit layers may cover as many pixels as 16-bit ones, although they take twice the memory. The merged image
     /// has the same limit when a file has no layer records, because the document then reopens from it.
     static func checkLayerRaster(_ size: IntSize, format: PixelFormat) throws {
-        try checkRaster(size, stride: min(format.bytesPerPixel, PixelBuffer.bytesPerPixel))
+        let stride = min(format.bytesPerPixel, PixelBuffer.bytesPerPixel)
+        try checkRaster(size, stride: stride)
+        // Even a single opaque row can retain an entire row of nonuniform tiles.
+        // Use the layer's own bounds, so a sparse document may still have a large canvas.
+        if !size.isEmpty { try RasterIO.checkStorage(size, bytesPerPixel: stride) }
     }
 
-    /// The same shared limit for layer masks. A mask may cover as many pixels at every depth. Its file samples
-    /// decode in bands, and a file can hold byte samples at any depth.
-    static func checkMask(_ size: IntSize) throws { try checkRaster(size, stride: 1) }
+    /// A mask is contiguous. Decode as few as one row at a time, at the stored depth.
+    @TaskLocal static var maximumMaskBandBytes = 64 << 20
+
+    static func checkMask(_ size: IntSize, depth: Int = 8) throws {
+        try checkRaster(size, stride: 1)
+        guard size.isEmpty || PSDChannels.rowBytes(width: size.width, depth: depth) <= maximumMaskBandBytes else {
+            throw IOError.tooLarge
+        }
+    }
 
     private static func checkRaster(_ size: IntSize, stride: Int) throws {
         let bytes = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: stride)

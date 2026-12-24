@@ -10,6 +10,19 @@ extension Compositor {
         throws -> (image: CGImage, region: IntRect) {
         let region = requested.intersection(document.bounds)
         guard !region.isEmpty, maxDimension > 0 else { throw RenderError.textureAllocation(region.size) }
+        try Task.checkCancellation()
+        let (texture, represented) = try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.analysisTexture(document, region: region, maxDimension: maxDimension)
+        }
+        try Task.checkCancellation()
+        let display = document.convertsCompositeForDisplay
+            ? try context.profileDisplays.resolve(document.colorProfile, context: context).converted(texture, context: context)
+            : texture
+        let image = try Self.analysisImage(display, colorSpace: document.presentationColorSpace, maxDimension: maxDimension)
+        return (image, represented)
+    }
+
+    private func analysisTexture(_ document: Document, region: IntRect, maxDimension: Int) throws -> (any MTLTexture, IntRect) {
         let texture: any MTLTexture
         let represented: IntRect
         if document.colorMode == .cmyk {
@@ -34,12 +47,7 @@ extension Compositor {
                                     dirty: region, outputMode: document.colorMode)
             }
         }
-        try Task.checkCancellation()
-        let display = document.convertsCompositeForDisplay
-            ? try context.profileDisplays.resolve(document.colorProfile, context: context).converted(texture, context: context)
-            : texture
-        let image = try Self.analysisImage(display, colorSpace: document.presentationColorSpace, maxDimension: maxDimension)
-        return (image, represented)
+        return (texture, represented)
     }
 
     private static func analysisImage(_ texture: any MTLTexture, colorSpace: CGColorSpace,
@@ -96,6 +104,12 @@ extension Compositor {
     }
 
     private func renderThumbnail(_ document: Document, size: IntSize) throws -> any MTLTexture {
+        try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.renderThumbnailStack(document, size: size)
+        }
+    }
+
+    private func renderThumbnailStack(_ document: Document, size: IntSize) throws -> any MTLTexture {
         let output = try context.makeCompositeTexture(size, storage: .shared)
         let plan = RenderLayer.plan(document)
         _ = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)

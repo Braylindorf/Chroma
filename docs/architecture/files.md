@@ -12,7 +12,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | User action | Route |
 | --- | --- |
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and sends its URLs to `DocumentActions.open`. Finder and Open Recent use the same serialized chooser. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) finds the window that already has the file, however its path is spelled. `openInBackground` reads single files on a worker, as `open(_:choice:)` does selected pages and layer stacks. Files open one at a time, in order. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
-| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG) and PSB go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
+| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG), PSB and PSDs with discarded channels or unsupported layer records go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
@@ -60,7 +60,8 @@ A multi-file drop inserts one layer per file in one history step. Cancel and Und
 [`DocumentIO.directWorkingRaster`](../../Sources/ChromaIO/DocumentIO+Exact16.swift) accepts a document with one
 visible Normal RGB or Grayscale pixel layer at full opacity and fill, without clipping, a mask or effects.
 [`RasterContent.transferring`](../../Sources/ChromaCore/Pixels/Exact16ColorConversion.swift) skips color conversion
-when ICC digests match and shares the surface only when the storage format also matches. Other RGB-backed sources
+when ICC digests match and shares the surface only when the storage format also matches. A conversion out of
+straight UInt16 drops the source plane’s declared extent, which only exact storage can persist. Other RGB-backed sources
 composite in associated Float32 bands through [`CompositeBandSource.rasterizingTransfer`](../../Sources/ChromaCore/Export/CompositeRasterTransfer.swift).
 PrismColor converts straight samples using Color Settings intent and black point compensation. Owned conversions
 to linear RGB Float32 store the unbounded pre-shaper result. Integer storage clamps and rounds at the boundary.
@@ -73,6 +74,7 @@ profiles the transfer uses the Color Settings intent and black point compensatio
 conversion once. Matching ICC bytes keep the plate codes, rescaling only when the channel depth differs.
 `DocumentIO.readForPlacement` and `RasterIO.readTransferImage` use
 [`LabImageTransfer`](../../Sources/ChromaIO/LabImageTransfer.swift) for Lab placement and external Lab TIFF Paste.
+Placement checks the padded Float32 tile cost before staging a compressed PSD composite or converting samples.
 It converts D50 samples from merged PSD/PSB planes or an ImageIO Lab TIFF provider directly to the destination
 profile in associated Float32 and reverses ImageIO's CIELab chroma bias for photometric 8.
 [Lab TIFF Open](#lab-interchange) stores integer carrier codes.
@@ -142,6 +144,11 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 
 For app saves and exports with masked effects, the embedded PNG samples the Metal composite in working
 codes before preview color conversion. The preview is at most 256 pixels on a side.
+The native writer validates path identity, geometry and tile positions before file replacement.
+[LayerTreeStack](../../Sources/ChromaCore/Model/LayerTreeStack.swift) reserves stack space for deep render
+and encoding passes and for native decoding, where the depth is unknown. Deep CPU previews sample their
+rows on that same stack. Each group adds four JSON containers. A manifest beyond the codec’s nesting
+limit fails before replacement, even if the tree would fit in PSD.
 
 The writer’s extended-format predicate is separate from validity. [`Manifest.document`](../../Sources/ChromaIO/NativeDocument.swift)
 rejects an unsupported mode/depth or a document pixel format inconsistent with the declared depth.
@@ -291,6 +298,11 @@ and PSD mappings each have consumers outside the code being edited.
 For RGB and managed 8- or 16-bit Grayscale, [`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift)
 reads exact ICC bytes from resource 1039 and the intentionally untagged flag from 1041 independently.
 `PSDReader.read` attaches the profile to the decoded samples.
+`readForEditing` also tracks source data the document cannot represent. A negative layer count or an
+explicit transparency tag identifies merged alpha. Unmarked extra planes, additional layer channels and
+skipped layer descriptors require Save As so an ordinary Save cannot silently discard them.
+The same rule applies when only part of a layer style can be read, including additional instances
+of an effect or a pattern that cannot be resolved.
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses a legacy RGB working space.
 [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes 1039 when profile embedding is enabled,
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
@@ -315,7 +327,8 @@ use the raw or PackBits layout. Lab layer conversion supplies both candidate enc
 
 [`PSDChannels.LayerRows`](../../Sources/ChromaIO/PSDChannels.swift) reads raw, PackBits, ZIP and predicted ZIP.
 `PSDReader` reads layer channels in bands of whole tile rows, each about 64 MB of pixels or a single tile row
-when that is larger. It releases planar scratch after producing tiles or copying mask coverage. The ZIP inflater retains its state between bands and checks the zlib header, checksum,
+when that is larger. Contiguous masks use independent bands as small as one row.
+It releases planar scratch after producing tiles or copying mask coverage. The ZIP inflater retains its state between bands and checks the zlib header, checksum,
 exact expanded size and end of input. When a multi-plane ZIP composite supplies pixels, the reader stages
 the decoded planes in a temporary file so it can read the corresponding rows from every plane in one band.
 
@@ -326,9 +339,10 @@ bounds feather to the supported range on import and the mask channel keeps its s
 [`PSDStructure`](../../Sources/ChromaIO/PSDStructure.swift) sets group and raster limits for both the writer and the reader, so
 a file that saves also opens. Change the limits there only.
 
-- `checkLayerRaster` allows a layer 2²⁸ pixels at 8 bits and 2²⁷ at 16 and 32 bits. It also applies to the merged image
+- `checkLayerRaster` allows a layer 2²⁸ pixels at 8 bits and 2²⁷ at 16 and 32 bits, counting whole tiles
+  at the edges of the layer’s own bounds. It also applies to the merged image
   when a file has no layer records, as in Bitmap documents, because the document then reopens from that image.
-- `checkMask` allows a layer mask 2³⁰ pixels at every depth.
+- `checkMask` allows a layer mask 2³⁰ pixels at every depth, with up to 64 MiB per decoded row.
 - `maximumGroupDepth` allows 255 nested groups, excluding the document root. The writer uses a stack of
   pending group dividers to preserve layer order without a recursive call for each group.
 
@@ -620,6 +634,9 @@ Tests print with every panel off and a file destination, then read the PDF. A jo
 AppKit ask for a printer.
 
 ## Save ordering, identity and quit
+
+Slice and artboard batches reserve filenames with Unicode case folding before writing. Names such as
+`Straße` and `Strasse` receive distinct destinations even on a case-insensitive volume.
 
 [`DocumentActions.write`](../../Sources/ChromaUI/App/DocumentActions.swift) ends pending tool edits before capturing the committed
 document, current history entry and pixel aspect. It queues a detached write and orders it after the

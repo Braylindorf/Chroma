@@ -107,6 +107,56 @@ import Testing
         #expect(graph(panel, "RGB")?.value == "2 points")
     }
 
+    @Test func emptyAndOutOfRangeChannelsEditThePointsThatRender() throws {
+        let (model, panel) = try editorWithThirdPointSelected()
+        defer { panel.close() }
+        // Undo to an imported empty channel. Opening it must not create an edit.
+        model.params.rgb = []
+        try #require(panel.wait { graph(panel, "RGB")?.value == "2 points" })
+        #expect(model.params.rgb.isEmpty && model.commits == 0)
+        type("]", keyCode: 30, in: panel)
+        try #require(graph(panel, "RGB")?.value == "2 points, selected input 0, output 0")
+        panel.key(.upArrow)
+        #expect(model.params.rgb == [CurvePoint(0, 1 / 255), CurvePoint(1, 1)])
+        model.params.rgb = [CurvePoint(.nan, 0), CurvePoint(-1e20, 1e20)]
+        try #require(panel.wait { graph(panel, "RGB")?.value == "1 point, selected input 0, output 255" })
+        type("[", keyCode: 33, in: panel)
+        panel.key(.downArrow)
+        #expect(model.params.rgb == [CurvePoint(0, 1 - 1 / 255)])
+    }
+
+    @Test func editingCloselySpacedImportedPointsKeepsTheirOrderAndEndpoints() throws {
+        let (model, panel) = try editorWithThirdPointSelected()
+        defer { panel.close() }
+        // An imported curve can have points just one input code apart.
+        let points = [CurvePoint(0, 0), CurvePoint(253 / 255, 0.2), CurvePoint(254 / 255, 0.5), CurvePoint(1, 1)]
+        model.params.rgb = points
+        try #require(panel.wait { graph(panel, "RGB")?.value == "4 points, selected input 254, output 127" })
+        type("\u{F702}", keyCode: 123, in: panel) // Left arrow
+        #expect(model.params.rgb == points)
+        panel.key(.upArrow)
+        var raised = points
+        raised[2].y += 1 / 255
+        try #require(model.params.rgb == raised)
+
+        // Move the cluster away from the edge so the press lands inside the graph.
+        raised[1].x = 127 / 255
+        raised[2].x = 128 / 255
+        raised.insert(CurvePoint(129 / 255, 0.8), at: 3)
+        model.params.rgb = raised
+        try #require(panel.wait { graph(panel, "RGB")?.value.hasPrefix("5 points, selected input 128") == true })
+        let frame = try #require(graph(panel, "RGB")?.frame)
+        func inHost(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            panel.host.convert(panel.window.convertPoint(fromScreen: NSPoint(x: x, y: y)), from: nil)
+        }
+        let x = frame.minX + frame.width * CGFloat(raised[2].x)
+        panel.drag(from: inHost(x, frame.midY), to: inHost(frame.midX - 40, frame.midY + 30))
+        try #require(model.params.rgb.count == raised.count)
+        #expect(model.params.rgb[2].y > raised[2].y)
+        raised[2].y = model.params.rgb[2].y
+        #expect(model.params.rgb == raised)
+    }
+
     @Test func switchingToAShorterCurveClearsTheSelection() throws {
         let (_, panel) = try editorWithThirdPointSelected()
         defer { panel.close() }

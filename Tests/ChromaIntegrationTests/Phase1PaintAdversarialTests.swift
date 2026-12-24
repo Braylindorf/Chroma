@@ -58,6 +58,72 @@ import Testing
         await waitUntil { !tool.hasPendingState }
     }
 
+    @Test(arguments: [ToolID.patternStamp, .mixerBrush], [false, true])
+    func disclosureSavesReleasedStrokesButDropsTheHeldStroke(tool: ToolID, expand: Bool) throws {
+        let layer = Layer.pixels("Paint", format: .rgba8)
+        let group = Layer.group("Folder")
+        var doc = Document(size: IntSize(width: 64, height: 64), layers: [layer, group])
+        doc.setActiveLayer(layer.id)
+        let s = EditorSession(document: doc, name: "Paint", app: AppModel())
+        s.setActiveTool(tool)
+        if expand { s.setGroupExpanded(group.id, false) }
+        s.options.paint.patternStamp = BrushSettings(diameter: 10, hardness: 1)
+        s.options.paint.patternStampAligned = false
+        s.options.paint.mixerBrush.brush = BrushSettings(diameter: 10, hardness: 1)
+        let first = ToolEvent(location: CGPoint(x: 12, y: 12))
+        let second = ToolEvent(location: CGPoint(x: 32, y: 12))
+        let held = ToolEvent(location: CGPoint(x: 52, y: 12))
+        for event in [first, second] {
+            s.activeTool.mouseDown(event, s)
+            s.activeTool.mouseUp(event, s)
+        }
+        s.activeTool.mouseDown(held, s)
+        try #require(s.activeTool.hasPendingState)
+        s.setGroupExpanded(group.id, expand)
+        #expect(!s.activeTool.hasPendingState)
+        s.activeTool.mouseUp(held, s)
+        s.endPendingToolEdits()
+        try #require(s.history.entries.count == 3)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentIO.writeNative(s.document, to: url)
+        let reopened = try DocumentIO.read(from: url)
+        let raster = try #require(reopened.activeLayer?.raster)
+        #expect(raster.pixel(atDocument: first.pixel).w > 0)
+        #expect(raster.pixel(atDocument: second.pixel).w > 0)
+        #expect(raster.pixel(atDocument: held.pixel).w == 0)
+        s.undo()
+        let previous = try #require(s.document.activeLayer?.raster)
+        #expect(previous.pixel(atDocument: first.pixel).w > 0 && previous.pixel(atDocument: second.pixel).w == 0)
+        s.undo()
+        #expect(s.document.activeLayer?.raster?.pixel(atDocument: first.pixel).w == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func disclosureKeepsReleasedAreaRetouch(mask: Bool) throws {
+        let size = IntSize(width: 64, height: 64)
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 64, height: 64, fill: .white), format: .rgba8)
+        if mask { layer.mask = LayerMask(size: size, fill: 255) }
+        let group = Layer.group("Folder")
+        var doc = Document(size: size, layers: [layer, group])
+        doc.setActiveLayer(layer.id)
+        let s = EditorSession(document: doc, name: "Erase", app: AppModel())
+        s.setActiveTool(.magicEraser)
+        if mask { s.paintTarget = .mask }
+        s.options.paint.magicEraserOpacity = 1
+        let event = ToolEvent(location: CGPoint(x: 12, y: 12))
+        s.activeTool.mouseDown(event, s)
+        s.activeTool.mouseUp(event, s)
+        try #require(s.activeTool.hasPendingState)
+        s.setGroupExpanded(group.id, false)
+        #expect(!s.activeTool.hasPendingState && s.history.entries.count == 2)
+        #expect(s.document.activeLayer?.raster?.pixel(atDocument: event.pixel).w == (mask ? 1 : 0))
+        if mask { #expect(s.document.activeLayer?.mask?.value(atDocument: event.pixel) == 0) }
+        s.undo()
+        #expect(s.document.activeLayer?.raster?.pixel(atDocument: event.pixel).w == 1)
+        if mask { #expect(s.document.activeLayer?.mask?.value(atDocument: event.pixel) == 255) }
+    }
+
     // MARK: - Positive pixel exactness at 8, 16 and 32-bit (no Float16 rounding at 32-bit!)
 
     @Test func healingBrush8_16_32BitPrecisionAlignedAndSampleAllLayers() async throws {

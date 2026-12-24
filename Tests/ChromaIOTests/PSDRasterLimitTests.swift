@@ -85,6 +85,90 @@ import Testing
         try expectBothRefuse(masked(width: widest + 1), limit: limit)
     }
 
+    @Test(arguments: [BitDepth.sixteen, .thirtyTwo])
+    func masksDecodeInSubtileBandsAndRefuseOversizedRowsBeforeReplacingTheFile(depth: BitDepth) throws {
+        let width = 128
+        let rowBytes = width * depth.rawValue / 8
+        func masked(width: Int) -> Document {
+            var original = document(layer: IntSize(width: 2, height: 2), depth: depth)
+            var mask = LayerMask(size: IntSize(width: width, height: 13), fill: 128)
+            mask.buffer.data[0] = 37
+            mask.buffer.data[width * 13 - 1] = 241
+            original.layers[0].mask = mask
+            original.bitDepth = depth
+            return original
+        }
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("mask.psd")
+            func save(_ document: Document) throws {
+                try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+            }
+            let original = masked(width: width)
+            let wider = masked(width: width + 1)
+            try PSDStructure.$maximumMaskBandBytes.withValue(rowBytes) {
+                try save(original)
+                let saved = try Data(contentsOf: url)
+                #expect(throws: IOError.self) { try save(wider) }
+                #expect(try Data(contentsOf: url) == saved)
+                let restored = try #require(DocumentIO.read(from: url).layers.first?.mask)
+                let expected = try #require(original.layers[0].mask)
+                #expect(restored.size == expected.size)
+                if depth == .sixteen {
+                    #expect(restored.wordBuffer?.data == expected.buffer.data.map { UInt16($0) * 257 })
+                } else {
+                    #expect(restored.buffer.data == expected.buffer.data)
+                }
+            }
+            try save(wider)
+            try PSDStructure.$maximumMaskBandBytes.withValue(rowBytes) {
+                do {
+                    _ = try DocumentIO.read(from: url)
+                    Issue.record("An oversized mask row passed the reader's budget")
+                } catch IOError.tooLarge {}
+            }
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func edgeTilesCountTowardTheLayerLimit(tall: Bool, sparse: Bool) throws {
+        func layer(length: Int) -> Document {
+            let size = tall ? IntSize(width: 5, height: length) : IntSize(width: length, height: 5)
+            var original = document(layer: size, depth: .thirtyTwo)
+            if !sparse {
+                var raster = RasterContent(format: .rgba32f)
+                raster.surface.fill(premultiplied: SIMD4(repeating: 1), in: IntRect(size: size))
+                original.layers[0].content = .pixels(raster)
+            }
+            return original
+        }
+        let budget = 3 * Tile.size * Tile.size * PixelBuffer.bytesPerPixel
+        let fits = layer(length: 3 * Tile.size), oversized = layer(length: 3 * Tile.size + 1)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("padded.psd")
+            func save(_ document: Document) throws {
+                try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+            }
+            try RasterIO.$maximumRasterBytes.withValue(budget) {
+                try save(fits)
+                let saved = try Data(contentsOf: url)
+                #expect(throws: IOError.self) { try save(oversized) }
+                #expect(try Data(contentsOf: url) == saved)
+                let restored = try #require(DocumentIO.read(from: url).layers.first?.raster)
+                #expect(restored.surface.tiles.count == (sparse ? 2 : 3))
+            }
+            try save(oversized)
+            RasterIO.$maximumRasterBytes.withValue(budget) {
+                #expect(throws: IOError.self) { try DocumentIO.read(from: url) }
+            }
+        }
+    }
+
+    @Test func extremeLayerBoundsAreRefusedWithoutAllocatingTiles() {
+        #expect(throws: IOError.self) {
+            try PSDStructure.checkLayerRaster(IntSize(width: 16_777_216, height: 5), format: .rgba32f)
+        }
+    }
+
     /// Without layer records the document reopens from the merged image.
     @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
     func aDocumentWithoutLayersReopens(depth: BitDepth) throws {

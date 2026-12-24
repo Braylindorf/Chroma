@@ -34,14 +34,18 @@ struct CurvesEditor: View {
     @State private var keyCommit: Task<Void, Never>?
     @FocusState private var focused: Bool
 
-    private var points: [CurvePoint] { params[keyPath: channel.keyPath] }
+    // Use the rendered points without rewriting the document until the first edit.
+    private var points: [CurvePoint] { AdjustmentCurve.normalizedPoints(params[keyPath: channel.keyPath]) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
             ChromaSegmented("Channel", selection: $channel, options: CurveChannel.allCases.map { ($0, $0.label) })
-                .onChange(of: channel) { _, _ in selected = nil }
+                .onChange(of: channel) { _, _ in selected = nil; dragIndex = nil }
                 // Undo or a new source can leave a shorter curve. Edits here keep their selection in range.
-                .onChange(of: points.count) { _, count in if let i = selected, i >= count { selected = nil } }
+                .onChange(of: points.count) { _, count in
+                    if let i = selected, !(0..<count).contains(i) { selected = nil }
+                    if let i = dragIndex, !(0..<count).contains(i) { dragIndex = nil }
+                }
             graph
                 .aspectRatio(1, contentMode: .fit)
             pointFields
@@ -103,13 +107,13 @@ struct CurvesEditor: View {
         .onKeyPress { press in key(press) }
         .accessibilityElement()
         .accessibilityLabel("\(channel.label) curve")
-        .accessibilityValue("\(points.count) points" + (selected.flatMap { points[safe: $0] }.map { p in
+        .accessibilityValue((points.count == 1 ? "1 point" : "\(points.count) points") + (selected.flatMap { points[safe: $0] }.map { p in
             ", selected input \(Int(p.x * 255)), output \(Int(p.y * 255))" } ?? ""))
     }
 
     @ViewBuilder private var pointFields: some View {
         HStack(spacing: Theme.space3) {
-            if let i = selected, i < points.count {
+            if let i = selected, points.indices.contains(i) {
                 LabeledNumberField(label: "Input", value: coord(i, \.x), range: 0...255, width: 56, onCommit: onCommit)
                 LabeledNumberField(label: "Output", value: coord(i, \.y), range: 0...255, width: 56, onCommit: onCommit)
             } else {
@@ -122,10 +126,10 @@ struct CurvesEditor: View {
     private func coord(_ i: Int, _ axis: WritableKeyPath<CurvePoint, Float>) -> Binding<Double> {
         Binding(get: { Double((points[safe: i]?[keyPath: axis] ?? 0) * 255).rounded() },
                 set: { v in
-                    guard i < points.count else { return }
                     var pts = points
+                    guard pts.indices.contains(i), v.isFinite else { return }
                     var p = pts[i]
-                    p[keyPath: axis] = Float(v / 255)
+                    p[keyPath: axis] = Float(clamp(v, 0, 255) / 255)
                     if axis == \CurvePoint.x { p.x = constrainedX(p.x, index: i, in: pts) }
                     pts[i] = p
                     params[keyPath: channel.keyPath] = pts
@@ -143,9 +147,12 @@ struct CurvesEditor: View {
     }
 
     private func constrainedX(_ x: Float, index i: Int, in pts: [CurvePoint]) -> Float {
-        let lo: Float = i > 0 ? pts[i - 1].x + 0.01 : 0
-        let hi: Float = i < pts.count - 1 ? pts[i + 1].x - 0.01 : 1
-        return clamp(x, lo, max(lo, hi))
+        // Imported points can be closer than the editor's usual spacing. Allow
+        // them to move apart without forcing a point across its neighbor.
+        let current = pts[i].x
+        let lo: Float = i > 0 ? min(current, pts[i - 1].x + 0.01) : 0
+        let hi: Float = i < pts.count - 1 ? max(current, pts[i + 1].x - 0.01) : 1
+        return clamp(x, lo, hi)
     }
 
     private func drag(_ g: DragGesture.Value, size: CGSize) {
@@ -186,12 +193,16 @@ struct CurvesEditor: View {
 
     private func key(_ press: KeyPress) -> KeyPress.Result {
         var pts = points
-        switch press.characters {
-        case "[": selected = max(0, (selected ?? pts.count) - 1); return .handled
-        case "]": selected = min(pts.count - 1, (selected ?? -1) + 1); return .handled
-        default: break
+        if press.characters == "[" || press.characters == "]" {
+            let forward = press.characters == "]"
+            if let i = selected, pts.indices.contains(i) {
+                selected = clamp(i + (forward ? 1 : -1), 0, pts.count - 1)
+            } else {
+                selected = forward ? pts.indices.first : pts.indices.last
+            }
+            return .handled
         }
-        guard let i = selected, i < pts.count else { return .ignored }
+        guard let i = selected, pts.indices.contains(i) else { return .ignored }
         let d: Float = press.modifiers.contains(.shift) ? 10 / 255 : 1 / 255
         switch press.key {
         case .leftArrow: pts[i].x = constrainedX(pts[i].x - d, index: i, in: pts)

@@ -39,7 +39,8 @@ enum PSDChannelWriter {
         let rowsPerBlock = max(1, min(64, (256 * 1024) / rowBytes))
         let blocksPerPlane = (rows + rowsPerBlock - 1) / rowsPerBlock
         let blockCount = count * blocksPerPlane
-        let batch = 48
+        // One wide row may exceed the usual block size. Bound the whole batch in that case.
+        let batch = max(1, min(48, (64 << 20) / max(1, rowBytes * rowsPerBlock)))
         for firstBlock in stride(from: 0, to: blockCount, by: batch) {
             try Task.checkCancellation()
             let blocks = try ParallelIO.tryCollect(count: min(batch, blockCount - firstBlock)) { index in
@@ -85,7 +86,7 @@ enum PSDChannelWriter {
         let blockCount = (rowCount + rowsPerBlock - 1) / rowsPerBlock
         var table = Data(capacity: raw ? 0 : rowCount * lengthBytes)
         var payloadSize = 0
-        let batch = 48
+        let batch = max(1, min(48, (64 << 20) / (maxPacked * rowsPerBlock)))
         for firstBlock in stride(from: 0, to: blockCount, by: batch) {
             let blocks = ParallelIO.collect(count: min(batch, blockCount - firstBlock)) { index in
                 let firstRow = (firstBlock + index) * rowsPerBlock

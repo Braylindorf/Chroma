@@ -50,6 +50,61 @@ struct ContentAwareWorkflowTests {
         return s
     }
 
+    @Test func groupDisclosureKeepsSubmittedFillWithAnotherToolActive() throws {
+        let s = fixture(mask: true)
+        let group = Layer.group("Folder")
+        s.modifyWithoutHistory { $0.layers.append(group) }
+        s.paintTarget = .mask
+        s.fillSelectionContentAware()
+        try #require(s.contentAwareProgress != nil && s.activeToolID != .remove)
+        s.setGroupExpanded(group.id, false)
+        #expect(s.contentAwareProgress == nil && s.history.current.name == "Content-Aware Fill")
+        let p = IntPoint(x: 23, y: 23)
+        #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 70)
+        s.undo()
+        #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 255)
+    }
+
+    @Test(arguments: [false, true])
+    func groupDisclosurePreservesStagedRemoveAfterSubmittedStroke(_ finishFirst: Bool) throws {
+        let s = fixture(selection: false)
+        let layer = try #require(s.document.activeLayerID)
+        let group = Layer.group("Folder")
+        s.modifyWithoutHistory { doc in
+            doc.layers.append(group)
+            doc.updateLayer(layer) { layer in
+                layer.withPixels {
+                    $0.surface.fill(premultiplied: Self.defect, in: IntRect(x: 52, y: 20, width: 8, height: 8))
+                }
+            }
+        }
+        s.setActiveTool(.remove)
+        s.options.contentAware.removeDiameter = 22
+        s.options.contentAware.removeAfterEachStroke = false
+        let remove = s.activeTool
+        let first = CGPoint(x: 56, y: 24)
+        let second = CGPoint(x: 25, y: 24)
+        let defect = read(s, 23, 23)
+        let background = read(s, 1, 1)
+        try #require(defect != background)
+        drag(remove, s, first, first)
+        try #require(remove.keyDown(.return, modifiers: [], s))
+        if finishFirst { s.endPendingToolEdits() }
+        drag(remove, s, second, second)
+        s.setGroupExpanded(group.id, false)
+        #expect(s.history.entries.map(\.name) == ["Open", "Remove"])
+        #expect(read(s, 56, 24) == background)
+        #expect(read(s, 23, 23) == defect)
+        try #require(remove.overlay(s).count == 1)
+        try #require(remove.keyDown(.return, modifiers: [], s))
+        s.endPendingToolEdits()
+        #expect(s.history.entries.map(\.name) == ["Open", "Remove", "Remove"])
+        #expect(read(s, 23, 23) == background)
+        s.undo()
+        #expect(read(s, 23, 23) == defect)
+        #expect(read(s, 56, 24) == background)
+    }
+
     @Test(arguments: [BitDepth.eight, .sixteen])
     func fillOnOffsetMaskIsUndoableAndLeavesRasterUntouched(_ depth: BitDepth) throws {
         let s = fixture(depth: depth, mask: true)

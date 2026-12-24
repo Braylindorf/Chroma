@@ -5,6 +5,68 @@ import ChromaCore
 import Testing
 
 @MainActor @Suite(.serialized) struct CropOptionsTests {
+    @Test func rotationBudgetsTheDenseSelectionAndPreservesHistoryOnRefusal() throws {
+        let size = IntSize(width: 300, height: 1)
+        var document = Document(size: size, background: nil)
+        document.selection = Selection(rect: document.bounds, canvas: size)
+        let session = makeSession(document)
+        session.newLayer()
+        session.undo()
+        try #require(session.history.canRedo && !session.isDirty)
+        let view = session.viewport
+        ImageOps.$selectionByteLimit.withValue(1024) {
+            session.rotateCanvas(.arbitrary(degrees: 45))
+            #expect(session.statusMessage?.contains("mask dimensions") == true)
+            #expect(session.viewport == view)
+            #expect(session.document.size == size)
+            #expect(session.document.selection == document.selection)
+            #expect(session.history.canRedo && !session.isDirty)
+            session.resizeCanvas(to: IntSize(width: 300, height: 4), anchor: .center, fill: nil)
+            #expect(session.document.size == size)
+            #expect(session.history.canRedo && !session.isDirty)
+            session.rotateCanvas(.clockwise90)
+            #expect(session.document.size == IntSize(width: 1, height: 300))
+            #expect(session.document.selection?.bounds == session.document.bounds)
+            session.undo()
+            #expect(session.document.selection == document.selection)
+        }
+    }
+
+    @Test func sizedCropBudgetsTheIntermediateSelection() {
+        var doc = Document(size: IntSize(width: 20, height: 1), background: nil)
+        doc.selection = Selection(rect: doc.bounds, canvas: doc.size)
+        var output = CropOutput()
+        output.width = 8
+        ImageOps.$selectionByteLimit.withValue(100) {
+            #expect(throws: (any Error).self) {
+                try ImageOps.commitCrop(doc, rotation: (.identity, doc.size, true),
+                                        rect: IntRect(x: 0, y: 0, width: 30, height: 30), aspect: 1,
+                                        output: output, deletePixels: true, interpolation: .bilinear)
+            }
+        }
+    }
+
+    @Test(arguments: [300_002, 300_004])
+    func trimMayReduceAnAlreadyOversizedSide(width: Int) {
+        let size = IntSize(width: width, height: 2)
+        var raster = RasterContent(format: .rgba8)
+        let edge = PixelBuffer(width: 1, height: 2, fill: RGBA.white)
+        raster.write(edge, atDocument: IntPoint(x: 1, y: 0))
+        raster.write(edge, atDocument: IntPoint(x: width - 2, y: 0))
+        let layer = Layer(name: "Edges", content: .pixels(raster))
+        let session = makeSession(Document(size: size, pixelFormat: .rgba8, layers: [layer]))
+        let trimmed = IntSize(width: width - 2, height: 2)
+        session.trimTransparent()
+        #expect(session.document.size == trimmed)
+        #expect(session.document.layer(layer.id)?.raster?.contentBounds() == IntRect(size: trimmed))
+        #expect(session.history.current.name == "Trim")
+        session.undo()
+        #expect(session.document.size == size)
+        #expect(!session.isDirty)
+        session.redo()
+        #expect(session.document.size == trimmed)
+    }
+
     @Test(arguments: [300_000, 300_002])
     func cropToSelectionChecksTheLimitBeforeChangingHistory(width: Int) throws {
         let size = IntSize(width: 300_004, height: 2)

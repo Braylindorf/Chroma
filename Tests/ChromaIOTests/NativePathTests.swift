@@ -37,18 +37,34 @@ import Testing
     @Test func rejectsInvalidPathCoordinatesAndDuplicateIDs() throws {
         try withIOTestDirectory { directory in
             let url = directory.appendingPathComponent("invalid.chroma")
-            var doc = Document(size: IntSize(width: 8, height: 8))
-            doc.workPath = VectorPath(name: "Work Path", subpaths: [
+            let valid = Document(size: IntSize(width: 8, height: 8))
+            try DocumentIO.writeNative(valid, to: url)
+            let previous = try Data(contentsOf: url)
+            let path = VectorPath(name: "Duplicate")
+            let invalid = VectorPath(name: "Work Path", subpaths: [
                 Subpath(anchors: [PathAnchor(CGPoint(x: Double.nan, y: 3))])
             ])
-            try DocumentIO.writeNative(doc, to: url)
-            #expect(throws: IOError.self) { try DocumentIO.read(from: url) }
+            for duplicate in [false, true] {
+                var doc = valid
+                doc.workPath = duplicate ? path : invalid
+                doc.paths = duplicate ? [path] : []
+                #expect(throws: IOError.self) { try DocumentIO.writeNative(doc, to: url) }
+                #expect(try Data(contentsOf: url) == previous)
 
-            let path = VectorPath(name: "Duplicate")
-            doc.workPath = path
-            doc.paths = [path]
-            try DocumentIO.writeNative(doc, to: url)
-            #expect(throws: IOError.self) { try DocumentIO.read(from: url) }
+                // Exercise the loader independently now that Save refuses both inputs.
+                let encoder = JSONEncoder()
+                encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "+Inf", negativeInfinity: "-Inf", nan: "NaN")
+                let stored = try JSONSerialization.jsonObject(with: encoder.encode(doc.workPath))
+                do {
+                    _ = try NativeDamageTests().reading(from: valid) { manifest in
+                        manifest["workPath"] = stored
+                        if duplicate { manifest["paths"] = [stored] }
+                    }
+                    Issue.record("Read invalid document paths")
+                } catch IOError.corrupt(let reason) {
+                    #expect(reason.contains(duplicate ? "duplicate document path ID" : "non-finite document path"))
+                }
+            }
         }
     }
 }

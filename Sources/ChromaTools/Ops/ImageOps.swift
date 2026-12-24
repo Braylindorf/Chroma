@@ -28,6 +28,14 @@ public enum CanvasRotation: Sendable, Equatable {
 
 public enum ImageOps {
     package static let maximumSide = 300_000
+    @TaskLocal static var selectionByteLimit = 1_073_741_824
+
+    /// Selection coverage is dense, even on an empty canvas. Permit an existing large
+    /// selection to shrink or turn in place, but cap growth like a byte layer mask.
+    package static func fitsSelection(_ size: IntSize, in doc: Document) -> Bool {
+        guard let selection = doc.selection else { return true }
+        return !size.isEmpty && size.width <= max(selection.mask.data.count, selectionByteLimit) / size.height
+    }
 
     /// A resize may keep or shrink a side that was already over the limit when the file opened.
     package static func fitsCanvas(_ size: IntSize, from current: IntSize = .zero) -> Bool {
@@ -177,7 +185,7 @@ public enum ImageOps {
     /// The caller checks the side limits. A sized crop can use a larger intermediate frame before resampling.
     static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool) -> Document {
         guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
-              !rect.isEmpty else { return doc }
+              !rect.isEmpty, fitsSelection(rect.size, in: doc) else { return doc }
         let delta = IntPoint(x: -rect.x, y: -rect.y)
         var out = doc
         out.size = rect.size
@@ -382,36 +390,20 @@ public enum ImageOps {
     public static func trim(_ doc: Document, transparent: Bool = true) -> Document {
         guard InkOperation.trim.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !doc.size.isEmpty else { return doc }
-        if doc.inkFormat != nil {
-            guard let bounds = try? doc.inkTrimBounds(transparent: transparent), bounds != doc.bounds else { return doc }
-            return crop(doc, to: bounds)
-        }
-        if doc.exact16BitEditingUnavailableReason != nil {
-            guard let bounds = TrimComposite.exactBounds(doc, transparent: transparent), bounds != doc.bounds else { return doc }
-            return crop(doc, to: bounds)
-        }
-        let flat = TrimComposite.flatten(doc)
-        let bounds: IntRect?
-        if transparent {
-            bounds = flat.opaqueBounds()
-        } else {
-            let corner = flat.pixel(0, 0)
-            var x0 = flat.width, y0 = flat.height, x1 = -1, y1 = -1
-            flat.data.withUnsafeBufferPointer { pixels in
-                for y in 0..<flat.height {
-                    for x in 0..<flat.width {
-                        let i = (y * flat.width + x) * 4
-                        if Float(pixels[i]) != corner.x || Float(pixels[i + 1]) != corner.y
-                            || Float(pixels[i + 2]) != corner.z || Float(pixels[i + 3]) != corner.w {
-                            x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
-                        }
-                    }
-                }
+        guard let deep = try? LayerTreeStack.needsWorker(doc) else { return doc }
+        // Both sampling and cropping recurse through the layer tree. Deep trees
+        // must stay on the reserved stack, including per-pixel work.
+        return (try? LayerTreeStack.run(ifNeeded: deep) {
+            let bounds: IntRect?
+            if doc.inkFormat != nil {
+                bounds = try doc.inkTrimBounds(transparent: transparent)
+            } else {
+                bounds = TrimComposite.bounds(doc, transparent: transparent, serial: deep)
             }
-            bounds = x1 >= x0 ? IntRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1) : nil
-        }
-        guard let bounds, bounds != doc.bounds else { return doc }
-        return crop(doc, to: bounds)
+            // Unlike a user-entered crop, trim can only reduce the existing dimensions.
+            guard let bounds, bounds != doc.bounds, doc.bounds.contains(bounds) else { return doc }
+            return cropFrame(doc, to: bounds, deletePixels: true)
+        }) ?? doc
     }
 
     /// Flips one layer's pixels about the canvas center, including a linked mask.
@@ -453,8 +445,12 @@ public enum ImageOps {
     /// content, with its masks and editable text and shape geometry. Native ink documents are returned unchanged:
     /// resampling has no native CMYK implementation.
     public static func rotateLayer(_ doc: Document, _ id: LayerID, degrees: Double, interpolation: Interpolation) -> Document {
+        rotatingLayer(doc, id, degrees: degrees, interpolation: interpolation) ?? doc
+    }
+
+    package static func rotatingLayer(_ doc: Document, _ id: LayerID, degrees: Double, interpolation: Interpolation) -> Document? {
         guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
-              degrees.isFinite, degrees.truncatingRemainder(dividingBy: 360) != 0, let target = doc.layer(id) else { return doc }
+              degrees.isFinite, degrees.truncatingRemainder(dividingBy: 360) != 0, let target = doc.layer(id) else { return nil }
         var content: CGRect?
         func collect(_ layer: Layer) {
             if let raster = layer.raster,
@@ -487,7 +483,7 @@ public enum ImageOps {
                 }
             }
         }
-        return mappedAll ? out : doc
+        return mappedAll ? out : nil
     }
 
     /// Applies a transform to pixels in `sourceRect`. The destination quad is ordered TL, TR, BR, BL.
@@ -565,7 +561,7 @@ public enum ImageOps {
                                area: Bool = false, scale: CGSize? = nil, boundedSolidFills: Bool = false) -> Document? {
         if size == doc.size, mapping.integerTranslation == .zero { return doc }
         // Plates aren't resampled, so nothing else may move without them.
-        guard doc.inkFormat == nil else { return nil }
+        guard doc.inkFormat == nil, fitsSelection(size, in: doc) else { return nil }
         // Pixels may not move without their mask either.
         if mapping.integerTranslation == nil,
            !doc.allLayers.allSatisfy({ canMapMask($0.mask, mapping: mapping) }) { return nil }
@@ -661,11 +657,11 @@ public enum ImageOps {
                 return
             }
             let format = format == .rgba16u ? raster.surface.format : format
-            if let source = raster.surface.allocatedBounds?.offset(by: raster.offset),
-               let result = ImageResampler.raster(raster, source: source, mapping: mapping,
-                                                  interpolation: interpolation, area: area, format: format) {
-                raster = result
-            }
+            guard let source = raster.surface.allocatedBounds?.offset(by: raster.offset) else { return }
+            guard let result = ImageResampler.raster(raster, source: source, mapping: mapping,
+                                                     interpolation: interpolation, area: area, format: format)
+            else { mappedRaster = false; return }
+            raster = result
         }
         if let affine = mapping.affine {
             let linkedOnly = linkedMasksOnly || linkedPatternOnly
@@ -674,10 +670,11 @@ public enum ImageOps {
         }
         guard mappedRaster, VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: linkedMasksOnly) else { return false }
         if let scale {
-            VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
-                                  interpolation: interpolation, area: area)
+            guard VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
+                                        interpolation: interpolation, area: area) else { return false }
         } else if let affine = mapping.affine {
-            VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: format, interpolation: interpolation)
+            guard VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: format,
+                                       interpolation: interpolation) else { return false }
         }
         if var mask = layer.mask, !linkedMasksOnly || mask.isLinked {
             mapMask(&mask, mapping: mapping, interpolation: interpolation, area: area)

@@ -734,6 +734,10 @@ public final class EditorSession: Identifiable, ToolContext {
 
     func setGroupDisclosure(_ id: LayerID, expanded: Bool) {
         pendingTool(for: .artboard)?.cancelPending(self)
+        // Settle submitted paint before changing the structure revision. Leave live crop frames alone.
+        for tool in toolCache.values where tool.hasPendingState {
+            PaintTools.finishSubmittedPaint(tool, in: self)
+        }
         SelectionTools.finishMatches(in: self)
         // Disclosure changes the structure revision that queued selections check before publishing.
         releasedSelectionTool?.resolvePendingBeforeCommand(removing: [], self)
@@ -743,8 +747,10 @@ public final class EditorSession: Identifiable, ToolContext {
                 if case .group(var group) = layer.content { group.isExpanded = expanded; layer.content = .group(group) }
             }
         }
+        let previous = documentRevision
         update(&document)
         update(&committedDocument)
+        PaintTools.groupDisclosureDidChange(from: previous, in: self)
         structureDidChange(pixels: false)
     }
 

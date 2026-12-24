@@ -35,6 +35,38 @@ import Testing
         #expect(reads.load(ordering: .relaxed) < area.area / 10)
     }
 
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f])
+    func sparseTrimKeepsTheOriginalComparisonPrecision(_ format: PixelFormat) {
+        let image = PixelBuffer(width: 3, height: 2, fill: .white)
+        var faint = Layer.pixels("Faint", buffer: image, at: IntPoint(x: 10, y: 1), format: format)
+        faint.opacity = 1e-9 // Visible in the Float32 composite, zero in the legacy Float16 buffer.
+        let ink = Layer.pixels("Ink", buffer: image, at: IntPoint(x: 30, y: 1), format: format)
+        let doc = Document(size: IntSize(width: 1024, height: 1024), pixelFormat: format, layers: [faint, ink])
+        for transparent in [false, true] {
+            let result = ImageOps.trim(doc, transparent: transparent)
+            #expect(result.size == IntSize(width: format == .rgba16u ? 23 : 3, height: 2))
+            #expect(result.layers.last?.raster?.pixel(atDocument: IntPoint(x: result.size.width - 1, y: 1)).w == 1)
+        }
+    }
+
+    @Test func trimByOpaqueCornerIncludesClearSpaceOutsideTheTiles() {
+        let first = Layer.pixels("Corner", buffer: PixelBuffer(width: 10, height: 2, fill: .white), format: .rgba8)
+        let doc = Document(size: IntSize(width: 600, height: 2), pixelFormat: .rgba8, layers: [first])
+        #expect(ImageOps.trim(doc, transparent: false).size == IntSize(width: 590, height: 2))
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u])
+    func backgroundTrimOfDeepGroups(_ format: PixelFormat) async {
+        let image = PixelBuffer(width: 3, height: 2, fill: .white)
+        var layer = Layer.pixels("Ink", buffer: image, at: IntPoint(x: 1, y: 1), format: format)
+        for _ in 0..<255 { layer = .group("Group", children: [layer]) }
+        let doc = Document(size: IntSize(width: 5, height: 4), pixelFormat: format, layers: [layer])
+        let trimmed = await Task.detached { ImageOps.trim(doc) }.value
+        #expect(trimmed.size == image.size)
+        #expect(trimmed.allLayers.count == 256)
+        #expect(trimmed.allLayers.last?.raster?.pixel(atDocument: .zero).w == 1)
+    }
+
     /// Only layers with pixels can cover anything, wherever they sit in the tree.
     @Test func transparentTrimMatchesTheComposite() {
         func dot(_ x: Int, _ y: Int, _ color: RGBA = selectionRed) -> Layer {
@@ -57,9 +89,9 @@ import Testing
             let doc = Document(size: size, pixelFormat: .rgba16u, layers: layers)
             let composite = CPUComposite(doc)
             let expected = Self.bruteForce(doc.bounds) { composite.pixel(at: $0).w > 0 }
-            #expect(TrimComposite.exactBounds(doc, transparent: true) == expected, "stack \(n)")
+            #expect(TrimComposite.bounds(doc, transparent: true, serial: false) == expected, "stack \(n)")
             let corner = composite.pixel(at: .zero)
-            #expect(TrimComposite.exactBounds(doc, transparent: false)
+            #expect(TrimComposite.bounds(doc, transparent: false, serial: false)
                     == Self.bruteForce(doc.bounds) { composite.pixel(at: $0) != corner }, "stack \(n) by color")
         }
     }

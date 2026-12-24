@@ -27,6 +27,13 @@ session both call the operations in `Ops/` (`PixelOps`, `SelectionOps`, `ImageOp
 state belongs to one document. The cache is dropped when the document enters or leaves CMYK, because the two
 modes use different tool classes.
 
+Expanding or collapsing a group settles released paint, retouch and fill work before the structure revision
+changes. Remove marks waiting for Return stay staged across that change. A held selection gesture
+still protects a layer from Delete while an earlier release is queued.
+Path and slice edits settle Grow and Similar first so each command has its own undo step. Empty Curves
+channels use the same identity points for keyboard editing and rendering until the first edit.
+Moving an imported point respects closer neighbors than the usual minimum spacing allows.
+
 ### 16-bit RGB and Grayscale rasters
 
 16-bit RGB and Grayscale documents use straight UInt16 rasters and word layer masks,
@@ -137,7 +144,8 @@ or target raster’s format.
   Sample All Layers reads the Float32 composite encoded to words once. Color Range converts
   interface swatches to Gray device codes for matching. Magnetic Lasso averages
   associated Rec.601 luma from those words before its Float32 Sobel pass. Selection Brush derives
-  coverage from geometry and retains the ordinary byte selection mask.
+  coverage from geometry and retains the ordinary byte selection mask. If a composite sample is empty or
+  has the wrong dimensions, sampling fails and keeps the existing selection.
 - Paint Bucket and Magic Eraser compare associated integer color and alpha, normalized by
   `65535²` for the existing tolerance and fringe. Background Eraser compares straight Float32
   values decoded directly from visible native words, using its existing percentage tolerance.
@@ -209,8 +217,12 @@ or target raster’s format.
   A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Flips and
   quarter turns move a mask of any size. Resampling writes at most 67,108,864 word samples or 1 GiB of byte samples
   (`ImageOps.canMapMask`). A geometry edit that needs a larger mask stops before publication, so a stale mask cannot
-  remain over moved pixels. Trim finds its bounds from
-  the Float32 CPU composite, reading inward from each edge on every core and only where a layer can have pixels, before cropping the native pixels and masks.
+  remain over moved pixels. Straighten Layer retains the ruler and Redo on refusal. A dense selection
+  may grow to 1 GiB, including intermediate crops. Larger existing selections can shrink or turn in place.
+  Trim can reduce an oversized import even when the result exceeds the size allowed in the crop dialog.
+  Trim samples the CPU composite inward from each edge without flattening the canvas. It compares
+  Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
+  Deep groups use a serial scan on a dedicated stack. The crop keeps the native pixels and masks.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and
   mask word through undo and redo.
@@ -218,6 +230,8 @@ or target raster’s format.
 - Perspective Crop rectifies exact pixels and word masks with the inverse homography. Integer-grid
   crops copy native samples. The trapezoid test checks bilinear color, alpha and mask words within
   one code of a Double reference.
+- An affine edit that cannot render its new shape or text cache leaves the original layer intact.
+  A pixel-aligned flip of an imported UInt16 cache previews the same stored pixels that the commit permutes.
 - Free Transform and the Move transform controls sample from the immutable raster. A feathered
   selection lifts and resamples associated color in Float32, then composites over the original
   sample's retained coverage before encoding. Whole-layer transforms also resample linked masks.
@@ -839,6 +853,9 @@ arrives. `handleKey` takes the bracket keys, Space, ⌘Z, ⇧⌘Z and the zoom k
 keyboard.
 
 ### Align and distribute layers
+
+The alignment menu and Straighten Layer check each child at most once per search for content or a lock.
+Using a lazy compact map followed by a first-element lookup can repeat the search at every ancestor.
 
 `LayerAlignment` measures raster bounds from native alpha, shape bounds from the painted geometry and text
 bounds from the transformed frame. Group bounds are the union of the children with positioned content.

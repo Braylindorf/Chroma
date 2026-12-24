@@ -224,9 +224,8 @@ public enum DocumentIO {
         }
         if ext == "psd" || ext == "psb" || signature.starts(with: "8BPS".utf8) {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let document = try PSDReader.read(data, labProfile: labProfile, labConversion: labConversion)
-            // Version 2 is PSB, even if the filename says PSD.
-            return (document, ext == "psd" && data.starts(with: "8BPS\0\u{1}".utf8))
+            let input = try PSDReader.readForEditing(data, labProfile: labProfile, labConversion: labConversion)
+            return (input.document, ext == "psd" && input.canSaveInPlace)
         }
         return (try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion), false)
     }

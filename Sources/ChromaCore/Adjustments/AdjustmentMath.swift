@@ -455,14 +455,19 @@ package struct AdjustmentCurve {
     package let last: Float
     package let isIdentity: Bool
 
-    package init(_ points: [CurvePoint]) {
+    /// The renderer and editor use the same finite, bounded knots, even for imported empty channels.
+    package static func normalizedPoints(_ points: [CurvePoint]) -> [CurvePoint] {
         var knots: [CurvePoint] = []
         for p in points.filter({ $0.x.isFinite && $0.y.isFinite }).sorted(by: { $0.x < $1.x }) {
             let knot = CurvePoint(clamp(p.x, 0, 1), clamp(p.y, 0, 1))
             if knots.last?.x == knot.x { knots[knots.count - 1] = knot }
             else { knots.append(knot) }
         }
-        if knots.isEmpty { knots = CurvePoint.identity }
+        return knots.isEmpty ? CurvePoint.identity : knots
+    }
+
+    package init(_ points: [CurvePoint]) {
+        let knots = Self.normalizedPoints(points)
         first = knots[0].y
         last = knots[knots.count - 1].y
         isIdentity = knots.first?.x == 0 && knots.last?.x == 1 && knots.allSatisfy { $0.x == $0.y }

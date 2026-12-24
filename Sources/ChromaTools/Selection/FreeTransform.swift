@@ -125,13 +125,13 @@ final class FreeTransform: TransformBox {
                 }
             }
             // VectorGeometry also permutes exact 16-bit caches when the gesture didn't request a discrete turn.
-            let preserve = permutation && previewSource.vectorContent != nil
+            let preserve = permutation && member.isVector && lifted == nil
                 && (preferPermutation || previewSource.raster.surface.format == .rgba16u)
             return TransformPreview(source: previewSource, quad: quad, inverse: mapping.inverse,
                                     bounds: previewSource.bounds.isEmpty ? .zero : destination,
                                     linkedMaskBounds: member.mappedMaskBounds(mapping, surface), nearest: nearest || preserve,
                                     isIdentity: identity,
-                                    vectorAffine: surface == nil && (previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay)
+                                    vectorAffine: surface == nil && (preserve || previewSource.vectorContent != nil || member.movesPattern || member.movesPatternOverlay)
                                         ? mapping.affine : nil, preservesVectorPixels: preserve)
                 .adjustingLinkedMask(member.previewMaskAdjustments(mapping, surface))
                 .includingVectorMaskBounds(vectorMaskBounds)

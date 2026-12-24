@@ -18,6 +18,18 @@ extension Compositor {
         let region = region?.intersection(effectDomain ?? canvas) ?? document.bounds
         let bounds = selection.map { ($0.bounds ?? .zero).intersection(region) } ?? region
         guard !bounds.isEmpty else { throw RenderError.commandFailure("There are no selected pixels to copy.") }
+        try Task.checkCancellation()
+        let output = try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.rasterizeStack(document, only: layers, whiteMatte: whiteMatte, retaining: baseline,
+                                    selection: selection, bounds: bounds, canvas: canvas, effectDomain: effectDomain)
+        }
+        try Task.checkCancellation()
+        return output
+    }
+
+    private func rasterizeStack(_ document: Document, only layers: Set<LayerID>?, whiteMatte: Bool,
+                                retaining baseline: RasterContent?, selection: Selection?, bounds: IntRect,
+                                canvas: IntRect, effectDomain: IntRect?) throws -> RasterContent {
         let plan = RenderLayer.plan(document, only: layers)
         let styles = LayerStyleCache()
         _ = styles.prepare(plan, canvas: canvas, light: document.globalLight, scopeChanged: false, effectDomain: effectDomain)

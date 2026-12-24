@@ -155,6 +155,7 @@ extension CMYKRoundTripTests {
         var doc = mode == .cmyk ? Document(size: size, inkFormat: format, profile: try .generic()) :
             Document(size: size, pixelFormat: format == .cmyk8 ? .rgba8 : .rgba16f, background: nil)
         let id = try #require(doc.activeLayerID)
+        let valid = doc
         let invalidOffset = IntPoint(x: Int.max/4 + 1, y: 0)
         doc.updateLayer(id) { layer in
             if mode == .cmyk { layer.withInks { $0.offset = invalidOffset } }
@@ -162,8 +163,25 @@ extension CMYKRoundTripTests {
         }
         try withIOTestDirectory { dir in
             let url = dir.appendingPathComponent("placement.chroma")
-            try DocumentIO.writeNative(doc, to: url)
-            #expect(throws: IOError.self) { try DocumentIO.read(from: url) }
+            try DocumentIO.writeNative(valid, to: url)
+            let previous = try Data(contentsOf: url)
+            #expect(throws: IOError.self) { try DocumentIO.writeNative(doc, to: url) }
+            #expect(try Data(contentsOf: url) == previous)
+        }
+        // Corrupt a valid manifest independently of the writer's placement check.
+        do {
+            _ = try NativeDamageTests().reading(from: valid) { manifest in
+                let kind = mode == .cmyk ? "inks" : "pixels"
+                var layers = try #require(manifest["layers"] as? [[String: Any]])
+                var content = try #require(layers[0]["content"] as? [String: [String: [String: Any]]])
+                try #require(content[kind]?["_0"]?["offset"] != nil)
+                content[kind]?["_0"]?["offset"] = ["x": invalidOffset.x, "y": 0]
+                layers[0]["content"] = content
+                manifest["layers"] = layers
+            }
+            Issue.record("Read a raster with an invalid offset")
+        } catch IOError.corrupt(let reason) {
+            #expect(reason.contains("raster offset"))
         }
     }
 }

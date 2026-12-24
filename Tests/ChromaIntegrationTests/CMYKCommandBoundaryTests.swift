@@ -261,6 +261,26 @@ extension CMYKCommandBoundaryTests {
         #expect(s.document.selection == nil && s.document.layer(layer) == nil)
         s.undo()
         #expect(s.document.layer(layer) != nil && s.document.selection == nil)
+
+        // A new press must protect the layer even if the previous subtraction is still queued.
+        for wait in [false, true] {
+            s.options.selection.selectionBrushDiameter = 20
+            stroke(s, p)
+            s.endPendingToolEdits()
+            try #require(s.document.selection != nil)
+            s.options.selection.selectionBrushDiameter = 24
+            s.activeTool.mouseDown(subtract, s)
+            s.activeTool.mouseUp(subtract, s)
+            if wait { s.endPendingToolEdits() }
+            s.activeTool.mouseDown(event(q), s)
+            try #require((s.releasedSelectionTool != nil) == !wait)
+            #expect(canvas.handleKey(key))
+            s.activeTool.mouseUp(event(q), s)
+            s.endPendingToolEdits()
+            try #require(s.document.layer(layer) != nil && s.document.selection == nil)
+            #expect(sample(s, p) == picked && sample(s, q) == picked)
+            if mask { #expect(s.document.layer(layer)?.mask?.value(atDocument: q) == 255) }
+        }
     }
 
     @Test(arguments: [ToolID.brush, .pencil, .paintBucket])

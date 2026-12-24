@@ -40,11 +40,14 @@ enum SliceExport {
     /// Sanitizes names and resolves case-insensitive collisions for slice and artboard batches.
     nonisolated static func destination(baseName: String, part: String, fallback: String, format: ExportFormat,
                                         in folder: URL, used: inout Set<String>) -> URL {
+        func key(_ name: String) -> String {
+            name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        }
         var stem = safe("\(baseName)-\(part)")
-        if used.contains(stem.lowercased()) { stem = safe("\(baseName)-\(part)-\(fallback)") }
+        if used.contains(key(stem)) { stem = safe("\(baseName)-\(part)-\(fallback)") }
         var extra = 2
         let base = stem
-        while !used.insert(stem.lowercased()).inserted {
+        while !used.insert(key(stem)).inserted {
             stem = "\(base)-\(extra)"
             extra += 1
         }
@@ -52,7 +55,8 @@ enum SliceExport {
     }
 
     nonisolated private static func safe(_ name: String) -> String {
-        let cleaned = name.map { "/:\\".contains($0) || $0.isNewline ? "-" : $0 }
+        let separators = CharacterSet(charactersIn: "/:\\\0").union(.newlines)
+        let cleaned = name.map { $0.unicodeScalars.contains(where: separators.contains) ? "-" : $0 }
         let trimmed = String(cleaned).trimmingCharacters(in: .whitespaces)
         return trimmed.hasPrefix(".") ? "_" + trimmed : trimmed
     }

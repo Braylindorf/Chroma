@@ -45,9 +45,10 @@ enum PSDChannels {
         case packed(PackedRows)
         case zip(PSDZIP.Reader, rowBytes: Int, predictionDepth: Int?)
 
-        init(_ source: inout ByteReader, rowBytes: Int, rows: Int, depth: Int, large: Bool) throws {
-            // Callers limit the decoded raster. Rows decode in bands of at least a tile, so only a band is held.
-            _ = try FileIO.rasterByteCount(width: rowBytes, height: min(rows, Tile.size), stride: 1)
+        init(_ source: inout ByteReader, rowBytes: Int, rows: Int, depth: Int, large: Bool,
+             minimumBandRows: Int = Tile.size) throws {
+            // Tiled layers need at least a tile row. Contiguous masks can decode single rows.
+            _ = try FileIO.rasterByteCount(width: rowBytes, height: min(rows, minimumBandRows), stride: 1)
             let (total, overflow) = rowBytes.multipliedReportingOverflow(by: rows)
             guard !overflow else { throw IOError.tooLarge }
             let compression = try source.u16()

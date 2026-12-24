@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 package protocol QueuedSelectionTool: Tool {
     var hasReleasedSelection: Bool { get }
+    /// The next press can arrive while a previous mask is still being computed.
+    var hasLiveSelection: Bool { get }
 }
 
 /// A selection result is only applicable to the live document it was derived from.

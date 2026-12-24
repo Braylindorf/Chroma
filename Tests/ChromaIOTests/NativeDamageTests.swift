@@ -22,7 +22,7 @@ import Testing
     }
 
     /// Writes the document, changes its manifest and reads it back.
-    private func reading(from original: Document? = nil, _ change: (inout [String: Any]) throws -> Void) throws -> Document {
+    func reading(from original: Document? = nil, _ change: (inout [String: Any]) throws -> Void) throws -> Document {
         var read: Document?
         try withIOTestDirectory { dir in
             let url = dir.appendingPathComponent("a.chroma")

@@ -149,18 +149,81 @@ import Testing
         #expect(session.document.activeLayer?.shapeContent == shape)
     }
 
+    @Test(arguments: [TransformField.width, .height], [false, true])
+    func affineTransformRequiresACompleteVectorCache(field: TransformField, isText: Bool) throws {
+        let colorSpace = ColorProfile.sRGB.cgColorSpace
+        for side in [16_380.0, 16_400.0] {
+            let layer: Layer
+            if isText {
+                var text = TextContent(string: String(repeating: "H", count: 512), fontName: "HelveticaNeue",
+                                       fontSize: 24, origin: .zero)
+                let source = LayerContent.text(text, rendered: RasterContent(format: .rgba16u))
+                let ink = try #require(VectorDrawing.prepare(source, colorSpace: colorSpace)).bounds
+                let scale = side / ink.width
+                text.transform = field == .width ? CGAffineTransform(scaleX: scale, y: 1)
+                    : CGAffineTransform(a: 0, b: scale, c: -1, d: 0, tx: 40, ty: 0)
+                let cache = TextRenderer.render(text, colorSpace: colorSpace, format: .rgba16u)
+                layer = Layer(name: "Text", content: .text(text, rendered: cache))
+            } else {
+                let rect = CGRect(x: 20, y: 20, width: field == .width ? side : 4, height: field == .height ? side : 4)
+                var shape = ShapeContent(kind: .rectangle(cornerRadius: 0), rect: rect, fill: nil, stroke: .black, strokeWidth: 1)
+                shape.antialiased = false
+                let cache = ShapeRenderer.render(shape, colorSpace: colorSpace, format: .rgba16u)
+                layer = Layer(name: "Shape", content: .shape(shape, rendered: cache))
+            }
+            let original = try #require(layer.raster)
+            try #require(!original.surface.isEmpty)
+            let session = session(layer)
+            session.newLayer()
+            session.undo()
+            try #require(session.history.canRedo && !session.isDirty)
+            SelectionTools.beginFreeTransform(session)
+            let box = try #require(SelectionTools.transformReadout(session)?.box)
+            SelectionTools.enterTransformNumber(200, for: field, box: box, in: session)
+            _ = try #require(session.transformPreview)
+            session.tool(for: .move).commitPending(session)
+            if side == 16_380 {
+                #expect(session.history.current.name == "Free Transform")
+                let bounds = try #require(session.document.activeLayer?.raster?.contentBounds())
+                #expect(max(bounds.width, bounds.height) > 32_000)
+                session.undo()
+            } else {
+                #expect(session.statusMessage?.contains("raster") == true)
+                #expect(session.history.canRedo)
+            }
+            #expect(!session.isDirty)
+            let restored = try #require(session.document.activeLayer)
+            let cache = try #require(restored.raster)
+            #expect(cache.offset == original.offset)
+            #expect(cache.surface.tiles.mapValues(\.version) == original.surface.tiles.mapValues(\.version))
+            switch (restored.content, layer.content) {
+            case (.text(let current, _), .text(let before, _)): #expect(current == before)
+            case (.shape(let current, _), .shape(let before, _)): #expect(current == before)
+            default: Issue.record("Expected editable content")
+            }
+        }
+    }
+
     /// Only a small part of the outline is visible. Reducing the entire layer blurs its one-pixel stroke.
-    @Test func flippingAWideOutlineKeepsTheVisiblePixelsSharp() throws {
+    @Test(arguments: [TransformField.width, .height], [false, true])
+    func flippingAWideOutlineKeepsTheVisiblePixelsSharp(field: TransformField, imported: Bool) throws {
+        for width in [4000.0, 9000.0] {
+            try checkOutline(width: width, field: field, imported: imported)
+        }
+    }
+
+    private func checkOutline(width: Double, field: TransformField, imported: Bool) throws {
         var shape = ShapeContent(kind: .rectangle(cornerRadius: 0),
-                                 rect: CGRect(x: 20.1, y: 20.1, width: 9000, height: 40),
+                                 rect: CGRect(x: 20.1, y: 20.1, width: width, height: 40),
                                  fill: nil, stroke: .black, strokeWidth: 1)
         shape.antialiased = false
-        let raster = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)
+        var raster = ShapeRenderer.render(shape, colorSpace: ColorProfile.sRGB.cgColorSpace, format: .rgba16u)
+        if imported { raster.declaredExtent = raster.planeBounds()?.offset(by: .zero - raster.offset) }
         let session = session(Layer(name: "Outline", content: .shape(shape, rendered: raster)))
         let worker = CanvasPreparation(compositor: Compositor())
         SelectionTools.beginFreeTransform(session)
         let box = try #require(SelectionTools.transformReadout(session)?.box)
-        SelectionTools.enterTransformNumber(-100, for: .width, box: box, in: session)
+        SelectionTools.enterTransformNumber(-100, for: field, box: box, in: session)
         let preview = try read(frame(session, using: worker))
         session.tool(for: .move).commitPending(session)
         let committed = try read(frame(session, using: worker))

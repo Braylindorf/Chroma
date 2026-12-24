@@ -203,8 +203,12 @@ public enum LayerAlignment {
         case .group(let group):
             if let board = group.artboard { return board.rect.cgRect }
             if !measurePixels {
-                // One nonempty child is sufficient for the group to qualify.
-                return group.children.lazy.compactMap { bounds(of: $0, measurePixels: false) }.first
+                // A lazy compactMap followed by first can evaluate a match twice per
+                // ancestor. Visit each child once when enabling commands on Open.
+                for child in group.children {
+                    if let hit = bounds(of: child, measurePixels: false) { return hit }
+                }
+                return nil
             }
             rect = group.children.reduce(CGRect.null) { union, child in
                 bounds(of: child, measurePixels: true).map { union.union($0) } ?? union

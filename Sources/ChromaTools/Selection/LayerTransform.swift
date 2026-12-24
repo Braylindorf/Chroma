@@ -212,8 +212,8 @@ extension ImageOps {
             if let affine = mapping.affine {
                 valid = layer.mapPatternFill(by: affine, linkedOnly: true)
                     && layer.mapPatternOverlay(by: affine, linkedOnly: true) && valid
-                VectorGeometry.apply(&layer, affine: affine, colorSpace: doc.colorSpace, format: doc.pixelFormat,
-                                     interpolation: .nearestNeighbor, preserveCache: true)
+                valid = valid && VectorGeometry.apply(&layer, affine: affine, colorSpace: doc.colorSpace, format: doc.pixelFormat,
+                                                       interpolation: .nearestNeighbor, preserveCache: true)
             }
             valid = VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: true) && valid
             if let linkedMask { layer.mask = linkedMask }

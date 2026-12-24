@@ -121,8 +121,12 @@ final class LayerStyleCache {
         paintedShapeMasks.removeAll(keepingCapacity: true)
         dirtyPadding = 0
 
-        func visit(_ nodes: [RenderLayer], ancestorPadding: Int) {
-            for node in nodes where node.isDrawn {
+        // Swift can reserve a large frame for the style and fill temporaries.
+        // Keep pending siblings and accumulated padding off the call stack.
+        var pending: [(ArraySlice<RenderLayer>, Int)] = [(plan[...], 0)]
+        while let (nodes, ancestorPadding) = pending.popLast() {
+            for index in nodes.indices where nodes[index].isDrawn {
+                let node = nodes[index]
                 let layer = node.layer
                 var padding = 0
                 if node.includesLayer, case .gradientFill(let fill) = layer.content {
@@ -186,10 +190,13 @@ final class LayerStyleCache {
                 }
                 dirtyPadding = max(dirtyPadding, ancestorPadding + padding)
                 compositionPadding = max(compositionPadding, ancestorPadding)
-                visit(node.children, ancestorPadding: ancestorPadding + padding)
+                if !node.children.isEmpty {
+                    if index + 1 < nodes.endIndex { pending.append((nodes[(index + 1)...], ancestorPadding)) }
+                    pending.append((node.children[...], ancestorPadding + padding))
+                    break
+                }
             }
         }
-        visit(plan, ancestorPadding: 0)
         shapeMaskRevisions = nextMaskRevisions
         domain = (effectDomain.map(grid.covering) ?? canvas).insetBy(dx: -compositionPadding, dy: -compositionPadding)
         for id in parameters.keys where !active.contains(id) {

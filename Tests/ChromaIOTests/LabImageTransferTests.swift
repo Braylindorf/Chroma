@@ -18,6 +18,30 @@ struct LabImageTransferTests {
         }
     }
 
+    @Test(arguments: [false, true], [0, 1, 2])
+    func placingLabPSDCountsFloatTiles(large: Bool, compression: Int) throws {
+        let data = psd(SIMD3(32768, 32768, 32768), large: large, compression: compression)
+        let cost = Tile.size * Tile.size * PixelFormat.rgba32f.bytesPerPixel
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent(large ? "lab.psb" : "lab.psd")
+            try data.write(to: url)
+            let destination = Document(size: IntSize(width: 1, height: 1))
+            func place() throws -> Document {
+                try DocumentIO.readForPlacement(from: url, into: destination, settings: .init())
+            }
+            try RasterIO.$maximumRasterBytes.withValue(cost / 2) {
+                do {
+                    _ = try place()
+                    Issue.record("Placed a Float32 tile with only enough space for RGBA16U")
+                } catch IOError.tooLarge {}
+            }
+            try RasterIO.$maximumRasterBytes.withValue(cost) {
+                let placed = try place()
+                #expect(placed.pixelFormat == .rgba32f)
+            }
+        }
+    }
+
     @Test func placesPSDAndTIFFUsingTheLabDeviceReference() throws {
         let entry = try #require(ProfileCatalog.entry(id: "rgb.srgb.linear"))
         let profile = try WorkingColorProfile(bytes: entry.generatedProfile().bytes, origin: .assigned)
@@ -52,9 +76,9 @@ struct LabImageTransferTests {
         }
     }
 
-    private func psd(_ lab: SIMD3<UInt16>) -> Data {
+    private func psd(_ lab: SIMD3<UInt16>, large: Bool = false, compression: Int = 0) -> Data {
         var data = Data("8BPS".utf8)
-        data.appendBE(UInt16(1))
+        data.appendBE(UInt16(large ? 2 : 1))
         data.append(Data(repeating: 0, count: 6))
         data.appendBE(UInt16(3))
         data.appendBE(UInt32(1))
@@ -62,8 +86,24 @@ struct LabImageTransferTests {
         data.appendBE(UInt16(16))
         data.appendBE(UInt16(9))
         for _ in 0..<3 { data.appendBE(UInt32(0)) }
-        data.appendBE(UInt16(0))
-        for c in 0..<3 { data.appendBE(lab[c]) }
+        if large { data.appendBE(UInt32(0)) }
+        if compression == 2 {
+            var payload = Data()
+            for c in 0..<3 { payload.appendBE(lab[c]) }
+            data.append(PSDZIPTests.storedZIP(payload, predicted: false))
+        } else {
+            data.appendBE(UInt16(compression))
+            if compression == 1 {
+                for _ in 0..<3 {
+                    if large { data.appendBE(UInt32(3)) }
+                    else { data.appendBE(UInt16(3)) }
+                }
+            }
+            for c in 0..<3 {
+                if compression == 1 { data.append(1) }
+                data.appendBE(lab[c])
+            }
+        }
         return data
     }
 

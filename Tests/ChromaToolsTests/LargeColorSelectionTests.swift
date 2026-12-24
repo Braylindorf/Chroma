@@ -34,6 +34,48 @@ import Testing
         #expect(!tool.hasPendingState)
     }
 
+    @Test(arguments: [64, 513], [IntSize.zero, IntSize(width: 32, height: 64)])
+    func failedCompositePreservesSelectionsAndAllowsRetry(side: Int, badSize: IntSize) throws {
+        let canvas = IntSize(width: side, height: side)
+        var doc = Document(size: canvas, pixelFormat: .rgba8, background: .white)
+        doc.selection = Selection(rect: IntRect(x: 2, y: 2, width: 5, height: 5), canvas: canvas)
+        let ctx = SelectionTestContext(doc)
+        ctx.options.selection.wandSampleAllLayers = true
+        ctx.options.selection.quickSelectionSampleAllLayers = true
+        ctx.compositeOverride = PixelBuffer(size: badSize)
+        func failed(_ tool: any Tool, _ issue: () -> Void) throws {
+            let count = ctx.messages.count
+            issue()
+            if side > 512 { tool.commitPending(ctx) }
+            try #require(!tool.hasPendingState && ctx.messages.count == count + 1)
+            #expect(ctx.messages.last?.contains("Couldn’t sample the composite") == true)
+            #expect(ctx.document.selection?.mask == doc.selection?.mask && ctx.commits.isEmpty)
+        }
+        let wand = ctx.tool(for: .magicWand)
+        let quick = ctx.tool(for: .quickSelection)
+        for tool in [wand, quick] {
+            for modifiers: ToolModifiers in [[], .shift, .option, [.shift, .option]] {
+                let event = pointer(32, 32, modifiers)
+                try failed(tool) {
+                    tool.mouseDown(event, ctx)
+                    tool.mouseUp(event, ctx)
+                }
+            }
+        }
+        for similar in [false, true] {
+            try failed(wand) { SelectionTools.matchSelection(similar: similar, in: ctx) }
+        }
+        ctx.compositeOverride = PixelBuffer(width: side, height: side, fill: .white)
+        for tool in [wand, quick] {
+            ctx.document.selection = nil
+            let count = ctx.commits.count
+            tool.mouseDown(pointer(32, 32), ctx)
+            tool.mouseUp(pointer(32, 32), ctx)
+            tool.commitPending(ctx)
+            #expect(ctx.commits.count == count + 1 && ctx.document.selection?.coverage(32, 32) == 1)
+        }
+    }
+
     @Test(arguments: [PixelFormat.rgba8, .rgba16u], [true, false])
     func wandClicksRunInOrderOffTheEvent(_ format: PixelFormat, contiguous: Bool) async throws {
         let ctx = context(format)

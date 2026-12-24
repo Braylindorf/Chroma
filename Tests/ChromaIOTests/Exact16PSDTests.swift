@@ -71,6 +71,86 @@ import Testing
         }
     }
 
+    @Test(arguments: [0, 1, 2, 3])
+    func maskBudgetErrorsNeverTriggerByteFallback(compression: Int) throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: compression,
+                                 icc: try exactFixtureICC(gray: false), untagged: false)
+        let data = try fixture.file()
+        let rowBytes = fixture.maskBounds.width * 2
+        try PSDStructure.$maximumMaskBandBytes.withValue(rowBytes) {
+            try fixture.check(PSDReader.read(data))
+        }
+        try PSDStructure.$maximumMaskBandBytes.withValue(rowBytes - 1) {
+            do {
+                _ = try PSDReader.read(data)
+                Issue.record("Reinterpreted an oversized channel as a byte mask")
+            } catch IOError.tooLarge {}
+        }
+    }
+
+    @Test func discardedSourcePlanesAndRecordsRequireSaveAs() throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: 0, icc: Data(), untagged: false)
+        try withIOTestDirectory { (directory: URL) throws -> Void in
+            let url = directory.appendingPathComponent("original.psd")
+            func mayReplace(_ bytes: Data) throws -> Bool {
+                try bytes.write(to: url)
+                let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+                #expect(try Data(contentsOf: url) == bytes)
+                return input.canSaveInPlace
+            }
+            #expect(try mayReplace(fixture.file()))
+            #expect(try mayReplace(fixture.file(problem: .matte)))
+            for problem in [Exact16PSD.Problem.extraLayerPlane, .extraImagePlane, .extendedMask, .typeLayer] {
+                #expect(try !mayReplace(fixture.file(problem: problem)))
+            }
+            for channels in 3...5 {
+                var file = Data("8BPS".utf8)
+                file.testBE(UInt16(1))
+                file.append(Data(count: 6))
+                file.testBE(UInt16(channels))
+                file.testBE(UInt32(1))
+                file.testBE(UInt32(1))
+                file.testBE(UInt16(8))
+                file.testBE(UInt16(3))
+                file.append(Data(count: 14))
+                file.append(Data([255, 0, 0, 255, 37]).prefix(channels))
+                #expect(try mayReplace(file) == (channels == 3))
+            }
+        }
+    }
+
+    @Test func partiallyDecodedEffectsKeepTheirSupportedShadowButRequireSaveAs() throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: 0, icc: Data(), untagged: false)
+        let first = PSDDescriptor(type: "DrSh", entries: [("enab", .boolean(false)), ("Dstn", .unit("#Pxl", 21))])
+        let second = PSDDescriptor(type: "DrSh", entries: [("enab", .boolean(true)), ("Dstn", .unit("#Pxl", 99))])
+        let pattern = PSDDescriptor(type: "Ptrn", entries: [("Idnt", .text("unresolved"))])
+        let missing = PSDDescriptor(type: "patternFill", entries: [("Ptrn", .object(pattern))])
+        let stroke = PSDDescriptor(type: "FrFX", entries: [("PntT", .enumeration("FrFl", "Ptrn"))])
+        let unsupported: [PSDEffects.Entry] = [
+            ("dropShadowMulti", .list([.object(first), .object(second)])),
+            ("patternFill", .object(missing)),
+            ("GrFl", .object(PSDDescriptor(type: "GrFl", entries: []))),
+            ("FrFX", .object(stroke))
+        ]
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("effects.psd")
+            for entry in unsupported {
+                let entries: [PSDEffects.Entry] = entry.0 == "dropShadowMulti" ? [entry] : [("DrSh", .object(first)), entry]
+                let root = PSDDescriptor(type: "null", entries: entries)
+                let bytes = try fixture.file(effects: Data(count: 4) + root.versionedBytes())
+                try bytes.write(to: url)
+                let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+                #expect(!input.canSaveInPlace)
+                #expect(input.document.layers.first?.style?.dropShadow?.distance == 21)
+                #expect(try Data(contentsOf: url) == bytes)
+            }
+            let supported = try fixture.file(effects: PSDEffects.write(configuredStyle()))
+            try supported.write(to: url)
+            let control = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            #expect(control.canSaveInPlace)
+        }
+    }
+
     /// Some writers store a layer mask at 8 bits in a 16-bit document.
     @Test(arguments: [0, 1])
     func anEightBitMaskWidensToWords(compression: Int) throws {
@@ -129,7 +209,7 @@ func maskOverlayRecords(addedTo psd: Data) throws -> Data {
 }
 
 private struct Exact16PSD {
-    enum Problem { case extraLayerPlane, extraImagePlane, extendedMask, eightBitMask, matte }
+    enum Problem { case extraLayerPlane, extraImagePlane, extendedMask, eightBitMask, matte, typeLayer }
     var gray: Bool
     var large: Bool
     var compression: Int
@@ -168,7 +248,7 @@ private struct Exact16PSD {
                 PSDTestLayer(bounds: clear, planes: clearPlanes)]
     }
 
-    func file(problem: Problem? = nil) throws -> Data {
+    func file(problem: Problem? = nil, effects: Data? = nil) throws -> Data {
         var header = Data("8BPS".utf8)
         header.testBE(UInt16(large ? 2 : 1))
         header.append(Data(count: 6))
@@ -234,6 +314,12 @@ private struct Exact16PSD {
                 }
                 extra.testBE(UInt32(0))
                 extra.append(contentsOf: [1, UInt8(65 + index), 0, 0])
+                if index == 0 && problem == .typeLayer {
+                    try PSDStructure.appendTaggedBlock("TySh", Data([0, 1]), to: &extra)
+                }
+                if index == 0, let effects {
+                    try PSDStructure.appendTaggedBlock("lmfx", effects, to: &extra)
+                }
                 records.testBE(UInt32(extra.count))
                 records.append(extra)
             }

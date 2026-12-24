@@ -45,42 +45,37 @@ enum VectorGeometry {
         }
     }
 
+    /// Only publish the new geometry together with its complete cache. A compound crop can
+    /// defer the cache until its final scale, avoiding a second resampling of imported pixels.
     static func apply(_ layer: inout Layer, affine: CGAffineTransform, colorSpace: CGColorSpace, format: PixelFormat,
-                      interpolation: Interpolation = .bicubic, renderCache: Bool = true, preserveCache: Bool = false) {
+                      interpolation: Interpolation = .bicubic, renderCache: Bool = true, preserveCache: Bool = false) -> Bool {
+        let content: LayerContent
         switch layer.content {
-        case .text(var text, var rendered):
+        case .text(var text, let rendered):
             text.transform = text.transform.concatenating(relative(affine, about: text.origin))
-            if renderCache {
-                if let mapped = mappedCache(rendered, by: affine, interpolation: interpolation, area: false,
-                                            preservePermutation: preserveCache, keepSamples: { text.missingFontName != nil }) {
-                    rendered = mapped
-                } else {
-                    rendered = TextRenderer.render(text, colorSpace: colorSpace, format: drawingFormat(for: rendered, in: format))
-                }
-            }
-            layer.content = .text(text, rendered: rendered)
-        case .shape(var shape, var rendered):
+            content = .text(text, rendered: rendered)
+        case .shape(var shape, let rendered):
             shape.transform = shape.transform.concatenating(affine)
-            if renderCache {
-                if let mapped = mappedCache(rendered, by: affine, interpolation: interpolation, area: false,
-                                            preservePermutation: preserveCache) {
-                    rendered = mapped
-                } else {
-                    let destination = drawingFormat(for: rendered, in: format, cubic: shape.kind.isCubicPath)
-                    rendered = ShapeRenderer.render(shape, colorSpace: colorSpace, format: destination)
-                }
-            }
-            layer.content = .shape(shape, rendered: rendered)
-        default:
-            break
+            content = .shape(shape, rendered: rendered)
+        default: return true
         }
+        if renderCache {
+            guard let mapped = mappedContent(content, by: affine, colorSpace: colorSpace, format: format,
+                                             interpolation: interpolation, area: false, preservePermutation: preserveCache)
+            else { return false }
+            layer.content = mapped
+        } else {
+            layer.content = content
+        }
+        return true
     }
 
     static func resize(_ layer: inout Layer, by scale: CGSize, colorSpace: CGColorSpace, format: PixelFormat,
-                       interpolation: Interpolation, area: Bool, cacheTransform: CGAffineTransform? = nil) {
+                       interpolation: Interpolation, area: Bool, cacheTransform: CGAffineTransform? = nil) -> Bool {
         let sx = scale.width, sy = scale.height
         let scalar = (sx * sy).squareRoot()
         let documentScale = CGAffineTransform(scaleX: sx, y: sy)
+        let content: LayerContent
         switch layer.content {
         case .text(var text, let rendered):
             text.origin = text.origin.applying(documentScale)
@@ -90,36 +85,31 @@ enum VectorGeometry {
             }
             text.transform = CGAffineTransform(scaleX: 1 / scalar, y: 1 / scalar)
                 .concatenating(text.transform).concatenating(documentScale)
-            let raster = mappedCache(rendered, by: cacheTransform ?? documentScale, interpolation: interpolation,
-                                     area: area, keepSamples: { text.missingFontName != nil })
-                ?? TextRenderer.render(text, colorSpace: colorSpace, format: drawingFormat(for: rendered, in: format))
-            layer.content = .text(text, rendered: raster)
+            content = .text(text, rendered: rendered)
         case .shape(var shape, let rendered):
             if shape.kind.isCubicPath {
                 shape.transform = shape.transform.concatenating(documentScale)
-                let raster = mappedCache(rendered, by: cacheTransform ?? documentScale, interpolation: interpolation, area: area)
-                    ?? ShapeRenderer.render(shape, colorSpace: colorSpace, format: drawingFormat(for: rendered, in: format, cubic: true))
-                layer.content = .shape(shape, rendered: raster)
-                return
+            } else {
+                shape.rect = CGRect(x: shape.rect.origin.x * sx, y: shape.rect.origin.y * sy,
+                                    width: shape.rect.size.width * sx, height: shape.rect.size.height * sy)
+                shape.strokeWidth *= scalar
+                switch shape.kind {
+                case .path(let points, let closed):
+                    shape.kind = .path(points.map { $0.applying(documentScale) }, closed: closed)
+                case .rectangle(let radius):
+                    shape.kind = .rectangle(cornerRadius: radius * scalar)
+                default:
+                    break
+                }
+                shape.transform = documentScale.inverted().concatenating(shape.transform).concatenating(documentScale)
             }
-            shape.rect = CGRect(x: shape.rect.origin.x * sx, y: shape.rect.origin.y * sy,
-                                width: shape.rect.size.width * sx, height: shape.rect.size.height * sy)
-            shape.strokeWidth *= scalar
-            switch shape.kind {
-            case .path(let points, let closed):
-                shape.kind = .path(points.map { $0.applying(documentScale) }, closed: closed)
-            case .rectangle(let radius):
-                shape.kind = .rectangle(cornerRadius: radius * scalar)
-            default:
-                break
-            }
-            shape.transform = documentScale.inverted().concatenating(shape.transform).concatenating(documentScale)
-            let raster = mappedCache(rendered, by: cacheTransform ?? documentScale, interpolation: interpolation, area: area)
-                ?? ShapeRenderer.render(shape, colorSpace: colorSpace, format: drawingFormat(for: rendered, in: format))
-            layer.content = .shape(shape, rendered: raster)
-        default:
-            break
+            content = .shape(shape, rendered: rendered)
+        default: return true
         }
+        guard let mapped = mappedContent(content, by: cacheTransform ?? documentScale, colorSpace: colorSpace, format: format,
+                                         interpolation: interpolation, area: area) else { return false }
+        layer.content = mapped
+        return true
     }
 
     private static func drawingFormat(for raster: RasterContent, in format: PixelFormat, cubic: Bool = false) -> PixelFormat {
@@ -139,18 +129,30 @@ enum VectorGeometry {
         }
     }
 
-    private static func mappedCache(_ raster: RasterContent, by affine: CGAffineTransform,
-                                    interpolation: Interpolation, area: Bool, preservePermutation: Bool = false,
-                                    keepSamples: () -> Bool = { false }) -> RasterContent? {
+    private static func mappedContent(_ content: LayerContent, by affine: CGAffineTransform, colorSpace: CGColorSpace,
+                                      format: PixelFormat, interpolation: Interpolation, area: Bool,
+                                      preservePermutation: Bool = false) -> LayerContent? {
         let mapping = ImageMapping(affine)
-        let exact = raster.surface.format == .rgba16u
-        if preservePermutation || exact, let permuted = raster.permuting(mapping) { return permuted }
-        guard exact else { return nil }
-        // The same rule as `redraws`, which decides what Free Transform previews.
-        guard raster.declaredExtent != nil || keepSamples() else { return nil }
-        guard let bounds = raster.planeBounds() else { return raster }
-        return ImageResampler.raster(raster, source: bounds, mapping: mapping,
-                                     interpolation: interpolation, area: area) ?? raster
+        func cache(_ raster: RasterContent, redraw: () -> RasterContent?) -> RasterContent? {
+            if mapping.isPixelPermutation && (preservePermutation || raster.surface.format == .rgba16u) {
+                return raster.permuting(mapping)
+            }
+            if redraws(content) { return redraw() }
+            guard let bounds = raster.planeBounds() else { return raster }
+            return ImageResampler.raster(raster, source: bounds, mapping: mapping,
+                                         interpolation: interpolation, area: area)
+        }
+        switch content {
+        case .text(let text, let raster):
+            let destination = drawingFormat(for: raster, in: format)
+            let result = cache(raster) { TextRenderer.checkedRender(text, colorSpace: colorSpace, format: destination) }
+            return result.map { .text(text, rendered: $0) }
+        case .shape(let shape, let raster):
+            let destination = drawingFormat(for: raster, in: format, cubic: shape.kind.isCubicPath)
+            let result = cache(raster) { ShapeRenderer.checkedRender(shape, colorSpace: colorSpace, format: destination) }
+            return result.map { .shape(shape, rendered: $0) }
+        default: return content
+        }
     }
 
     private static func relative(_ affine: CGAffineTransform, about pivot: CGPoint) -> CGAffineTransform {

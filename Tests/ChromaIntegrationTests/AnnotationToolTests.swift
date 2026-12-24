@@ -499,6 +499,53 @@ import Testing
         #expect(s.document.layer(layer)?.raster?.pixel(atDocument: IntPoint(x: 150, y: 100)).w ?? 0 > 0.9)
     }
 
+    @Test(arguments: [70, 70_000]) func straightenCommitsOnlyIfTheMaskCanTurn(width: Int) throws {
+        let s = Self.session()
+        let id = try #require(s.document.activeLayerID)
+        let size = IntSize(width: width, height: 1)
+        s.perform("Mask") { doc in
+            doc.updateLayer(id) { layer in
+                layer.mask = LayerMask(size: size)
+                layer.withPixels { $0.write(PixelBuffer(width: 4, height: 4, fill: RGBA.black), atDocument: .zero) }
+            }
+        }
+        s.markSavedAtCurrentState()
+        s.newLayer()
+        s.undo()
+        try #require(s.history.canRedo && !s.isDirty)
+        s.setActiveTool(.ruler)
+        drag(s, CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 40))
+        s.straightenActiveLayer()
+        if width == 70 {
+            #expect(s.document.layer(id)?.mask?.size != size)
+            #expect(s.rulerTool?.line == nil)
+            #expect(s.history.current.name == "Straighten Layer")
+            s.undo()
+        } else {
+            #expect(s.statusMessage?.contains("mask dimensions") == true)
+            #expect(s.rulerTool?.line != nil)
+            #expect(s.history.canRedo)
+        }
+        #expect(!s.isDirty)
+        #expect(s.document.layer(id)?.mask?.size == size)
+        #expect(s.document.layer(id)?.raster?.pixel(atDocument: .zero).w == 1)
+    }
+
+    @Test func openingAndStraighteningADeepGroupFindsTheLockedChild() throws {
+        let image = PixelBuffer(width: 80, height: 50, fill: .white)
+        var layer = Layer.pixels("Locked ink", buffer: image, format: .rgba8)
+        layer.locks.insert(.position)
+        for _ in 0..<25 { layer = .group("Group", children: [layer]) }
+        let s = EditorSession(document: Document(size: image.size, layers: [layer]), name: "Nested", app: AppModel())
+        try #require(s.document.activeLayerID == layer.id)
+        s.setActiveTool(.ruler)
+        drag(s, CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 40))
+        s.straightenActiveLayer()
+        #expect(s.statusMessage?.contains("Locked ink") == true)
+        #expect(s.rulerTool?.line != nil)
+        #expect(!s.isDirty)
+    }
+
     @Test func straightenLayerIsRefusedWhereRotationIs() throws {
         let s = Self.session()
         s.setActiveTool(.ruler)

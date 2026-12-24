@@ -18,7 +18,8 @@ final class StripMarqueeTool: QueuedSelectionTool {
         edits = SelectionEditQueue(name: id.displayName)
     }
 
-    var hasPendingState: Bool { gesture != nil || edits.isRunning }
+    var hasPendingState: Bool { hasLiveSelection || hasReleasedSelection }
+    var hasLiveSelection: Bool { gesture != nil }
     var hasReleasedSelection: Bool { edits.isRunning }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 

@@ -7,7 +7,8 @@ final class SelectionBrushTool: QueuedSelectionTool {
     private let edits = SelectionEditQueue<SelectionBrushStroke>(name: ToolID.selectionBrush.displayName)
     private var stroke: SelectionBrushStroke?
 
-    var hasPendingState: Bool { stroke != nil || edits.isRunning }
+    var hasPendingState: Bool { hasLiveSelection || hasReleasedSelection }
+    var hasLiveSelection: Bool { stroke != nil }
     var hasReleasedSelection: Bool { edits.isRunning }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {

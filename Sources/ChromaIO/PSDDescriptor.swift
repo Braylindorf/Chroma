@@ -48,6 +48,16 @@ struct PSDDescriptor {
         return string.last == "\0" ? String(string.dropLast()) : string
     }
 
+    /// Count entries before filtering unsupported list items or selecting the first duplicate.
+    var itemCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for (key, value) in entries {
+            if case .list(let items) = value { counts[key, default: 0] += items.count }
+            else { counts[key, default: 0] += 1 }
+        }
+        return counts
+    }
+
     func objects(_ key: String) -> [PSDDescriptor] {
         guard case .list(let items)? = value(key) else { return [] }
         return items.compactMap {
