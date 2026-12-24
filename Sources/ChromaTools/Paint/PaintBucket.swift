@@ -1,4 +1,5 @@
 import ChromaCore
+import simd
 
 @MainActor
 final class PaintBucket: Tool {
@@ -155,10 +156,14 @@ struct FloodFill {
     func coverage(from image: PaintImage, contiguous: Bool, antialias: Bool) -> FloodCoverage {
         if image.hasByteChannels {
             // Preserve the byte-exact tolerance boundary and the half-float fringe used for byte layers.
-            let reference = SIMD4<Float>(SIMD4<Float16>(image.pixel(seed.x, seed.y)))
+            let tiles: PaintTileReader? = if case .raster(let raster) = image { PaintTileReader(raster) } else { nil }
+            func sample(_ x: Int, _ y: Int) -> SIMD4<Float> {
+                simd_float(simd_half(tiles?.pixel(x, y) ?? image.pixel(x, y)))
+            }
+            let reference = sample(seed.x, seed.y)
             let exactReference = byteComponents(reference)
             return coverage(contiguous: contiguous, antialias: antialias) { x, y in
-                let pixel = SIMD4<Float>(SIMD4<Float16>(image.pixel(x + area.x, y + area.y)))
+                let pixel = sample(x + area.x, y + area.y)
                 let difference = ColorMatch.distance(pixel, reference)
                 if difference > 0 && abs(difference - tolerance) <= 1 / 1024 {
                     let exact = byteComponents(pixel) &- exactReference
@@ -176,29 +181,30 @@ struct FloodFill {
 
     func coverage(contiguous: Bool, antialias: Bool, shouldContinue: () -> Bool = { true },
                   distance: (Int, Int) -> Float) -> FloodCoverage {
-        var mask = FloodCoverage(size: area.size)
+        let mask = FloodCoverage(size: area.size)
         let matcher = ColorMatch(tolerance: tolerance, antialias: antialias)
-        func match(_ x: Int, _ y: Int) -> Bool {
-            guard (selection?[x + area.x, y + area.y] ?? 255) != 0 else { return false }
+        func value(_ x: Int, _ y: Int) -> UInt8 {
+            guard (selection?[x + area.x, y + area.y] ?? 255) != 0 else { return 0 }
             let delta = distance(x, y)
-            if delta <= tolerance {
-                mask.mark(x, y, 255)
-                return true
-            }
-            if antialias, delta.isFinite {
-                mask.mark(x, y, UInt8(matcher.weight(distance: delta) * 254))
-            }
-            return false
+            if delta <= tolerance { return 255 }
+            return antialias && delta.isFinite ? UInt8(matcher.weight(distance: delta) * 254) : 0
         }
 
         if contiguous {
             ConnectedPaintRegion.visit(from: seed - area.origin, in: IntRect(size: area.size), shouldContinue: shouldContinue) { x, y in
-                mask[x, y] == 0 && match(x, y)
+                guard !mask.isTested(x, y) else { return false }
+                // Remember a pixel outside the fill too. Every run beside it would sample it again.
+                let coverage = value(x, y)
+                mask.mark(x, y, coverage)
+                return coverage == 255
             }
         } else {
             for y in 0..<area.height {
                 guard shouldContinue() else { break }
-                for x in 0..<area.width { _ = match(x, y) }
+                for x in 0..<area.width {
+                    let coverage = value(x, y)
+                    if coverage != 0 { mask.mark(x, y, coverage) }
+                }
             }
         }
         return mask

@@ -615,6 +615,7 @@ tool first reads it. `ToolContext.paintCompositeRegions` supplies the renderer f
 costs what it touches, whatever the size of the canvas.
 
 Paint Bucket reads the active raster directly and stores coverage in tiles as the flood reaches them.
+[`PaintTileReader`](../../Sources/ChromaTools/Paint/ColorMatch.swift) keeps the last source tile, because a lookup for each pixel dominates a large fill.
 Edge tiles use only the remaining width and height of the fill area, even for single-pixel strips.
 Float32 All Layers uses a bounded composite tile cache. A failed composite discards the fill and reports
 the error on the main actor, including when a worker prepared the edit.

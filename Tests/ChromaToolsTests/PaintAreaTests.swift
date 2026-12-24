@@ -36,6 +36,58 @@ import Testing
         #expect(ctx.color(525, 525) == .black)
     }
 
+    /// The flood keeps the last tile it read, so check it against single lookups where tiles meet, repeat and are missing.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f], [true, false])
+    func bucketMatchesSinglePixelLookupsAcrossTiles(format: PixelFormat, contiguous: Bool) throws {
+        let levels: [Float] = [0.2, 0.2, 0.4, 0.52, 1]
+        var state: UInt32 = 7
+        var source = PixelBuffer(width: 300, height: 290)
+        for y in 0..<source.height {
+            for x in 0..<source.width {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                source.setPixel(x, y, RGBA(white: levels[Int(state >> 16) % levels.count]).premultiplied)
+            }
+        }
+        let raster = try #require(Layer.pixels("Source", buffer: source, at: IntPoint(x: -37, y: 241), format: format).raster)
+        let area = IntRect(x: -60, y: 200, width: 700, height: 350)
+        var selection = GrayBuffer(width: 640, height: 550, value: 255)
+        for y in 0..<550 { selection[100, y] = y.isMultiple(of: 9) ? 255 : 0 }
+        let canvas = area.intersection(selection.bounds)
+        for seed in [IntPoint(x: 40, y: 300), IntPoint(x: 600, y: 210)] {
+            let flood = FloodFill(area: canvas, selection: selection, seed: seed, tolerance: 0.3)
+            let single = PaintImage.raster(raster)
+            func sample(_ x: Int, _ y: Int) -> SIMD4<Float> {
+                let pixel = single.pixel(x, y)
+                return format == .rgba8 ? SIMD4<Float>(SIMD4<Float16>(pixel)) : pixel
+            }
+            let reference = sample(seed.x, seed.y)
+            let expected = flood.coverage(contiguous: contiguous, antialias: true) { x, y in
+                if let words = raster.exact16Pixel(at: IntPoint(x: x + canvas.x, y: y + canvas.y)),
+                   let start = raster.exact16Pixel(at: seed) {
+                    return ColorMatch.distance(ColorMatch.associatedCodes(words), ColorMatch.associatedCodes(start))
+                }
+                return ColorMatch.distance(sample(x + canvas.x, y + canvas.y), reference)
+            }
+            let actual = flood.coverage(from: single, contiguous: contiguous, antialias: true)
+            #expect(actual.bounds == expected.bounds && !actual.bounds.isEmpty)
+            #expect(actual.tileCount == expected.tileCount)
+            let same = (0..<canvas.height).allSatisfy { y in (0..<canvas.width).allSatisfy { actual[$0, y] == expected[$0, y] } }
+            #expect(same)
+        }
+    }
+
+    @Test func bucketSamplesEachPixelOnce() {
+        let flood = FloodFill(area: IntRect(x: 0, y: 0, width: 300, height: 40), selection: nil,
+                              seed: .zero, tolerance: 0)
+        var samples = 0
+        let mask = flood.coverage(contiguous: true, antialias: true) { x, y in
+            samples += 1
+            return x % 3 == 1 && y % 3 == 1 ? 1 : 0
+        }
+        #expect(samples == 300 * 40)
+        #expect(mask[1, 1] == 0 && mask[2, 1] == 255)
+    }
+
     @Test func bucketToleranceContiguousAndGlobal() throws {
         var source = PixelBuffer(width: 9, height: 3, fill: .white)
         for y in 0..<3 {
