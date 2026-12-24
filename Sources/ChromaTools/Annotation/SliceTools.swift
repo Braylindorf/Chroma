@@ -243,6 +243,9 @@ public final class SliceSelectTool: Tool {
             default: return false
             }
         }
+        if key == .delete || key.nudgeDelta(modifiers: modifiers) != nil {
+            SelectionTools.finishMatches(in: ctx)
+        }
         guard let slice = selection.selected(in: ctx.document) else { return false }
         let step = modifiers.contains(.shift) ? 10 : 1
         let delta: IntPoint

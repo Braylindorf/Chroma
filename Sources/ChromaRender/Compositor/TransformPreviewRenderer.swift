@@ -19,7 +19,7 @@ final class TransformPreviewRenderer {
         var maskRevision: UInt64?
         var selection: Source?
         var vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?
-        var preparedVector = false
+        var preparedStrokeScale: CGFloat?
         var rasterNet: WarpNet?
         var maskNet: WarpNet?
         var selectionNet: WarpNet?
@@ -52,11 +52,16 @@ final class TransformPreviewRenderer {
     /// Use the captured vector geometry for both drawing and damage. A stored cache
     /// may be smaller than the live glyphs, for example after a font is removed.
     func includingVectorBounds(_ preview: TransformPreview, colorSpace: CGColorSpace) -> TransformPreview {
-        guard let affine = preview.vectorAffine, let content = preview.source.vectorContent else { return preview }
+        guard let affine = preview.drawingAffine, let content = preview.source.vectorContent else { return preview }
         let cached = sources(for: preview)
-        if !cached.preparedVector {
-            cached.vector = VectorDrawing.prepare(content, colorSpace: colorSpace).map { ($0, colorSpace) }
-            cached.preparedVector = true
+        // The commit enforces the one-pixel minimum after scaling. Only hard strokes depend on that scale.
+        var scale: CGFloat = 1
+        if case .shape(let shape, _) = content, !shape.antialiased, shape.strokeWidth > 0 {
+            scale = abs(affine.a * affine.d - affine.b * affine.c).squareRoot()
+        }
+        if cached.preparedStrokeScale != scale {
+            cached.vector = VectorDrawing.prepare(content, colorSpace: colorSpace, previewScale: scale).map { ($0, colorSpace) }
+            cached.preparedStrokeScale = scale
         }
         guard let vector = cached.vector else { return preview }
         let ink = vector.drawing.bounds.applying(affine)
@@ -77,6 +82,15 @@ final class TransformPreviewRenderer {
             let plane: CompositePlane
             if let drawn = try drawVector(preview, vector: cached.vector, region: occupied, grid: grid, context: context) {
                 plane = drawn
+            } else if grid == .full, preview.preservesVectorPixels, let affine = preview.vectorAffine,
+                      Self.sourceGrid(for: IntRect(size: source.bounds.size), areaLimit: sourceAreaLimit) != .full {
+                // An exact flip or turn needs only the pixels behind this chunk. Reducing the whole
+                // layer to fit the source budget would average adjacent rows before the permutation.
+                let crop = IntRect(enclosing: occupied.cgRect.applying(affine.inverted())).intersection(source.bounds)
+                let piece = try assemble(source.raster, rect: crop, context: context, command: command,
+                                         pyramid: pyramid, mipmapped: false)
+                plane = try warp(piece, using: preview, region: occupied, grid: grid, context: context,
+                                 command: command, net: &cached.rasterNet)
             } else {
                 if cached.raster == nil {
                     cached.raster = try assemble(source.raster, rect: source.bounds, context: context,
@@ -162,7 +176,7 @@ final class TransformPreviewRenderer {
     private func drawVector(_ preview: TransformPreview, vector: (drawing: VectorDrawing, colorSpace: CGColorSpace)?,
                             region: IntRect,
                             grid: DisplayGrid, context: MetalContext) throws -> CompositePlane? {
-        guard let affine = preview.vectorAffine, let vector else { return nil }
+        guard let affine = preview.drawingAffine, let vector else { return nil }
         let scale = 1 / CGFloat(grid.factor)
         let transform = affine.concatenating(CGAffineTransform(scaleX: scale, y: scale))
         guard let pixels = vector.drawing.pixels(in: region, colorSpace: vector.colorSpace,
@@ -213,14 +227,14 @@ final class TransformPreviewRenderer {
     }
 
     private func assemble(_ raster: RasterContent, rect: IntRect, context: MetalContext, command: FrameCommand,
-                          pyramid: LayerPyramid) throws -> Source {
+                          pyramid: LayerPyramid, mipmapped: Bool = true) throws -> Source {
         let local = IntRect(size: rect.size)
         let grid = Self.sourceGrid(for: local, areaLimit: sourceAreaLimit)
         let region = grid.covering(local)
         guard max(region.width, region.height) <= Compositor.textureLimit else {
             throw RenderError.canvasSize(region.size, limit: Compositor.textureLimit)
         }
-        let texture = try context.makeCompositeTexture(region.size, storage: .private, mipmapped: true,
+        let texture = try context.makeCompositeTexture(region.size, storage: .private, mipmapped: mipmapped,
                                                        forDisplay: command.usesMetal4)
         let plane = CompositePlane(texture: texture, origin: region.origin,
                                   residency: context.registerDisplayResource(texture))

@@ -14,27 +14,44 @@ enum TIFFStripWriter {
                             profileSize: (profile?.count ?? 0) + (xmpPacket?.count ?? 0), compression: compression)
         let predictor = compression != .none && (depth == 8 || depth == 16)
         let sampleBytes = depth / 8
-        try FileIO.atomically(to: url, withTemporaryURL: { output, temporary in
+        try FileIO.atomically(to: url, format: .tiff, withTemporaryURL: { output, temporary in
             try output.write(contentsOf: Data([0x4d, 0x4d, 0, 42, 0, 0, 0, 0]))
             var strips: [(offset: UInt32, length: UInt32)] = []
             var pending = Data()
             pending.reserveCapacity(plan.rowBytes * plan.rows)
             var rowsWritten = 0
             var hasAlpha = alpha == true
+            let batchLimit = compression == .none ? 1 : ParallelIO.workers
+            var batch: [Data] = []
 
-            func writeStrip(_ bytes: Data, channels: Int) throws {
-                var predicted = bytes
-                if predictor {
-                    TIFFCompression.horizontal(&predicted, width: size.width, channels: channels, depth: depth, undo: false)
+            func writeBatch(channels: Int) throws {
+                guard !batch.isEmpty else { return }
+                try Task.checkCancellation()
+                let encoded = try ParallelIO.tryCollect(count: batch.count) { [batch] index in
+                    var bytes = batch[index]
+                    if predictor {
+                        TIFFCompression.horizontal(&bytes, width: size.width, channels: channels, depth: depth, undo: false)
+                    }
+                    return try compression.encode(bytes)
                 }
-                let encoded = try compression.encode(predicted)
-                guard let offset = UInt32(exactly: try output.offset()), let length = UInt32(exactly: encoded.count),
-                      UInt64(offset) + UInt64(length) <= UInt64(UInt32.max) else { throw tooLarge }
-                strips.append((offset, length))
-                try output.write(contentsOf: encoded)
+                batch.removeAll(keepingCapacity: true)
+                // The file and its offset table follow input order, regardless of worker completion order.
+                for strip in encoded {
+                    guard let offset = UInt32(exactly: try output.offset()), let length = UInt32(exactly: strip.count),
+                          UInt64(offset) + UInt64(length) <= UInt64(UInt32.max) else { throw tooLarge }
+                    strips.append((offset, length))
+                    try output.write(contentsOf: strip)
+                }
+            }
+
+            func queueStrip(_ bytes: Data, channels: Int) throws {
+                batch.append(bytes)
+                // Start streaming as soon as the first strip is ready, even on a tall, narrow export.
+                if strips.isEmpty || batch.count == batchLimit { try writeBatch(channels: channels) }
             }
 
             func promoteOpaquePrefix() throws {
+                try writeBatch(channels: colors)
                 guard !strips.isEmpty else { return }
                 // The composite is serial. Repack only the completed opaque strips if a later
                 // band reveals transparency, without rendering the prefix again or retaining it in memory.
@@ -72,7 +89,7 @@ enum TIFFStripWriter {
                                 for byte in 0..<sampleBytes { raw[offset + byte] = fullAlpha[byte] }
                             }
                         }
-                        try writeStrip(restored, channels: inputChannels)
+                        try queueStrip(restored, channels: inputChannels)
                     }
                 }
             }
@@ -81,12 +98,12 @@ enum TIFFStripWriter {
                 let rows = pending.count / plan.rowBytes
                 let channels = hasAlpha ? inputChannels : colors
                 if channels == inputChannels {
-                    try writeStrip(pending, channels: channels)
+                    try queueStrip(pending, channels: channels)
                 } else {
                     var compact = Data(count: rows * size.width * colors * sampleBytes)
                     copyColors(pending, into: &compact, colors: colors * sampleBytes,
                                sourceStride: inputChannels * sampleBytes, targetStride: colors * sampleBytes)
-                    try writeStrip(compact, channels: channels)
+                    try queueStrip(compact, channels: channels)
                 }
                 rowsWritten += rows
                 pending.removeAll(keepingCapacity: true)
@@ -112,6 +129,7 @@ enum TIFFStripWriter {
             }
             if !pending.isEmpty { try flush() }
             guard rowsWritten == size.height else { throw IOError.writeFailed("missing TIFF rows") }
+            try writeBatch(channels: hasAlpha ? inputChannels : colors)
             if !(try output.offset()).isMultiple(of: 2) { try output.write(contentsOf: Data([0])) }
             guard let directory = UInt32(exactly: try output.offset()) else { throw tooLarge }
             try writeDirectory(size: size, channels: colors + (hasAlpha ? 1 : 0), depth: depth,
@@ -127,8 +145,8 @@ enum TIFFStripWriter {
 
     private static var tooLarge: IOError { .writeFailed("the TIFF could exceed the classic 4 GiB file limit") }
 
-    private static func plan(size: IntSize, channels: Int, depth: Int, profileSize: Int,
-                             compression: TIFFCompression) throws -> (rowBytes: Int, rows: Int) {
+    static func plan(size: IntSize, channels: Int, depth: Int, profileSize: Int,
+                     compression: TIFFCompression) throws -> (rowBytes: Int, rows: Int) {
         guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else {
             throw IOError.writeFailed("invalid TIFF dimensions")
         }

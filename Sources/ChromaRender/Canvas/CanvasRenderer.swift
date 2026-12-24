@@ -44,7 +44,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var selection: Selection? {
         didSet {
             guard oldValue?.revision != selection?.revision else { return }
-            needsPreparation = true
+            invalidatePreparation()
             if selection?.isEmpty != false {
                 ants?.hide()
                 antsFrame = nil
@@ -73,7 +73,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var transformPreview: TransformPreview? {
         didSet {
             guard oldValue?.revision != transformPreview?.revision else { return }
-            needsPreparation = true
+            invalidatePreparation()
             requestRedraw()
         }
     }
@@ -83,7 +83,8 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     private let workQueue = DispatchQueue(label: "Chroma canvas preparation", qos: .userInteractive)
     private let presentation = CanvasPresentation()
     private var memoryPressure: DispatchSourceMemoryPressure?
-    private var frame: CanvasFrame?
+    private var prepared = PreparedCanvas()
+    private var frame: CanvasFrame? { prepared.frame }
     private var presentedViewport: Viewport?
     private var target: CanvasTarget?
     private var frameReady = false
@@ -209,12 +210,12 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         let extended = document?.pixelFormat == .rgba32f && document?.colorMode != .cmyk
         let rangeChanged = requestsExtendedRange != extended
         requestsExtendedRange = extended
-        needsPreparation = true
+        invalidatePreparation()
         if previous?.bounds != document?.bounds { updateTarget(drawableSize: view?.drawableSize) }
         if rangeChanged || Self.changesDisplayEncoding(from: previous, to: document) {
             // A queued frame belongs to the previous display encoding.
             preparationVisible.withLock { $0.generation &+= 1 }
-            frame = nil
+            prepared = PreparedCanvas()
             frameReady = false
             antsFrame = nil
             liveEdit = nil
@@ -249,7 +250,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             pendingDirty = rect
             hasPendingDirty = true
         }
-        needsPreparation = true
+        invalidatePreparation()
         if smallEdit(pendingDirty), presentedViewport == viewport, !frameReady, !settlingViewport {
             // The preparation callback can draw this revision as soon as its pixels are ready.
             // Leave the display link asleep while the worker is catching up with dabs.
@@ -302,6 +303,12 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
            !needsPresentation || presenting || preparing {
             presentationLink?.isPaused = true
         }
+    }
+
+    /// Changed input gets its own retry even if it arrives between refinement slices.
+    private func invalidatePreparation() {
+        needsPreparation = true
+        prepared.resetRetry()
     }
 
     private func schedulePreparation() {
@@ -444,7 +451,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         }
         if next != target {
             target = next
-            needsPreparation = true
+            invalidatePreparation()
         }
     }
 
@@ -580,14 +587,13 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
                 }
                 return
             }
-            let result: CanvasFrame?
-            do {
-                result = try worker.prepare(document, dirty: dirty, selection: selection, pixelFormat: pixelFormat,
-                                            target: target, viewport: viewport, viewSize: viewSize,
-                                            reducedQuality: reducedQuality, timings: timings, transform: transform)
-            } catch {
+            let result = Result {
+                try worker.prepare(document, dirty: dirty, selection: selection, pixelFormat: pixelFormat,
+                                   target: target, viewport: viewport, viewSize: viewSize,
+                                   reducedQuality: reducedQuality, timings: timings, transform: transform)
+            }
+            if case .failure(let error) = result {
                 Self.logger.error("Canvas preparation failed: \(String(describing: error), privacy: .public)")
-                result = nil
             }
             Task { @MainActor in
                 guard let self else { return }
@@ -597,20 +603,45 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
                     self.schedulePreparation()
                     return
                 }
-                if result == nil, transform != nil {
-                    // A failed preview allocation should leave the last presented canvas visible.
+                guard self.prepared.accept(result, pending: self.needsPreparation) else {
+                    // Composite checkpoints may be gone. Rebuild the entire target on the next attempt.
+                    self.hasPendingDirty = true
+                    self.pendingDirty = nil
+                    if self.prepared.retry { self.needsPreparation = true }
+                    if !self.needsPreparation { self.needsPresentation = false }
                     self.schedulePreparation()
                     return
                 }
-                self.frame = result
                 self.frameReady = true
-                if result?.isFinal == false { self.needsPreparation = true }
+                if self.frame?.isFinal == false { self.needsPreparation = true }
                 // A prepared dab can outlive the previous GPU submission. Keep it eligible
                 // for an immediate draw when that submission's completion clears the slot.
-                self.liveEdit = isSmallEdit && result != nil ? (viewport, target) : nil
+                self.liveEdit = isSmallEdit && self.frame != nil ? (viewport, target) : nil
                 self.presentLiveEdit()
                 if self.frameReady { self.requestRedraw() }
             }
+        }
+    }
+}
+
+struct PreparedCanvas {
+    private(set) var frame: CanvasFrame?
+    private(set) var retry = false
+
+    mutating func resetRetry() { retry = false }
+
+    /// A new request already queued during preparation gets its own attempt and one retry.
+    /// A successful nil frame clears the document. A failure leaves the last frame visible.
+    mutating func accept(_ result: Result<CanvasFrame?, any Error>, pending: Bool = false) -> Bool {
+        switch result {
+        case .success(let next):
+            frame = next
+            // A cold restart can show another coarse frame before the same fine allocation fails.
+            if pending || next?.isFinal != false { retry = false }
+            return true
+        case .failure:
+            retry = !pending && !retry
+            return false
         }
     }
 }
@@ -654,7 +685,7 @@ func encodeCanvasFrame(_ frame: CanvasFrame?, into pass: MTLRenderPassDescriptor
 struct CanvasUniformsCPU {
     var viewToDoc: simd_float3x3
     var docSize: SIMD2<Float>
-    var pointPerDrawablePixel: SIMD2<Float>
+    var pointsPerDocumentPixel: SIMD2<Float>
     var pasteboard: SIMD4<Float>
     var selectionRect: SIMD4<Float>
     var zoom: Float
@@ -693,7 +724,7 @@ struct CanvasUniformsCPU {
                                             SIMD3(Float(m.c), Float(m.d), 0),
                                             SIMD3(Float(m.tx), Float(m.ty), 1)))
         docSize = SIMD2(Float(documentSize.width), Float(documentSize.height))
-        pointPerDrawablePixel = SIMD2(Float(x), Float(y))
+        pointsPerDocumentPixel = SIMD2(Float(viewport.zoom * viewport.pixelAspect), Float(viewport.zoom))
         func linear(_ encoded: Float) -> Float {
             encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4)
         }

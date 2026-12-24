@@ -264,6 +264,7 @@ public enum PathOps {
     private let source: any ToolContext
     private let isMask: Bool
     private let initialRevision: PaintDestination.Revision?
+    private var cachedRegions: (revision: PaintDestination.Revision?, read: @Sendable (IntRect) throws -> PixelBuffer)?
     private var cachedPaint: (revision: PaintDestination.Revision?, composite: PathPaintComposite)?
     private var reportedFailure = false
     var failed: Bool { reportedFailure || cachedPaint?.composite.failed == true }
@@ -308,6 +309,18 @@ public enum PathOps {
 
     func paintCompositeSource(for snapshot: Document) -> @Sendable () -> PixelBuffer {
         source.paintCompositeSource(for: snapshot)
+    }
+
+    func paintCompositeRegions() -> @Sendable (IntRect) throws -> PixelBuffer {
+        let revision = paintRevision
+        if let cachedRegions, cachedRegions.revision == revision { return cachedRegions.read }
+        let read = revision == initialRevision ? source.paintCompositeRegions() : paintCompositeRegions(for: document)
+        cachedRegions = (revision, read)
+        return read
+    }
+
+    func paintCompositeRegions(for snapshot: Document) -> @Sendable (IntRect) throws -> PixelBuffer {
+        source.paintCompositeRegions(for: snapshot)
     }
 
     func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? {

@@ -25,10 +25,11 @@ extension ImageOps {
         if output.width != 0 || output.height != 0 {
             guard let width = CropOutput.dimension(output.width == 0 ? output.height * aspect : output.width),
                   let height = CropOutput.dimension(output.height == 0 ? output.width / aspect : output.height) else {
-                throw CropError(reason: "The output dimensions must be between 1 and 300,000 pixels.")
+                throw CropError(reason: "The output dimensions must be between 1 and \(maximumSide.formatted()) pixels.")
             }
             size = IntSize(width: width, height: height)
         }
+        guard fitsCanvas(size) else { throw CanvasSizeError() }
         let resolution = output.resolution == 0 ? doc.resolution : output.resolution
         guard output.resolution == 0 || (resolution.isFinite && resolution > 0) else { throw CropError(reason: "Enter a positive resolution.") }
         let scaling = size != rect.size
@@ -41,7 +42,8 @@ extension ImageOps {
         let scaled = CGAffineTransform(scaleX: scale.width, y: scale.height)
         let transform = rotation.transform.concatenating(shift).concatenating(scaled)
         let invalidExtent = CropError(reason: "The crop exceeds the supported raster or mask dimensions.")
-        if scaling && doc.selection != nil && IntRect(size: size).area > cropMaskSampleLimit { throw invalidExtent }
+        guard fitsSelection(size, in: doc) else { throw invalidExtent }
+        if scaling && doc.selection != nil && !fitsCropMask(IntRect(size: size)) { throw invalidExtent }
         if scaling && !rotates {
             let mapping = ImageMapping(transform)
             for layer in doc.allLayers {
@@ -64,7 +66,10 @@ extension ImageOps {
                 else { throw invalidExtent }
                 result = aligned
             }
-            if cropping { result = crop(result, to: rect, deletePixels: deletePixels) }
+            if cropping {
+                guard fitsSelection(rect.size, in: result) else { throw invalidExtent }
+                result = cropFrame(result, to: rect, deletePixels: deletePixels)
+            }
             if scaling { result = resizeImage(result, to: size, interpolation: interpolation) }
             guard result.size == size else { throw invalidExtent }
         }
@@ -103,14 +108,16 @@ extension ImageOps {
             layer.vectorMask = nil
             if layer.kind == .text || layer.kind == .shape {
                 if plane == rect.cgRect {
-                    VectorGeometry.apply(&layer, affine: rotation.transform, colorSpace: colorSpace, format: format, renderCache: false)
+                    _ = VectorGeometry.apply(&layer, affine: rotation.transform, colorSpace: colorSpace,
+                                             format: format, renderCache: false)
                     VectorGeometry.translate(&layer, by: .zero - rect.origin, colorSpace: colorSpace, format: format, renderCache: false)
                 } else {
-                    VectorGeometry.apply(&layer, affine: rotation.transform.concatenating(shift),
-                                         colorSpace: colorSpace, format: format, renderCache: false)
+                    _ = VectorGeometry.apply(&layer, affine: rotation.transform.concatenating(shift),
+                                             colorSpace: colorSpace, format: format, renderCache: false)
                 }
-                VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
-                                      interpolation: interpolation, area: false, cacheTransform: transform)
+                guard VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
+                                            interpolation: interpolation, area: false, cacheTransform: transform)
+                else { success = false; return }
             } else {
                 layer.withPixels { raster in
                     let source = raster.surface.format == .rgba16u ? raster.planeBounds()

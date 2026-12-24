@@ -14,9 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub drops a job that waits 15 minutes for a free Mac, so a run asks for only one.
   test:
+    name: Tests and the app
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
@@ -25,8 +27,27 @@ jobs:
           xcodebuild -version
           swift --version
       - name: Build
+        id: build
         run: swift build --build-tests
-      - name: Test
-        run: swift test --skip-build
+      # Every test is in exactly one part, and each part has a process of its own. A failed part doesn't stop the next.
+      - name: Test the units
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 4 --skip '^ChromaIntegrationTests'
+      - name: Test integration A–D
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[A-D]'
+      - name: Test integration E–M
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[E-M]'
+      - name: Test integration N–R
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[N-R]'
+      - name: Test integration S
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.S'
+      - name: Test integration, the rest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[^A-S]'
       - name: Build the app
+        if: ${{ !cancelled() }}
         run: scripts/bundle.sh

@@ -6,12 +6,22 @@ package struct VectorDrawing {
     package let bounds: CGRect
     let draw: (CGContext) -> Void
 
-    package static func prepare(_ content: LayerContent, colorSpace: CGColorSpace) -> Self? {
+    package static func prepare(_ content: LayerContent, colorSpace: CGColorSpace, previewScale: CGFloat = 1) -> Self? {
         switch content {
         case .text(let text, _): TextRenderer.drawing(text, colorSpace: colorSpace)
-        case .shape(let shape, _): ShapeRenderer.drawing(shape, colorSpace: colorSpace)
+        case .shape(let shape, _): ShapeRenderer.drawing(shape, colorSpace: colorSpace, previewScale: previewScale)
         default: nil
         }
+    }
+
+    /// The pixels the drawing covers with `padding` around them, or nil when they can't be a raster.
+    func rasterBounds(padding: Int) -> IntRect? {
+        let side = CGFloat(TextRenderer.maxSide), reach = CGFloat(Int32.max)
+        // Converting coordinates outside the integer range traps, so they are checked first.
+        guard bounds.width <= side, bounds.height <= side, abs(bounds.minX) <= reach, abs(bounds.minY) <= reach else { return nil }
+        let r = IntRect(enclosing: bounds).insetBy(dx: -padding, dy: -padding)
+        guard r.width > 0, r.height > 0, r.width <= TextRenderer.maxSide, r.height <= TextRenderer.maxSide else { return nil }
+        return r
     }
 
     /// Renders a bounded region in the destination grid. The transform maps document
@@ -37,14 +47,32 @@ package struct VectorDrawing {
         return CGColorSpaceCreateExtended(space) ?? CGColorSpace(name: CGColorSpace.extendedSRGB) ?? space
     }
 
+    /// Draws half-float bands and packs each into tiles of `format`, so a large drawing never needs all its pixels at once.
+    /// Quartz places an edge less exactly the longer it runs through a drawing, so bands differ from a single drawing along
+    /// long edges, where they are closer to the geometry.
+    func rasterizing(in rect: IntRect, colorSpace: CGColorSpace, format: PixelFormat) -> RasterContent? {
+        var raster = RasterContent(format: format, at: rect.origin)
+        for band in Self.bands(of: rect, bytesPerPixel: PixelBuffer.bytesPerPixel) {
+            guard let pixels = pixels(in: band, colorSpace: colorSpace) else { return nil }
+            raster.write(pixels, atDocument: band.origin)
+        }
+        raster.surface.prune()
+        return raster
+    }
+
+    /// Bands of about 16 MB, in whole rows of tiles where a row of tiles fits.
+    static func bands(of rect: IntRect, bytesPerPixel: Int) -> [IntRect] {
+        let rowBudget = max(1, (16 << 20) / (rect.width * bytesPerPixel))
+        let step = rowBudget >= Tile.size ? (rowBudget / Tile.size) * Tile.size : rowBudget
+        return stride(from: rect.minY, to: rect.maxY, by: step).map {
+            IntRect(x: rect.x, y: $0, width: rect.width, height: min(step, rect.maxY - $0))
+        }
+    }
+
     /// Draws into associated Float32 and copies the borrowed rows straight into native tiles.
     func rasterizingFloat32(in rect: IntRect, colorSpace: CGColorSpace) -> RasterContent? {
         var raster = RasterContent(format: .rgba32f, at: rect.origin)
-        let bytesPerRow = rect.width * MemoryLayout<SIMD4<Float>>.stride
-        let rowBudget = max(1, (16 << 20) / bytesPerRow)
-        let step = rowBudget >= Tile.size ? (rowBudget / Tile.size) * Tile.size : rowBudget
-        for y in stride(from: rect.minY, to: rect.maxY, by: step) {
-            let band = IntRect(x: rect.x, y: y, width: rect.width, height: min(step, rect.maxY - y))
+        for band in Self.bands(of: rect, bytesPerPixel: MemoryLayout<SIMD4<Float>>.stride) {
             guard let pixels = Self.drawFloatBand(band, colorSpace: colorSpace, draw) else { return nil }
             pixels.withUnsafeBufferPointer { raster.writeFloatPixels($0, stride: rect.width, in: band) }
         }

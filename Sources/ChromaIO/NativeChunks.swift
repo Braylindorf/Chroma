@@ -419,12 +419,32 @@ enum NativeChunks {
             }
         }
 
-        private func grayChunk(_ id: Int, count: Int) throws -> Data {
+        /// Account for a selection of another canvas without trusting its dimensions or expanding its bands.
+        func discardSelection(legacy chunk: Int?, bands: [Int]?) throws {
+            guard version >= 7 else { return }
+            guard chunk == nil, let bands, bands.count <= FileIO.maximumRasterBytes / bandSize else {
+                throw IOError.corrupt("invalid Chroma selection bands")
+            }
+            for (index, id) in bands.enumerated() {
+                let entry = try takeGrayEntry(id)
+                guard entry.expanded == bandSize || (index == bands.count - 1 && (1..<bandSize).contains(entry.expanded)) else {
+                    throw IOError.corrupt("invalid Chroma selection band size")
+                }
+            }
+        }
+
+        private func takeGrayEntry(_ id: Int) throws -> Entry {
             guard entries.indices.contains(id), consumed.insert(id).inserted,
-                  entries[id].format == nil, entries[id].expanded == count else {
+                  entries[id].format == nil else {
                 throw IOError.corrupt("invalid Chroma mask chunk")
             }
-            return try entries[id].bytes(from: data)
+            return entries[id]
+        }
+
+        private func grayChunk(_ id: Int, count: Int) throws -> Data {
+            let entry = try takeGrayEntry(id)
+            guard entry.expanded == count else { throw IOError.corrupt("invalid Chroma mask chunk size") }
+            return try entry.bytes(from: data)
         }
     }
 }

@@ -7,6 +7,32 @@ import UniformTypeIdentifiers
 @testable import ChromaIO
 
 @Suite struct RasterPageTests {
+    @Test func placingAssociatedAlphaCountsFloatTiles() throws {
+        let data = try tiff([shallow(width: 4, height: 3, color: .white, alpha: true)])
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("associated.tiff")
+            try data.write(to: url)
+            #expect(try RasterIO.readTransferImage(data).pixelFormat == .rgba32f)
+            try RasterIO.$maximumRasterBytes.withValue(Tile.size * Tile.size * 4) {
+                #expect(try RasterIO.read(url).pixelFormat == .rgba8)
+                do {
+                    _ = try RasterIO.readTransferImage(data)
+                    Issue.record("Placed a Float32 tile with only enough space for RGBA8")
+                } catch IOError.tooLarge {}
+            }
+        }
+    }
+
+    @Test func decodingIntoGrayCountsTheWorkingBuffer() throws {
+        let data = try tiff([shallow(width: Tile.size, height: Tile.size, color: .white)])
+        let profile = WorkingColorProfile.genericGray()
+        #expect(RasterIO.decode(data, profile: profile) != nil)
+        RasterIO.$maximumRasterBytes.withValue(Tile.size * Tile.size * 4) {
+            let refused = RasterIO.decode(data, profile: profile) == nil
+            #expect(refused)
+        }
+    }
+
     @Test func reducedResolutionFirstDirectoryIsNotTheFirstPage() throws {
         try withIOTestDirectory { directory in
             let url = directory.appendingPathComponent("reduced.tiff")

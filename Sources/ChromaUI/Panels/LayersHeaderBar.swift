@@ -5,7 +5,7 @@
 //
 // Controls act on the layer active when they're used. An Opacity/Fill edit (scrub, typing,
 // ↑/↓, slider) previews live on the layer it started on and records one history step when it ends; selecting
-// another layer mid-edit drops the edit; disabled controls say why in their help tag.
+// another layer first finishes the edit. Disabled controls say why in their help tag.
 import AppKit
 import ChromaCore
 import SwiftUI
@@ -53,19 +53,23 @@ final class LayersHeaderController {
     }
 
     func detach() {
+        finishEdit()
         if let listener { model.removeListener(listener) }
         listener = nil
     }
 
     private func modelChanged(_ change: LayerRowsChange) {
         if change.activeChanged {
-            // An edit belongs to the layer it started on: another selection drops it.
+            // A delayed field callback must never reach the new layer.
             view?.percent(.opacity).dropDraft()
             view?.percent(.fill).dropDraft()
-            drafts = [:]
+            clearDraft()
         }
         apply(LayersHeaderState(model.active, inkMode: session.document.colorMode == .cmyk), force: false)
     }
+
+    /// 53 for the Float nearest to 0.53, not 52.999996, so that a typed percentage is the one that comes back.
+    private static func percentage(_ fraction: Float) -> Double { NumberText.quantize(Double(fraction) * 100, precision: 3) }
 
     private func apply(_ s: LayersHeaderState, force: Bool) {
         guard let v = view, force || s != state else { return }
@@ -76,10 +80,10 @@ final class LayersHeaderController {
             v.showBlend(s.blendMode, includesPassThrough: s.isGroup, inkMode: s.inkMode, enabled: s.hasLayer, reason: reason)
         }
         if old?.opacity != s.opacity || old?.hasLayer != s.hasLayer {
-            v.percent(.opacity).show(s.hasLayer ? Double(s.opacity * 100) : 100, enabled: s.hasLayer, reason: reason)
+            v.percent(.opacity).show(s.hasLayer ? Self.percentage(s.opacity) : 100, enabled: s.hasLayer, reason: reason)
         }
         if old?.fillOpacity != s.fillOpacity || old?.hasLayer != s.hasLayer || old?.fillUnavailable != s.fillUnavailable {
-            v.percent(.fill).show(s.hasLayer ? Double(s.fillOpacity * 100) : 100, enabled: s.hasLayer && s.fillUnavailable == nil,
+            v.percent(.fill).show(s.hasLayer ? Self.percentage(s.fillOpacity) : 100, enabled: s.hasLayer && s.fillUnavailable == nil,
                                   reason: reason ?? s.fillUnavailable)
         }
         if old?.locks != s.locks || old?.hasLayer != s.hasLayer {
@@ -98,23 +102,42 @@ final class LayersHeaderController {
         session.setBlendMode(id, m)
     }
 
-    /// Layer each open Opacity/Fill edit belongs to.
-    private var drafts: [PercentKind: LayerID] = [:]
+    private var draft: (kind: PercentKind, id: LayerID)?
+
+    private func clearDraft() {
+        draft = nil
+        if session.editingLayerHeader === self { session.editingLayerHeader = nil }
+    }
 
     func live(_ kind: PercentKind, _ value: Double) {
-        if drafts[kind] == nil { drafts[kind] = model.active?.id }
-        guard let id = drafts[kind] else { return }
+        guard let id = model.active?.id else { return }
+        // The setter settles other pending edits, including a different percentage field.
+        if draft?.kind == kind { clearDraft() }
         set(kind, id, value, commit: false)
+        draft = (kind, id)
+        session.editingLayerHeader = self
     }
 
     /// The layer an open Opacity/Fill edit belongs to (diagnostics and tests).
-    func draftLayer(_ kind: PercentKind) -> LayerID? { drafts[kind] }
+    func draftLayer(_ kind: PercentKind) -> LayerID? { draft?.kind == kind ? draft?.id : nil }
 
     func commit(_ kind: PercentKind, _ value: Double) {
-        let id = drafts[kind] ?? model.active?.id
-        drafts[kind] = nil
-        guard let id else { return }
+        guard let id = draftLayer(kind) else { return }
+        clearDraft()
         set(kind, id, value, commit: true)
+    }
+
+    /// Settle before another command sees the live value. The next layer may have the same number.
+    func finishEdit() {
+        guard let (kind, id) = draft else { return }
+        clearDraft()
+        view?.percent(kind).dropDraft()
+        guard let before = session.committedDocument.layer(id), let after = session.document.layer(id) else { return }
+        switch kind {
+        case .opacity where before.opacity != after.opacity: session.commit("Opacity")
+        case .fill where before.fillOpacity != after.fillOpacity: session.commit("Fill Opacity")
+        default: break
+        }
     }
 
     private func set(_ kind: PercentKind, _ id: LayerID, _ value: Double, commit: Bool) {
@@ -271,6 +294,8 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     private var draft: (start: Double, current: Double)?
     private var enabled = true
     private var keyTask: Task<Void, Never>?
+    /// The text the control last put in the field. While it stands, nobody has typed.
+    private var shownText = ""
     private var focused = false { didSet { box.focused = focused } }
     private var invalid = false { didSet { box.invalid = invalid; warning.isHidden = !invalid; needsLayout = true } }
 
@@ -319,7 +344,7 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     func show(_ v: Double, enabled: Bool, reason: String?) {
         value = v
         if let d = draft, d.current == v { draft = nil }
-        if draft == nil, !focused { field.stringValue = NumberText.format(v, precision: 0); invalid = false }
+        if draft == nil, !focused || field.stringValue == shownText { display(v) }
         if enabled != self.enabled {
             self.enabled = enabled
             field.isEnabled = enabled
@@ -333,10 +358,17 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         field.toolTip = reason
     }
 
+    private func display(_ v: Double) {
+        shownText = NumberText.format(v, precision: 0)
+        if field.stringValue != shownText { field.stringValue = shownText }
+        invalid = false
+    }
+
     /// Drops an open edit without committing (the layer it belonged to is no longer active).
     func dropDraft() {
         guard draft != nil else { return }
         draft = nil
+        display(value)
         keyTask?.cancel()
         popover?.close()
     }
@@ -346,7 +378,7 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         let start = draft?.start ?? value
         guard q != (draft?.current ?? value) else { return }
         draft = (start, q)
-        if !focused || field.stringValue != NumberText.format(q, precision: 0) { field.stringValue = NumberText.format(q, precision: 0) }
+        display(q)
         live?(q)
     }
 
@@ -386,8 +418,7 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)): finish(); return true
         case #selector(NSResponder.cancelOperation(_:)):
-            field.stringValue = NumberText.format(draft?.current ?? value, precision: 0)
-            invalid = false
+            display(draft?.current ?? value)
             return true
         case #selector(NSResponder.moveUp(_:)): step(shift ? 10 : 1); return true
         case #selector(NSResponder.moveDown(_:)): step(shift ? -10 : -1); return true
@@ -398,19 +429,19 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     }
 
     private func finish() {
+        guard field.stringValue != shownText else { display(draft?.current ?? value); endEdit(); return }
         guard let v = NumberText.parse(field.stringValue) else { invalid = true; return }
         let q = NumberText.quantize(clamp(v, 0, 100), precision: 0)
-        invalid = false
-        if q != (draft?.current ?? value) { setLive(q) }
-        field.stringValue = NumberText.format(q, precision: 0)
+        // A finer stored value than the field shows stays as it is until another number is entered.
+        if q != NumberText.quantize(draft?.current ?? value, precision: 0) { setLive(q) }
+        display(q)
         endEdit()
     }
 
     private func step(_ n: Double) {
         let base = NumberText.parse(field.stringValue) ?? (draft?.current ?? value)
         setLive(base + n)
-        field.stringValue = NumberText.format(draft?.current ?? value, precision: 0)
-        invalid = false
+        display(draft?.current ?? value)
         keyTask?.cancel()
         keyTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))

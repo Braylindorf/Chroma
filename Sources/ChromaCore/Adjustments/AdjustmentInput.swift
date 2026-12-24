@@ -76,16 +76,27 @@ extension Document {
 
 extension LayerMask {
     /// How much of `canvas` has each of the 256 coverage levels.
-    package func counts(in canvas: IntRect) -> [UInt32] {
-        var bins = [UInt32](repeating: 0, count: 256)
+    package func counts(in canvas: IntRect) -> [Int] {
+        // The implicit area alone can exceed UInt32.max, even with just one stored pixel.
+        var bins = [Int](repeating: 0, count: 256)
         let stored = bounds.offset(by: origin).intersection(canvas), local = stored.offset(by: .zero - origin)
-        bins[Int(defaultValue)] = UInt32(clamping: canvas.area - stored.area)
-        for y in local.minY..<max(local.minY, local.maxY) {
-            let row = y * size.width
-            if let words = wordBuffer {
-                words.data.withUnsafeBufferPointer { for x in local.minX..<local.maxX { bins[Int($0[row + x]) / 257] += 1 } }
-            } else {
-                buffer.data.withUnsafeBufferPointer { for x in local.minX..<local.maxX { bins[Int($0[row + x])] += 1 } }
+        bins[Int(defaultValue)] = canvas.area - stored.area
+        guard !local.isEmpty else { return bins }
+        // A live mask materializes the plane and replays its paint tiles on every read.
+        if let (words, rect) = wordPlane(for: local) {
+            words.data.withUnsafeBufferPointer { samples in
+                for y in rect.minY..<rect.maxY {
+                    let row = y * words.size.width
+                    for x in rect.minX..<rect.maxX { bins[Int(samples[row + x]) / 257] += 1 }
+                }
+            }
+        } else {
+            let (bytes, rect) = bytePlane(for: local)
+            bytes.data.withUnsafeBufferPointer { samples in
+                for y in rect.minY..<rect.maxY {
+                    let row = y * bytes.width
+                    for x in rect.minX..<rect.maxX { bins[Int(samples[row + x])] += 1 }
+                }
             }
         }
         return bins

@@ -146,12 +146,12 @@ public struct Document: Sendable {
     public var activeLayer: Layer? { activeLayerID.flatMap { layer($0) } }
 
     /// Whether a raster or editable vector cache uses exact 16-bit storage.
-    public var containsExact16BitRasters: Bool { layers.contains { $0.containsExact16BitRaster } }
+    public var containsExact16BitRasters: Bool { layerTree.contains { $0.layer.raster?.surface.format == .rgba16u } }
 
     /// Reason to disable destructive operations whose working representation loses exact samples.
     public var exact16BitEditingUnavailableReason: String? {
         let exact = pixelFormat == .rgba16u || containsExact16BitRasters
-            || (colorMode != .cmyk && layers.contains { $0.contains16BitLayerMask })
+            || (colorMode != .cmyk && layerTree.contains { $0.layer.mask?.is16Bit == true })
         return exact ? PixelFormat.exact16BitEditingUnavailableReason : nil
     }
 
@@ -181,13 +181,32 @@ public struct Document: Sendable {
         return (kids, path.last!)
     }
 
-    /// Depth-first, bottom-to-top list of every layer (groups appear before their children).
-    public var allLayers: [Layer] {
-        var out: [Layer] = []
-        func walk(_ l: [Layer]) { for x in l { out.append(x); if let k = x.children { walk(k) } } }
-        walk(layers)
-        return out
+    /// Iterate without using a worker's call stack for deeply nested documents.
+    package struct LayerTraversal: Sequence, IteratorProtocol {
+        fileprivate var siblings: ArraySlice<Layer>
+        private var parents: [ArraySlice<Layer>] = []
+
+        fileprivate init(_ layers: [Layer]) { siblings = layers[...] }
+
+        package mutating func next() -> (layer: Layer, depth: Int)? {
+            while siblings.isEmpty {
+                guard let next = parents.popLast() else { return nil }
+                siblings = next
+            }
+            let layer = siblings.removeFirst()
+            let depth = parents.count
+            if let children = layer.children, !children.isEmpty {
+                parents.append(siblings)
+                siblings = children[...]
+            }
+            return (layer, depth)
+        }
     }
+
+    package var layerTree: LayerTraversal { LayerTraversal(layers) }
+
+    /// Depth-first, bottom-to-top list of every layer (groups appear before their children).
+    public var allLayers: [Layer] { layerTree.map(\.layer) }
 
     /// Visible after accounting for hidden parent groups.
     public func isEffectivelyVisible(_ id: LayerID) -> Bool {

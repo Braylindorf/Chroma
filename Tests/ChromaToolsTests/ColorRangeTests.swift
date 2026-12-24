@@ -31,7 +31,10 @@ import Testing
                 let area = IntRect(x: 3, y: 5, width: size.width - 3, height: size.height - 5)
                 raster.editExact16(in: area) { p, _ in words(p) }
                 image = ColorRangeImage(raster: raster, canvas: size)
-                codes = IntRect(size: size).points.map { SIMD4<Int>(truncatingIfNeeded: raster.exact16Pixel(at: $0) ?? .zero) }
+                codes = IntRect(size: size).points.map { p in
+                    // Color under alpha 0 doesn't count.
+                    raster.exact16Pixel(at: p).flatMap { $0.w == 0 ? nil : SIMD4<Int>(truncatingIfNeeded: $0) } ?? .zero
+                }
                 maximum = 65_535
             } else {
                 var buffer = PixelBuffer(size: size)

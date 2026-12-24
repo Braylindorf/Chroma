@@ -3,7 +3,7 @@ import ChromaIO
 import Foundation
 
 extension AppModel {
-    func open(_ inventory: RasterPages, choice: RasterPageChoice) async throws -> EditorSession {
+    func open(_ inventory: RasterPages, choice: RasterPageChoice, colors: OpeningColors? = nil) async throws -> EditorSession {
         let selected: Int
         let canvas: IntSize?
         switch choice {
@@ -11,15 +11,11 @@ extension AppModel {
         case .layers: (selected, canvas) = (0, try inventory.layerCanvasSize())
         }
 
-        profileLibrary.load()
-        let eight = assumedRGBProfile(depth: .eight) ?? .sRGB
-        let sixteen = assumedRGBProfile(depth: .sixteen) ?? .sRGB
-        let settings = colorSettings.conversion
+        let colors = colors ?? openingColors, settings = colors.conversion
         let document = try await Task.detached(priority: .userInitiated) {
             let reader = RasterPages.Reader(inventory)
-            func labProfile(_ depth: BitDepth) -> WorkingColorProfile { depth == .sixteen ? sixteen : eight }
-            let decoded = try reader.read(selected, labProfile: labProfile, settings: settings)
-            let first = await self.assumingColorSettings(decoded)
+            let decoded = try reader.read(selected, labProfile: colors.labProfile, settings: settings)
+            let first = colors.assumed.applied(to: decoded)
             guard let canvas else { return first }
             guard first.size == inventory.pages[0].size else {
                 throw IOError.corrupt("picture dimensions do not match the page directory")
@@ -32,7 +28,7 @@ extension AppModel {
                 try Task.checkCancellation()
                 let name = inventory.name(for: page.id)
                 var layer = try autoreleasepool {
-                    let input = try reader.readForLayer(page.id, into: first, labProfile: labProfile, settings: settings)
+                    let input = try reader.readForLayer(page.id, into: first, labProfile: colors.labProfile, settings: settings)
                     guard input.size == page.size, let original = input.activeLayer else {
                         throw IOError.corrupt("picture dimensions do not match the page directory")
                     }
@@ -53,6 +49,6 @@ extension AppModel {
             result.setActiveLayer(firstLayer.id)
             return result
         }.value
-        return presentOpened(document, from: inventory.url)
+        return presentOpened(document, from: inventory.url, canSaveInPlace: false)
     }
 }

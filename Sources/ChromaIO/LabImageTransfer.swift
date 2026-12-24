@@ -13,7 +13,12 @@ struct LabImageTransfer {
         try document(size: size, samplesForRows: { _ in samples })
     }
 
+    func checkStorage(_ size: IntSize) throws {
+        try RasterIO.checkStorage(size, bytesPerPixel: PixelFormat.rgba32f.bytesPerPixel)
+    }
+
     func document(size: IntSize, samplesForRows: (Range<Int>) throws -> (Int, Int) -> SIMD4<Double>) throws -> Document {
+        try checkStorage(size)
         let transform = try LabConversion(profile: destination.apple, direction: .labToDevice,
                                           options: settings.options(separatingRGB: false))
         var raster = RasterContent(format: .rgba32f)
@@ -53,6 +58,8 @@ struct LabImageTransfer {
     }
 
     func decodedTIFF(_ image: CGImage, orientation: Int, photometric: Int) throws -> Document {
+        let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
+        try checkStorage(size)
         let bits = image.bitsPerComponent
         let sampleBytes = bits / 8
         let alpha = image.alphaInfo
@@ -67,7 +74,6 @@ struct LabImageTransfer {
               bytes.count / image.bytesPerRow >= image.height else {
             throw IOError.unsupportedFormat("this Lab TIFF sample layout")
         }
-        let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
         let order = image.bitmapInfo.intersection(.byteOrderMask)
         let little = order == .byteOrder16Little
         let encoding: LabEncoding = photometric == 8 ? .tiffCIELab : .tiffICCLab

@@ -21,6 +21,7 @@ final class GlobalLightEditor {
 
     private func push() {
         pushed = light
+        session?.revertDialogEdits = { [weak self] in self?.cancel() }
         session?.setGlobalLight(light, commit: nil)
     }
 

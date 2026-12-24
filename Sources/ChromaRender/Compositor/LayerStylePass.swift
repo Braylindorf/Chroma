@@ -5,10 +5,13 @@ import simd
 
 /// Builds backdrop-independent effect masks and applies them to the raw layer composite.
 final class LayerStylePass {
+    // The signed distances must survive every effect, even when the matte is also R32Float.
+    private enum ScratchSlot { case runs, distance, matte, horizontal }
+
     private struct ScratchKey: Hashable {
         let size: IntSize
         let format: MTLPixelFormat
-        let slot: Int
+        let slot: ScratchSlot
     }
 
     private struct CompositeArguments {
@@ -147,14 +150,14 @@ final class LayerStylePass {
         let size = IntSize(width: source.texture.width, height: source.texture.height)
         let result = try makeTexture(region.size, format: maskFormat, slices: style.sliceCount)
         let radius = style.distanceRadius
-        let field = try temporary(radius > 0 ? size : IntSize(width: 1, height: 1), format: .r32Float, slot: 0)
+        let field = try temporary(radius > 0 ? size : IntSize(width: 1, height: 1), format: .r32Float, slot: .distance)
 
         guard let compute = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
         compute.label = "Chroma layer effect geometry"
         defer { compute.endEncoding() }
 
         if radius > 0 {
-            let rows = try temporary(size, format: .r16Sint, slot: 0)
+            let rows = try temporary(size, format: .r16Sint, slot: .runs)
             try run("chroma_style_runs", compute, size: IntSize(width: size.height, height: 1), textures: [source.texture, rows])
             var limit = Int32(radius)
             try run("chroma_style_distance", compute, size: size, textures: [rows, source.texture, field]) {
@@ -165,13 +168,13 @@ final class LayerStylePass {
         for var effect in style.effects where effect.slice >= 0 {
             var matte: any MTLTexture = source.texture
             if effect.effect == .bevel {
-                matte = try temporary(size, format: matteFormat, slot: 0)
+                matte = try temporary(size, format: matteFormat, slot: .matte)
                 try run("chroma_style_height", compute, size: size, textures: [field, matte]) {
                     try $0.setBytes(&effect, length: MemoryLayout<StyleEffect>.stride, index: 0)
                 }
-                matte = try blur(matte, size: size, radius: effect.blurRadius, compute: compute)
+                try blurMatte(matte, size: size, radius: effect.blurRadius, compute: compute)
             } else if effect.geometry.x > 0 && effect.effect != .stroke && effect.technique != 1 {
-                matte = try temporary(size, format: matteFormat, slot: 0)
+                matte = try temporary(size, format: matteFormat, slot: .matte)
                 var spread = effect.morphology
                 try run("chroma_style_matte", compute, size: size, textures: [source.texture, field, matte]) {
                     try $0.setBytes(&spread, length: MemoryLayout<Float>.stride, index: 0)
@@ -179,7 +182,7 @@ final class LayerStylePass {
                 let shift = Int(ceil(max(abs(effect.offset.x), abs(effect.offset.y))))
                 let footprint = region.offsetBy(dx: -source.origin.x, dy: -source.origin.y)
                     .insetBy(dx: -shift, dy: -shift)
-                matte = try blur(matte, size: size, radius: effect.blurRadius, footprint: footprint, compute: compute)
+                try blurMatte(matte, size: size, radius: effect.blurRadius, footprint: footprint, compute: compute)
             }
             var offset = Self.vector(region.origin - source.origin)
             let kernel = float32 ? "chroma_style_mask_float" : "chroma_style_mask"
@@ -259,19 +262,19 @@ final class LayerStylePass {
         compute.textureBarrier()
     }
 
-    private func blur(_ source: any MTLTexture, size: IntSize, radius: Float, footprint: IntRect? = nil,
-                      compute: FrameComputeEncoder) throws -> any MTLTexture {
-        guard radius > 0 else { return source }
+    private func blurMatte(_ matte: any MTLTexture, size: IntSize, radius: Float, footprint: IntRect? = nil,
+                           compute: FrameComputeEncoder) throws {
+        guard radius > 0 else { return }
         let taps = gaussianTaps(radius: radius)
-        let horizontal = try temporary(size, format: matteFormat, slot: 1)
-        let output = try temporary(size, format: matteFormat, slot: 2)
+        let horizontal = try temporary(size, format: matteFormat, slot: .horizontal)
         var count = Int32(taps.count)
         let bounds = IntRect(size: size)
         let vertical = footprint?.intersection(bounds) ?? bounds
         // The horizontal pass produces the columns and the vertical halo read by the second pass.
         let horizontalRegion = vertical.insetBy(dx: 0, dy: -Int(ceil(radius))).intersection(bounds)
-        for (input, target, direction, rect) in [(source, horizontal, SIMD2<Float>(1, 0), horizontalRegion),
-                                                 (horizontal, output, SIMD2<Float>(0, 1), vertical)] {
+        // After the horizontal pass's texture barrier, the vertical pass can overwrite the original matte.
+        for (input, target, direction, rect) in [(matte, horizontal, SIMD2<Float>(1, 0), horizontalRegion),
+                                                 (horizontal, matte, SIMD2<Float>(0, 1), vertical)] {
             var axis = direction
             var origin = Self.vector(rect.origin)
             try run("chroma_style_blur", compute, size: rect.size, textures: [input, target]) { encoder in
@@ -283,7 +286,6 @@ final class LayerStylePass {
                 try encoder.setBytes(&origin, length: MemoryLayout<SIMD2<Int32>>.stride, index: 3)
             }
         }
-        return output
     }
 
     private func gaussianTaps(radius: Float) -> [SIMD2<Float>] {
@@ -311,7 +313,7 @@ final class LayerStylePass {
         return taps
     }
 
-    private func temporary(_ size: IntSize, format: MTLPixelFormat, slot: Int) throws -> any MTLTexture {
+    private func temporary(_ size: IntSize, format: MTLPixelFormat, slot: ScratchSlot) throws -> any MTLTexture {
         let key = ScratchKey(size: size, format: format, slot: slot)
         if let existing = scratch[key] { return existing }
         let texture = try makeTexture(size, format: format, usage: .scratch)

@@ -135,6 +135,13 @@ final class RemoveTool: ContentAwareTool {
         return super.keyDown(key, modifiers: modifiers, ctx)
     }
 
+    // Disclosure must finish submitted batches without submitting or discarding the next one.
+    func finishSubmittedStrokes(_ ctx: any ToolContext) { super.commitPending(ctx) }
+
+    func groupDisclosureDidChange(from previous: UInt64, in ctx: any ToolContext) {
+        if revision == previous { revision = ctx.documentRevision }
+    }
+
     override func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
         stroke = nil
         staged.removeAll()

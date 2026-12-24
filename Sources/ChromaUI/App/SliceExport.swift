@@ -40,11 +40,14 @@ enum SliceExport {
     /// Sanitizes names and resolves case-insensitive collisions for slice and artboard batches.
     nonisolated static func destination(baseName: String, part: String, fallback: String, format: ExportFormat,
                                         in folder: URL, used: inout Set<String>) -> URL {
+        func key(_ name: String) -> String {
+            name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        }
         var stem = safe("\(baseName)-\(part)")
-        if used.contains(stem.lowercased()) { stem = safe("\(baseName)-\(part)-\(fallback)") }
+        if used.contains(key(stem)) { stem = safe("\(baseName)-\(part)-\(fallback)") }
         var extra = 2
         let base = stem
-        while !used.insert(stem.lowercased()).inserted {
+        while !used.insert(key(stem)).inserted {
             stem = "\(base)-\(extra)"
             extra += 1
         }
@@ -52,7 +55,8 @@ enum SliceExport {
     }
 
     nonisolated private static func safe(_ name: String) -> String {
-        let cleaned = name.map { "/:\\".contains($0) || $0.isNewline ? "-" : $0 }
+        let separators = CharacterSet(charactersIn: "/:\\\0").union(.newlines)
+        let cleaned = name.map { $0.unicodeScalars.contains(where: separators.contains) ? "-" : $0 }
         let trimmed = String(cleaned).trimmingCharacters(in: .whitespaces)
         return trimmed.hasPrefix(".") ? "_" + trimmed : trimmed
     }
@@ -66,25 +70,30 @@ enum SliceExport {
             throw IOError.unsupportedFormat(reason)
         }
         guard formats.contains(format) else { throw IOError.unsupportedFormat("\(format.displayName) slice export") }
-        var written: [URL] = []
-        for (slice, url) in destinations(document.slices, baseName: baseName, format: format, in: folder) {
-            try Task.checkCancellation()
-            if exact {
-                let region = slice.rect.intersection(document.bounds)
-                let source = try Compositor.exportExactRegion(region, in: document)
-                var exactOptions = options
-                exactOptions.sixteenBit = true
-                try DocumentIO.exportExact16Composite(source, document: document, format: format, options: exactOptions, to: url)
-                written.append(url)
-                continue
-            }
-            var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)
-            cropped.colorSamplers = []
-            cropped.slices = []
-            try DocumentActions.exportDocument(cropped, format: format, options: options, to: url)
-            written.append(url)
+        var options = options
+        if exact { options.sixteenBit = true }
+        // A refused crop returns the original canvas. Check the entire batch before replacing any file.
+        for slice in document.slices {
+            if let reason = ImageOps.cropSizeRefusal(slice.rect.size) { throw IOError.writeFailed(reason) }
         }
-        return written
+        try format.validateSliceSizes(in: document, options: options)
+        let outputs = destinations(document.slices, baseName: baseName, format: format, in: folder)
+        return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
+            try outputs.map { slice, url in
+                try Task.checkCancellation()
+                if exact {
+                    let region = slice.rect.intersection(document.bounds)
+                    let source = try Compositor.exportExactRegion(region, in: document)
+                    try DocumentIO.exportExact16Composite(source, document: document, format: format, options: options, to: url)
+                    return url
+                }
+                var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)
+                cropped.colorSamplers = []
+                cropped.slices = []
+                try DocumentActions.exportDocument(cropped, format: format, options: options, to: url)
+                return url
+            }
+        }
     }
 
     /// Asks for a folder and a format, then exports on a worker. Existing files are replaced only after asking.
@@ -141,7 +150,7 @@ enum SliceExport {
         panel.isAccessoryViewDisclosed = true
         let baseName = (s.displayName as NSString).deletingPathExtension
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let folder = panel.url else { return }
+            guard response == .OK, let folder = panel.url?.resolvingSymlinksInPath() else { return }
             guard formats.indices.contains(popup.indexOfSelectedItem) else { return }
             let format = formats[popup.indexOfSelectedItem]
             s.endPendingToolEdits()

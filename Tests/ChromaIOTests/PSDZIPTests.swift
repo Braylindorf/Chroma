@@ -87,7 +87,7 @@ import zlib
         return (storedZIP(predicted ? delta : plain, predicted: predicted), plain)
     }
 
-    private static func storedZIP(_ payload: Data, predicted: Bool) -> Data {
+    static func storedZIP(_ payload: Data, predicted: Bool) -> Data {
         let length = UInt16(payload.count)
         var stream = Data([0, predicted ? 3 : 2, 0x78, 0x01, 0x01])
         stream.append(contentsOf: [length, ~length].map(\.littleEndian).withUnsafeBytes { Data($0) })

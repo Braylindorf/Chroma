@@ -3,6 +3,10 @@ import CoreGraphics
 
 @MainActor
 public enum SelectionTools {
+    package static func finishSubmittedCrop(in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .perspectiveCrop) as? PerspectiveCropTool)?.finishSubmittedCrop(ctx)
+    }
+
     /// Creates a tool in the selection, transform, crop, or navigation family.
     public static func make(_ id: ToolID) -> (any Tool)? {
         switch id {
@@ -26,6 +30,30 @@ public enum SelectionTools {
     /// Selects the foreground instances in the visible image without switching tools.
     public static func selectSubject(in ctx: any ToolContext) {
         (ctx.tool(for: .objectSelection) as? ObjectSelectionTool)?.selectSubject(in: ctx)
+    }
+
+    /// Select ▸ Grow and Similar: matches the visible image with the Magic Wand's tolerance, without switching tools.
+    public static func matchSelection(similar: Bool, in ctx: any ToolContext) {
+        (ctx.tool(for: .magicWand) as? WandTool)?.matchSelection(similar: similar, in: ctx)
+    }
+
+    /// Finishes a Magic Wand, Grow, Similar or Quick Selection match that still runs, so what comes next works with the
+    /// selection it makes. `tool` keeps its own work.
+    public static func finishMatches(in ctx: any ToolContext, sparing tool: ToolID? = nil) {
+        for id in [ToolID.magicWand, .quickSelection] where id != tool { ctx.pendingTool(for: id)?.commitPending(ctx) }
+    }
+
+    /// Before Undo, Redo and a jump in the history: a released click or stroke that is still being matched is a step like
+    /// any other, so it finishes. Undo drops one that is alone instead of waiting for it.
+    public static func finishMatchesForHistory(in ctx: any ToolContext, undoing: Bool) {
+        if let wand = ctx.pendingTool(for: .magicWand) as? WandTool, !undoing || wand.hasSeveralEdits { wand.commitPending(ctx) }
+        (ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool)?.finishReleased(undoing: undoing, ctx)
+    }
+
+    /// Cancels the newest Magic Wand click, Grow or Similar, even while another tool is active.
+    @discardableResult
+    public static func cancelMatch(in ctx: any ToolContext) -> Bool {
+        ctx.pendingTool(for: .magicWand)?.keyDown(.escape, modifiers: [], ctx) ?? false
     }
 
     /// Interrupts foreground analysis, including Select Subject while another tool is active.
@@ -93,6 +121,7 @@ public enum SelectionTools {
     /// Opens the transform bounds or changes how the next drag manipulates the open bounds.
     public static func beginFreeTransform(_ ctx: any ToolContext, mode: TransformMode?) {
         ctx.finishReleasedPaint()
+        finishMatches(in: ctx)
         if let reason = layerTransformReason(in: ctx.document, mode: mode) {
             ctx.showMessage(reason)
             return
@@ -235,41 +264,63 @@ enum SelectionGesture {
         ctx.invalidateOverlay()
     }
 
-    /// Colors to match against: the composite, or the active layer read straight from its tiles. Nil (with
-    /// a status message) when the active layer has no pixels to sample (a group or adjustment).
-    static func colors(_ ctx: any ToolContext, allLayers: Bool) -> SelectionColors? {
+    /// Canvases up to this many pixels are matched inside the event, so a click answers at once. Larger ones go to the
+    /// selection worker.
+    nonisolated static let inlineColorArea = 512 * 512
+
+    /// Colors to match against: the composite, or the active layer read straight from its tiles. The returned work builds
+    /// them on the thread that calls it. Nil (with a status message) when the active layer has no pixels to sample (a
+    /// group or adjustment).
+    static func colors(_ ctx: any ToolContext, allLayers: Bool) -> (@Sendable () throws -> SelectionColors)? {
         let exact = ctx.document.exact16BitEditingUnavailableReason != nil
         if exact { ctx.finishReleasedPaint() }
         let size = ctx.document.size
         guard !size.isEmpty else { return nil }
         if allLayers {
-            guard exact else { return SelectionColors(ctx.compositeImage()) }
-            do {
-                guard let source = ctx.exactCompositeSource() else {
-                    ctx.showMessage(ctx.document.exactCompositeReason ?? "Exact 16-bit composite sampling is unavailable.")
-                    return nil
+            guard exact else {
+                let source: @Sendable () -> PixelBuffer
+                if size.area <= inlineColorArea {
+                    let image = ctx.compositeImage()
+                    source = { image }
+                } else {
+                    source = ctx.paintCompositeSource()
                 }
-                return SelectionColors(raster: try source(IntRect(size: size)), canvas: size)
-            } catch {
-                ctx.showMessage("Couldn’t sample the composite: \(error)")
+                return {
+                    let image = source()
+                    guard image.size == size else { throw SelectionSampleError(reason: "the image couldn’t be drawn") }
+                    return SelectionColors(image)
+                }
+            }
+            guard let source = ctx.exactCompositeSource() else {
+                ctx.showMessage(ctx.document.exactCompositeReason ?? "Exact 16-bit composite sampling is unavailable.")
                 return nil
+            }
+            return {
+                do { return SelectionColors(raster: try source(IntRect(size: size)), canvas: size) }
+                catch { throw SelectionSampleError(reason: "\(error)") }
             }
         }
         guard let layer = ctx.document.activeLayer else { return nil }
-        if case .solidColor(let color) = layer.content { return SelectionColors(fill: color, canvas: size, exact: exact) }
+        let bounds = ctx.document.bounds
+        if case .solidColor(let color) = layer.content { return { SelectionColors(fill: color, canvas: size, exact: exact) } }
         if case .gradientFill(let fill) = layer.content {
             let format: PixelFormat = exact ? .rgba16u : .rgba8
-            return SelectionColors(raster: fill.raster(in: ctx.document.bounds, for: layer, format: format), canvas: size)
+            return { SelectionColors(raster: fill.raster(in: bounds, for: layer, format: format), canvas: size) }
         }
         if case .patternFill(let fill) = layer.content {
-            return SelectionColors(raster: fill.raster(in: ctx.document.bounds, format: exact ? .rgba16u : .rgba8), canvas: size)
+            return { SelectionColors(raster: fill.raster(in: bounds, format: exact ? .rgba16u : .rgba8), canvas: size) }
         }
         guard let raster = layer.raster else {
             ctx.showMessage("“\(layer.name)” has no pixels to sample. Select a pixel layer or turn on Sample All Layers.")
             return nil
         }
-        return SelectionColors(raster: raster, canvas: size)
+        return { SelectionColors(raster: raster, canvas: size) }
     }
+}
+
+struct SelectionSampleError: Error, CustomStringConvertible {
+    let reason: String
+    var description: String { "Couldn’t sample the composite: \(reason)" }
 }
 
 func closedPath(_ points: [CGPoint]) -> CGPath {

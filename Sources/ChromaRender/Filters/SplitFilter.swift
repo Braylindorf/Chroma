@@ -2,11 +2,6 @@ import ChromaCore
 import Metal
 
 extension FilterEngine {
-    /// Oversized previews may span multiple submissions. Keep their waits off the input actor.
-    package func prefersBackgroundPreview(_ filter: Filter, canvas: IntSize, stored: IntRect) -> Bool {
-        splitSampling(filter, source: IntRect(size: canvas).union(stored), canvas: canvas) != nil
-    }
-
     func splitSampling(_ filter: Filter, source: IntRect, canvas: IntSize, exact: Bool = false,
                        extended: Bool = false, outside: SIMD4<Float> = .zero) -> SplitFilterSampling? {
         guard !filterTiles.fits(source.size) else { return nil }

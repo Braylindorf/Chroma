@@ -1,6 +1,7 @@
 import Compression
 import Darwin
 import Foundation
+import Synchronization
 
 /// A bounded view into a file. Sections keep the original storage and their own read limit.
 struct ByteReader: Sendable {
@@ -85,29 +86,162 @@ extension Data {
     }
 }
 
+extension DocumentIO {
+    /// An open document already names its resolved entry. A batch names entries in the chosen folder.
+    /// Check the whole batch before writing its first file, then keep that policy through the synchronous encoders.
+    package static func withFixedDestinations<T>(_ urls: [URL], write: () throws -> T) throws -> T {
+        for url in urls {
+            var info = stat()
+            if lstat(url.path, &info) == 0 {
+                guard info.st_mode & S_IFMT != S_IFLNK else { throw FileIO.linkError(url) }
+                guard info.st_mode & S_IFMT == S_IFREG else {
+                    throw IOError.writeFailed("“\(url.lastPathComponent)” is not a regular file. Choose a different name or folder.")
+                }
+            } else if errno != ENOENT {
+                throw IOError.writeFailed("could not check the destination “\(url.lastPathComponent)”")
+            }
+        }
+        // Each slice checks its destination again. Keep the outer batch's cleanup schedule.
+        if FileIO.fixedDestinations { return try write() }
+        let scheduled = Mutex(Set<String>())
+        let schedule = FileIO.scheduleCleanup
+        return try FileIO.$fixedDestinations.withValue(true) {
+            try FileIO.$scheduleCleanup.withValue({ directory in
+                let path = directory.standardizedFileURL.path
+                if scheduled.withLock({ $0.insert(path).inserted }) { schedule(directory) }
+            }, operation: write)
+        }
+    }
+}
+
 enum FileIO {
+    @TaskLocal fileprivate static var fixedDestinations = false
+
+    @TaskLocal static var scheduleCleanup: @Sendable (URL) -> Void = { directory in
+        DispatchQueue.global(qos: .utility).async { removeAbandonedFiles(in: directory) }
+    }
+
+    fileprivate static func linkError(_ url: URL) -> IOError {
+        .writeFailed("“\(url.lastPathComponent)” is now a symbolic link. Choose a different name or folder.")
+    }
+
     /// Cap allocations from a single raster or channel while allowing much larger sparse documents.
     static let maximumRasterBytes = 1 << 30
 
     static func rasterByteCount(width: Int, height: Int, stride: Int) throws -> Int {
         let (area, areaOverflow) = width.multipliedReportingOverflow(by: height)
         let (bytes, bytesOverflow) = area.multipliedReportingOverflow(by: stride)
-        guard width >= 0, height >= 0, !areaOverflow, !bytesOverflow, bytes <= maximumRasterBytes else {
-            throw IOError.corrupt("raster dimensions exceed the supported allocation size")
-        }
+        guard width >= 0, height >= 0 else { throw IOError.corrupt("negative raster dimensions") }
+        guard !areaOverflow, !bytesOverflow, bytes <= maximumRasterBytes else { throw IOError.tooLarge }
         return bytes
     }
 
-    static func atomically(to url: URL, _ write: (FileHandle) throws -> Void) throws {
-        try atomically(to: url, withTemporaryURL: { file, _ in try write(file) })
+    private static let temporaryPrefix = ".chroma-save-"
+
+    /// Gives a file about to replace `original` its tags and other extended attributes, access list, group, permissions
+    /// and creation date. A failed transfer must stop the rename while the original is still intact. macOS lets
+    /// few accounts assign an owner or group, so those can differ. Another group gets no access the original didn't give it.
+    private static func keepMetadata(of original: URL, on replacement: URL) throws {
+        var info = stat()
+        guard lstat(original.path, &info) == 0 else {
+            if errno == ENOENT { return }
+            throw IOError.writeFailed("could not read the existing file’s attributes")
+        }
+        if info.st_mode & S_IFMT == S_IFLNK {
+            if fixedDestinations { throw linkError(original) }
+            // Resolution can fail when the target denies access. Only replace a genuinely dangling link.
+            var target = stat()
+            if stat(original.path, &target) != 0, errno == ENOENT { return }
+            throw IOError.writeFailed("could not resolve the link to the existing file")
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { return }
+        if info.st_birthtimespec.tv_sec != 0 || info.st_birthtimespec.tv_nsec != 0 {
+            let born = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
+            try FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: replacement.path)
+        }
+        guard copyfile(original.path, replacement.path, nil, copyfile_flags_t(COPYFILE_XATTR)) == 0 else {
+            throw IOError.writeFailed("could not preserve the existing file’s extended attributes")
+        }
+        let access = try accessList(of: original, copyingTo: replacement)
+        if chown(replacement.path, info.st_uid, info.st_gid) != 0 { _ = chown(replacement.path, uid_t.max, info.st_gid) }
+        var saved = stat()
+        var mode = info.st_mode & 0o777
+        guard lstat(replacement.path, &saved) == 0 else {
+            throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
+        }
+        if saved.st_gid != info.st_gid {
+            guard access?.range(of: owningGroup) == nil else {
+                throw IOError.writeFailed("could not preserve the access list of the existing file’s group")
+            }
+            // Members of either group could gain access, so keep only what the group and everyone else both had.
+            let shared = mode >> 3 & mode & 0o007
+            mode = mode & 0o700 | shared << 3 | shared
+        }
+        guard chmod(replacement.path, mode) == 0,
+              try accessList(of: replacement) == access else {
+            throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
+        }
     }
 
-    static func atomically(to url: URL, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
-        let directory = url.deletingLastPathComponent()
-        let temporary = directory.appendingPathComponent(".chroma-save-\(UUID().uuidString)")
+    /// The identifier of an access list entry for whichever group owns the file.
+    private static let owningGroup = Data([0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0, 0, 0, 0x10])
+
+    /// COPYFILE_ACL can succeed while omitting inherited entries. Set the whole list and compare its
+    /// binary representation after the ownership and mode changes, including the order and inheritance flags.
+    /// Without a list on `file`, clear the one `replacement` inherited from its folder.
+    private static func accessList(of file: URL, copyingTo replacement: URL? = nil) throws -> Data? {
+        let failure = IOError.writeFailed("could not preserve the existing file’s access list")
+        guard let list = acl_get_file(file.path, ACL_TYPE_EXTENDED) else {
+            guard errno == ENOENT || errno == ENOTSUP else { throw failure }
+            if let replacement, let inherited = acl_get_file(replacement.path, ACL_TYPE_EXTENDED) {
+                acl_free(UnsafeMutableRawPointer(inherited))
+                guard let empty = acl_init(0) else { throw failure }
+                defer { acl_free(UnsafeMutableRawPointer(empty)) }
+                guard acl_set_file(replacement.path, ACL_TYPE_EXTENDED, empty) == 0 else { throw failure }
+            }
+            return nil
+        }
+        defer { acl_free(UnsafeMutableRawPointer(list)) }
+        if let replacement, acl_set_file(replacement.path, ACL_TYPE_EXTENDED, list) != 0 { throw failure }
+        let size = acl_size(list)
+        guard size > 0 else { throw failure }
+        var data = Data(count: size)
+        guard data.withUnsafeMutableBytes({ acl_copy_ext($0.baseAddress, list, size) }) == size else { throw failure }
+        return data
+    }
+
+    /// Removes what a save left in `directory` when the app or the Mac stopped in the middle of it. A save in progress
+    /// keeps writing to its file, so one that is a day old belongs to none.
+    static func removeAbandonedFiles(in directory: URL, before limit: Date = Date(timeIntervalSinceNow: -86_400)) {
+        let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])
+        for file in files ?? [] where file.lastPathComponent.hasPrefix(temporaryPrefix) {
+            guard UUID(uuidString: String(file.lastPathComponent.dropFirst(temporaryPrefix.count))) != nil,
+                  let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true, let modified = values.contentModificationDate, modified < limit else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    static func atomically(to url: URL, format: ExportFormat? = nil, _ write: (FileHandle) throws -> Void) throws {
+        try atomically(to: url, format: format, withTemporaryURL: { file, _ in try write(file) })
+    }
+
+    static func atomically(to url: URL, format: ExportFormat?, withTemporaryURL write: (FileHandle, URL) throws -> Void) throws {
+        // Never resolve a bound entry again, even if it became a link after the preflight.
+        let destination = fixedDestinations ? url : url.resolvingSymlinksInPath()
+        try format?.validateDestination(destination, directWriteTo: fixedDestinations ? nil : url)
+        let directory = destination.deletingLastPathComponent()
+        // A replacement link can also be an ancestor of an otherwise ordinary file.
+        if fixedDestinations, directory.resolvingSymlinksInPath().path != directory.standardizedFileURL.path {
+            throw IOError.writeFailed("the destination folder now points elsewhere. Choose a new location.")
+        }
+        let temporary = directory.appendingPathComponent(temporaryPrefix + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         do {
-            guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+            // The person's alone until it has the permissions of the file it replaces.
+            let replaces = FileManager.default.fileExists(atPath: destination.path)
+            guard FileManager.default.createFile(atPath: temporary.path, contents: nil,
+                                                 attributes: replaces ? [.posixPermissions: 0o600] : nil) else {
                 throw IOError.writeFailed("cannot create a temporary file")
             }
             let file = try FileHandle(forWritingTo: temporary)
@@ -115,10 +249,12 @@ enum FileIO {
             try write(file, temporary)
             try file.synchronize()
             try file.close()
+            try keepMetadata(of: destination, on: temporary)
             // Both paths are on the same volume. rename replaces an existing file atomically.
-            guard rename(temporary.path, url.path) == 0 else {
+            guard rename(temporary.path, destination.path) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+            scheduleCleanup(directory)
         } catch let error as IOError {
             throw error
         } catch {

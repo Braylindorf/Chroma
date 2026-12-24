@@ -177,6 +177,23 @@ import Testing
         #expect(AdjustmentMath.apply(.hueSaturation(ranged), to: pixel) == AdjustmentMath.apply(.hueSaturation(master), to: pixel))
     }
 
+    @Test(arguments: [AdjustmentMath.Range.unbounded, .bounded])
+    func blackAndWhiteIgnoresNonfiniteChannels(range: AdjustmentMath.Range) {
+        let adjustment = Adjustment.blackAndWhite(.init())
+        let pixels: [SIMD4<Float>] = [SIMD4(.infinity, .infinity, 0, 1), SIMD4(.nan, 0.5, 0, 0.75),
+                                      SIMD4(-.infinity, 0, 2, 0.25)]
+        for pixel in pixels {
+            var finite = pixel
+            for index in 0..<3 where !finite[index].isFinite { finite[index] = 0 }
+            let result = AdjustmentMath.apply(adjustment, to: pixel, range: range)
+            #expect(result == AdjustmentMath.apply(adjustment, to: finite, range: range))
+        }
+        // Even finite channels can overflow the hue calculation when their signs differ.
+        let limit = Float.greatestFiniteMagnitude
+        let extreme = AdjustmentMath.apply(adjustment, to: SIMD4(limit, limit, -limit, 1), range: range)
+        #expect(extreme.x.isFinite && extreme.x == extreme.y && extreme.x == extreme.z && extreme.w == 1)
+    }
+
     @Test func channelMixerBlackAndWhitePhotoAndSelectiveColor() {
         let mono = BlackWhiteParams()
         let hueWeights: [(SIMD3<Float>, Float)] = [

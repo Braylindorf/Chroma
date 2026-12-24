@@ -28,7 +28,8 @@ struct TransformContent: Sendable {
         warpRefusal = member.warpRefusal
         if preparePreview {
             let raster = lifted?.floating ?? member.layer.raster ?? RasterContent(format: format)
-            let vector = member.isVector && lifted == nil && raster.surface.format != .rgba16u ? member.layer.content : nil
+            let vector = member.isVector && lifted == nil && VectorGeometry.redraws(member.layer.content)
+                ? member.layer.content : nil
             var source = TransformPreview.Source(layerID: id, raster: raster,
                                                     bounds: member.layer.kind == .patternFill ? .zero : bounds,
                                                     remainder: lifted?.remainder, selection: lifted?.selection,
@@ -131,8 +132,8 @@ struct TransformCommit: Sendable {
                         return
                     }
                 } else if member.isVector, let affine {
-                    VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: base.pixelFormat,
-                                         interpolation: interpolation)
+                    guard VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: base.pixelFormat,
+                                               interpolation: interpolation) else { refusal = .rasterOrMaskLimit; return }
                 } else if case .shape(let shape, _) = layer.content {
                     do throws(ShapeProjection.Failure) {
                         let projected = try ShapeProjection.project(shape, through: mapping.forward)

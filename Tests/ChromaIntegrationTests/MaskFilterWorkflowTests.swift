@@ -6,6 +6,26 @@ import Testing
 @MainActor @Suite struct MaskFilterWorkflowTests {
     private let size = IntSize(width: 15, height: 13)
 
+    @Test func adjustmentSourceScalesLargeMaskHistogramWithoutLosingTheCanvasCount() async throws {
+        let canvas = IntSize(width: 131_072, height: 65_536)
+        var layer = Layer(name: "Masked layer", content: .solidColor(.white))
+        var mask = LayerMask(size: IntSize(width: 4, height: 1), fill: 0)
+        mask.defaultValue = 255
+        layer.mask = mask
+        let app = AppModel()
+        let session = EditorSession(document: Document(size: canvas, layers: [layer]), name: "Mask", app: app)
+        session.paintTarget = .mask
+        let source = AdjustmentSource(.activeLayer)
+        defer { source.stop() }
+        source.refresh(session)
+        try #require(await eventually { source.histogram != nil || source.problem != nil })
+        let histogram = try #require(source.histogram)
+        #expect(histogram.pixelCount == canvas.area)
+        #expect(histogram.luminosity[255] == UInt32.max)
+        #expect(histogram.luminosity[0] == 2)
+        #expect(histogram.red == histogram.luminosity && histogram.green == histogram.red && histogram.blue == histogram.red)
+    }
+
     @Test func filterAndLastFilterFollowTheSelectedTarget() throws {
         let session = makeSession()
         let original = try #require(session.document.activeLayer?.mask)

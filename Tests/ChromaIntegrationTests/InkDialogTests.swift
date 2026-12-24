@@ -323,7 +323,8 @@ import Testing
             #expect(await shows(panel) { (try? samples(session.document)) == before }, "turning the preview off shows the original")
         }
         #expect(panel.type("3", into: "Levels"))
-        ok(session, panel)
+        #expect(panel.press("OK"))
+        #expect(await shows(panel) { session.activeDialog == nil })
         #expect(agree(try samples(session.document), posterized(before, 3, format, nil)))
         #expect(session.history.entries.map(\.name) == ["Open", "Posterize"])
     }

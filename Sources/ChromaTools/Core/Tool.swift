@@ -2,6 +2,7 @@
 import ChromaCore
 import CoreGraphics
 import Dispatch
+import Synchronization
 
 public struct ToolModifiers: OptionSet, Sendable, Hashable {
     public let rawValue: Int
@@ -165,6 +166,11 @@ public protocol ToolContext: AnyObject {
     func paintCompositeSource() -> @Sendable () -> PixelBuffer
     /// Captures a paint source for a caller-owned document snapshot.
     func paintCompositeSource(for snapshot: Document) -> @Sendable () -> PixelBuffer
+    /// Captures the visible image for a paint worker that reads parts of it. The returned work composites one rectangle of
+    /// the canvas and is called from one thread at a time.
+    func paintCompositeRegions() -> @Sendable (IntRect) throws -> PixelBuffer
+    /// Captures the visible image of a caller-owned document snapshot, to read in parts.
+    func paintCompositeRegions(for snapshot: Document) -> @Sendable (IntRect) throws -> PixelBuffer
     /// Captures the exact composite for color matching without a half-float readback.
     func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)?
     /// Captures exact color matching samples from a caller-owned document snapshot.
@@ -243,6 +249,10 @@ public extension ToolContext {
             }
             return image
         }
+    }
+    func paintCompositeRegions() -> @Sendable (IntRect) throws -> PixelBuffer { PaintImageRegions(paintCompositeSource()).read }
+    func paintCompositeRegions(for snapshot: Document) -> @Sendable (IntRect) throws -> PixelBuffer {
+        PaintImageRegions(paintCompositeSource(for: snapshot)).read
     }
     func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? { nil }
     func exactCompositeSource(for snapshot: Document) -> (@Sendable (IntRect) throws -> RasterContent)? { nil }
@@ -367,4 +377,20 @@ public extension Tool {
         if hasPendingState { commitPending(ctx) }
     }
     func discardUnfinishedLayer(_ ctx: any ToolContext) {}
+}
+
+/// Parts of an image that can only be made whole. It is made once, when the first part is read.
+private final class PaintImageRegions: Sendable {
+    private let image = Mutex<PixelBuffer?>(nil)
+    private let make: @Sendable () -> PixelBuffer
+
+    init(_ make: @escaping @Sendable () -> PixelBuffer) { self.make = make }
+
+    @Sendable func read(_ rect: IntRect) -> PixelBuffer {
+        image.withLock { image in
+            let whole = image ?? make()
+            image = whole
+            return whole.size.isEmpty ? whole : whole.cropped(to: rect)
+        }
+    }
 }

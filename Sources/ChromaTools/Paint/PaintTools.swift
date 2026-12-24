@@ -16,6 +16,23 @@ public enum PaintTools {
         }
     }
 
+    /// A metadata change can invalidate worker snapshots without ending unrelated live edits.
+    package static func finishSubmittedPaint(_ tool: any Tool, in ctx: any ToolContext) {
+        if let remove = tool as? RemoveTool {
+            remove.finishSubmittedStrokes(ctx)
+        } else if let fill = tool as? ContentAwareTool, fill.isFilling {
+            fill.resolvePendingBeforeCommand(removing: [], ctx)
+        } else if let brush = tool as? BrushTool {
+            brush.finishSubmittedPaint(ctx)
+        } else if tool.id != .eyedropper {
+            tool.resolvePendingPaint(ctx, includeInProgress: tool is AreaRetouchTool)
+        }
+    }
+
+    package static func groupDisclosureDidChange(from revision: UInt64, in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .remove) as? RemoveTool)?.groupDisclosureDidChange(from: revision, in: ctx)
+    }
+
     /// The per-document load displayed by the Mixer Brush options.
     public static func mixerBrushLoad(in ctx: any ToolContext) -> MixerBrushLoad? {
         (ctx.tool(for: .mixerBrush) as? BrushTool)?.mixerLoad

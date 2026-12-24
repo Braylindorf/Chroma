@@ -63,9 +63,8 @@ import Testing
     }
 }
 
-@Test(arguments: ["legacy", "metal4"], [false, true])
+@Test(arguments: frameBackends, [false, true])
 func exact16UploadRetainsPrecisionThroughFullResolutionComposition(backend: String, aliasStorage: Bool) throws {
-    guard backend == "legacy" || MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) == true else { return }
     let codes: [SIMD4<UInt16>] = [
         SIMD4(65533, 65534, 65535, 65535),
         SIMD4(32767, 32768, 32769, 1),

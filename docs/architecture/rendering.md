@@ -21,7 +21,10 @@ their buffering behavior are covered in [Files](files.md).
    its target, optional overview and selection edges, pipelines and refinement state. A large cold
    viewport may present a coarser initial frame. Subsequent slices prioritize visible regions.
    A small dab can update a settled coarse level while a finer target waits. Transform previews and
-   native inks have their own branches. See [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
+   native inks have their own branches. If preparation throws, the renderer keeps the last frame and
+   retries once with full damage. A coarse preview during that retry can still need refinement.
+   A second failure waits for new input even if an intermediate frame succeeded. See
+   [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
 4. [`CanvasRenderer.draw(in:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pairs the captured view size with its drawable size,
    viewport and prepared frame. Panning can reproject available pixels while new coverage is prepared.
    The main actor schedules the draw on the same serial queue as preparation, ordering reads of the
@@ -29,6 +32,8 @@ their buffering behavior are covered in [Files](files.md).
 5. [`CanvasPresentation.submit`](../../Sources/ChromaRender/Canvas/CanvasPresentation.swift) acquires the drawable directly from the CAMetalLayer,
    checks visibility and checks that its dimensions still match the captured geometry. A stale resize
    drawable is dropped. [`encodeCanvasFrame`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) maps the document into the drawable.
+   The transparency checkerboard follows the document origin and axes. Its squares stay eight points
+   wide and tall on screen at every zoom and pixel aspect ratio.
    The worker encodes any eligible ants overlay, presents and commits. Completion frees the presentation
    slot. A drawable’s presented handler is the evidence that a sampled frame reached the display.
 
@@ -61,8 +66,12 @@ During Free Transform, each layer in the sample substitutes its raster, linked m
 ordinary render plan. Clipping, group isolation, blend modes and layer styles use the same passes as
 a committed edit. `TransformPreviewRenderer` prepares drawing commands from captured text and shape
 geometry once per gesture. It adds ink outside the stored cache to display damage and draws affected
-chunks in the destination grid. Raster layers, lifted selections and retained UInt16 vector caches
-use immutable preview sources. Large layer sets share a source-texture budget and can use a coarser
+chunks in the destination grid. Raster layers, lifted selections and the 16-bit vector caches a commit resamples
+(`VectorGeometry.redraws`) use immutable preview sources. When the commit permutes stored vector pixels,
+`TransformPreview.drawingAffine` skips redrawing geometry so half-pixel edges stay on the same samples.
+At full resolution, a stored vector plane too large for the source budget is sampled one visible chunk
+at a time. The inverse permutation gives the source crop, which needs no mipmaps or filtering halo.
+Linked patterns still follow `vectorAffine`. Large layer sets share a source-texture budget and can use a coarser
 viewport grid during the preview. The canvas presents the entire sample and its handles together and
 returns to the requested viewport grid after commit or cancel.
 
@@ -134,7 +143,8 @@ cells, while vector masks draw into the same grid. Bilinear reconstruction uses 
 cell centers and remains independent of the crop and display scale. Each crop reads the
 same outside value, so an edge can cross stored mask, composite and export boundaries
 without seams. Brush publications carry the recent document-space edits, and damage
-includes the feather and interpolation support. A move damages both mask positions.
+includes the feather and interpolation support. A move damages both mask positions. Expanding a mask
+starts a fresh coverage revision because its local crops can now address different pixels.
 A mask resolves its Boolean boundary before placement or perspective subdivision. For an inverted area,
 `LayerCoverage` samples outside the boundary and preserves the pixel mask's outside code. Projective placement
 and affine translation reuse the source boundary.
@@ -224,9 +234,10 @@ effects, exact integer output, and retained or sampled composites of Float32 doc
 readback path selects effect precision independently of integer output. It builds only the effect
 geometry needed for each readback region, including its sampling halo. Numeric readback and
 interactive display have separate geometry caches. The viewport uses its display formats.
-Chunks in one viewport submission reuse composite and effect scratch textures of matching dimensions
-and format. Source bindings remain local to each chunk, while cached effect geometry stays reusable
-across frames.
+Chunks in one viewport submission reuse scratch textures by size, format and role. The signed
+distance field stays valid across all effects, including when the matte also uses Float32. After
+the horizontal blur finishes reading the matte, the vertical pass writes its result back into it.
+Source bindings remain local to each chunk, while cached effect geometry stays reusable across frames.
 
 [`LayerStyle`](../../Sources/ChromaCore/Model/LayerStyle.swift) holds shadows, glows, bevel/emboss, satin, color and gradient overlays and
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
@@ -345,7 +356,8 @@ cancellation. [CMYKCanvas.swift](../../Sources/ChromaRender/CMYK/CMYKCanvas.swif
 
 For a canvas larger than `Compositor.textureLimit`, `CanvasTarget.covering` bounds the viewport texture by level of detail.
 Editable text and shapes in Float32 documents use [`VectorDrawing`](../../Sources/ChromaCore/Vector/VectorDrawing.swift)
-to draw associated Float32 bands with Quartz. Drawing colors and the context use the same
+to draw associated Float32 bands with Quartz. 8-bit and half-float documents draw half-float bands the same way. Each
+band holds about 16 MB, so a large layer never needs all its pixels at once. In Float32, drawing colors and the context use the same
 extended-range RGB space so authored components and antialiased coverage reach the cache at
 Float32 precision. Rasterizing the editable layer keeps these tiles. Vector shapes have solid fills
 and strokes. Gradient overlays use the shared layer-effect pipeline.
@@ -442,7 +454,8 @@ color with a channel above white places that channel's endpoint at 1 and retains
 ## Filters and destructive adjustments
 
 [`FilterEngine`](../../Sources/ChromaRender/Filters/FilterEngine.swift) filters rasters, applies destructive adjustments and
-computes RGB and luma histograms. A filter can read neighbours outside a selection. Selection coverage weights
+computes RGB and luma histograms. Both histogram paths round to the nearest 8-bit code so a half-float
+preview of an 8-bit ramp preserves all 256 bins. A filter can read neighbours outside a selection. Selection coverage weights
 the writeback. [FilterPasses](../../Sources/ChromaRender/Filters/FilterPasses.swift) schedules the
 [FilterShaders](../../Sources/ChromaRender/Shaders/FilterShaders.swift) kernels. Destructive adjustments and
 adjustment layers share [AdjustmentShaders](../../Sources/ChromaRender/Shaders/AdjustmentShaders.swift).
@@ -463,6 +476,10 @@ clamps at the same outer source edges as a single texture. Gaussian reduction sh
 full-image grid, Box Blur shares its 64-pixel run boundaries, and Mosaic uses document
 coordinates. Ripple and Wave normally read a displacement halo. Clouds render independently in
 each output tile from document coordinates and a seed.
+
+Adjustments read only the pixel they change, so `FilterTiles.pointwise` splits a layer or byte mask over 4,096 pixels on
+a side without a halo. Each tile passes its document origin, which keeps Gradient Map's dither in place. The layer changes
+only when every tile succeeds.
 
 For oversized Radial Blur, Twirl, Pinch, Spherize, Offset and wide displacements,
 [SplitFilterSource](../../Sources/ChromaRender/Filters/SplitFilterSource.swift) packs populated
@@ -505,7 +522,7 @@ with the CPU evaluator.
 
 [FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
 [`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the
-preview base and commits the final parameters as one history step. An equal mask result leaves history intact.
+preview base on a worker and commits the final parameters as one history step. An equal mask result leaves history intact.
 Cancel restores the base and the mask thumbnail. See [Editing](editing.md#dialog-previews).
 
 ## Shaders and backend checks

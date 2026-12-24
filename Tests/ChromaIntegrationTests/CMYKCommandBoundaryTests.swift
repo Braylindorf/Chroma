@@ -39,6 +39,28 @@ import Testing
         s.options.paint.eyedropperSampleAllLayers = true
     }
 
+    @Test(arguments: ["Invert", "Fill", "Ink fill"])
+    func inkCommandsRespectAReleasedSelection(_ command: String) throws {
+        let s = try make(400, 200)
+        s.fillInks(picked)
+        s.setActiveTool(.singleColumnMarquee)
+        stroke(s, p)
+        try #require(s.activeTool.hasPendingState && s.document.selection == nil)
+        switch command {
+        case "Invert": s.runAdjustment(.invert)
+        case "Fill": FillDialog.applyInkFill(.black, to: s, opacity: 1, preserve: false)
+        default: s.fillInks(black)
+        }
+        let inverted = CMYKSample(ink: SIMD4(repeating: UInt16.max) &- picked.ink, alpha: picked.alpha)
+        #expect(sample(s, p) == (command == "Invert" ? inverted : black))
+        #expect(sample(s, q) == picked)
+        s.undo()
+        #expect(s.document.selection?.bounds == IntRect(x: p.x, y: 0, width: 1, height: 200))
+        #expect(sample(s, p) == picked && sample(s, q) == picked)
+        s.undo()
+        #expect(s.document.selection == nil)
+    }
+
     @Test(arguments: [false, true])
     func fillUsesTheLatestSample(background: Bool) async throws {
         let s = try make()
@@ -156,6 +178,111 @@ import Testing
 
 #if DEBUG
 extension CMYKCommandBoundaryTests {
+    @Test(arguments: [ToolID.selectionBrush, .singleColumnMarquee, .rectangularMarquee, .ellipticalMarquee, .lasso], [false, true])
+    func deleteUsesThePendingSelection(_ tool: ToolID, mask: Bool) throws {
+        let s = try make(400, 200)
+        s.newLayer()
+        let layer = try #require(s.document.activeLayerID)
+        let ink = picked
+        s.perform("Fill") { doc in
+            let bounds = doc.bounds
+            doc.updateLayer(layer) { $0.withInks { $0.fill(bounds, with: ink) } }
+        }
+        if mask {
+            s.addMask(layer, .revealAll)
+            s.paintTarget = .mask
+        }
+        s.setActiveTool(tool)
+        s.options.selection.selectionBrushDiameter = 20
+        s.options.selection.selectionBrushHardness = 1
+        let canvas = CanvasNSView(session: s)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 400, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        defer { window.close() }
+        let previous = CanvasNSView.selfTestIgnoresKeyWindow
+        CanvasNSView.selfTestIgnoresKeyWindow = true
+        defer { CanvasNSView.selfTestIgnoresKeyWindow = previous }
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
+                                               isARepeat: false, keyCode: 51))
+        let released = tool == .selectionBrush || tool == .singleColumnMarquee
+        let start = event(IntPoint(x: p.x - 10, y: p.y - 10))
+        if released {
+            stroke(s, p)
+        } else {
+            s.options.selection.marqueeStyle = .fixedSize
+            s.options.selection.fixedWidth = 20
+            s.options.selection.fixedHeight = 20
+            s.activeTool.mouseDown(start, s)
+            if tool == .lasso {
+                for offset in [(10, -10), (10, 10), (-10, 10)] {
+                    s.activeTool.mouseDragged(event(IntPoint(x: p.x + offset.0, y: p.y + offset.1)), s)
+                }
+            }
+        }
+        try #require(s.activeTool.hasPendingState && s.document.selection == nil)
+        #expect(canvas.handleKey(key))
+        if !released { s.activeTool.mouseUp(start, s) }
+        try #require(s.document.layer(layer) != nil)
+        #expect(s.document.activeLayerID == layer && s.document.layers.count == 2)
+        #expect(s.history.current.name == "Clear" && !s.activeTool.hasPendingState)
+        #expect(sample(s, p) == (mask ? picked : .clear))
+        #expect(sample(s, q) == picked)
+        if mask {
+            #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 0)
+            #expect(s.document.activeLayer?.mask?.value(atDocument: q) == 255)
+        }
+        s.undo()
+        #expect(sample(s, p) == picked && s.document.selection != nil)
+        if mask { #expect(s.document.activeLayer?.mask?.value(atDocument: p) == 255) }
+
+        if !released {
+            // A press alone has no area. It can deselect, but must not turn Delete into layer removal.
+            s.options.selection.marqueeStyle = .normal
+            s.activeTool.mouseDown(start, s)
+            try #require(s.activeTool.hasPendingState && s.document.selection != nil)
+            #expect(canvas.handleKey(key))
+            s.activeTool.mouseUp(start, s)
+            #expect(s.document.layer(layer) != nil)
+            #expect(sample(s, q) == picked)
+            return
+        }
+        // Include the brush's antialiased edge. With no selection left, Delete removes the layer.
+        s.options.selection.selectionBrushDiameter = 24
+        var subtract = event(p)
+        subtract.modifiers = .option
+        s.activeTool.mouseDown(subtract, s)
+        s.activeTool.mouseUp(subtract, s)
+        try #require(s.activeTool.hasPendingState)
+        #expect(canvas.handleKey(key))
+        #expect(s.document.selection == nil && s.document.layer(layer) == nil)
+        s.undo()
+        #expect(s.document.layer(layer) != nil && s.document.selection == nil)
+
+        // A new press must protect the layer even if the previous subtraction is still queued.
+        for wait in [false, true] {
+            s.options.selection.selectionBrushDiameter = 20
+            stroke(s, p)
+            s.endPendingToolEdits()
+            try #require(s.document.selection != nil)
+            s.options.selection.selectionBrushDiameter = 24
+            s.activeTool.mouseDown(subtract, s)
+            s.activeTool.mouseUp(subtract, s)
+            if wait { s.endPendingToolEdits() }
+            s.activeTool.mouseDown(event(q), s)
+            try #require((s.releasedSelectionTool != nil) == !wait)
+            #expect(canvas.handleKey(key))
+            s.activeTool.mouseUp(event(q), s)
+            s.endPendingToolEdits()
+            try #require(s.document.layer(layer) != nil && s.document.selection == nil)
+            #expect(sample(s, p) == picked && sample(s, q) == picked)
+            if mask { #expect(s.document.layer(layer)?.mask?.value(atDocument: q) == 255) }
+        }
+    }
+
     @Test(arguments: [ToolID.brush, .pencil, .paintBucket])
     func canvasToolsUseTemporaryOptionPick(_ tool: ToolID) async throws {
         let s = try make()

@@ -19,7 +19,10 @@ final class MockToolContext: ToolContext {
     private(set) var overlayInvalidations = 0
     private(set) var reverts = 0
     private(set) var composites = 0
+    private(set) var compositeSamples = 0
     var merged: PixelBuffer?
+    /// Stands in for a renderer that composites one rectangle at a time.
+    var regionSource: (@Sendable (IntRect) throws -> PixelBuffer)?
     var mirrorsRenderer = false
     private var displayedDocument: Document?
 
@@ -56,6 +59,20 @@ final class MockToolContext: ToolContext {
         composites += 1
         return merged ?? committedDocument.activeLayer?.raster?.read(documentRect: committedDocument.bounds)
             ?? PixelBuffer(size: committedDocument.size)
+    }
+
+    func paintCompositeRegions() -> @Sendable (IntRect) throws -> PixelBuffer {
+        if let regionSource { return regionSource }
+        let image = compositeImage()
+        return { image.size.isEmpty ? image : image.cropped(to: $0) }
+    }
+
+    func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? {
+        compositeSamples += 1
+        let image = merged ?? snapshot.activeLayer?.raster?.read(documentRect: snapshot.bounds) ?? PixelBuffer(size: snapshot.size)
+        var sum = SIMD4<Float>.zero
+        for y in region.minY..<region.maxY { for x in region.minX..<region.maxX { sum += image.pixel(x, y) } }
+        return RGBA(premultiplied: sum / Float(region.area))
     }
 
     func beginTextEditing(layerID: LayerID) {}

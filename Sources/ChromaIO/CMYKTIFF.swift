@@ -42,18 +42,22 @@ enum CMYKTIFF {
         let alpha = image.alphaInfo
         guard bits == 8 || bits == 16, [.last, .none, .premultipliedLast].contains(alpha),
               image.bitsPerPixel == bits * (alpha == .none ? 4 : 5), image.decode == nil,
-              !image.bitmapInfo.contains(.floatComponents), let provider = image.dataProvider?.data else {
+              !image.bitmapInfo.contains(.floatComponents) else {
             throw IOError.unsupportedFormat("this CMYK TIFF sample layout")
         }
-        let data = provider as Data
         let format: CMYKFormat = bits == 8 ? .cmyk8 : .cmyk16
-        let channels = alpha == .none ? 4 : 5
-        guard image.bytesPerRow >= image.width*channels*format.sampleBytes, data.count/image.bytesPerRow >= image.height else {
-            throw IOError.corrupt("truncated CMYK TIFF rows")
-        }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let w = image.width, h = image.height
         let size = ImageTiles.orientedSize(width: w, height: h, orientation: orientation)
+        // The native tile always has a coverage plane, even for an opaque four-channel TIFF.
+        try RasterIO.checkStorage(size, bytesPerPixel: 5 * format.sampleBytes)
+        guard let data = image.dataProvider?.data as Data? else {
+            throw IOError.unsupportedFormat("this CMYK TIFF sample layout")
+        }
+        let channels = alpha == .none ? 4 : 5
+        guard image.bytesPerRow >= w * channels * format.sampleBytes, data.count / image.bytesPerRow >= h else {
+            throw IOError.corrupt("truncated CMYK TIFF rows")
+        }
         let profile: CMYKProfile
         if let icc {
             profile = try CMYKProfile(bytes: icc, origin: .embedded)

@@ -27,6 +27,13 @@ session both call the operations in `Ops/` (`PixelOps`, `SelectionOps`, `ImageOp
 state belongs to one document. The cache is dropped when the document enters or leaves CMYK, because the two
 modes use different tool classes.
 
+Expanding or collapsing a group settles released paint, retouch and fill work before the structure revision
+changes. Remove marks waiting for Return stay staged across that change. A held selection gesture
+still protects a layer from Delete while an earlier release is queued.
+Path and slice edits settle Grow and Similar first so each command has its own undo step. Empty Curves
+channels use the same identity points for keyboard editing and rendering until the first edit.
+Moving an imported point respects closer neighbors than the usual minimum spacing allows.
+
 ### 16-bit RGB and Grayscale rasters
 
 16-bit RGB and Grayscale documents use straight UInt16 rasters and word layer masks,
@@ -63,8 +70,8 @@ or target raster’s format.
   selection and native sample handling.
 - [`Eyedropper.mouseDown`](../../Sources/ChromaTools/Paint/Eyedropper.swift) finishes released paint
   before capturing its sample source. Sampling an active UInt16 raster averages straight device
-  codes, including hidden color. Sample All Layers composites the sample square in Float32. Composite
-  samples agree with the Double reference within one UInt16 code.
+  codes, including hidden color. Sample All Layers composites only the sample square, at every bit depth and in Float32
+  where the document is 16- or 32-bit. Composite samples agree with the Double reference within one UInt16 code.
 - Profile conversion passes packed straight device codes to PrismColor and carries coverage separately.
   Uniform tiles evaluate one sample, and a combined profile and depth change quantizes once to the
   requested storage. Conversion, separation and proof agree with the scalar ICC evaluator within one
@@ -133,10 +140,12 @@ or target raster’s format.
   covers straight color and alpha within one code.
 - Magic Wand, Quick Selection, Color Range, Grow and Similar compare the maximum per-channel
   difference of straight native words. One tolerance unit on the 0…255 scale is 257 codes.
+  Color under alpha 0 is ignored at 8 and 16 bits: every fully transparent pixel matches as zero.
   Sample All Layers reads the Float32 composite encoded to words once. Color Range converts
   interface swatches to Gray device codes for matching. Magnetic Lasso averages
   associated Rec.601 luma from those words before its Float32 Sobel pass. Selection Brush derives
-  coverage from geometry and retains the ordinary byte selection mask.
+  coverage from geometry and retains the ordinary byte selection mask. If a composite sample is empty or
+  has the wrong dimensions, sampling fails and keeps the existing selection.
 - Paint Bucket and Magic Eraser compare associated integer color and alpha, normalized by
   `65535²` for the existing tolerance and fringe. Background Eraser compares straight Float32
   values decoded directly from visible native words, using its existing percentage tolerance.
@@ -187,6 +196,13 @@ or target raster’s format.
   Writeback retains hidden RGB when coverage rounds to zero and projects
   edited Gray pixels through the working profile before encoding. The deterministic references
   check word-mask and raster outputs within one UInt16 code.
+- `ImageOps.maximumSide` limits each document side to 300,000 pixels. Rotate Canvas, Crop and Perspective Crop
+  check the output dimensions before mapping pixels. Image ▸ Crop checks the selection bounds after
+  pending edits finish and reports a refusal without changing the view or undo history.
+  Image Size, Canvas Size and New Document also use
+  `DocumentSizeLimit` to ensure one flat copy fits in memory. Image Size and Canvas Size may keep or
+  shrink a side already over the limit. The dialogs disable OK with the reason, and the session and
+  `AppModel.createDocument` check again.
 - Image Size maps exact raster planes and word masks with the inverse pixel-center mapping in
   `ImageResampler`. Nearest neighbor carries the selected straight sample and weights its alpha
   by the footprint coverage. Bilinear and clamped Catmull–Rom bicubic filter associated Float32
@@ -198,10 +214,15 @@ or target raster’s format.
 - Arbitrary canvas rotation and Straighten Layer use the same sampler for raster planes and word
   masks. Quarter turns with integer grid alignment permute words. The
   arbitrary rotation test checks bilinear color, alpha and mask results within one UInt16 code.
-  A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Byte and word
-  mask maps share a 67,108,864-sample limit. A geometry edit requiring a larger word mask stops
-  before publication so a stale mask cannot remain over moved pixels. Trim finds its bounds from
-  the Float32 CPU composite before cropping the native pixels and masks.
+  A sized, rotated Crop combines rotation, crop offset and output scale in one inverse sample. Flips and
+  quarter turns move a mask of any size. Resampling writes at most 67,108,864 word samples or 1 GiB of byte samples
+  (`ImageOps.canMapMask`). A geometry edit that needs a larger mask stops before publication, so a stale mask cannot
+  remain over moved pixels. Straighten Layer retains the ruler and Redo on refusal. A dense selection
+  may grow to 1 GiB, including intermediate crops. Larger existing selections can shrink or turn in place.
+  Trim can reduce an oversized import even when the result exceeds the size allowed in the crop dialog.
+  Trim samples the CPU composite inward from each edge without flattening the canvas. It compares
+  Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
+  Deep groups use a serial scan on a dedicated stack. The crop keeps the native pixels and masks.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and
   mask word through undo and redo.
@@ -209,6 +230,8 @@ or target raster’s format.
 - Perspective Crop rectifies exact pixels and word masks with the inverse homography. Integer-grid
   crops copy native samples. The trapezoid test checks bilinear color, alpha and mask words within
   one code of a Double reference.
+- An affine edit that cannot render its new shape or text cache leaves the original layer intact.
+  A pixel-aligned flip of an imported UInt16 cache previews the same stored pixels that the commit permutes.
 - Free Transform and the Move transform controls sample from the immutable raster. A feathered
   selection lifts and resamples associated color in Float32, then composites over the original
   sample's retained coverage before encoding. Whole-layer transforms also resample linked masks.
@@ -369,6 +392,9 @@ Commands and readers that require a settled document use the pending-edit bounda
 - **Changes without a history step** (selecting a layer, expanding a group) use `modifyWithoutHistory`,
   `changeLayerFocus` or `setGroupDisclosure`. They update the committed document too, so a later `revert` does
   not undo them.
+- **Layers header edits** to Opacity or Fill preview on the layer where they began. The command and history
+  boundaries call `LayersHeaderController.finishEdit()` before changing layers or taking another snapshot, so
+  an interrupted field or slider edit keeps its own undo step.
 - **Readers** that need a consistent document (save, export, close and quit in `DocumentActions` and
   `ChromaAppDelegate`) call `endPendingToolEdits()` or `afterPendingToolEdits { … }` before taking their copy.
   The boundary runs synchronously, so a command immediately after mouse-up can wait for the RGB or native-ink
@@ -386,6 +412,15 @@ Rules that follow:
   `ctx.structureRevision` with the snapshot and treat a different value as stale.
 - A new command goes through `perform` or one of the no-history helpers. A session operation that must
   commit by hand (as several in `Panels/EditorSession+*.swift` do) calls `endPendingToolEdits()` first.
+- Finish pending edits before reading the selection for a command. Reselect reads the remembered
+  mask after subtraction finishes. A canvas size change, including a history jump, discards
+  remembered masks with incompatible dimensions. Modify Selection settles pending edits before
+  computing the new mask. In CMYK, Delete, Fill and adjustments finish pending selections before
+  choosing the affected pixels. A marquee or freehand lasso can commit its shape before mouse-up.
+  If the unfinished gesture leaves no selection, Delete leaves the layer in place.
+  Both Layers panel actions pass `.revealSelection` to `addMask`, which reveals
+  the whole layer if no selection remains. Free Transform calls `SelectionTools.finishMatches` before
+  checking the layer target so a mode change can keep the current transform box open.
 - A new kind of pending work joins the existing boundary: implement `resolvePendingPaint` or
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
 
@@ -470,7 +505,10 @@ The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the sa
 always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
 Hidden ink under zero alpha does not count as a hit or extend snap bounds.
 
-Move and arrow-key nudges share integral placement across modes. In native CMYK, whole-layer moves
+Move drags and arrow-key nudges finish pending color matches before reading the selection.
+They share integral placement across modes. An integer translation copies only
+the visible rows within the shifted selection bounds. Other transforms resample coverage.
+In native CMYK, whole-layer moves
 change raster offsets and linked mask placement while retaining the same plate storage. A selected-ink
 drag previews the shifted selection bounds and cuts and composites native samples once on commit,
 using the original selection weights. Free Transform, its box and its numeric fields are unavailable
@@ -512,7 +550,7 @@ one worker's rules onto another kind of work.
 | Shape preview | `Vector/ShapePreviewRenderer.swift` | Coalesced: only the newest waiting request is rendered. A finished result shows even when a newer request has overtaken it, so the pixels follow a pointer that never rests. |
 | Vector mask preview | `Path/VectorMaskOutline.swift` | The same queue (`PreviewWorker`), building the dragged mask. |
 | Path perspective preview | `Path/PathTransform.swift` | The same queue, fitting the outline that the overlay draws. |
-| Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Results publish only while the live document, active layer and base selection still match. |
+| Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Magic Wand, Grow, Similar and Quick Selection read their colors and match them there on canvases over 512 × 512 pixels, and inside the event on smaller ones. A command, a tool switch or a press with another tool finishes waiting work first. Quick Selection queues strokes in order. Each takes its colors at the press, starts from the preceding selection and commits a step if it changes the selection. Escape drops only the newest Magic Wand click or Quick Selection stroke, so earlier edits finish even when the worker is busy. History commands cancel a stroke under the pointer and finish earlier strokes. Undo drops a single waiting match. With several released strokes or Magic Wand clicks waiting, Undo finishes them and takes back the last step. Redo and history jumps finish released work first. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
 | Foreground analysis | `Selection/ObjectSelectionTool.swift`, `ForegroundMask.swift` | Object Selection and Select ▸ Subject share a cancellable Vision worker and status-bar progress. The analysis image is bounded to 1024 px on the longest side. The returned mask maps back to the drawn rectangle or lasso, or the full canvas for Subject. |
@@ -570,6 +608,17 @@ paint target and selection match. A command discards unfinished work without dra
 `ToolContext.retouchCompositeSource` supplies a worker-side composite snapshot for precise merged sampling
 in Healing Brush and Magic Eraser. Red Eye and Color Replacement require a color document and a pixel
 target. Native CMYK has its own paint dispatch.
+
+In 8-bit and half-float documents, a Sample All Layers stroke or fill reads the visible image through
+[`PaintComposite`](../../Sources/ChromaTools/Paint/PaintComposite.swift), which composites a 512-pixel block when the
+tool first reads it. `ToolContext.paintCompositeRegions` supplies the renderer for a snapshot of the document. A stroke
+costs what it touches, whatever the size of the canvas.
+
+Paint Bucket reads the active raster directly and stores coverage in tiles as the flood reaches them.
+[`PaintTileReader`](../../Sources/ChromaTools/Paint/ColorMatch.swift) keeps the last source tile, because a lookup for each pixel dominates a large fill.
+Edge tiles use only the remaining width and height of the fill area, even for single-pixel strips.
+Float32 All Layers uses a bounded composite tile cache. A failed composite discards the fill and reports
+the error on the main actor, including when a worker prepared the edit.
 
 | Tool | Paint behavior |
 | --- | --- |
@@ -806,6 +855,9 @@ keyboard.
 
 ### Align and distribute layers
 
+The alignment menu and Straighten Layer check each child at most once per search for content or a lock.
+Using a lazy compact map followed by a first-element lookup can repeat the search at every ancestor.
+
 `LayerAlignment` measures raster bounds from native alpha, shape bounds from the painted geometry and text
 bounds from the transformed frame. Group bounds are the union of the children with positioned content.
 Selected artboards use their frame. Layer effects and masks do not extend these bounds. A selected ancestor
@@ -1033,6 +1085,7 @@ notice. Perspective Crop supports Float32 rasters. Native CMYK is gated because 
 resample the ink plates.
 Ordinary commands discard a frame that has not been submitted with Return. Commands and tool switches
 finish an already submitted crop before acting, and Undo and Redo cancel a crop still pending on the worker.
+Expanding or collapsing a group finishes a submitted crop and preserves an unsubmitted frame.
 
 ## History
 
@@ -1071,15 +1124,17 @@ values through their binding and call `onCommit` once per gesture, so a dialog o
 step.
 
 `LayerPreview` (`Dialogs/DialogChrome.swift`) does this for Filter and Image ▸ Adjustments. Its `Edit` has one closure
-per target: pixels, mask and native CMYK plates. Plates are edited by `CMYKRaster.apply` on a worker that reads the
-committed document. A newer value, turning the preview off, OK, Cancel or closing the dialog cancels its task, so
-an older result never reaches the canvas. OK edits with the final value itself when its preview isn't on the canvas yet.
+per target: pixels, mask and native CMYK plates. Each runs on a worker that reads the committed document, so it must not
+touch the session. A newer value, turning the preview off, OK, Cancel or closing the dialog cancels its task, so
+an older result never reaches the canvas. A replaced edit that can't stop at once goes on beside the newest. The newest
+waits when two are still at work, and a value replaced while it waits is never worked out. When the final value isn't on the canvas yet,
+OK waits for it on the worker too, ignores later slider reports, and closes the dialog once the step is recorded.
+With Preview off, changing a parameter clears any previous preview error so OK can evaluate the new settings.
 
 Filter and Image ▸ Adjustments use the selected layer thumbnail or mask thumbnail as their target.
 Masks accept the grayscale adjustments Brightness/Contrast, Levels, Curves, Exposure, Invert, Posterize
 and Threshold, including in CMYK documents. Color Halftone and the color adjustments require color pixels.
-Oversized distortion previews also use a worker. Cancellation stops between source uploads
-and output regions. The worker publishes its result only while the matching preview is current.
+Cancellation stops between the tiles, source uploads and output regions of large work.
 Last Filter applies the remembered parameters to the target selected when invoked.
 
 ## Adding a tool: checklist

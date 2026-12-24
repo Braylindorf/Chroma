@@ -30,12 +30,21 @@ public struct Selection: Sendable, Equatable {
     }
     /// Hard-edged rectangle, clipped to the canvas.
     public init(rect: IntRect, canvas: IntSize) {
-        var m = GrayBuffer(size: canvas)
         let r = rect.intersection(IntRect(size: canvas))
-        if !r.isEmpty {
-            for y in r.minY..<r.maxY { for x in r.minX..<r.maxX { m.data[y * canvas.width + x] = 255 } }
+        revision = Revision.next()
+        bounds = r.isEmpty ? nil : r
+        if r.size == canvas {
+            mask = GrayBuffer(size: canvas, value: 255)
+            return
         }
-        self.init(mask: m)
+        mask = GrayBuffer(size: canvas)
+        guard !r.isEmpty else { return }
+        mask.data.withUnsafeMutableBufferPointer { pixels in
+            guard let start = pixels.baseAddress else { return }
+            for y in r.minY..<r.maxY {
+                (start + y * canvas.width + r.x).update(repeating: 255, count: r.width)
+            }
+        }
     }
     public static func all(_ canvas: IntSize) -> Selection { Selection(rect: IntRect(size: canvas), canvas: canvas) }
 
@@ -94,13 +103,55 @@ public struct Selection: Sendable, Equatable {
 
     public mutating func combine(_ other: Selection, mode: SelectionMode) {
         precondition(other.size == size)
-        switch mode {
-        case .replace: mask = other.mask
-        case .add: for i in mask.data.indices { mask.data[i] = max(mask.data[i], other.mask.data[i]) }
-        case .subtract: for i in mask.data.indices { mask.data[i] = UInt8(Int(mask.data[i]) * (255 - Int(other.mask.data[i])) / 255) }
-        case .intersect: for i in mask.data.indices { mask.data[i] = UInt8(Int(mask.data[i]) * Int(other.mask.data[i]) / 255) }
+        revision = Revision.next()
+        if mode == .replace || (mode == .add && isEmpty) {
+            mask = other.mask
+            bounds = other.bounds
+            return
         }
-        bounds = mask.nonZeroBounds(); revision = Revision.next()
+        guard let old = bounds else { return }
+        let incoming = other.bounds ?? .zero
+        let region = mode == .add ? incoming : old.intersection(incoming)
+        // Intersection must clear the part of the old selection outside the overlap.
+        // Start from zero there instead of visiting each discarded pixel.
+        let width = size.width
+        if mode == .intersect {
+            var result = GrayBuffer(size: size)
+            if !region.isEmpty {
+                result.data.withUnsafeMutableBufferPointer { dest in
+                    mask.data.withUnsafeBufferPointer { a in
+                        other.mask.data.withUnsafeBufferPointer { b in
+                            for y in region.minY..<region.maxY {
+                                for i in (y * width + region.minX)..<(y * width + region.maxX) {
+                                    dest[i] = UInt8(Int(a[i]) * Int(b[i]) / 255)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            mask = result
+            bounds = mask.nonZeroBounds(in: region)
+            return
+        }
+        guard !region.isEmpty else { return }
+        mask.data.withUnsafeMutableBufferPointer { dest in
+            other.mask.data.withUnsafeBufferPointer { source in
+                for y in region.minY..<region.maxY {
+                    let row = (y * width + region.minX)..<(y * width + region.maxX)
+                    if mode == .add {
+                        for i in row { dest[i] = max(dest[i], source[i]) }
+                    } else {
+                        for i in row { dest[i] = UInt8(Int(dest[i]) * (255 - Int(source[i])) / 255) }
+                    }
+                }
+            }
+        }
+        if mode == .add {
+            bounds = old.union(incoming)
+        } else if region.minX == old.minX || region.minY == old.minY || region.maxX == old.maxX || region.maxY == old.maxY {
+            bounds = mask.nonZeroBounds(in: old)
+        }
     }
 
     public func inverted() -> Selection { Selection(mask: mask.inverted()) }

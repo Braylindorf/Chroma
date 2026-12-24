@@ -160,16 +160,22 @@ enum PSDPatterns {
             return try fields(effect.fill, layout: layout, overlay: true)
         }
 
+        /// Whether a Pattern Fill layer gets a descriptor. The writer stores the others as pixels.
+        static func keepsEditable(_ fill: PatternFill, mode: ColorMode) -> Bool {
+            let forward = fill.inverse.inverse
+            let x = forward.columns.0, y = forward.columns.1
+            return !fill.hasFiniteDomain && (mode == .rgb || mode == .grayscale)
+                && (0.01...10).contains(simd_length(x)) && simd_length(y - SIMD2(-x.y, x.x)) < 1e-8
+                && fill.pattern.rgba16 == nil && fill.pattern.rgba32f == nil
+        }
+
         private mutating func fields(_ fill: PatternFill, layout: PSDColorLayout, overlay: Bool) throws -> [PSDEffects.Entry]? {
             guard fill.isValid else { throw IOError.writeFailed("invalid pattern fill") }
             let tile = fill.pattern
-            let mode = layout.mode
-            guard !fill.hasFiniteDomain, mode == .rgb || mode == .grayscale || (overlay && mode == .lab) else { return nil }
-            let forward = fill.inverse.inverse
-            let x = forward.columns.0, y = forward.columns.1
+            guard overlay ? !fill.hasFiniteDomain && [.rgb, .grayscale, .lab].contains(layout.mode)
+                    : Self.keepsEditable(fill, mode: layout.mode) else { return nil }
+            let x = fill.inverse.inverse.columns.0
             let scale = simd_length(x)
-            let representsAffine = (0.01...10).contains(scale) && simd_length(y - SIMD2(-x.y, x.x)) < 1e-8
-            guard overlay || (representsAffine && tile.rgba16 == nil && tile.rgba32f == nil) else { return nil }
             let id: String
             if let existing = ids[fill.storage] {
                 id = existing

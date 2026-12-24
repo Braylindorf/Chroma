@@ -272,6 +272,23 @@ import Testing
         }
     }
 
+    @Test func groupDisclosureKeepsPerspectiveCropFrameAndSubmittedJob() throws {
+        let group = Layer.group("Folder")
+        let size = IntSize(width: 320, height: 240)
+        let session = makeSession(.perspectiveCrop, document: Document(size: size, layers: [layer(.rgba8), group]))
+        gesture(session, from: at(8, 8), to: at(64, 48))
+        session.setGroupDisclosure(group.id, expanded: false)
+        try #require(session.document.size == size && session.activeTool.hasPendingState)
+        try #require(session.activeTool.keyDown(.return, modifiers: [], session))
+        try #require(session.activeTool.hasPendingState)
+        session.setGroupDisclosure(group.id, expanded: true)
+        session.endPendingToolEdits()
+        #expect(session.document.size == IntSize(width: 56, height: 40))
+        #expect(session.history.entries.count == 2)
+        session.undo()
+        #expect(session.document.size == size)
+    }
+
     private func makeSession(_ id: ToolID, document: Document) -> EditorSession {
         let session = EditorSession(document: document, name: id.displayName, app: AppModel())
         session.viewport.zoom = 2

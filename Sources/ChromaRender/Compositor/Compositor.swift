@@ -112,15 +112,19 @@ public final class Compositor: @unchecked Sendable {
     func renderProgressive(_ document: Document, dirty: IntRect?, target: CanvasTarget,
                            refinement: CanvasRefinement) throws -> (texture: any MTLTexture, isFinal: Bool) {
         if document.colorMode == .cmyk { return (try renderInks(document, target: target, forCanvas: true), true) }
-        return try viewportComposite.renderFrame(document, target: target, dirty: dirty, compositor: self,
-                                          pyramid: pyramid, refinement: refinement)
+        return try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.viewportComposite.renderFrame(document, target: target, dirty: dirty, compositor: self,
+                                                   pyramid: self.pyramid, refinement: refinement)
+        }
     }
 
     func renderForDisplay(_ document: Document, dirty: IntRect?, target: CanvasTarget,
                           coarseBootstrap: Bool = false, transform: TransformPreview? = nil) throws -> any MTLTexture {
         if document.colorMode == .cmyk { return try renderInks(document, target: target, forCanvas: true) }
-        return try viewportComposite.render(document, target: target, dirty: dirty, compositor: self,
-                                     pyramid: pyramid, coarseBootstrap: coarseBootstrap, transform: transform)
+        return try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.viewportComposite.render(document, target: target, dirty: dirty, compositor: self,
+                                              pyramid: self.pyramid, coarseBootstrap: coarseBootstrap, transform: transform)
+        }
     }
 
     func renderForDisplay(_ document: Document, dirty: IntRect?) throws -> any MTLTexture {
@@ -156,6 +160,12 @@ public final class Compositor: @unchecked Sendable {
     }
 
     private func render(_ document: Document, dirty: IntRect?, target next: DisplayTarget) throws -> any MTLTexture {
+        try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.renderStack(document, dirty: dirty, target: next)
+        }
+    }
+
+    private func renderStack(_ document: Document, dirty: IntRect?, target next: DisplayTarget) throws -> any MTLTexture {
         let bounds = next.region
         let limit = Self.textureLimit
         guard !bounds.isEmpty, !next.size.isEmpty, next.size.width <= limit, next.size.height <= limit else {

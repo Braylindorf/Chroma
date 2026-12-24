@@ -6,6 +6,88 @@ import Testing
 
 @MainActor
 @Suite struct PaintAreaTests {
+    @Test(arguments: [IntSize(width: 1, height: 65_536), IntSize(width: 65_536, height: 1),
+                      IntSize(width: 256, height: 256), IntSize(width: 259, height: 263)])
+    func bucketClipsCoverageToTheFillArea(size: IntSize) {
+        let area = IntRect(origin: IntPoint(x: 17, y: 21), size: size)
+        let flood = FloodFill(area: area, selection: nil, seed: area.origin, tolerance: 0)
+        let mask = flood.coverage(contiguous: false, antialias: false) { _, _ in 0 }
+        #expect(mask.bounds == IntRect(size: size))
+        #expect(mask.storedBytes == area.area)
+        #expect((0..<size.height).allSatisfy { y in (0..<size.width).allSatisfy { x in mask[x, y] == 255 } })
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba32f])
+    func bucketLimitsCoverageToTheReachedIsland(format: PixelFormat) throws {
+        let size = IntSize(width: 8192, height: 8192)
+        let island = IntRect(x: 510, y: 510, width: 16, height: 16)
+        let layer = Layer.pixels("Island", buffer: PixelBuffer(width: 16, height: 16, fill: .white),
+                                 at: island.origin, format: format)
+        let raster = try #require(layer.raster)
+        let flood = FloodFill(area: IntRect(size: size), selection: nil, seed: island.origin, tolerance: 0)
+        let coverage = flood.coverage(from: .raster(raster), contiguous: true, antialias: true)
+        #expect(coverage.bounds == island)
+        #expect(coverage.tileCount == 4)
+        let ctx = MockToolContext(Document(size: size, pixelFormat: format, layers: [layer]))
+        let bucket = try #require(PaintTools.make(.paintBucket))
+        click(bucket, paintEvent(510, 510), ctx)
+        #expect(ctx.dirty == [island])
+        #expect(ctx.document.activeLayer?.raster?.surface.tiles.count == 1)
+        #expect(ctx.color(525, 525) == .black)
+    }
+
+    /// The flood keeps the last tile it read, so check it against single lookups where tiles meet, repeat and are missing.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f], [true, false])
+    func bucketMatchesSinglePixelLookupsAcrossTiles(format: PixelFormat, contiguous: Bool) throws {
+        let levels: [Float] = [0.2, 0.2, 0.4, 0.52, 1]
+        var state: UInt32 = 7
+        var source = PixelBuffer(width: 300, height: 290)
+        for y in 0..<source.height {
+            for x in 0..<source.width {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                source.setPixel(x, y, RGBA(white: levels[Int(state >> 16) % levels.count]).premultiplied)
+            }
+        }
+        let raster = try #require(Layer.pixels("Source", buffer: source, at: IntPoint(x: -37, y: 241), format: format).raster)
+        let area = IntRect(x: -60, y: 200, width: 700, height: 350)
+        var selection = GrayBuffer(width: 640, height: 550, value: 255)
+        for y in 0..<550 { selection[100, y] = y.isMultiple(of: 9) ? 255 : 0 }
+        let canvas = area.intersection(selection.bounds)
+        for seed in [IntPoint(x: 40, y: 300), IntPoint(x: 600, y: 210)] {
+            let flood = FloodFill(area: canvas, selection: selection, seed: seed, tolerance: 0.3)
+            let single = PaintImage.raster(raster)
+            func sample(_ x: Int, _ y: Int) -> SIMD4<Float> {
+                let pixel = single.pixel(x, y)
+                return format == .rgba8 ? SIMD4<Float>(SIMD4<Float16>(pixel)) : pixel
+            }
+            let reference = sample(seed.x, seed.y)
+            let expected = flood.coverage(contiguous: contiguous, antialias: true) { x, y in
+                if let words = raster.exact16Pixel(at: IntPoint(x: x + canvas.x, y: y + canvas.y)),
+                   let start = raster.exact16Pixel(at: seed) {
+                    return ColorMatch.distance(ColorMatch.associatedCodes(words), ColorMatch.associatedCodes(start))
+                }
+                return ColorMatch.distance(sample(x + canvas.x, y + canvas.y), reference)
+            }
+            let actual = flood.coverage(from: single, contiguous: contiguous, antialias: true)
+            #expect(actual.bounds == expected.bounds && !actual.bounds.isEmpty)
+            #expect(actual.tileCount == expected.tileCount)
+            let same = (0..<canvas.height).allSatisfy { y in (0..<canvas.width).allSatisfy { actual[$0, y] == expected[$0, y] } }
+            #expect(same)
+        }
+    }
+
+    @Test func bucketSamplesEachPixelOnce() {
+        let flood = FloodFill(area: IntRect(x: 0, y: 0, width: 300, height: 40), selection: nil,
+                              seed: .zero, tolerance: 0)
+        var samples = 0
+        let mask = flood.coverage(contiguous: true, antialias: true) { x, y in
+            samples += 1
+            return x % 3 == 1 && y % 3 == 1 ? 1 : 0
+        }
+        #expect(samples == 300 * 40)
+        #expect(mask[1, 1] == 0 && mask[2, 1] == 255)
+    }
+
     @Test func bucketToleranceContiguousAndGlobal() throws {
         var source = PixelBuffer(width: 9, height: 3, fill: .white)
         for y in 0..<3 {
@@ -114,6 +196,29 @@ import Testing
         tool.mouseUp(paintEvent(20.5, 12.5), ctx)
         #expect(ctx.actions == ["Gradient Tool"])
         #expect(tool.overlay(ctx).isEmpty)
+    }
+
+    /// A click, or a drag back to its start, has no axis to paint along.
+    @Test(arguments: [false, true])
+    func gradientWithoutLengthDrawsNothing(draggedBack: Bool) throws {
+        for style in GradientStyle.allCases {
+            let ctx = MockToolContext(width: 24, height: 16, background: paintBlue)
+            ctx.foregroundColor = paintRed
+            ctx.options.paint.gradientStyle = style
+            let before = ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version)
+            let tool = try #require(PaintTools.make(.gradient))
+            tool.mouseDown(paintEvent(8.5, 8.5), ctx)
+            if draggedBack {
+                tool.mouseDragged(paintEvent(16.5, 8.5), ctx)
+                #expect(ctx.color(8, 8) != paintBlue)
+                tool.mouseDragged(paintEvent(8.5, 8.5), ctx)
+            }
+            tool.mouseUp(paintEvent(8.5, 8.5), ctx)
+            #expect(ctx.actions.isEmpty)
+            #expect(!tool.hasPendingState)
+            for (x, y) in [(1, 1), (8, 8), (20, 12)] { #expect(ctx.color(x, y) == paintBlue) }
+            if !draggedBack { #expect(ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version) == before) }
+        }
     }
 
     @Test func gradientPreviewResetsBaseAndShiftConstrainsAngle() throws {
@@ -247,7 +352,7 @@ import Testing
         #expect(ctx.foregroundColor == paintBlue)
         #expect(tool.keyDown(.escape, modifiers: [], ctx))
         #expect(abs(ctx.foregroundColor.r - 1 / 9) < 0.0001)
-        #expect(ctx.composites == 1)
+        #expect(ctx.composites == 0 && ctx.compositeSamples == 1, "it reads only the sample square")
         #expect(ctx.actions.isEmpty)
     }
 

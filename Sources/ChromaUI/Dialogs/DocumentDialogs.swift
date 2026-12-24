@@ -3,7 +3,7 @@ import ChromaCore
 import ChromaTools
 import SwiftUI
 
-let maxDocumentSide = 300_000.0
+let maxDocumentSide = Double(ImageOps.maximumSide)
 
 /// A width or height field shown in `unit`, stored in pixels.
 private struct SizeField: View {
@@ -31,7 +31,8 @@ private func unitPicker(_ selection: Binding<LengthUnit>, allowPercent: Bool) ->
 // MARK: - New Document (see NewDocumentDialog.swift)
 
 func memory(_ w: Int, _ h: Int, format: PixelFormat) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(w) * Int64(h) * Int64(format.bytesPerPixel), countStyle: .memory)
+    // Shown for a size being refused too, which can be past what an integer holds.
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: UInt64(min(Double(w) * Double(h) * Double(format.bytesPerPixel), 0x1p63))), countStyle: .memory)
 }
 
 // MARK: - Image Size
@@ -46,12 +47,15 @@ struct ImageSizeDialog: View {
     @State private var constrain = true
     @State private var resample = true
     @State private var interpolation: Interpolation = .bicubic
+    @State private var scaling = ResolutionScaling()
     @State private var loaded = false
 
     var body: some View {
         let doc = session.snapshot
         let ow = Double(doc.size.width), oh = Double(doc.size.height)
-        DialogFrame(title: "Image Size", width: 420, onOK: ok, onCancel: { close() }) {
+        let size = resample ? IntSize(width: Int(width), height: Int(height)) : doc.size
+        let invalid = loaded ? DocumentSizeLimit.reason(size, in: doc) : nil
+        DialogFrame(title: "Image Size", okDisabledReason: invalid, width: 420, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 FactRow(label: "Current", value: "\(doc.size.width) × \(doc.size.height) px · \(NumberText.format(doc.resolution, precision: 2)) ppi")
                 Grid(alignment: .leading, horizontalSpacing: Theme.space3, verticalSpacing: Theme.space2) {
@@ -72,8 +76,8 @@ struct ImageSizeDialog: View {
                     GridRow {
                         LabeledNumberField(label: "Resolution", value: Binding(get: { resolution }, set: { r in
                             // With resampling, physical units keep their print size; otherwise pixels stay.
-                            if resample && unit.isPhysical {
-                                width = max(1, (width * r / resolution).rounded()); height = max(1, (height * r / resolution).rounded())
+                            if resample {
+                                (width, height) = scaling.size(width, height, from: resolution, to: r, unit: unit) { max(1, $0.rounded()) }
                             }
                             resolution = r
                         }), range: 1...10000, precision: 2, unit: "ppi", width: 110)
@@ -95,6 +99,7 @@ struct ImageSizeDialog: View {
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                     .disabled(because: resample ? nil : "Turn on Resample to choose a method.")
                 }
+                if let invalid { InlineError(text: invalid) }
                 FactRow(label: "New size", value: "\(Int(width)) × \(Int(height)) px · \(memory(Int(width), Int(height), format: doc.pixelFormat))")
             }
         }
@@ -132,7 +137,8 @@ struct CanvasSizeDialog: View {
         let doc = session.snapshot
         let ow = Double(doc.size.width), oh = Double(doc.size.height)
         let newW = relative ? ow + width : width, newH = relative ? oh + height : height
-        let invalid = newW < 1 || newH < 1 ? "The canvas must be at least 1 pixel each way." : nil
+        let invalid = newW < 1 || newH < 1 ? "The canvas must be at least 1 pixel each way."
+            : DocumentSizeLimit.reason(IntSize(width: Int(newW), height: Int(newH)), in: doc)
         DialogFrame(title: "Canvas Size", okDisabledReason: invalid, width: 440, onOK: ok, onCancel: { close() }) {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 FactRow(label: "Current", value: "\(doc.size.width) × \(doc.size.height) px")

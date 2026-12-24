@@ -20,7 +20,8 @@ enum PSDEffects {
     ]
     private static let strokePositions: [StrokeAlignment: String] = [.inside: "InsF", .center: "CtrF", .outside: "OutF"]
 
-    static func read(_ source: inout ByteReader, patterns: PSDPatterns.Reader = .init(), gray: GrayWorkingSpace? = nil) throws -> LayerStyle {
+    static func read(_ source: inout ByteReader, patterns: PSDPatterns.Reader = .init(), gray: GrayWorkingSpace? = nil,
+                     onLoss: () -> Void = {}) throws -> LayerStyle {
         guard try source.u32() == 0 else { throw IOError.corrupt("unsupported PSD effects version") }
         let root = try PSDDescriptor.readVersioned(&source)
         var style = LayerStyle()
@@ -30,8 +31,16 @@ enum PSDEffects {
         func length(_ descriptor: PSDDescriptor, _ key: String, fallback: Double) -> Double {
             clamp((descriptor.pixels(key) ?? fallback) * scale, 0, 300_000)
         }
+        // LayerStyle has one slot per effect. Keep the first editable instance, but protect
+        // the source when rewriting it would drop other instances or unsupported effects.
+        var remaining = root.itemCounts
+        for key in ["Scl ", "masterFXSwitch", "numModifyingFX"] { remaining[key] = nil }
         func effect(_ key: String, multi: String? = nil) -> PSDDescriptor? {
+            let single = remaining.removeValue(forKey: key) ?? 0
+            let multiple = multi.flatMap { remaining.removeValue(forKey: $0) } ?? 0
+            guard single + multiple > 0 else { return nil }
             let descriptor = multi.flatMap { root.objects($0).first } ?? root.objects(key).first ?? root.object(key)
+            if single + multiple > 1 || descriptor == nil { onLoss() }
             return descriptor?.boolean("present") == false ? nil : descriptor
         }
 
@@ -80,6 +89,7 @@ enum PSDEffects {
             style.innerGlow = fx
         }
         if let d = effect("ebbl") {
+            if d.boolean("useTexture") == true || d.boolean("useShape") == true { onLoss() }
             var fx = BevelEmbossEffect()
             fx.isEnabled = d.boolean("enab") ?? fx.isEnabled
             fx.style = choice(d.enumeration("bvlS"), from: bevelStyles) ?? fx.style
@@ -119,7 +129,8 @@ enum PSDEffects {
             readColor(d, into: &fx)
             style.colorOverlay = fx
         }
-        if let d = effect("GrFl", multi: "gradientFillMulti"), let gradient = d.gradient {
+        let gradientEffect = effect("GrFl", multi: "gradientFillMulti")
+        if let d = gradientEffect, let gradient = d.gradient {
             var fx = GradientOverlayEffect()
             readPaint(d, into: &fx)
             fx.gradient = gradient
@@ -131,13 +142,14 @@ enum PSDEffects {
             fx.dither = d.boolean("Dthr") ?? fx.dither
             style.gradientOverlay = fx
         }
-        if let d = effect("patternFill", multi: "patternFillMulti"),
-           let fill = patterns.fill(d, gray: gray) {
+        let patternEffect = effect("patternFill", multi: "patternFillMulti")
+        if let d = patternEffect, let fill = patterns.fill(d, gray: gray) {
             var fx = PatternOverlayEffect(fill: fill)
             readPaint(d, into: &fx)
             if fx.isValid { style.patternOverlay = fx }
         }
-        if let d = effect("FrFX", multi: "frameFXMulti"), d.enumeration("PntT") != "Ptrn" {
+        let strokeEffect = effect("FrFX", multi: "frameFXMulti")
+        if let d = strokeEffect, d.enumeration("PntT") != "Ptrn" {
             var fx = StrokeEffect()
             readPaint(d, into: &fx)
             readColor(d, into: &fx)
@@ -147,6 +159,10 @@ enum PSDEffects {
             fx.gradientStyle = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.gradientStyle
             fx.gradientAngle = d.angle("Angl") ?? fx.gradientAngle
             if d.enumeration("PntT") != "GrFl" || fx.gradient != nil { style.stroke = fx }
+        }
+        if !remaining.isEmpty || (gradientEffect != nil && style.gradientOverlay == nil)
+            || (patternEffect != nil && style.patternOverlay == nil) || (strokeEffect != nil && style.stroke == nil) {
+            onLoss()
         }
         return style
     }

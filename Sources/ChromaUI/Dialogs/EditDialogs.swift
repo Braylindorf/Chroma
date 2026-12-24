@@ -118,9 +118,10 @@ struct FillDialog: View {
 
     static func applyInkFill(_ contents: Contents, to session: EditorSession, opacity: Float, preserve: Bool) {
         guard let format = session.document.inkFormat else { return }
-        let target = CanvasGestureInput(tool: .paintBucket, format: format, context: session)
+        // Keep the requested ink, but take the selection only once the preceding gesture has committed.
         let recipe = session.paintInk(format: format, background: contents == .background)
         session.afterPendingToolEdits {
+            let target = CanvasGestureInput(tool: .paintBucket, format: format, context: session)
             let sample: CMYKSample
             switch contents {
             case .foreground, .background: sample = recipe.resolved()
@@ -253,6 +254,7 @@ struct ModifySelectionDialog: View {
     }
 
     private func ok() {
+        session.endPendingToolEdits()
         guard let sel = session.document.selection else { return }
         let a = amount ?? defaultAmount
         let out: Selection = switch kind {
@@ -283,32 +285,34 @@ struct ColorPickerDialog: View {
         let interface = session?.layerRows.document.profile.interface ?? .sRGB
         DialogFrame(title: target == .foreground ? "Foreground Color" : "Background Color", width: 560,
                     onOK: { ok(binding.wrappedValue) }, onCancel: { close() }) {
-            HStack(alignment: .top, spacing: Theme.space4) {
-                HSBPicker(color: binding, showsAlpha: false, squareHeight: 240)
-                    .environment(\.documentColors, interface)
-                    .frame(width: 240)
-                VStack(alignment: .leading, spacing: Theme.space3) {
-                    HStack(alignment: .top, spacing: Theme.space2) {
-                    VStack(spacing: 0) {
-                        Rectangle().fill(interface.opaquePreview(binding.wrappedValue)).frame(height: 36)
-                        Rectangle().fill(interface.opaquePreview(original)).frame(height: 36)
-                            .onTapGesture { color = original }
-                            .help("Click to go back to the current color")
+            HSBDraft(color: binding) { hsb in
+                HStack(alignment: .top, spacing: Theme.space4) {
+                    HSBPicker(hsb: hsb, showsAlpha: false, squareHeight: 240)
+                        .environment(\.documentColors, interface)
+                        .frame(width: 240)
+                    VStack(alignment: .leading, spacing: Theme.space3) {
+                        HStack(alignment: .top, spacing: Theme.space2) {
+                            VStack(spacing: 0) {
+                                Rectangle().fill(interface.opaquePreview(binding.wrappedValue)).frame(height: 36)
+                                Rectangle().fill(interface.opaquePreview(original)).frame(height: 36)
+                                    .onTapGesture { color = original }
+                                    .help("Click to go back to the current color")
+                            }
+                            .frame(width: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).strokeBorder(Theme.lineStrong, lineWidth: 1))
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("New").frame(height: 36)
+                                Text("Current").frame(height: 36)
+                            }
+                            .font(Theme.textLabel).foregroundStyle(Theme.muted)
+                        }
+                        .accessibilityElement()
+                        .accessibilityLabel("New color \(binding.wrappedValue.hex), current color \(original.hex)")
+                        ColorFields(color: binding, hsb: hsb)
+                        Button("Add to Swatches") { app.swatches.append(interface.toSwatch(binding.wrappedValue)) }
+                            .buttonStyle(ChromaButtonStyle())
                     }
-                    .frame(width: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.radiusSmall).strokeBorder(Theme.lineStrong, lineWidth: 1))
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("New").frame(height: 36)
-                        Text("Current").frame(height: 36)
-                    }
-                    .font(Theme.textLabel).foregroundStyle(Theme.muted)
-                    }
-                    .accessibilityElement()
-                    .accessibilityLabel("New color \(binding.wrappedValue.hex), current color \(original.hex)")
-                    ColorFields(color: binding)
-                    Button("Add to Swatches") { app.swatches.append(interface.toSwatch(binding.wrappedValue)) }
-                        .buttonStyle(ChromaButtonStyle())
                 }
             }
         }

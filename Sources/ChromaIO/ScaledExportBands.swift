@@ -43,17 +43,22 @@ final class ScaledExportBands: CompositeBandSource {
         }
     }
 
-    static func source(_ input: any CompositeBandSource, scale: Double) throws -> any CompositeBandSource {
-        guard scale.isFinite, scale > 0, !input.size.isEmpty,
-              let width = Int(exactly: (Double(input.size.width) * scale).rounded()),
-              let height = Int(exactly: (Double(input.size.height) * scale).rounded()) else {
+    static func outputSize(_ input: IntSize, scale: Double) throws -> IntSize {
+        guard scale.isFinite, scale > 0, !input.isEmpty,
+              let width = Int(exactly: (Double(input.width) * scale).rounded()),
+              let height = Int(exactly: (Double(input.height) * scale).rounded()) else {
             throw IOError.writeFailed("invalid export dimensions or scale")
         }
         let size = IntSize(width: max(1, width), height: max(1, height))
-        if size == input.size { return input }
-        guard max(size.width, size.height, input.size.width, input.size.height) <= 300_000 else {
+        guard size == input || max(size.width, size.height, input.width, input.height) <= 300_000 else {
             throw IOError.writeFailed("scaled image exceeds the supported dimensions")
         }
+        return size
+    }
+
+    static func source(_ input: any CompositeBandSource, scale: Double) throws -> any CompositeBandSource {
+        let size = try outputSize(input.size, scale: scale)
+        if size == input.size { return input }
         return ScaledExportBands(input, size: size)
     }
 

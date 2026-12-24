@@ -16,11 +16,13 @@ final class Exact16CompositeSamples: Sendable {
     }
 
     private let bounds: IntRect
+    private let capacity: Int
     private let sample: ContentAwareSampler
     private let cache = Mutex(Cache())
 
-    init(bounds: IntRect, sample: @escaping ContentAwareSampler) {
+    init(bounds: IntRect, capacity: Int = 8, sample: @escaping ContentAwareSampler) {
         self.bounds = bounds
+        self.capacity = max(1, capacity)
         self.sample = sample
     }
 
@@ -69,7 +71,7 @@ final class Exact16CompositeSamples: Sendable {
                     cache.failed = true
                     return nil
                 }
-                if cache.tiles.count == 8, let oldest = cache.tiles.min(by: { $0.value.access < $1.value.access }) {
+                if cache.tiles.count == capacity, let oldest = cache.tiles.min(by: { $0.value.access < $1.value.access }) {
                     cache.tiles[oldest.key] = nil
                 }
                 let pixels = ContentAwarePixels(rect: rect, values: result)

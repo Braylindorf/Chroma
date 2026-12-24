@@ -5,6 +5,37 @@ import Metal
 import Testing
 
 @Suite struct ImageOpsTests {
+    @Test func canvasGrowthStopsAtTheDocumentSideLimit() throws {
+        let large = Document(size: IntSize(width: 220_000, height: 220_000), background: nil)
+        let turn = CanvasRotation.arbitrary(degrees: 45)
+        #expect(throws: ImageOps.CanvasSizeError.self) { try ImageOps.rotatingCanvas(large, turn) }
+        #expect(ImageOps.rotateCanvas(large, turn).size == large.size)
+
+        let doc = Document(size: IntSize(width: 12, height: 3), background: nil)
+        let wide = IntRect(x: -4, y: 0, width: 300_001, height: 3)
+        #expect(ImageOps.crop(doc, to: wide).size == doc.size)
+        #expect(throws: ImageOps.CanvasSizeError.self) {
+            try ImageOps.commitCrop(doc, rotation: (.identity, doc.size, true), rect: wide,
+                                    aspect: 1, output: CropOutput(), deletePixels: true, interpolation: .bilinear)
+        }
+        let limit = IntRect(x: 0, y: 0, width: 300_000, height: 3)
+        let cropped = ImageOps.crop(doc, to: limit)
+        #expect(cropped.size == limit.size)
+        #expect(ImageOps.rotateCanvas(cropped, .clockwise90).size.height == 300_000)
+    }
+
+    @Test func canvasSizeCanKeepOrReduceAnOversizedSideButCannotExtendIt() {
+        let original = IntSize(width: 300_004, height: 2)
+        let doc = Document(size: original, background: nil)
+        for width in [300_004, 300_002] {
+            let target = IntSize(width: width, height: 1)
+            #expect(ImageOps.resizeCanvas(doc, to: target, anchor: .topLeft, fill: nil).size == target)
+        }
+        let wider = IntSize(width: 300_005, height: 2)
+        let refused = ImageOps.resizeCanvas(doc, to: wider, anchor: .topLeft, fill: .white)
+        #expect(refused.size == original && refused.layers.count == doc.layers.count)
+    }
+
     @Test func perspectiveCropClipsOffsetMaskEquallyAtBothDepths() throws {
         let canvas = IntSize(width: 112, height: 104)
         let output = IntSize(width: 61, height: 52)

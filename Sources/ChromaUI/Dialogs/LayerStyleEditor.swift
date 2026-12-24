@@ -138,6 +138,7 @@ final class LayerStyleEditor {
 
     private func push() {
         guard !ended, let session, layerExists else { return }
+        session.revertDialogEdits = { [weak self] in self?.cancel() }
         let s = preview ? style : (originalStyle ?? LayerStyle())
         let l = preview ? light : originalLight
         let b = preview ? blending : originalBlending

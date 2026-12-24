@@ -453,13 +453,13 @@ import Testing
         let app = app(library)
         library.settings.setProfileID("rgb.1998", for: .rgb)
         var untagged = Document(size: IntSize(width: 4, height: 4), workingProfile: .system(.sRGB, origin: .assumed), background: .white)
-        let assumed = app.assumingColorSettings(untagged)
+        let assumed = app.assumedProfiles.applied(to: untagged)
         #expect(assumed.colorProfile.digest == library.option("rgb.1998")?.digest)
         #expect(assumed.colorProfile.origin == .assumed)
         #expect(assumed.layers[0].raster?.pixel(atDocument: .zero) == untagged.layers[0].raster?.pixel(atDocument: .zero))
         // A file that embedded sRGB keeps it.
         untagged.colorProfile = .system(.sRGB, origin: .embedded)
-        #expect(app.assumingColorSettings(untagged).colorProfile.digest == WorkingColorProfile.sRGB.digest)
+        #expect(app.assumedProfiles.applied(to: untagged).colorProfile.digest == WorkingColorProfile.sRGB.digest)
         #expect(DocumentProfileFacts(assumed).note?.hasPrefix("Assumed") == true)
         #expect(DocumentProfileFacts(assumed).label.hasSuffix("(assumed)"))
     }

@@ -26,6 +26,8 @@ public final class EditorSession: Identifiable, ToolContext {
     public let id = UUID()
     public var displayName: String
     public var fileURL: URL?
+    /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
+    var requiresSaveAs = false
     /// Unsaved changes since the last save/open (undoing back to the saved state clears it). Stored and
     /// written only when it flips, so the window's edited dot doesn't re-render on every commit.
     public private(set) var isDirty = false
@@ -33,6 +35,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var savedHistoryEntryID: UUID? { didSet { historyDidChange() } }
     /// True while a save runs in the background.
     public internal(set) var isSaving = false
+    /// What the person agreed to lose by saving this document as PSD. It lasts as long as the session.
+    @ObservationIgnored var acceptedPSDLosses: Set<PSDSaveLoss> = []
     /// True while the document's print or page setup panel is open and while its pages are drawn.
     var isPrinting = false
     /// Paper, printer and scale from this document's last print or page setup. They last as long as the session.
@@ -135,6 +139,9 @@ public final class EditorSession: Identifiable, ToolContext {
     /// Boards (nil: the next new one) whose size menu was set to Custom. The options bar and Properties both show it.
     var customSizedArtboards: Set<LayerID?> = []
     private var presentedDialog: DialogRequest?
+    /// Takes back what the dialog on screen changed live in the document. The dialog sets it with its first live edit, and
+    /// `activeDialog` calls it once as that dialog goes away. It does nothing after the dialog's own OK or Cancel.
+    @ObservationIgnored var revertDialogEdits: (() -> Void)?
     @ObservationIgnored private(set) var pickerInk: PaintInk?
     /// A new document's flat background, shown by the canvas until its first frame reaches the screen.
     @ObservationIgnored var openingFill: CGColor?
@@ -157,6 +164,9 @@ public final class EditorSession: Identifiable, ToolContext {
                 // SwiftUI may not call `onDisappear` for the content of a closed sheet, and never before its closing animation ends.
                 selectionPreview = nil
                 endPreviewIfNeeded()
+                let revert = revertDialogEdits
+                revertDialogEdits = nil
+                revert?()
             }
             presentedDialog = newValue
         }
@@ -262,6 +272,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored private var toolCache: [ToolID: any Tool] = [:]
     /// True while `endPendingToolEdits` runs, so a tool committing through the session can't re-enter it.
     @ObservationIgnored private var isEndingPendingToolEdits = false
+    /// The header can have a live Opacity or Fill edit while the next command starts.
+    @ObservationIgnored weak var editingLayerHeader: LayersHeaderController?
     /// Layers-panel row models, refreshed on every structural change (O(layers), diffed per row).
     @ObservationIgnored public let layerRows = LayerRowsModel()
     /// Paths-panel rows and summary (`PathRowsModel.swift`), refreshed with `layerRows`.
@@ -633,6 +645,7 @@ public final class EditorSession: Identifiable, ToolContext {
         guard !isEndingPendingToolEdits else { return }
         isEndingPendingToolEdits = true
         defer { isEndingPendingToolEdits = false }
+        editingLayerHeader?.finishEdit()
         var removed = layers
         func includeChildren(of layer: Layer) {
             for child in layer.children ?? [] where removed.insert(child.id).inserted { includeChildren(of: child) }
@@ -654,19 +667,23 @@ public final class EditorSession: Identifiable, ToolContext {
     }
 
     /// Before undo, redo and history jumps: paint that finished on mouse-up commits (so the same undo
-    /// reverts it); anything else pending belongs to the current history state and is cancelled.
+    /// reverts it), and so do color matches (`SelectionTools.finishMatchesForHistory`); anything else pending belongs to
+    /// the current history state and is cancelled.
     /// Returns true when the active tool had a live edit, which undo consumes.
     @discardableResult
-    private func cancelPendingToolEditsForHistory() -> Bool {
+    private func cancelPendingToolEditsForHistory(undoing: Bool = false) -> Bool {
         guard !isEndingPendingToolEdits else { return false }
         isEndingPendingToolEdits = true
         defer { isEndingPendingToolEdits = false }
+        editingLayerHeader?.finishEdit()
         for tool in toolCache.values { tool.resolvePendingPaint(self, includeInProgress: false) }
+        SelectionTools.finishMatchesForHistory(in: self, undoing: undoing)
         // Select ▸ Subject runs Object Selection's analysis while another tool is active; undo consumes it too.
         let cancelledAnalysis = SelectionTools.cancelObjectAnalysis(in: self)
+        let cancelledMatch = SelectionTools.cancelMatch(in: self)
         let cancelledFill = ContentAwareTools.cancelFill(in: self)
         if isTransferringImage { cancelInkConversion() }
-        var cancelledActive = cancelledAnalysis || cancelledFill || isTransferringImage
+        var cancelledActive = cancelledAnalysis || cancelledMatch || cancelledFill || isTransferringImage
         for (id, tool) in toolCache where tool.hasPendingState {
             tool.cancelPending(self)
             if id == app.activeToolID { cancelledActive = true }
@@ -709,15 +726,31 @@ public final class EditorSession: Identifiable, ToolContext {
         structureDidChange(pixels: false)
     }
 
+    /// These tools finish released edits when deactivated, so only the active one can be waiting.
+    var releasedSelectionTool: (any QueuedSelectionTool)? {
+        guard let tool = toolCache[activeToolID] as? any QueuedSelectionTool, tool.hasReleasedSelection else { return nil }
+        return tool
+    }
+
     func setGroupDisclosure(_ id: LayerID, expanded: Bool) {
         pendingTool(for: .artboard)?.cancelPending(self)
+        // Settle submitted paint before changing the structure revision. Leave live crop frames alone.
+        for tool in toolCache.values where tool.hasPendingState {
+            PaintTools.finishSubmittedPaint(tool, in: self)
+        }
+        SelectionTools.finishMatches(in: self)
+        // Disclosure changes the structure revision that queued selections check before publishing.
+        releasedSelectionTool?.resolvePendingBeforeCommand(removing: [], self)
+        SelectionTools.finishSubmittedCrop(in: self)
         func update(_ doc: inout Document) {
             doc.updateLayer(id) { layer in
                 if case .group(var group) = layer.content { group.isExpanded = expanded; layer.content = .group(group) }
             }
         }
+        let previous = documentRevision
         update(&document)
         update(&committedDocument)
+        PaintTools.groupDisclosureDidChange(from: previous, in: self)
         structureDidChange(pixels: false)
     }
 
@@ -742,6 +775,8 @@ public final class EditorSession: Identifiable, ToolContext {
     /// Bumps revisions after a structural change and keeps `paintTarget` valid for the active layer.
     private func structureDidChange(pixels: Bool = true) {
         structureRevision += 1
+        // A resize, crop or history jump can leave the remembered mask on a different canvas.
+        if let lastSelection, lastSelection.size != document.size { self.lastSelection = nil }
         defer {
             layerRows.update(from: document, paintTarget: paintTarget)
             pathRows.update(from: document)
@@ -767,7 +802,7 @@ public final class EditorSession: Identifiable, ToolContext {
 
     public func undo() {
         endPreviewIfNeeded()
-        if cancelPendingToolEditsForHistory() { return }
+        if cancelPendingToolEditsForHistory(undoing: true) { return }
         guard let d = history.undo() else { return }
         restore(d)
     }
@@ -858,9 +893,7 @@ public final class EditorSession: Identifiable, ToolContext {
     // MARK: Saving
 
     public func markSaved(to url: URL) {
-        fileURL = url
-        displayName = url.deletingPathExtension().lastPathComponent
-        markSavedAtCurrentState()
+        markSaved(to: url, at: history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
 
     /// Records that the current history state matches the file on disk (clears `isDirty`).

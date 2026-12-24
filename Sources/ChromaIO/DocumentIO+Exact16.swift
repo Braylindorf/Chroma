@@ -49,7 +49,7 @@ extension DocumentIO {
         let xmpPacket = PhotoMetadataIO.export(document.photoMetadata, options: options)?.xmpPacket
         switch format {
         case .png:
-            try FileIO.atomically(to: url) { output in
+            try FileIO.atomically(to: url, format: .png) { output in
                 try Exact16PNG.write(raster, size: document.size, gray: gray, profile: profile,
                                      resolution: document.resolution, xmpPacket: xmpPacket) {
                     try output.write(contentsOf: $0)

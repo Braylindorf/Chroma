@@ -2,6 +2,8 @@ import ChromaCore
 import Foundation
 
 enum PSDStructure {
+    static let maximumGroupDepth = LayerTreeStack.maximumDepth
+
     static let keys = [
         "pass", "norm", "diss", "dark", "mul ", "idiv", "lbrn", "dkCl",
         "lite", "scrn", "div ", "lddg", "lgCl", "over", "sLit", "hLit", "vLit",
@@ -23,6 +25,35 @@ enum PSDStructure {
             guard let field = Int32(exactly: value) else { throw IOError.writeFailed("PSD layer bounds exceed 32 bits") }
             data.appendBE(field)
         }
+    }
+
+    /// Tests lower this to reach the limits below with small rasters.
+    @TaskLocal static var maximumRasterBytes = FileIO.maximumRasterBytes
+
+    /// The writer and the reader share this limit, so a layer that saves also opens. Layers decode in bands, so
+    /// 32-bit layers may cover as many pixels as 16-bit ones, although they take twice the memory. The merged image
+    /// has the same limit when a file has no layer records, because the document then reopens from it.
+    static func checkLayerRaster(_ size: IntSize, format: PixelFormat) throws {
+        let stride = min(format.bytesPerPixel, PixelBuffer.bytesPerPixel)
+        try checkRaster(size, stride: stride)
+        // Even a single opaque row can retain an entire row of nonuniform tiles.
+        // Use the layer's own bounds, so a sparse document may still have a large canvas.
+        if !size.isEmpty { try RasterIO.checkStorage(size, bytesPerPixel: stride) }
+    }
+
+    /// A mask is contiguous. Decode as few as one row at a time, at the stored depth.
+    @TaskLocal static var maximumMaskBandBytes = 64 << 20
+
+    static func checkMask(_ size: IntSize, depth: Int = 8) throws {
+        try checkRaster(size, stride: 1)
+        guard size.isEmpty || PSDChannels.rowBytes(width: size.width, depth: depth) <= maximumMaskBandBytes else {
+            throw IOError.tooLarge
+        }
+    }
+
+    private static func checkRaster(_ size: IntSize, stride: Int) throws {
+        let bytes = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: stride)
+        guard bytes <= maximumRasterBytes else { throw IOError.tooLarge }
     }
 
     static func alphaByte(_ opacity: Float) -> UInt8 { UInt8((RasterIO.unit(opacity) * 255).rounded()) }
@@ -48,7 +79,9 @@ enum PSDStructure {
                                          "FMsk", "lnk2", "FEid", "FXid", "PxSD", "lnk3", "lnkE"]
             let length = try signature == "8B64" || large && longKeys.contains(key) ? source.u64() : source.u32()
             let block = try source.section(length)
-            try source.skip((alignment - length % alignment) % alignment)
+            // Some writers omit the final padding at the end of the enclosing section.
+            let padding = (alignment - length % alignment) % alignment
+            try source.skip(min(padding, source.remaining))
             return (key, block)
         }
         return nil

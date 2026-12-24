@@ -24,6 +24,17 @@ import Testing
         return (document([right, left, middle]), [left.id, middle.id, right.id])
     }
 
+    @Test func availabilityFindsContentAndLocksInsideDeepGroups() {
+        for locked in [false, true] {
+            var layer = pixels(IntRect(x: 0, y: 0, width: 1, height: 1))
+            if locked { layer.locks.insert(.position) }
+            for _ in 0..<25 { layer = .group("Group", children: [.pixels("Empty"), layer]) }
+            let menu = LayerAlignment.Availability(in: document([layer]))
+            let reason = menu.reason(for: .align(.left), reference: .canvas)
+            #expect(reason == (locked ? "The selected layers have locked positions." : nil))
+        }
+    }
+
     @Test(arguments: LayerAlignment.Anchor.allCases)
     func alignEveryAnchorToLayerUnion(_ anchor: LayerAlignment.Anchor) throws {
         let (doc, ids) = fixture()

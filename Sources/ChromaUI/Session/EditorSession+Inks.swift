@@ -8,8 +8,8 @@ import PrismColorCore
 extension EditorSession {
     func fillInks(_ sample: CMYKSample, opacity: Float = 1, preserveTransparency: Bool = false) {
         guard let format = document.inkFormat else { return }
-        let destination = CanvasGestureInput(tool: .paintBucket, format: format, context: self)
         afterPendingToolEdits {
+            let destination = CanvasGestureInput(tool: .paintBucket, format: format, context: self)
             self.fillInks(sample, destination: destination, opacity: opacity, preserveTransparency: preserveTransparency)
         }
     }
@@ -180,6 +180,7 @@ extension EditorSession {
 extension AppModel {
     @discardableResult
     func createInkDocument(_ spec: NewDocumentSpec, profile: CMYKProfile) throws -> EditorSession {
+        if let reason = DocumentSizeLimit.reason(spec) { throw DocumentSizeLimit.Refusal(errorDescription: reason) }
         let format: CMYKFormat = spec.bitDepth == .sixteen ? .cmyk16 : .cmyk8
         let background: CMYKSample?
         switch spec.background {
@@ -238,8 +239,8 @@ extension EditorSession {
 
     func applyInkAdjustment(_ adjustment: Adjustment) {
         guard allows(.adjustment(adjustment.kind)), let format = document.inkFormat else { return }
-        let destination = CanvasGestureInput(tool: .brush, format: format, context: self)
         afterPendingToolEdits { [self] in
+            let destination = CanvasGestureInput(tool: .brush, format: format, context: self)
             guard destination.isValid(in: document), let id = destination.layer, let layer = document.layer(id),
                   layer.canPaint, layer.inkRaster != nil, destination.target == .pixels
             else { showMessage("Choose an unlocked CMYK pixel layer."); return }

@@ -115,7 +115,7 @@ private struct LayersBottomBarContent: View, Equatable {
             .help(session.inkReason(.layerEffects) ?? (!hasLayer ? "Select a layer to add effects." : "Add a layer style"))
             .accessibilityLabel("Add a layer style")
             Button {
-                if let id = activeID() { session.addMask(id, model.hasSelection ? .revealSelection : .revealAll) }
+                if let id = activeID() { session.addMask(id, .revealSelection) }
             } label: { Image(systemName: "circle.rectangle.filled.pattern.diagonalline") }
                 .buttonStyle(ChromaIconButtonStyle())
                 .accessibilityLabel("Add layer mask")

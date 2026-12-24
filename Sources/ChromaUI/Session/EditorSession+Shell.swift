@@ -119,27 +119,20 @@ public extension EditorSession {
     }
 
     func reselect() {
-        guard let s = lastSelection else { return }
-        setSelection(s, name: "Reselect")
+        endPreviewIfNeeded()
+        // A pending subtraction can supply the very selection being recalled.
+        endPendingToolEdits()
+        guard let selection = lastSelection, selection.size == document.size else { return }
+        setSelection(selection, name: "Reselect")
     }
 
     /// Select ▸ Grow / Similar (uses the Magic Wand tolerance and the merged image).
     func growSelection(similar: Bool) {
         guard allows(.colorSelection) else { return }
         endPendingToolEdits()
-        guard let s = document.selection else { showMessage("Make a selection first."); return }
-        let tol = options.selection.wandTolerance
-        let result: Selection
-        if let source = exactCompositeSource() {
-            do {
-                let raster = try source(document.bounds)
-                result = SelectionOps.match(s, raster: raster, canvas: document.size, tolerance: tol, contiguous: !similar)
-            } catch { showMessage("Couldn’t sample the composite: \(error)"); return }
-        } else {
-            let image = compositeImage()
-            result = similar ? SelectionOps.similar(s, image: image, tolerance: tol) : SelectionOps.grow(s, image: image, tolerance: tol)
-        }
-        setSelection(result, name: similar ? "Similar" : "Grow")
+        guard document.selection != nil else { showMessage("Make a selection first."); return }
+        endPreviewIfNeeded()
+        SelectionTools.matchSelection(similar: similar, in: self)
     }
 
     /// Reads the image Color Range works on, off the main actor.
@@ -324,6 +317,8 @@ public extension EditorSession {
             PathTools.beginTransform(with: activeToolID, mode: mode, in: self)
             return
         }
+        // Grow or Similar can be running with Move already active. Keep an open transform when changing modes.
+        SelectionTools.finishMatches(in: self)
         if let reason = SelectionTools.layerTransformReason(in: document, mode: mode) {
             showMessage(reason)
             return
@@ -381,6 +376,7 @@ public extension EditorSession {
         endPreviewIfNeeded()
         endPendingToolEdits()
         guard let r = document.selection?.bounds else { showMessage("Make a selection first."); return }
+        if let reason = ImageOps.cropSizeRefusal(r.size) { showMessage(reason); return }
         let delete = options.selection.deleteCroppedPixels
         transformDocument("Crop", exactPermutation: true, operation: .crop) { ImageOps.crop($0, to: r, deletePixels: delete) }
         fitOnScreen(animated: false)
@@ -404,12 +400,15 @@ public extension EditorSession {
         case .arbitrary: "Rotate Canvas"
         }
         let interp = options.selection.interpolation
-        transformDocument(name, operation: .rotate) { ImageOps.rotateCanvas($0, rotation, interpolation: interp) }
-        fitOnScreen(animated: false)
+        if mapCanvas(name, operation: .rotate, { try ImageOps.rotatingCanvas($0, rotation, interpolation: interp) }) {
+            fitOnScreen(animated: false)
+        }
     }
 
     func flipCanvas(horizontal: Bool) {
-        transformDocument(horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical", exactPermutation: true) { ImageOps.flipCanvas($0, horizontal: horizontal) }
+        _ = mapCanvas(horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical", exactPermutation: true) {
+            ImageOps.flippingCanvas($0, horizontal: horizontal)
+        }
     }
 
     /// Image ▸ Duplicate: opens a copy in a new window.
@@ -542,8 +541,7 @@ public extension EditorSession {
 
     /// Formats `File ▸ Save` writes in place. Others need Save As.
     var canSaveInPlace: Bool {
-        guard let ext = fileURL?.pathExtension.lowercased() else { return false }
-        return ext == "chroma" || ext == "psd"
+        !requiresSaveAs && fileURL.flatMap(SaveFormat.init(url:)) != nil
     }
 }
 

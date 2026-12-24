@@ -175,11 +175,17 @@ extension TextLayout {
         var positions = [CGPoint](repeating: .zero, count: count)
         CTRunGetGlyphs(run, CFRange(), &glyphs)
         CTRunGetPositions(run, CFRange(), &positions)
-        var identity = CGAffineTransform.identity
         context.saveGState()
         context.concatenate(scale)
-        CTFontDrawGlyphs(CTFontCreateCopyWithAttributes(face, 0, &identity, nil), glyphs, positions, count, context)
+        CTFontDrawGlyphs(unscaled(face), glyphs, positions, count, context)
         context.restoreGState()
+    }
+
+    /// The font without the scale of its letters.
+    private static func unscaled(_ font: CTFont) -> CTFont {
+        guard !CTFontGetMatrix(font).isIdentity else { return font }
+        var identity = CGAffineTransform.identity
+        return CTFontCreateCopyWithAttributes(font, 0, &identity, nil)
     }
 
     /// Where the run's color is in `mixedColors`: 0 for the layer's, else one past its style run.
@@ -221,15 +227,16 @@ extension TextLayout {
             let x1 = span.x(at: min(end, span.range.upperBound), in: ct)
             let x = line.x + min(x0, x1), width = abs(x1 - x0)
             guard width > 0 else { continue }
-            let reduction = Self.reduction(of: attrs)
-            let thickness = max(CTFontGetUnderlineThickness(face), CTFontGetSize(face) / 24 * CTFontGetMatrix(face).d) / reduction
+            // The lines stretch with the letters. Some fonts, such as PingFang on macOS 27.0, give a stretched font other proportions.
+            let plain = Self.unscaled(face), scale = CTFontGetMatrix(face).d / Self.reduction(of: attrs)
+            let thickness = max(CTFontGetUnderlineThickness(plain), CTFontGetSize(plain) / 24) * scale
             let baseline = line.baseline - (style.baselineShift ?? 0)
             if underline {
-                let y = baseline - CTFontGetUnderlinePosition(face) / reduction - thickness / 2
+                let y = baseline - CTFontGetUnderlinePosition(plain) * scale - thickness / 2
                 add(CGRect(x: x, y: y, width: width, height: thickness), index)
             }
             if strike {
-                let y = baseline - CTFontGetXHeight(face) / reduction / 2 - thickness / 2
+                let y = baseline - CTFontGetXHeight(plain) * scale / 2 - thickness / 2
                 add(CGRect(x: x, y: y, width: width, height: thickness), index)
             }
         }

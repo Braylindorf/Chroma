@@ -11,6 +11,82 @@ import Testing
 /// samplers and slices, the Info panel's readings, Straighten Layer and Export Slices.
 @MainActor
 @Suite(.serialized) struct AnnotationToolTests {
+    @Test(arguments: [false, true])
+    func batchExportRefusesLinkedOutputsBeforeWritingAnyFile(artboards: Bool) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = root.appending(path: "Output")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let outside = root.appending(path: "Original.chroma")
+        var document = Document(size: .init(width: 8, height: 4))
+        try DocumentIO.writeNative(document, to: outside)
+        let original = try Data(contentsOf: outside)
+        let slices = [Slice(rect: IntRect(x: 0, y: 0, width: 4, height: 4), name: "Left"),
+                      Slice(rect: IntRect(x: 4, y: 0, width: 4, height: 4), name: "Right")]
+        if artboards {
+            document.layers = slices.map {
+                Layer.artboard($0.name ?? "", Artboard(rect: $0.rect, background: .white), children: [])
+            }
+        } else {
+            document.slices = slices
+        }
+        let batch: SliceExport.Batch = artboards ? .artboards : .slices
+        let format: ExportFormat = artboards ? .png : .tiff
+        let targets = batch.targets(document, baseName: "Mock", format: format, in: folder)
+        try #require(targets.count == 2)
+        try files.createSymbolicLink(at: targets[1], withDestinationURL: outside)
+        #expect(throws: IOError.self) { try batch.write(document, baseName: "Mock", format: format, to: folder) }
+        #expect(!files.fileExists(atPath: targets[0].path))
+        #expect(try files.destinationOfSymbolicLink(atPath: targets[1].path) == outside.path)
+        #expect(try Data(contentsOf: outside) == original)
+    }
+
+    @Test(arguments: [false, true])
+    func batchRefusesDirectoryBeforeReplacingAnEarlierFile(artboards: Bool) throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var document = Document(size: IntSize(width: 8, height: 4))
+        let slices = [Slice(rect: IntRect(x: 0, y: 0, width: 4, height: 4), name: "Left"),
+                      Slice(rect: IntRect(x: 4, y: 0, width: 4, height: 4), name: "Right")]
+        let batch: SliceExport.Batch = artboards ? .artboards : .slices
+        if artboards {
+            document.layers = slices.map { Layer.artboard($0.name ?? "", Artboard(rect: $0.rect)) }
+        } else {
+            document.slices = slices
+        }
+        let targets = batch.targets(document, baseName: "Doc", format: .png, in: folder)
+        try #require(targets.count == 2)
+        let original = Data("previous export".utf8)
+        try original.write(to: targets[0])
+        try FileManager.default.createDirectory(at: targets[1], withIntermediateDirectories: false)
+        #expect(throws: IOError.self) { try batch.write(document, baseName: "Doc", format: .png, to: folder) }
+        #expect(try Data(contentsOf: targets[0]) == original)
+    }
+
+    @Test(arguments: [ExportFormat.jpeg, .png])
+    func oversizedArtboardCannotReplaceAnEarlierFile(_ format: ExportFormat) throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = Layer.artboard("First", Artboard(rect: IntRect(x: 0, y: 0, width: 1, height: 1)))
+        let large = Layer.artboard("Wide", Artboard(rect: IntRect(x: 1, y: 0, width: 100_001, height: 1)))
+        var doc = Document(size: IntSize(width: 100_002, height: 1), layers: [large, small])
+        let first = folder.appending(path: "Doc-First." + format.fileExtension)
+        let original = Data("previous export".utf8)
+        try original.write(to: first)
+        var options = ExportOptions()
+        options.sixteenBit = true
+        #expect(throws: (any Error).self) {
+            try ArtboardExport.write(doc, baseName: "Doc", format: format, options: options, to: folder)
+        }
+        #expect(try Data(contentsOf: first) == original)
+        // Only the on-canvas part of a board is exported.
+        doc.size = IntSize(width: 4, height: 1)
+        let urls = try ArtboardExport.write(doc, baseName: "Doc", format: format, options: options, to: folder)
+        try #require(urls.count == 2)
+        #expect(try DocumentIO.read(from: urls[1]).size == IntSize(width: 3, height: 1))
+    }
+
     // MARK: Fixtures
 
     static func session(size: IntSize = IntSize(width: 120, height: 90), format: PixelFormat = .rgba8,
@@ -423,6 +499,53 @@ import Testing
         #expect(s.document.layer(layer)?.raster?.pixel(atDocument: IntPoint(x: 150, y: 100)).w ?? 0 > 0.9)
     }
 
+    @Test(arguments: [70, 70_000]) func straightenCommitsOnlyIfTheMaskCanTurn(width: Int) throws {
+        let s = Self.session()
+        let id = try #require(s.document.activeLayerID)
+        let size = IntSize(width: width, height: 1)
+        s.perform("Mask") { doc in
+            doc.updateLayer(id) { layer in
+                layer.mask = LayerMask(size: size)
+                layer.withPixels { $0.write(PixelBuffer(width: 4, height: 4, fill: RGBA.black), atDocument: .zero) }
+            }
+        }
+        s.markSavedAtCurrentState()
+        s.newLayer()
+        s.undo()
+        try #require(s.history.canRedo && !s.isDirty)
+        s.setActiveTool(.ruler)
+        drag(s, CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 40))
+        s.straightenActiveLayer()
+        if width == 70 {
+            #expect(s.document.layer(id)?.mask?.size != size)
+            #expect(s.rulerTool?.line == nil)
+            #expect(s.history.current.name == "Straighten Layer")
+            s.undo()
+        } else {
+            #expect(s.statusMessage?.contains("mask dimensions") == true)
+            #expect(s.rulerTool?.line != nil)
+            #expect(s.history.canRedo)
+        }
+        #expect(!s.isDirty)
+        #expect(s.document.layer(id)?.mask?.size == size)
+        #expect(s.document.layer(id)?.raster?.pixel(atDocument: .zero).w == 1)
+    }
+
+    @Test func openingAndStraighteningADeepGroupFindsTheLockedChild() throws {
+        let image = PixelBuffer(width: 80, height: 50, fill: .white)
+        var layer = Layer.pixels("Locked ink", buffer: image, format: .rgba8)
+        layer.locks.insert(.position)
+        for _ in 0..<25 { layer = .group("Group", children: [layer]) }
+        let s = EditorSession(document: Document(size: image.size, layers: [layer]), name: "Nested", app: AppModel())
+        try #require(s.document.activeLayerID == layer.id)
+        s.setActiveTool(.ruler)
+        drag(s, CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 40))
+        s.straightenActiveLayer()
+        #expect(s.statusMessage?.contains("Locked ink") == true)
+        #expect(s.rulerTool?.line != nil)
+        #expect(!s.isDirty)
+    }
+
     @Test func straightenLayerIsRefusedWhereRotationIs() throws {
         let s = Self.session()
         s.setActiveTool(.ruler)
@@ -658,7 +781,47 @@ import Testing
         return url
     }
 
-    @Test(arguments: [ExportFormat.png, .jpeg])
+    @Test func aTIFFPastTheStripLimitCannotReplaceAnEarlierSlice() throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var doc = Document(size: IntSize(width: 25_001, height: 25_000), background: nil)
+        doc.slices = [Slice(rect: IntRect(x: 0, y: 0, width: 1, height: 1), name: "First"),
+                      Slice(rect: IntRect(x: 1, y: 0, width: 25_000, height: 25_000), name: "Large")]
+        let first = folder.appending(path: "Doc-First.tiff")
+        let original = Data("previous export".utf8)
+        try original.write(to: first)
+        var options = ExportOptions()
+        options.tiffCompression = .lzw
+        do {
+            _ = try SliceExport.write(doc, baseName: "Doc", format: .tiff, options: options, to: folder)
+            Issue.record("Accepted a TIFF exceeding its strip limit")
+        } catch {
+            #expect(error.localizedDescription.contains("4 GiB"))
+        }
+        #expect(try Data(contentsOf: first) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [first.lastPathComponent])
+    }
+
+    @Test(arguments: [100_001, 300_002], [ExportFormat.tiff, .png, .jpeg])
+    func oversizedSliceCannotExportTheWholeCanvasOrReplaceEarlierFiles(width: Int, format: ExportFormat) throws {
+        let folder = try Self.exportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var doc = Document(size: IntSize(width: 300_004, height: 2), background: nil)
+        doc.slices = [Slice(rect: IntRect(x: 0, y: 0, width: 1, height: 1), name: "First"),
+                      Slice(rect: IntRect(x: 1, y: 0, width: width, height: 1), name: "Wide")]
+        let first = folder.appending(path: "Doc-First." + format.fileExtension)
+        let original = Data("previous export".utf8)
+        try original.write(to: first)
+        var options = ExportOptions()
+        options.sixteenBit = true
+        #expect(throws: IOError.self) {
+            try SliceExport.write(doc, baseName: "Doc", format: format, options: options, to: folder)
+        }
+        #expect(try Data(contentsOf: first) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [first.lastPathComponent])
+    }
+
+    @Test(arguments: [ExportFormat.png, .jpeg, .tiff])
     func exportSlicesWritesEachSliceOfTheFlattenedImage(_ format: ExportFormat) throws {
         var doc = Document(size: IntSize(width: 60, height: 40), background: RGBA(r: 1, g: 0, b: 0, a: 1))
         var blue = Layer.pixels("Blue")

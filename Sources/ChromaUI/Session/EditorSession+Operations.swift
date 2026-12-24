@@ -494,9 +494,14 @@ public extension EditorSession {
                 case .revealAll: l.mask = LayerMask(size: size, fill: 255)
                 case .hideAll: l.mask = LayerMask(size: size, fill: 0)
                 case .revealSelection:
-                    var m = LayerMask(size: size, fill: 0)
-                    if let s = sel { m.buffer = s.mask } else { m = LayerMask(size: size, fill: 255) }
-                    l.mask = m
+                    // Add Layer Mask reveals everything only when the finished selection is empty.
+                    if let sel {
+                        var mask = LayerMask(size: .zero, fill: 0)
+                        mask.buffer = sel.mask
+                        l.mask = mask
+                    } else {
+                        l.mask = LayerMask(size: size, fill: 255)
+                    }
                 case .hideSelection:
                     var m = LayerMask(size: size, fill: 255)
                     if let s = sel { m.buffer = s.mask.inverted() }
@@ -894,11 +899,31 @@ public extension EditorSession {
         performImmediately(name) { d in d = op(d) }
     }
 
+    /// Turns or mirrors the whole document, or says why it can't. Returns whether it did.
+    func mapCanvas(_ name: String, exactPermutation: Bool = false, operation: InkOperation = .transform,
+                   _ op: (Document) throws -> Document?) -> Bool {
+        guard (exactPermutation && document.colorMode != .cmyk) || allows(operation) else { return false }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        do {
+            guard let mapped = try op(document) else {
+                showMessage("\(name) exceeds the supported raster or mask dimensions.")
+                return false
+            }
+            performImmediately(name) { $0 = mapped }
+            return true
+        } catch {
+            showMessage(error.localizedDescription)
+            return false
+        }
+    }
+
     func resizeImage(to size: IntSize, interpolation: Interpolation, resolution: Double) {
         guard allows(.imageSize) else { return }
         endPreviewIfNeeded()
         endPendingToolEdits()
         guard size != document.size || resolution != document.resolution else { return }
+        if let reason = DocumentSizeLimit.reason(size, in: document) { showMessage(reason); return }
         let resized = ImageOps.resizeImage(document, to: size, interpolation: interpolation, resolution: resolution)
         guard resized.size == size else {
             showMessage("Image Size exceeds the supported raster or mask dimensions.")
@@ -928,18 +953,29 @@ public extension EditorSession {
             copyExact16Merged(to: pasteboard)
             return
         }
+        _ = copyRaster(merged: merged, to: pasteboard)
+    }
+
+    /// Exact integer and native ink copies have their own paths. Cut needs to know the clipboard accepted the image.
+    private func copyRaster(merged: Bool, to pasteboard: NSPasteboard) -> Bool {
         if document.pixelFormat == .rgba32f || (!merged && document.activeLayer?.raster?.surface.format == .rgba32f) {
-            _ = copyFloat32(merged: merged, to: pasteboard)
-            return
+            return copyFloat32(merged: merged, to: pasteboard)
         }
         let d = document
         let source: RasterContent?
         if merged { source = d.makeRaster(compositeImage()) } else { source = d.activeLayer?.raster }
         guard let r = source, let (buf, _) = PixelOps.copy(r, canvas: d.size, selection: d.selection),
-              let png = DocumentIO.encodePNG(buf, workingProfile: d.colorProfile) else { NSSound.beep(); return }
+              let png = DocumentIO.encodePNG(buf, workingProfile: d.colorProfile) else {
+            showMessage("Couldn’t copy the image.")
+            return false
+        }
         pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
-        if pasteboard.name == .general { app.imageClipboardRevision &+= 1 }
+        defer { if pasteboard.name == .general { app.imageClipboardRevision &+= 1 } }
+        guard pasteboard.setData(png, forType: .png) else {
+            showMessage("Couldn’t put the image on the clipboard.")
+            return false
+        }
+        return true
     }
 
     func cut() { cut(to: .general) }
@@ -948,18 +984,13 @@ public extension EditorSession {
         endPendingToolEdits()
         if document.colorMode == .cmyk { copyInks(merged: false, cut: true, to: pasteboard); return }
         guard allows(.clipboard) else { return }
-        if let reason = Self.pixelCutReason(document) { showMessage(reason); return }
+        if let reason = availability.cutPixels { showMessage(reason); return }
         if document.activeLayer?.raster?.surface.format == .rgba16u {
             copyExact16(cut: true, to: pasteboard)
             return
         }
-        if document.activeLayer?.raster?.surface.format == .rgba32f {
-            guard copyFloat32(merged: false, to: pasteboard) else { return }
-            clearActivePixelRaster(action: "Cut")
-        } else {
-            copy(to: pasteboard)
-            clearActivePixelRaster()
-        }
+        guard copyRaster(merged: false, to: pasteboard) else { return }
+        clearActivePixelRaster(action: "Cut")
     }
 
     /// Layer via Copy (⌘J) / Layer via Cut (⇧⌘J).
@@ -967,7 +998,7 @@ public extension EditorSession {
         endPendingToolEdits()
         if document.colorMode == .cmyk { layerViaInks(cut: cut); return }
         guard allows(.clipboard) else { return }
-        if cut, let reason = Self.pixelCutReason(document) { showMessage(reason); return }
+        if cut, let reason = availability.cutPixels { showMessage(reason); return }
         guard let source = document.activeLayer, let raster = source.raster else { return }
         let exact = raster.surface.format == .rgba16u
         let size = document.size

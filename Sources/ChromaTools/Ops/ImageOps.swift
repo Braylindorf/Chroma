@@ -27,6 +27,27 @@ public enum CanvasRotation: Sendable, Equatable {
 }
 
 public enum ImageOps {
+    package static let maximumSide = 300_000
+    @TaskLocal static var selectionByteLimit = 1_073_741_824
+
+    /// Selection coverage is dense, even on an empty canvas. Permit an existing large
+    /// selection to shrink or turn in place, but cap growth like a byte layer mask.
+    package static func fitsSelection(_ size: IntSize, in doc: Document) -> Bool {
+        guard let selection = doc.selection else { return true }
+        return !size.isEmpty && size.width <= max(selection.mask.data.count, selectionByteLimit) / size.height
+    }
+
+    /// A resize may keep or shrink a side that was already over the limit when the file opened.
+    package static func fitsCanvas(_ size: IntSize, from current: IntSize = .zero) -> Bool {
+        size.width <= max(maximumSide, current.width) && size.height <= max(maximumSide, current.height)
+    }
+
+    struct CanvasSizeError: LocalizedError {
+        var errorDescription: String? {
+            "The document can be at most \(ImageOps.maximumSide.formatted()) pixels each way."
+        }
+    }
+
     /// Resamples every layer, its mask, and the selection to `size`.
     public static func resizeImage(_ doc: Document, to size: IntSize, interpolation: Interpolation, resolution: Double? = nil) -> Document {
         guard InkOperation.imageSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
@@ -84,12 +105,12 @@ public enum ImageOps {
     private static func resizeCanvas(_ doc: Document, to size: IntSize, anchor: Anchor,
                                      extending: (([IntRect], inout Document) -> Void)?) -> Document {
         guard InkOperation.canvasSize.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
-              !size.isEmpty, size != doc.size else { return doc }
+              !size.isEmpty, size != doc.size, fitsCanvas(size, from: doc.size) else { return doc }
         let fraction = anchor.fraction
         let offset = IntPoint(x: anchoredDelta(size.width - doc.size.width, fraction.x),
                               y: anchoredDelta(size.height - doc.size.height, fraction.y))
-        var out = crop(doc, to: IntRect(x: -offset.x, y: -offset.y, width: size.width, height: size.height),
-                       deletePixels: false)
+        var out = cropFrame(doc, to: IntRect(origin: .zero - offset, size: size), deletePixels: false)
+        guard out.size == size else { return doc }
         if let extending {
             let oldBounds = doc.bounds.offset(by: offset).intersection(out.bounds)
             let additions = [
@@ -124,23 +145,47 @@ public enum ImageOps {
 
     /// Rotates the canvas around its center and expands it to contain the rotated image.
     public static func rotateCanvas(_ doc: Document, _ rotation: CanvasRotation, interpolation: Interpolation = .bicubic) -> Document {
+        (try? rotatingCanvas(doc, rotation, interpolation: interpolation)) ?? doc
+    }
+
+    /// Throws for an oversized canvas. Returns nil when a layer or mask is too large to turn.
+    package static func rotatingCanvas(_ doc: Document, _ rotation: CanvasRotation,
+                                       interpolation: Interpolation = .bicubic) throws -> Document? {
         guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               let geometry = rotationGeometry(doc.size, rotation), !geometry.size.isEmpty else { return doc }
         guard !geometry.transform.isIdentity else { return doc }
+        guard fitsCanvas(geometry.size) else { throw CanvasSizeError() }
         return mapped(doc, to: geometry.size, mapping: ImageMapping(geometry.transform), interpolation: interpolation,
-                      boundedSolidFills: !geometry.isQuarterTurn) ?? doc
+                      boundedSolidFills: !geometry.isQuarterTurn)
     }
 
     /// Mirrors the image, including masks and selection, about the canvas center.
     public static func flipCanvas(_ doc: Document, horizontal: Bool) -> Document {
-        return mapped(doc, to: doc.size, mapping: ImageMapping(flip(doc.size, horizontal: horizontal)),
-                      interpolation: .nearestNeighbor) ?? doc
+        flippingCanvas(doc, horizontal: horizontal) ?? doc
+    }
+
+    /// `flipCanvas`, or nil when part of the document can't be mirrored.
+    package static func flippingCanvas(_ doc: Document, horizontal: Bool) -> Document? {
+        mapped(doc, to: doc.size, mapping: ImageMapping(flip(doc.size, horizontal: horizontal)),
+               interpolation: .nearestNeighbor)
+    }
+
+    /// Check before recording a history step or exporting a cropped copy. A refused crop returns the input.
+    package static func cropSizeRefusal(_ size: IntSize) -> String? {
+        if size.isEmpty { return "The crop frame is too small." }
+        return fitsCanvas(size) ? nil : CanvasSizeError().localizedDescription
     }
 
     /// Crops in document coordinates. A nondestructive crop keeps off-canvas pixels via offsets.
     public static func crop(_ doc: Document, to rect: IntRect, deletePixels: Bool = true) -> Document {
+        guard cropSizeRefusal(rect.size) == nil else { return doc }
+        return cropFrame(doc, to: rect, deletePixels: deletePixels)
+    }
+
+    /// The caller checks the side limits. A sized crop can use a larger intermediate frame before resampling.
+    static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool) -> Document {
         guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
-              !rect.isEmpty else { return doc }
+              !rect.isEmpty, fitsSelection(rect.size, in: doc) else { return doc }
         let delta = IntPoint(x: -rect.x, y: -rect.y)
         var out = doc
         out.size = rect.size
@@ -205,10 +250,9 @@ public enum ImageOps {
                                                                 exact16Reason: doc.exact16BitEditingUnavailableReason) {
             throw PerspectiveCropError(reason: reason)
         }
-        let maxSide = 300_000
         let output = IntRect(size: size)
         let docBounds = doc.bounds.cgRect
-        guard !output.isEmpty, size.width <= maxSide, size.height <= maxSide,
+        guard !output.isEmpty, fitsCanvas(size),
               resolution.isFinite, resolution > 0,
               corners.allSatisfy({ $0.x >= 0 && $0.y >= 0 && $0.x <= docBounds.maxX && $0.y <= docBounds.maxY }),
               let mapping = ImageMapping(rectifying: corners, to: output) else {
@@ -346,36 +390,20 @@ public enum ImageOps {
     public static func trim(_ doc: Document, transparent: Bool = true) -> Document {
         guard InkOperation.trim.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !doc.size.isEmpty else { return doc }
-        if doc.inkFormat != nil {
-            guard let bounds = try? doc.inkTrimBounds(transparent: transparent), bounds != doc.bounds else { return doc }
-            return crop(doc, to: bounds)
-        }
-        if doc.exact16BitEditingUnavailableReason != nil {
-            guard let bounds = TrimComposite.exactBounds(doc, transparent: transparent), bounds != doc.bounds else { return doc }
-            return crop(doc, to: bounds)
-        }
-        let flat = TrimComposite.flatten(doc)
-        let bounds: IntRect?
-        if transparent {
-            bounds = flat.opaqueBounds()
-        } else {
-            let corner = flat.pixel(0, 0)
-            var x0 = flat.width, y0 = flat.height, x1 = -1, y1 = -1
-            flat.data.withUnsafeBufferPointer { pixels in
-                for y in 0..<flat.height {
-                    for x in 0..<flat.width {
-                        let i = (y * flat.width + x) * 4
-                        if Float(pixels[i]) != corner.x || Float(pixels[i + 1]) != corner.y
-                            || Float(pixels[i + 2]) != corner.z || Float(pixels[i + 3]) != corner.w {
-                            x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
-                        }
-                    }
-                }
+        guard let deep = try? LayerTreeStack.needsWorker(doc) else { return doc }
+        // Both sampling and cropping recurse through the layer tree. Deep trees
+        // must stay on the reserved stack, including per-pixel work.
+        return (try? LayerTreeStack.run(ifNeeded: deep) {
+            let bounds: IntRect?
+            if doc.inkFormat != nil {
+                bounds = try doc.inkTrimBounds(transparent: transparent)
+            } else {
+                bounds = TrimComposite.bounds(doc, transparent: transparent, serial: deep)
             }
-            bounds = x1 >= x0 ? IntRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1) : nil
-        }
-        guard let bounds, bounds != doc.bounds else { return doc }
-        return crop(doc, to: bounds)
+            // Unlike a user-entered crop, trim can only reduce the existing dimensions.
+            guard let bounds, bounds != doc.bounds, doc.bounds.contains(bounds) else { return doc }
+            return cropFrame(doc, to: bounds, deletePixels: true)
+        }) ?? doc
     }
 
     /// Flips one layer's pixels about the canvas center, including a linked mask.
@@ -417,8 +445,12 @@ public enum ImageOps {
     /// content, with its masks and editable text and shape geometry. Native ink documents are returned unchanged:
     /// resampling has no native CMYK implementation.
     public static func rotateLayer(_ doc: Document, _ id: LayerID, degrees: Double, interpolation: Interpolation) -> Document {
+        rotatingLayer(doc, id, degrees: degrees, interpolation: interpolation) ?? doc
+    }
+
+    package static func rotatingLayer(_ doc: Document, _ id: LayerID, degrees: Double, interpolation: Interpolation) -> Document? {
         guard InkOperation.rotate.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
-              degrees.isFinite, degrees.truncatingRemainder(dividingBy: 360) != 0, let target = doc.layer(id) else { return doc }
+              degrees.isFinite, degrees.truncatingRemainder(dividingBy: 360) != 0, let target = doc.layer(id) else { return nil }
         var content: CGRect?
         func collect(_ layer: Layer) {
             if let raster = layer.raster,
@@ -451,7 +483,7 @@ public enum ImageOps {
                 }
             }
         }
-        return mappedAll ? out : doc
+        return mappedAll ? out : nil
     }
 
     /// Applies a transform to pixels in `sourceRect`. The destination quad is ordered TL, TR, BR, BL.
@@ -503,8 +535,8 @@ public enum ImageOps {
     static func mapMask(_ mask: inout LayerMask, mapping: ImageMapping, interpolation: Interpolation, area: Bool = false) {
         if let delta = mapping.integerTranslation {
             mask.origin = mask.origin + delta
-        } else if let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)),
-                  Double(output.width) * Double(output.height) <= 67_108_864 {
+        } else if canMapMask(mask, mapping: mapping),
+                  let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)) {
             let scale = VectorMask.featherScale(of: mapping.forward, at: mask.bounds.offset(by: mask.origin))
             let settings = mask.adjustments.scaled(by: scale)
             if let words = mask.wordBuffer {
@@ -529,9 +561,10 @@ public enum ImageOps {
                                area: Bool = false, scale: CGSize? = nil, boundedSolidFills: Bool = false) -> Document? {
         if size == doc.size, mapping.integerTranslation == .zero { return doc }
         // Plates aren't resampled, so nothing else may move without them.
-        guard doc.inkFormat == nil else { return nil }
-        if doc.layers.contains(where: { $0.contains16BitLayerMask }), mapping.integerTranslation == nil,
-           !doc.allLayers.allSatisfy({ canMapExactMask($0.mask, mapping: mapping) }) { return nil }
+        guard doc.inkFormat == nil, fitsSelection(size, in: doc) else { return nil }
+        // Pixels may not move without their mask either.
+        if mapping.integerTranslation == nil,
+           !doc.allLayers.allSatisfy({ canMapMask($0.mask, mapping: mapping) }) { return nil }
         var out = doc
         out.size = size
         let bounds = out.bounds
@@ -597,17 +630,20 @@ public enum ImageOps {
         layer.content = .gradientFill(fill.applying(transform, from: oldBounds, to: newBounds))
     }
 
-    static func canMapExactMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {
-        guard let mask, mask.is16Bit, !mask.bounds.isEmpty, mapping.integerTranslation == nil else { return true }
+    /// Whether `mapMask` can move the mask. Flips and quarter turns keep its size, so they always fit. Resampling
+    /// writes one buffer: at most 67,108,864 word samples or 1 GiB of bytes.
+    static func canMapMask(_ mask: LayerMask?, mapping: ImageMapping) -> Bool {
+        guard let mask, !mask.bounds.isEmpty, mapping.integerTranslation == nil else { return true }
         guard let output = mapping.bounds(of: mask.bounds.offset(by: mask.origin)) else { return false }
-        return Double(output.width) * Double(output.height) <= 67_108_864
+        return mapping.isPixelPermutation
+            || Double(output.width) * Double(output.height) <= (mask.is16Bit ? 67_108_864 : 1_073_741_824)
     }
 
     @discardableResult
     private static func mapLayer(_ layer: inout Layer, mapping: ImageMapping, interpolation: Interpolation, area: Bool,
                                  colorSpace: CGColorSpace, format: PixelFormat, scale: CGSize? = nil,
                                  linkedMasksOnly: Bool = false, linkedPatternOnly: Bool = false) -> Bool {
-        if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapExactMask(layer.mask, mapping: mapping) { return false }
+        if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapMask(layer.mask, mapping: mapping) { return false }
         var mappedRaster = true
         layer.withPixels { raster in
             if raster.surface.format == .rgba16u {
@@ -621,11 +657,11 @@ public enum ImageOps {
                 return
             }
             let format = format == .rgba16u ? raster.surface.format : format
-            if let source = raster.surface.allocatedBounds?.offset(by: raster.offset),
-               let result = ImageResampler.raster(raster, source: source, mapping: mapping,
-                                                  interpolation: interpolation, area: area, format: format) {
-                raster = result
-            }
+            guard let source = raster.surface.allocatedBounds?.offset(by: raster.offset) else { return }
+            guard let result = ImageResampler.raster(raster, source: source, mapping: mapping,
+                                                     interpolation: interpolation, area: area, format: format)
+            else { mappedRaster = false; return }
+            raster = result
         }
         if let affine = mapping.affine {
             let linkedOnly = linkedMasksOnly || linkedPatternOnly
@@ -634,10 +670,11 @@ public enum ImageOps {
         }
         guard mappedRaster, VectorMaskGeometry.apply(&layer, mapping: mapping, linkedOnly: linkedMasksOnly) else { return false }
         if let scale {
-            VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
-                                  interpolation: interpolation, area: area)
+            guard VectorGeometry.resize(&layer, by: scale, colorSpace: colorSpace, format: format,
+                                        interpolation: interpolation, area: area) else { return false }
         } else if let affine = mapping.affine {
-            VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: format, interpolation: interpolation)
+            guard VectorGeometry.apply(&layer, affine: affine, colorSpace: colorSpace, format: format,
+                                       interpolation: interpolation) else { return false }
         }
         if var mask = layer.mask, !linkedMasksOnly || mask.isLinked {
             mapMask(&mask, mapping: mapping, interpolation: interpolation, area: area)

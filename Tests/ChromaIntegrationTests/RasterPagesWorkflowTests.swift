@@ -40,6 +40,22 @@ import UniformTypeIdentifiers
         #expect(choices == [.selected(0), nil])
     }
 
+    @Test(arguments: ["psd", "chroma"])
+    func importedPagesNeverSaveOverTheirContainer(ext: String) async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = try writeTIFF(in: folder, name: "pictures")
+        let renamed = folder.appending(path: "pictures." + ext)
+        try FileManager.default.moveItem(at: source, to: renamed)
+        let inventory = try #require(try RasterPages.inspect(renamed))
+        let app = appModel()
+        for choice in [RasterPageChoice.selected(0), .layers] {
+            let session = try await app.open(inventory, choice: choice)
+            #expect(session.fileURL == renamed)
+            #expect(!session.canSaveInPlace)
+        }
+    }
+
     @Test func allPagesOpenInAFlatUndoHistoryWithOnlyTheFirstVisible() async throws {
         _ = NSApplication.shared
         let folder = try scratchFolder()
@@ -84,6 +100,28 @@ import UniformTypeIdentifiers
         #expect(colors[1].x > 0.61)
     }
 
+    @Test func reopeningAPictureOffersOtherPagesAndTheLayerStack() async throws {
+        _ = NSApplication.shared
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try writeTIFF(in: folder, name: "pictures")
+        let app = appModel()
+        let choices: [RasterPageChoice?] = [.selected(0), nil, .selected(1), .layers]
+        var prompts = 0
+        for choice in choices {
+            DocumentActions.open([url], app: app) { _, reply in
+                prompts += 1
+                reply(choice)
+            }
+            try #require(await eventually { !app.isOpeningFile })
+        }
+        #expect(prompts == choices.count)
+        #expect(app.sessions.map(\.document.size) == [
+            IntSize(width: 24, height: 18), IntSize(width: 32, height: 12), IntSize(width: 32, height: 18)
+        ])
+        #expect(app.sessions.last?.document.layers.map(\.name) == ["Page 2", "Page 1"])
+    }
+
     @Test func openingMultipleFilesWaitsForEachDecision() async throws {
         _ = NSApplication.shared
         let folder = try scratchFolder()
@@ -97,14 +135,15 @@ import UniformTypeIdentifiers
             prompted.append(inventory.url)
             replies.append(reply)
         }
-        #expect(prompted == [first] && app.sessions.isEmpty)
+        #expect(await eventually { prompted == [first] })
+        #expect(app.sessions.isEmpty)
         let cancelFirst = try #require(replies.first)
         cancelFirst(nil)
         #expect(await eventually { prompted == [first, second] })
         #expect(app.sessions.isEmpty)
         let selectSecond = try #require(replies.last)
         selectSecond(.selected(1))
-        #expect(await eventually { app.sessions.count == 1 && !app.isChoosingRasterPages })
+        #expect(await eventually { app.sessions.count == 1 && !app.isOpeningFile })
         #expect(app.sessions.first?.fileURL == second)
         #expect(app.sessions.first?.document.size == IntSize(width: 32, height: 12))
     }
@@ -128,13 +167,13 @@ import UniformTypeIdentifiers
 
         let app = appModel()
         DocumentActions.open([first, second], app: app)
-        await Task.yield()
+        #expect(await eventually { NSApp.windows.contains { $0.title == "Open Pages" && $0.isVisible } })
         let firstPanel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
         firstPanel.close()
         #expect(await eventually { NSApp.windows.contains { $0.title == "Open Pages" && $0.isVisible } })
         let secondPanel = try #require(NSApp.windows.first { $0.title == "Open Pages" && $0.isVisible })
         secondPanel.close()
-        #expect(await eventually { !app.isChoosingRasterPages })
+        #expect(await eventually { !app.isOpeningFile })
     }
 
     private func appModel() -> AppModel {

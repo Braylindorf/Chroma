@@ -48,6 +48,16 @@ struct PSDDescriptor {
         return string.last == "\0" ? String(string.dropLast()) : string
     }
 
+    /// Count entries before filtering unsupported list items or selecting the first duplicate.
+    var itemCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for (key, value) in entries {
+            if case .list(let items) = value { counts[key, default: 0] += items.count }
+            else { counts[key, default: 0] += 1 }
+        }
+        return counts
+    }
+
     func objects(_ key: String) -> [PSDDescriptor] {
         guard case .list(let items)? = value(key) else { return [] }
         return items.compactMap {
@@ -76,6 +86,25 @@ struct PSDDescriptor {
     static func readVersioned(_ bytes: inout ByteReader) throws -> PSDDescriptor {
         guard try bytes.u32() == 16 else { throw IOError.corrupt("unsupported PSD descriptor version") }
         return try read(&bytes, depth: 0)
+    }
+
+    /// Whether the document's layer comps resource lists any. Photoshop can write an empty one.
+    static func listsLayerComps(_ resource: inout ByteReader) throws -> Bool {
+        guard case .list(let comps)? = try readVersioned(&resource).value("list") else { return false }
+        return !comps.isEmpty
+    }
+
+    /// Whether a layer's metadata record holds nothing but the time Photoshop last changed the layer.
+    /// The same record can hold animation frames or a plug-in's data.
+    static func holdsOnlyLayerTime(_ record: inout ByteReader) throws -> Bool {
+        for _ in 0..<(try record.u32()) {
+            guard try record.tag() == "8BIM", try record.tag() == "cust" else { return false }
+            try record.skip(4)
+            var item = try record.section(record.u32())
+            let metadata = try readVersioned(&item)
+            guard metadata.type == "metadata", metadata.entries.allSatisfy({ $0.0 == "layerTime" }) else { return false }
+        }
+        return true
     }
 
     private static func read(_ bytes: inout ByteReader, depth: Int) throws -> PSDDescriptor {

@@ -8,6 +8,7 @@ import Synchronization
 final class MetalCompositeBands: CompositeBandSource {
     let size: IntSize
     private let renderer: Renderer
+    private let deep: Bool
     private let producer = DispatchQueue(label: "Chroma export composite", qos: .userInitiated)
     private var current: Readback?
     private var next: Readback?
@@ -17,7 +18,10 @@ final class MetalCompositeBands: CompositeBandSource {
          only layers: Set<LayerID>? = nil, effectDomain: IntRect? = nil) throws {
         let region = region ?? document.bounds
         size = region.size
-        renderer = try Renderer(document, context: context, region: region, exactOutput: exactOutput, only: layers, effectDomain: effectDomain)
+        deep = try LayerTreeStack.needsWorker(document)
+        renderer = try LayerTreeStack.run(ifNeeded: deep) {
+            try Renderer(document, context: context, region: region, exactOutput: exactOutput, only: layers, effectDomain: effectDomain)
+        }
         let readbackDevice: (any MTLDevice)? = renderer.format == .rgba32f ? context.device : nil
         for _ in 0..<2 {
             buffers.append(try BandStorage(byteCount: renderer.bytesPerRow * renderer.bandHeight,
@@ -59,7 +63,11 @@ final class MetalCompositeBands: CompositeBandSource {
 
     private func schedule(startingAt y: Int) -> Readback {
         let readback = Readback(rows: y..<min(y + renderer.bandHeight, size.height), buffer: buffers.removeLast())
-        producer.async { [renderer] in renderer.submit(readback) }
+        producer.async { [renderer, deep] in
+            do {
+                try LayerTreeStack.run(ifNeeded: deep) { renderer.submit(readback) }
+            } catch { readback.finish(.failure(error)) }
+        }
         return readback
     }
 

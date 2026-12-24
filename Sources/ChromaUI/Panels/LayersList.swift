@@ -268,10 +268,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         out.reserveCapacity(model.rows.count + 4)
         for r in model.rows {
             out.append(.layer(r.id))
-            if let style = r.state.style, !collapsedEffects.contains(r.id) {
-                out.append(.effects(r.id))
-                for k in LayerEffectKind.present(in: style) { out.append(.effect(r.id, k)) }
-            }
+            out.append(contentsOf: effectItems(for: r))
         }
         return out
     }
@@ -281,7 +278,7 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         defer { PerfSignpost.panels.endInterval("layersList", signpost) }
         // A style gained or lost effects, or rows moved: the item list changes.
         let structural = change.orderChanged || change.changed.contains { id in
-            model.row(id).map { effectItemCount(for: $0) != currentEffectItemCount(for: id) } ?? false
+            model.row(id).map { !shownEffectItems(for: id).elementsEqual(effectItems(for: $0)) } ?? false
         }
         if structural { applyItems(animated: false) }
         refresh(change.changed)
@@ -306,22 +303,16 @@ final class LayersListController: NSObject, NSTableViewDataSource, NSTableViewDe
         table?.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
     }
 
-    private func effectItemCount(for row: LayerRowModel) -> Int {
-        guard let style = row.state.style, !collapsedEffects.contains(row.id) else { return 0 }
-        return 1 + LayerEffectKind.present(in: style).count
+    /// The Effects header and effect rows a layer should show.
+    private func effectItems(for row: LayerRowModel) -> [LayerListItem] {
+        guard let style = row.state.style, !collapsedEffects.contains(row.id) else { return [] }
+        return [.effects(row.id)] + LayerEffectKind.present(in: style).map { .effect(row.id, $0) }
     }
 
-    private func currentEffectItemCount(for id: LayerID) -> Int {
-        guard let i = items.firstIndex(of: .layer(id)) else { return 0 }
-        var n = 0
-        var j = i + 1
-        while j < items.count, !items[j].isLayer, items[j].layerID == id { n += 1; j += 1 }
-        // An effect list whose kinds changed (same count) still needs new rows.
-        if n > 0, let row = model.row(id), let style = row.state.style {
-            let kinds = LayerEffectKind.present(in: style)
-            for (o, k) in kinds.enumerated() where items[i + 2 + o] != .effect(id, k) { return -1 }
-        }
-        return n
+    /// The effect items the list holds now, which can be older than the row model.
+    private func shownEffectItems(for id: LayerID) -> ArraySlice<LayerListItem> {
+        guard let i = items.firstIndex(of: .layer(id)) else { return [] }
+        return items[(i + 1)...].prefix { !$0.isLayer && $0.layerID == id }
     }
 
     /// Diffs the item list against the table and inserts/removes rows (moves are a remove plus an insert).

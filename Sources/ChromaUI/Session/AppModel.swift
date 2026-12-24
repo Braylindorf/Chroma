@@ -56,6 +56,26 @@ public struct NewDocumentSpec: Hashable, Sendable {
     ]
 }
 
+/// Keep the resolved directory entry for the lifetime of an open file or a queued save.
+/// A link can be redirected, and two hard links are separate destinations for atomic replacement.
+nonisolated struct DocumentFile: Sendable {
+    let url: URL
+
+    init(_ requested: URL) {
+        // Ask a fresh URL for the spelling on disk, without reusing a resource value from a previous open.
+        let file = URL(filePath: requested.path, directoryHint: .notDirectory)
+        if let path = try? file.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath {
+            url = URL(filePath: path, directoryHint: .notDirectory).resolvingSymlinksInPath()
+        } else {
+            // Some volumes don't supply a canonical path. For a new file, only its parent exists.
+            let resolved = file.resolvingSymlinksInPath()
+            url = resolved.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: resolved.lastPathComponent)
+        }
+    }
+
+    @concurrent static func resolve(_ url: URL) async -> Self { Self(url) }
+}
+
 /// App-wide state shared by every window: open documents, tool options, colors, swatches.
 @Observable
 @MainActor
@@ -67,8 +87,11 @@ public final class AppModel {
     }()
 
     @ObservationIgnored private(set) var recordsRecentDocuments = false
-    @ObservationIgnored var pendingFileOpens: [URL] = []
-    @ObservationIgnored var isChoosingRasterPages = false
+    @ObservationIgnored var pendingFileOpens: [FileOpen] = []
+    /// A file is being read or its page chooser is up. Files opened meanwhile wait in `pendingFileOpens`.
+    @ObservationIgnored var isOpeningFile = false
+    /// Visible in Start or the active document for the duration of a slow read.
+    var openingMessage: String?
 
     public private(set) var sessions: [EditorSession] = []
     public var toolOptions = ToolOptions()
@@ -173,6 +196,11 @@ public final class AppModel {
 
     @discardableResult
     public func createDocument(_ spec: NewDocumentSpec) -> EditorSession {
+        if let reason = DocumentSizeLimit.reason(spec) {
+            let target = activeSession ?? startSession
+            target.showMessage(reason)
+            return target
+        }
         if spec.colorMode == .cmyk {
             do { return try createInkDocument(spec, profile: defaultInkProfile(depth: spec.bitDepth)) }
             catch {
@@ -227,19 +255,44 @@ public final class AppModel {
         return try .generic()
     }
 
-    @discardableResult
-    public func open(_ url: URL) throws -> EditorSession {
-        if let existing = sessions.first(where: { $0.fileURL == url }) { showWindow(existing.id); return existing }
-        profileLibrary.load()
-        let doc = assumingColorSettings(try DocumentIO.read(from: url, labProfile: { depth in
-            assumedRGBProfile(depth: depth) ?? .sRGB
-        }, labConversion: colorSettings.conversion))
-        return presentOpened(doc, from: url)
+    /// The sessions already hold their resolved paths, so this lookup never consults the filesystem.
+    func session(for file: DocumentFile) -> EditorSession? {
+        sessions.first { $0.fileURL?.path == file.url.path }
     }
 
-    func presentOpened(_ document: Document, from url: URL) -> EditorSession {
+    /// Reads on the caller's thread. The app opens files with `openInBackground`.
+    @discardableResult
+    public func open(_ url: URL) throws -> EditorSession {
+        let file = DocumentFile(url)
+        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        let input = try Self.read(file.url, with: openingColors)
+        return presentOpened(input.document, from: file.url, canSaveInPlace: input.canSaveInPlace)
+    }
+
+    /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
+    func openInBackground(_ url: URL, colors: OpeningColors? = nil) async throws -> EditorSession {
+        let colors = colors ?? openingColors
+        return try await openInBackground(DocumentFile.resolve(url), colors: colors)
+    }
+
+    func openInBackground(_ file: DocumentFile, colors: OpeningColors) async throws -> EditorSession {
+        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        let input = try await Task.detached(priority: .userInitiated) { try Self.read(file.url, with: colors) }.value
+        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        return presentOpened(input.document, from: file.url, canSaveInPlace: input.canSaveInPlace)
+    }
+
+    /// The color settings also give a file a profile where it had none.
+    nonisolated private static func read(_ url: URL, with colors: OpeningColors) throws -> (document: Document, canSaveInPlace: Bool) {
+        let input = try DocumentIO.readForEditing(from: url, labProfile: colors.labProfile, labConversion: colors.conversion)
+        return (colors.assumed.applied(to: input.document), input.canSaveInPlace)
+    }
+
+    /// Opens a window for a document that was read from `url`.
+    func presentOpened(_ document: Document, from url: URL, canSaveInPlace: Bool) -> EditorSession {
         let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
         session.fileURL = url
+        session.requiresSaveAs = !canSaveInPlace
         return present(session)
     }
 

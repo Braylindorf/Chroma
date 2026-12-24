@@ -35,6 +35,47 @@ import Testing
         }
     }
 
+    /// Erasing leaves the color of a 16-bit pixel under alpha 0, and an imported 8-bit image can hold such pixels too.
+    /// They look the same as pixels that were never painted, so all of them match.
+    @MainActor
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u], ["Magic Wand", "Magic Wand everywhere", "Quick Selection", "Grow", "Similar"])
+    func colorUnderFullTransparencyIsIgnored(_ format: PixelFormat, _ command: String) {
+        let size = IntSize(width: Tile.size + 40, height: 12)
+        let bar = IntRect(x: 40, y: 0, width: 10, height: 6)
+        var codes = [UInt16](repeating: 0, count: Tile.componentCount)
+        for y in 0..<size.height {
+            for x in 0..<Tile.size {
+                let isRed = x < 20 || bar.contains(IntPoint(x: x, y: y))
+                let color: [UInt16] = isRed ? [.max, 0, 0] : [0, UInt16(x * 255), .max]
+                codes.replaceSubrange((y * Tile.size + x) * 4..<(y * Tile.size + x) * 4 + 4,
+                                      with: color + [bar.contains(IntPoint(x: x, y: y)) ? .max : 0])
+            }
+        }
+        var surface = TiledSurface(format: format)
+        surface.setTile(format == .rgba8 ? codes.map { UInt8($0 >> 8) }.withUnsafeBytes { Tile(format: format, bytes: $0) }
+                            : codes.withUnsafeBytes { Tile(format: format, bytes: $0) }, at: TileCoord(x: 0, y: 0))
+        let raster = RasterContent(surface: surface)
+        let layer = Layer(name: "Erased", content: .pixels(raster))
+        let ctx = SelectionTestContext(Document(size: size, pixelFormat: format, layers: [layer]))
+        ctx.options.selection.wandSampleAllLayers = false
+        ctx.options.selection.quickSelectionSampleAllLayers = false
+        ctx.options.selection.wandTolerance = 32
+        ctx.options.selection.antiAlias = false
+        ctx.options.selection.quickSelectionDiameter = 4
+        ctx.options.selection.wandContiguous = command == "Magic Wand"
+        if command == "Grow" || command == "Similar" {
+            let start = Selection(rect: IntRect(x: 2, y: 2, width: 3, height: 3), canvas: size)
+            ctx.document.selection = SelectionOps.match(start, raster: raster, canvas: size, tolerance: 32, contiguous: command == "Grow")
+        } else {
+            let tool = ctx.tool(for: command == "Quick Selection" ? .quickSelection : .magicWand)
+            tool.mouseDown(pointer(5, 5), ctx)
+            tool.mouseUp(pointer(5, 5), ctx)
+        }
+        var expected = GrayBuffer(size: size, value: 255)
+        for y in 0..<bar.height { for x in bar.minX..<bar.maxX { expected[x, y] = 0 } }
+        #expect(ctx.document.selection?.mask == expected)
+    }
+
     @Test func float32SamplesUnpremultiplyClampAndHandleNaN() {
         let tiny = Float.leastNonzeroMagnitude
         let samples: [SIMD4<Float>] = [

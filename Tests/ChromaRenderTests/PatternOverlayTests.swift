@@ -48,8 +48,7 @@ func patternOverlayDisplayBackendsMatchPatternFill(configuration: (ColorMode, Pi
     let grid = DisplayGrid(factor: factor)
     let target = CanvasTarget(rect: rect, grid: grid)
     let origin = grid.covering(rect).origin
-    let supported = MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) == true
-    for backend in supported ? ["legacy", "metal4"] : ["legacy"] {
+    for backend in frameBackends {
         let context = try MetalContext(frameBackend: backend)
         if backend == "metal4" { try #require(context.metal4Frames != nil) }
         let compositor = Compositor(context: context)

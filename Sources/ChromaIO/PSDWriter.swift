@@ -194,6 +194,7 @@ enum PSDWriter {
     }
 
     private static func validate(_ document: Document, compositeSize: IntSize) throws {
+        try DocumentIO.validatePSDGroupDepth(document)
         let size = document.size
         guard compositeSize == size, (1...300_000).contains(size.width), (1...300_000).contains(size.height) else {
             throw IOError.writeFailed("PSD export requires a matching composite and dimensions from 1 to 300,000 pixels")
@@ -210,7 +211,7 @@ enum PSDWriter {
         }
         let layout = try PSDColorLayout(document: document, options: options)
         let depth = layout.depth
-        if depth != 16, document.allLayers.contains(where: { $0.mask?.is16Bit == true }) {
+        if depth != 16, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
             throw IOError.writeFailed("Export at 16 bits to retain the layer mask words.")
         }
         if document.pixelFormat == .rgba16u || document.containsExact16BitRasters {
@@ -221,6 +222,7 @@ enum PSDWriter {
         if layout.storesAlpha {
             try appendRecords(document.layers, canvas: document.bounds, layout: layout, large: large, patterns: &patternWriter, into: &records)
         }
+        if records.isEmpty { try checkRaster(size, layout: layout, name: "This document") }
         guard let count = Int16(exactly: records.count) else {
             throw IOError.writeFailed("PSD layer data exceeds the format limits")
         }
@@ -231,7 +233,7 @@ enum PSDWriter {
         let (hasAlpha, writeComposite) = try composite(layout, large, !records.isEmpty)
         let channelCount = layout.colorCount + (hasAlpha ? 1 : 0)
 
-        try FileIO.atomically(to: url) { file in
+        try FileIO.atomically(to: url, format: .psd) { file in
             var header = Data()
             header.appendTag("8BPS")
             header.appendBE(UInt16(large ? 2 : 1))
@@ -312,36 +314,39 @@ enum PSDWriter {
         }
     }
 
-    private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool, root: Bool = true,
+    private static func appendRecords(_ layers: [Layer], canvas: IntRect, layout: PSDColorLayout, large: Bool,
                                       patterns: inout PSDPatterns.Writer, into records: inout [Record]) throws {
-        for original in layers {
+        // PSD stores each group's divider after its children. Keep the pending records off the
+        // thread stack so even the deepest readable group can be written on a worker.
+        var parents: [(siblings: ArraySlice<Layer>, divider: Record)] = []
+        var remaining = layers[...]
+        while true {
+            guard let original = remaining.popFirst() else {
+                guard let parent = parents.popLast() else { break }
+                records.append(parent.divider)
+                remaining = parent.siblings
+                continue
+            }
             var layer = original
-            let vectorBlock: Data?
             let patternDescriptor: Data?
             if case .patternFill(let fill) = layer.content {
                 patternDescriptor = try patterns.descriptor(fill, layout: layout)
             } else {
                 patternDescriptor = nil
             }
-            let needsSeparateMasks = layer.style?.hasVisibleEffects == true
-                || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
-            if let vector = layer.vectorMask, needsSeparateMasks {
-                vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size, allowingProjectedOutline: true)
-                if vectorBlock == nil, vector.affectsCoverage, layer.vectorMaskHidesEffects != layer.layerMaskHidesEffects {
-                    throw IOError.writeFailed("Cannot preserve the vector mask’s effect clipping in PSD.")
-                }
-            } else if let vector = layer.vectorMask,
-               layer.kind == .gradientFill || patternDescriptor != nil || vector.adjustments != .standard
-                   || (layer.mask?.adjustments ?? .standard) != .standard {
-                vectorBlock = try? PSDPathResources.writeVectorMask(vector, size: canvas.size)
-            } else {
-                vectorBlock = nil
+            let vectorBlock = vectorMaskBlock(for: layer, keepsPattern: patternDescriptor != nil, size: canvas.size)
+            if vectorBlock == nil, needsSeparateMasks(layer), layer.vectorMask?.affectsCoverage == true,
+               layer.vectorMaskHidesEffects != layer.layerMaskHidesEffects {
+                throw IOError.writeFailed("Cannot preserve the vector mask’s effect clipping in PSD.")
             }
             if vectorBlock == nil {
                 if layer.vectorMask?.affectsCoverage == true {
                     layer.mask = try LayerCoverage(layer).rasterized(word: layout.depth >= 16)
                 }
                 layer.vectorMask = nil
+            }
+            if let mask = layer.mask, (try? PSDStructure.checkMask(mask.size, depth: layout.depth)) == nil {
+                throw IOError.writeFailed("The layer mask of “\(layer.name)” is too large.") // For a Chroma document too.
             }
             let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
             let blocks: [(String, Data)]
@@ -369,16 +374,16 @@ enum PSDWriter {
             if case .group(let group) = layer.content {
                 let end = Layer.pixels("</Layer group>")
                 records.append(try record(end, layout: layout, large: large, divider: 3))
-                try appendRecords(group.children, canvas: canvas, layout: layout, large: large, root: false, patterns: &patterns, into: &records)
                 let divider: UInt32 = group.isExpanded ? 1 : 2
-                if root, layout.mode != .cmyk, let board = group.artboard, board.isValid {
-                    var isolated = layer
-                    if isolated.blendMode == .passThrough { isolated.blendMode = .normal }
-                    let block = PSDArtboardDescriptor.write(board, layout: layout)
-                    records.append(try record(isolated, layout: layout, large: large, divider: divider, blocks: [("artb", block)] + vectorBlocks, stylePattern: stylePattern))
-                } else {
-                    records.append(try record(layer, layout: layout, large: large, divider: divider, blocks: vectorBlocks, stylePattern: stylePattern))
+                var groupBlocks = vectorBlocks
+                if parents.isEmpty, layout.mode != .cmyk, let board = group.artboard, board.isValid {
+                    if layer.blendMode == .passThrough { layer.blendMode = .normal }
+                    groupBlocks.insert(("artb", PSDArtboardDescriptor.write(board, layout: layout)), at: 0)
                 }
+                let opening = try record(layer, layout: layout, large: large, divider: divider,
+                                         blocks: groupBlocks, stylePattern: stylePattern)
+                parents.append((remaining, opening))
+                remaining = group.children[...]
             } else {
                 let bounds: IntRect
                 var solid: RGBA?
@@ -403,17 +408,35 @@ enum PSDWriter {
                 } else {
                     bounds = .zero
                 }
-                if !bounds.isEmpty { try checkRaster(bounds) }
+                if !bounds.isEmpty { try checkRaster(bounds.size, layout: layout, name: "“\(layer.name)”") }
                 records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
                                           layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
         }
     }
 
-    private static func checkRaster(_ bounds: IntRect) throws {
-        guard (try? FileIO.rasterByteCount(width: bounds.width, height: bounds.height,
-                                          stride: PixelBuffer.bytesPerPixel)) != nil else {
-            throw IOError.writeFailed("PSD layer raster exceeds the supported allocation size")
+    /// A disabled mask contributes no coverage, so baking the visible result would erase it.
+    /// Keep the vector path and painted channel independent whenever either mask is disabled.
+    static func vectorMaskBlock(for layer: Layer, keepsPattern: Bool, size: IntSize) -> Data? {
+        guard let vector = layer.vectorMask else { return nil }
+        if needsSeparateMasks(layer) {
+            return try? PSDPathResources.writeVectorMask(vector, size: size, allowingProjectedOutline: true)
+        }
+        guard layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard
+                || (layer.mask?.adjustments ?? .standard) != .standard else { return nil }
+        return try? PSDPathResources.writeVectorMask(vector, size: size)
+    }
+
+    private static func needsSeparateMasks(_ layer: Layer) -> Bool {
+        layer.style?.hasVisibleEffects == true || layer.layerMaskHidesEffects || layer.vectorMaskHidesEffects
+            || layer.vectorMask?.isEnabled == false || layer.mask?.isEnabled == false
+    }
+
+    /// Refuses a raster that `PSDReader` would not open again.
+    private static func checkRaster(_ size: IntSize, layout: PSDColorLayout, name: String) throws {
+        guard let depth = BitDepth(rawValue: layout.depth),
+              (try? PSDStructure.checkLayerRaster(size, format: layout.mode.pixelFormat(for: depth))) != nil else {
+            throw IOError.writeFailed("\(name) is too large to open again from a PSD. Save a Chroma document instead.")
         }
     }
 
@@ -483,7 +506,8 @@ enum PSDWriter {
         if (layer.mask != nil && layer.style != nil) || layer.layerMaskHidesEffects {
             try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
         }
-        if (layer.vectorMask != nil && layer.style != nil) || layer.vectorMaskHidesEffects {
+        // An explicit clipping flag tells the reader to use the path even on an unstyled pixel layer.
+        if layer.vectorMask != nil || layer.vectorMaskHidesEffects {
             try PSDStructure.appendTaggedBlock("vmgm", Data([layer.vectorMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
         }
         for (key, data) in blocks { try PSDStructure.appendTaggedBlock(key, data, to: &extra) }

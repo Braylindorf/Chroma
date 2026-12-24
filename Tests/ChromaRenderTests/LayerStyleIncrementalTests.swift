@@ -218,7 +218,7 @@ private func rightwardShadow(distance: Double) -> DropShadowEffect {
     return shadow
 }
 
-@Test(arguments: ["legacy", "metal4"], [false, true])
+@Test(arguments: frameBackends, [false, true])
 func layerStyleSoftShadowDabMatchesFreshViewport(backend: String, knockout: Bool) throws {
     let size = IntSize(width: 768, height: 164)
     let context = try MetalContext(frameBackend: backend)

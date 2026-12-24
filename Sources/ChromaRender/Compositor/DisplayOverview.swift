@@ -28,6 +28,12 @@ final class DisplayOverview: @unchecked Sendable {
     private let snapshot = Mutex<Snapshot?>(nil)
 
     func cached(for document: Document) -> DisplayPreviewSource? {
+        try? LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            self.cachedStack(for: document)
+        }
+    }
+
+    private func cachedStack(for document: Document) -> DisplayPreviewSource? {
         let state = State(mode: document.colorMode, format: document.pixelFormat,
                           layers: DisplayLayerState.stack(RenderLayer.plan(document), light: document.globalLight))
         return snapshot.withLock { item in
@@ -41,11 +47,18 @@ final class DisplayOverview: @unchecked Sendable {
             let target = CanvasTarget.overview(document.bounds, maxSide: 512)
             return try DisplayPreviewSource(texture: compositor.renderInks(document, target: target, forCanvas: true), target: target)
         }
-        if let cached = cached(for: document) { return cached }
+        try Task.checkCancellation()
+        return try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.renderOverview(document, compositor: compositor)
+        }
+    }
+
+    private func renderOverview(_ document: Document, compositor: Compositor) throws -> DisplayPreviewSource {
+        if let cached = cachedStack(for: document) { return cached }
         lock.lock()
         defer { lock.unlock() }
         try Task.checkCancellation()
-        if let cached = cached(for: document) { return cached }
+        if let cached = cachedStack(for: document) { return cached }
         let target = CanvasTarget.overview(document.bounds, maxSide: 512)
         let texture = try viewport.render(document, target: target, dirty: nil, compositor: compositor,
                                           pyramid: pyramid, immutable: true)

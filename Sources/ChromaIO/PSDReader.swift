@@ -87,6 +87,7 @@ enum PSDReader {
         var samplers: [ColorSampler]?
         var legacySamplers: [ColorSampler]?
         var photoMetadata: PhotoMetadata?
+        var hasLayerComps = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
@@ -103,14 +104,14 @@ enum PSDReader {
                 var body = try source.section(count)
                 try source.skip(count % 2)
                 switch id {
-                case 0x03ED:
+                case 0x03ED where count >= 12:
                     let horizontal = try body.u32()
                     try body.skip(4)
                     let vertical = try body.u32()
                     if max(horizontal, vertical) > 0 { resolution = Double(horizontal > 0 ? horizontal : vertical) / 65536 }
-                case 1037: globalLight.angle = Double(try body.i32())
-                case 1042: effectsVisible = try body.u8() != 0
-                case 1049: globalLight.altitude = Double(try body.i32())
+                case 1037 where count >= 4: globalLight.angle = Double(try body.i32())
+                case 1042 where count >= 1: effectsVisible = try body.u8() != 0
+                case 1049 where count >= 4: globalLight.altitude = Double(try body.i32())
                 case 1064:
                     guard count >= 12 else { break }
                     let version = try body.u32()
@@ -123,7 +124,9 @@ enum PSDReader {
                     profileData = Data(try body.bytes(count))
                 case PhotoMetadataIO.psdXMPResource where signature == "8BIM" && count <= PhotoMetadata.maximumByteCount:
                     photoMetadata = PhotoMetadataIO.read(packet: body.data[body.offset..<body.end]) ?? photoMetadata
-                case 1041:
+                case 1065 where signature == "8BIM":
+                    if (try? PSDDescriptor.listsLayerComps(&body)) != false { hasLayerComps = true }
+                case 1041 where count >= 1:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
                     guides = (try? PSDGuideResource.read(&body)) ?? guides
@@ -189,9 +192,18 @@ enum PSDReader {
         var style: LayerStyle?
         var artboard: Artboard?
         var usesCachedShape = false
+        var skippedFeature = false
         var vectorMask: VectorMask?
         var layerMaskHidesEffects: Bool?
         var vectorMaskHidesEffects: Bool?
+
+        /// A layer can still display its cached pixels after editable records or planes were dropped.
+        func requiresSaveAs(colorCount: Int) -> Bool {
+            let ids = channels.map(\.id)
+            return skippedFeature || usesCachedShape || Set(ids).count != ids.count
+                || ids.contains { !(-2..<colorCount).contains($0) }
+                || (ids.contains(-2) && mask == nil)
+        }
 
         init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?, patterns: PSDPatterns.Reader) throws {
             bounds = try PSDStructure.rect(&source)
@@ -204,6 +216,7 @@ enum PSDReader {
             guard try source.tag() == "8BIM" else { throw IOError.corrupt("missing PSD layer blend signature") }
             let blendKey = try source.tag()
             if nativeInks, PSDStructure.blendModes[blendKey] == nil { throw IOError.unsupportedFormat("CMYK blend key “\(blendKey)”") }
+            skippedFeature = PSDStructure.blendModes[blendKey] == nil
             blend = PSDStructure.blendModes[blendKey] ?? .normal
             opacity = Float(try source.u8()) / 255
             clipping = try source.u8() != 0
@@ -214,10 +227,12 @@ enum PSDReader {
             (mask, realMask, maskParameters) = try MaskInfo.read(&maskData)
             let rangeSize = try extra.u32()
             let ranges = try extra.bytes(rangeSize)
-            if nativeInks, !ranges.isEmpty {
+            if !ranges.isEmpty {
                 let identity: [UInt8] = [0,0,255,255]
-                guard ranges.count.isMultiple(of: 8), ranges.enumerated().allSatisfy({ $0.element == identity[$0.offset % 4] })
-                else { throw IOError.unsupportedFormat("custom CMYK layer blending ranges") }
+                if !ranges.count.isMultiple(of: 8) || !ranges.enumerated().allSatisfy({ $0.element == identity[$0.offset % 4] }) {
+                    if nativeInks { throw IOError.unsupportedFormat("custom CMYK layer blending ranges") }
+                    skippedFeature = true
+                }
             }
             let nameLength = Int(try extra.u8())
             let nameBytes = try extra.bytes(nameLength)
@@ -240,10 +255,12 @@ enum PSDReader {
                 case "luni":
                     let unicode = try block.unicode()
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
-                case "lfx2", "lmfx", "lfxs", "lrFX": effectBlocks[key] = block
+                case "lfx2", "lmfx", "lfxs", "lrFX":
+                    if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
                 case "PtFl":
                     hasPatternDescriptor = true
                     if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
+                    else { skippedFeature = true }
                 case "vmsk", "vsms": vectorMaskBlock = block
                 case "lmgm": layerMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
                 case "vmgm": vectorMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
@@ -253,13 +270,23 @@ enum PSDReader {
                     if block.remaining >= 8, try block.tag() == "8BIM" {
                         let key = try block.tag()
                         if nativeInks, PSDStructure.blendModes[key] == nil { throw IOError.unsupportedFormat("CMYK group blending “\(key)”") }
+                        if PSDStructure.blendModes[key] == nil { skippedFeature = true }
                         blend = PSDStructure.blendModes[key] ?? blend
                     }
                 case "lspf":
                     let value = try block.u32()
                     locks = LayerLocks(rawValue: value & LayerLocks.all.rawValue)
                 case "artb", "artd", "abdd":
-                    artboard = (try? PSDArtboardDescriptor.read(&block, gray: gray)) ?? artboard
+                    if let board = try? PSDArtboardDescriptor.read(&block, gray: gray) { artboard = board }
+                    else { skippedFeature = true }
+                case "lyid", "lyvr", "lnsr", "fxrp":
+                    break // Photoshop's layer number, version, name source and transform pivot.
+                case "lclr", "infx", "knko":
+                    if try block.bytes(block.remaining).contains(where: { $0 != 0 }) { skippedFeature = true }
+                case "clbl", "tsly":
+                    if block.remaining > 0, try block.u8() != 1 { skippedFeature = true }
+                case "shmd":
+                    if (try? PSDDescriptor.holdsOnlyLayerTime(&block)) != true { skippedFeature = true }
                 default:
                     if PSDAdjustments.keys.contains(key) {
                         do {
@@ -272,11 +299,16 @@ enum PSDReader {
                                     content = value
                                 }
                             } else {
+                                skippedFeature = true
                                 PSDReader.log.warning("Skipped PSD adjustment \(key, privacy: .public)")
                             }
                         } catch {
+                            skippedFeature = true
                             PSDReader.log.warning("Skipped unreadable PSD adjustment \(key, privacy: .public)")
                         }
+                    } else {
+                        // Includes type and placed-object descriptors with no editable representation.
+                        skippedFeature = true
                     }
                 }
             }
@@ -298,13 +330,15 @@ enum PSDReader {
                     if key == "lrFX" {
                         style = try PSDLegacyEffects.read(&block, gray: gray)
                     } else {
-                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray)
+                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray) { skippedFeature = true }
                         style = gray.map { decoded.mappingColors($0.chromeColor) } ?? decoded
                     }
                 } catch {
+                    skippedFeature = true
                     PSDReader.log.warning("Skipped unreadable PSD effects \(key, privacy: .public)")
                 }
             }
+            if vectorMaskBlock != nil && vectorMask == nil { skippedFeature = true }
             if flags & 1 != 0 { locks.insert(.transparency) }
         }
     }
@@ -312,6 +346,12 @@ enum PSDReader {
     static func read(_ data: Data, labTransfer: LabImageTransfer? = nil,
                      labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
                      labConversion: InkConversionSettings = .init()) throws -> Document {
+        try readForEditing(data, labTransfer: labTransfer, labProfile: labProfile, labConversion: labConversion).document
+    }
+
+    static func readForEditing(_ data: Data, labTransfer: LabImageTransfer? = nil,
+                               labProfile: (BitDepth) -> WorkingColorProfile,
+                               labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
         var source = ByteReader(data)
         let header = try Header(&source)
         try source.skip(source.u32()) // Mode-specific data. Supported modes have no palette.
@@ -337,17 +377,23 @@ enum PSDReader {
         var alternate: ByteReader?
         var unicodePathNames: [String?] = []
         var markedTransparency = false
+        var skippedRecords = settings.hasLayerComps
+            || (header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty)
         var patterns = PSDPatterns.Reader()
         // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
         if section.remaining > 0, header.mode != .bitmap || !settings.savedPaths.isEmpty {
             let layerInfo = try section.section(header.length(&section))
-            if header.mode != .bitmap { mainLayers = layerInfo }
+            if layerInfo.remaining > 0 {
+                if header.mode == .bitmap { skippedRecords = true }
+                else { mainLayers = layerInfo }
+            }
             if section.remaining > 0 {
                 // The global mask record and the `LMsk` and `FMsk` blocks hold only the color
                 // mask overlays show with. They can appear in any file and carry no samples.
                 try section.skip(section.u32())
             }
             while let (key, block) = try PSDStructure.nextTaggedBlock(&section, large: header.large, alignment: 4) {
+                if ["lnkD", "lnk2", "lnk3", "lnkE", "Txt2"].contains(key) { skippedRecords = true }
                 if key == "pths", !settings.savedPaths.isEmpty {
                     var body = block
                     unicodePathNames = (try? PSDPathResources.unicodeNames(&body)) ?? unicodePathNames
@@ -367,12 +413,16 @@ enum PSDReader {
             }
         }
         if header.mode == .lab, let labTransfer {
+            // Refuse before even spooling a compressed composite.
+            try labTransfer.checkStorage(header.size)
             var layerData = alternate ?? mainLayers
             let layerCount = try layerData?.i16() ?? 0
             let useAlpha = header.channels > 3 && (markedTransparency || layerCount < 0 || layerData == nil)
             let encoding = LabEncoding.psd
-            return try PSDChannels.withCompositeRows(&source, width: header.size.width, height: header.size.height,
-                                                      count: header.channels, depth: header.depth, large: header.large) { read in
+            let document = try PSDChannels.withCompositeRows(
+                &source, width: header.size.width, height: header.size.height,
+                count: header.channels, depth: header.depth, large: header.large
+            ) { read in
                 try labTransfer.document(size: header.size, samplesForRows: { rows in
                     let planes = try read(rows)
                     return { x, y in
@@ -393,6 +443,7 @@ enum PSDReader {
                     }
                 })
             }
+            return (document, false)
         }
         var layers: [Layer] = []
         var mergedAlpha = false
@@ -402,14 +453,18 @@ enum PSDReader {
             if markedTransparency, countField.remaining == 2 {
                 explicitEmptyTree = try countField.i16() == 0
             }
-            (layers, mergedAlpha) = try readLayers(&layerData, header: header, lab: lab, gray: profile.graySpace,
-                                                   effectsVisible: settings.effectsVisible, patterns: patterns)
+            let decoded = try readLayers(&layerData, header: header, lab: lab, gray: profile.graySpace,
+                                         effectsVisible: settings.effectsVisible, patterns: patterns)
+            layers = decoded.layers
+            mergedAlpha = decoded.mergedAlpha
+            skippedRecords = skippedRecords || decoded.skipped
         }
         mergedAlpha = mergedAlpha || markedTransparency
         if header.mode == .cmyk, header.channels > 4 + (mergedAlpha ? 1 : 0) {
             throw IOError.unsupportedFormat("extra CMYK PSD channels without a supported spot or saved-selection representation")
         }
         if layers.isEmpty {
+            try PSDStructure.checkLayerRaster(header.size, format: header.format)
             let content: LayerContent? = try PSDChannels.withCompositeRows(
                 &source, width: header.size.width, height: header.size.height,
                 count: header.channels, depth: header.depth, large: header.large
@@ -472,7 +527,10 @@ enum PSDReader {
             document.cmykProfile = try settings.profileData.map { try CMYKProfile(bytes: $0, origin: .embedded) } ?? .generic()
             try document.validateInkStack()
         }
-        return document
+        // Only a signed layer count or a transparency tag distinguishes merged alpha
+        // from a saved selection. Keep ambiguous files viewable without replacing them.
+        let extraPlanes = header.channels > header.mode.channels + (mergedAlpha ? 1 : 0)
+        return (document, !header.large && !extraPlanes && !skippedRecords)
     }
 
     private static func validateComposite(_ source: inout ByteReader, header: Header) throws {
@@ -495,7 +553,8 @@ enum PSDReader {
     }
 
     private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
-                                   gray: GrayWorkingSpace?, effectsVisible: Bool, patterns: PSDPatterns.Reader) throws -> ([Layer], Bool) {
+                                   gray: GrayWorkingSpace?, effectsVisible: Bool, patterns: PSDPatterns.Reader)
+        throws -> (layers: [Layer], mergedAlpha: Bool, skipped: Bool) {
         let signedCount = try source.i16()
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
@@ -519,7 +578,10 @@ enum PSDReader {
         for (divider, var layer, artboard) in decoded {
             switch divider {
             case 3:
-                guard stack.count < 256 else { throw IOError.corrupt("PSD groups are nested too deeply") }
+                // The initial stack entry represents the document, outside any group.
+                guard stack.count - 1 < PSDStructure.maximumGroupDepth else {
+                    throw IOError.corrupt("PSD groups are nested too deeply")
+                }
                 stack.append([])
             case 1, 2:
                 if stack.count > 1, let children = stack.popLast(), case .group(var group) = layer.content {
@@ -539,7 +601,8 @@ enum PSDReader {
         while stack.count > 1, let children = stack.popLast() {
             stack[stack.count - 1].append(contentsOf: children)
         }
-        return (stack[0], signedCount < 0)
+        let skipped = records.contains { $0.requiresSaveAs(colorCount: header.mode.channels) }
+        return (stack[0], signedCount < 0, skipped)
     }
 
     private static func readLayer(_ record: Record, from source: inout ByteReader, header: Header,
@@ -555,7 +618,7 @@ enum PSDReader {
         }
         let decodePixels = record.divider == 0 && record.content == nil && !record.bounds.isEmpty
         if decodePixels, record.channels.contains(where: { (-1..<header.mode.channels).contains($0.id) }) {
-            _ = try FileIO.rasterByteCount(width: record.bounds.width, height: record.bounds.height, stride: header.format.bytesPerPixel)
+            try PSDStructure.checkLayerRaster(record.bounds.size, format: header.format)
         }
         var colorChannels: [(id: Int, section: ByteReader)] = []
         // A PSD can store the rendered vector shape in both alpha and a generated mask.
@@ -645,9 +708,7 @@ enum PSDReader {
 
     private static func readRasterBands(bounds: IntRect, header: Header, lab: LabConversion?, unmatte: Bool = false,
                                         declareExtent: Bool = true, read: (Range<Int>) throws -> [Int: Data]) throws -> LayerContent {
-        if header.mode != .cmyk, !bounds.isEmpty {
-            _ = try FileIO.rasterByteCount(width: bounds.width, height: bounds.height, stride: header.format.bytesPerPixel)
-        }
+        if !bounds.isEmpty { try PSDStructure.checkLayerRaster(bounds.size, format: header.format) }
         var surface = TiledSurface(format: header.format)
         var inks = CMYKRaster(format: header.depth == 8 ? .cmyk8 : .cmyk16, at: bounds.origin)
         if !bounds.isEmpty {
@@ -693,26 +754,36 @@ enum PSDReader {
         let bounds = info.bounds
         guard !bounds.isEmpty else { return emptyMask(info, wordCoverage: header.format == .rgba16u) }
         let depth = header.depth
+        let mayBeByteMask = header.mode != .cmyk && (depth == 16 || depth == 32)
+        var probe = source
+        let raw = try probe.u16() == 0
+        // A raw byte mask must occupy exactly its channel. Never reinterpret a prefix
+        // of a larger plane as a mask, even if the full-depth row exceeds the budget.
+        if raw && mayBeByteMask && probe.remaining / bounds.width == bounds.height && probe.remaining % bounds.width == 0 {
+            return try readMaskBands(info, source: source, header: header, depth: 8)
+        }
         do {
             return try readMaskBands(info, source: source, header: header, depth: depth)
-        } catch where header.mode != .cmyk && (depth == 16 || depth == 32) {
-            // Some writers store user masks at 8 bits in high-depth documents.
+        } catch IOError.corrupt where !raw && mayBeByteMask {
+            // Compressed legacy masks reveal their depth only on decoding.
             return try readMaskBands(info, source: source, header: header, depth: 8)
         }
     }
 
     private static func readMaskBands(_ info: MaskInfo, source: ByteReader, header: Header, depth: Int) throws -> LayerMask {
         let bounds = info.bounds
+        try PSDStructure.checkMask(bounds.size, depth: depth)
         let rowBytes = PSDChannels.rowBytes(width: bounds.width, depth: depth)
         var source = source
-        let rows = try PSDChannels.LayerRows(&source, rowBytes: rowBytes, rows: bounds.height, depth: depth, large: header.large)
+        let rows = try PSDChannels.LayerRows(&source, rowBytes: rowBytes, rows: bounds.height, depth: depth,
+                                             large: header.large, minimumBandRows: 1)
         let canWiden = depth == 16 && header.mode == .cmyk
         var words: [UInt16]? = header.format == .rgba16u ? [] : nil
         words?.reserveCapacity(bounds.area)
         var bytes: [UInt8] = []
         if words == nil { bytes.reserveCapacity(bounds.area) }
 
-        let step = bandRows(rowBytes: rowBytes)
+        let step = max(1, min(bandBytes, PSDStructure.maximumMaskBandBytes) / rowBytes)
         for first in stride(from: 0, to: bounds.height, by: step) {
             let range = first..<min(first + step, bounds.height)
             let data = try rows.decode(range, parallel: true)
@@ -763,7 +834,7 @@ enum PSDReader {
                                     unmatte: Bool = false) throws -> TiledSurface {
         guard header.mode != .cmyk else { throw IOError.unsupportedFormat("CMYK plates require a native ink raster") }
         let format = header.format
-        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: format.bytesPerPixel)
+        try PSDStructure.checkLayerRaster(size, format: format)
         if header.exact16 {
             return makeExactSurface(planes, size: size, grayscale: header.mode == .grayscale, unmatte: unmatte)
         }

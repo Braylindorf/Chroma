@@ -239,7 +239,6 @@ public final class LayerRowsModel {
     /// The window subtitle's layer name. Separate from `document` so selecting a layer doesn't re-render
     /// the document info.
     private(set) var activeLayerName: String?
-    private(set) var hasSelection = false
     /// What the Properties panel shows; written only when it changes.
     private(set) var properties = PropertiesState()
     /// The active layer the properties state was made from (not observed: every visible change to it
@@ -336,7 +335,6 @@ public final class LayerRowsModel {
         if d != document { document = d }
         let name = doc.activeLayer?.name
         if name != activeLayerName { activeLayerName = name }
-        if (doc.selection != nil) != hasSelection { hasSelection = doc.selection != nil }
         activeLayer = doc.activeLayer
         let p = properties(doc.activeLayer, doc: doc)
         if p != properties { properties = p }

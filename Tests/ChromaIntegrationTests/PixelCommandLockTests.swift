@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaTools
 @testable import ChromaUI
 import Testing
 
@@ -29,7 +30,58 @@ import Testing
     private let point = IntPoint(x: 1, y: 1)
     private let outside = IntPoint(x: 2, y: 1)
 
-    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], Command.allCases)
+    @Test(arguments: [Command.cut, .layerViaCut])
+    func cutAfterQuickSelectionSubtractsTheLastPixels(_ command: Command) throws {
+        _ = NSApplication.shared
+        let size = IntSize(width: 600, height: 480)
+        let layer = Layer.pixels("Source", buffer: PixelBuffer(width: size.width, height: size.height, fill: .white),
+                                 format: .rgba8)
+        var document = Document(size: size, layers: [layer])
+        document.setActiveLayer(layer.id)
+        document.selection = Selection(rect: IntRect(x: 50, y: 50, width: 10, height: 10), canvas: size)
+        let session = makeSession(document)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("Before Cut", forType: .string)
+        session.setActiveTool(.quickSelection)
+        session.options.selection.quickSelectionSampleAllLayers = false
+        let event = ToolEvent(location: CGPoint(x: 55, y: 55), modifiers: .option)
+        session.activeTool.mouseDown(event, session)
+        session.activeTool.mouseUp(event, session)
+        // Stay on the main actor so the worker cannot publish before the command.
+        try #require(session.activeTool.hasPendingState && session.availability.cutPixels == nil)
+        command.run(in: session, pasteboard: pasteboard)
+
+        #expect(!session.activeTool.hasPendingState && session.document.selection == nil)
+        #expect(session.statusMessage == session.availability.needsSelection)
+        #expect(session.history.entries.map(\.name) == ["Open", "Quick Selection"])
+        #expect(session.document.layers.map(\.id) == [layer.id])
+        #expect(session.document.layer(layer.id)?.raster?.surface.storageRevision == layer.raster?.surface.storageRevision)
+        #expect(pasteboard.string(forType: .string) == "Before Cut")
+        session.undo()
+        #expect(session.document.selection?.revision == document.selection?.revision)
+        session.redo()
+        #expect(session.document.selection == nil)
+    }
+
+    @Test func aCutThatCannotCopyLeavesTheLayerAndUndoAlone() throws {
+        _ = NSApplication.shared
+        let layer = Layer.pixels("Source", buffer: PixelBuffer(width: 4, height: 4, fill: .white), format: .rgba8)
+        var document = Document(size: size, layers: [layer])
+        document.selection = Selection(size: size) // An empty copy area makes PixelOps.copy fail.
+        let session = makeSession(document)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("Previous", forType: .string)
+        try #require(session.availability.cutPixels == nil)
+        let entry = session.history.current.id
+        session.cut(to: board)
+        #expect(session.history.current.id == entry)
+        #expect(session.document.layer(layer.id)?.raster?.surface.storageRevision == layer.raster?.surface.storageRevision)
+        #expect(board.string(forType: .string) == "Previous")
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f], Command.allCases)
     func rgb(format: PixelFormat, command: Command) throws {
         _ = NSApplication.shared
         for locks: LayerLocks in [[], .transparency, .pixels] {
@@ -54,6 +106,9 @@ import Testing
             #expect(session.document.layers.count == (command == .layerViaCut && locks.isEmpty ? 3 : 2))
             if command == .cut, locks.isEmpty {
                 #expect(pasteboard.data(forType: .png) != nil)
+                #expect(session.history.current.name == "Cut")
+                session.undo()
+                #expect(session.document.layer(layer.id)?.raster?.pixel(atDocument: point).w == 1)
             } else {
                 #expect(pasteboard.string(forType: .string) == "Before Cut")
             }

@@ -46,7 +46,10 @@ extension EditorSession {
         // A group rotates every layer inside it, so a locked layer anywhere in it refuses the whole rotation.
         func locked(_ l: Layer) -> Layer? {
             if l.locks.contains(.position) || l.locks.contains(.pixels) { return l }
-            return (l.children ?? []).lazy.compactMap(locked).first
+            for child in l.children ?? [] {
+                if let blocker = locked(child) { return blocker }
+            }
+            return nil
         }
         if let blocker = locked(layer) {
             showMessage("“\(blocker.name)” is locked. Unlock its position and pixels to straighten it.")
@@ -62,8 +65,11 @@ extension EditorSession {
             }
         }
         let id = layer.id, interpolation = options.selection.interpolation
-        transformDocument("Straighten Layer", operation: .rotate) { ImageOps.rotateLayer($0, id, degrees: degrees, interpolation: interpolation) }
-        ruler.clear(self)
+        if mapCanvas("Straighten Layer", operation: .rotate, {
+            ImageOps.rotatingLayer($0, id, degrees: degrees, interpolation: interpolation)
+        }) {
+            ruler.clear(self)
+        }
     }
 
     // MARK: Slices

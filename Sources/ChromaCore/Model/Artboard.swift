@@ -25,10 +25,8 @@ public struct Artboard: Codable, Equatable, Sendable {
 
     /// Persisted coordinates must safely fit the compositor's signed grid coordinates.
     package var isValid: Bool {
-        let safe = Int(Int32.max) / 4
         let color = background.color
-        return (-safe...safe).contains(rect.x) && (-safe...safe).contains(rect.y)
-            && (1...safe).contains(rect.width) && (1...safe).contains(rect.height)
+        return rect.fitsTileGrid
             && color.r.isFinite && color.g.isFinite && color.b.isFinite && (0...1).contains(color.a)
     }
 }

@@ -240,23 +240,19 @@ final class BrushTool: Tool {
         optionHeld = false
     }
 
+    func finishSubmittedPaint(_ ctx: any ToolContext) {
+        // Only revision-bound brushes need to discard a stroke still under the pointer.
+        resolvePendingPaint(ctx, includeInProgress: cancelsBusyStroke || isMixer)
+    }
+
     func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {
-        if isMixer {
-            // History cancels worker results still pending. Commands drain released gestures in order.
-            guard includeInProgress else { return }
-            while finishing { finishStroke(.finish(nil, usePreviousPressure: false), wait: true, ctx) }
-            if hasPendingState { discardStroke(ctx) }
-        } else if cancelsBusyStroke {
-            // Before a command, save or tool switch (`includeInProgress`), a released stroke is a finished action:
-            // the command waits for the worker and commits it, then the strokes queued behind it. A stroke still
-            // under the pointer is dropped: its sampled ink belongs to the document the command will change.
-            // Before undo and redo, a finished result commits and unfinished work is cancelled (`cancelPending`),
-            // so redo keeps its step.
+        if cancelsBusyStroke || isMixer {
             if includeInProgress {
-                if finishing { commitPending(ctx) }
-                queuedStrokes.removeAll()
+                // Draining can start another queued stroke. Stop at the first one without a release.
+                while finishing { finishStroke(.finish(nil, usePreviousPressure: false), wait: true, ctx) }
                 if hasPendingState { discardStroke(ctx) }
-            } else if finishing, case .worker(let worker) = stroke {
+            } else if !isMixer, finishing, case .worker(let worker) = stroke {
+                // History takes completed results only. Pending mixer work is always cancelled.
                 publish(worker, ctx)
             }
         } else if queuesMaskStrokes {
@@ -481,11 +477,8 @@ final class BrushTool: Tool {
                          anchor: BrushSample, input: CanvasGestureInput?, loadOnly: Bool) -> BrushStroke.Ink? {
         func ink(_ merged: Bool, make: @escaping @Sendable (PaintImage) -> BrushStroke.Ink) -> BrushStroke.Ink {
             guard merged, !destination.isMask else { return make(destination.original) }
-            let source = ctx.paintCompositeSource()
-            return .deferred {
-                let image = source()
-                return image.size.isEmpty ? .unavailable : make(.buffer(image))
-            }
+            let size = ctx.document.size, sample = ctx.paintCompositeRegions()
+            return .deferred { make(.composite(PaintComposite(size: size, sample: sample))) }
         }
         func pigment(_ color: RGBA) -> SIMD4<Float> {
             let pixel = (destination.exact16Gray?.constrain(color) ?? color).premultiplied

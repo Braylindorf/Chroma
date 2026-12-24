@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 /// The AppKit Layers header (`LayersHeaderController`): shows the active layer, previews Opacity/Fill edits on
-/// the layer they started on and records one step, drops an edit when the selection changes, toggles locks.
+/// the layer they started on and records one step, finishes edits when the selection changes, toggles locks.
 @MainActor
 @Suite(.serialized) struct LayersHeaderTests {
     private func make() -> (LayersHeaderController, EditorSession, [LayerID]) {
@@ -39,6 +39,76 @@ import Testing
         #expect(v.percent(.opacity).displayedText == "60")
     }
 
+    /// A layer at opacity byte 128 is at 50.196%, which the field shows as 50.
+    @Test func leavingAFieldWithoutTypingKeepsAFinerStoredValue() throws {
+        let (c, s, ids) = make()
+        let stored: Float = 128 / 255
+        s.setOpacity(ids[0], stored, commit: true)
+        let field = try #require(c.view).percent(.opacity)
+        #expect(field.displayedText == "50")
+        let steps = s.history.entries.count
+        let note = Notification(name: NSControl.textDidEndEditingNotification)
+        field.controlTextDidBeginEditing(note)
+        field.controlTextDidEndEditing(note)
+        #expect(s.document.layer(ids[0])?.opacity == stored)
+        #expect(s.history.entries.count == steps)
+        #expect(field.displayedText == "50")
+    }
+
+    /// Types into a layer's Opacity field in a window of its own. Leaving the field is up to `body`.
+    private func typing(_ text: String, body: (EditorSession, PercentControlView, NSTextView) throws -> Void) throws {
+        let (c, s, _) = make()
+        let view = try #require(c.view), percent = view.percent(.opacity)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 300, height: LayersHeaderView.height), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close(); c.detach() }
+        func editable(_ v: NSView) -> NSTextField? {
+            (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(editable).first
+        }
+        let field = try #require(editable(percent))
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        try body(s, percent, editor)
+    }
+
+    /// The field keeps the focus after Return. The number typed for one layer is not for the next one.
+    @Test(arguments: [true, false]) func aNewLayerDoesNotTakeTheNumberTypedForTheLastOne(pressesReturn: Bool) throws {
+        try typing("50") { s, percent, editor in
+            let old = s.document.activeLayerID
+            #expect(s.document.activeLayer?.opacity == 0.5)
+            if pressesReturn { editor.doCommand(by: #selector(NSResponder.insertNewline(_:))) }
+            s.newLayer()
+            #expect(s.history.entries.dropLast().last?.name == "Opacity")
+            let steps = s.history.entries.count
+            #expect(percent.displayedText == "100")
+            editor.window?.makeFirstResponder(nil)
+            #expect(s.document.activeLayerID != old && s.document.activeLayer?.opacity == 1 && s.history.entries.count == steps)
+        }
+    }
+
+    /// 53% isn't exact in the layer's Float, and 50% is.
+    @Test(arguments: [50, 53]) func aTypedNumberIsOneStepThatStaysUndone(number: Int) throws {
+        try typing("\(number)") { s, percent, editor in
+            let steps = s.history.entries.count
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            #expect(s.history.entries.count == steps + 1)
+            editor.selectAll(nil)
+            for digit in "\(number)" { editor.insertText(String(digit), replacementRange: editor.selectedRange()) }
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            #expect(s.history.entries.count == steps + 1, "the same number again changes nothing")
+            s.undo()
+            #expect(percent.displayedText == "100")
+            editor.window?.makeFirstResponder(nil)
+            #expect(s.document.activeLayer?.opacity == 1 && s.history.canRedo)
+            s.redo()
+            #expect(s.document.activeLayer?.opacity == Float(Double(number) / 100) && percent.displayedText == "\(number)")
+        }
+    }
+
     @Test func editsPreviewLiveAndRecordOneStep() {
         let (c, s, ids) = make()
         let steps = s.history.entries.count
@@ -53,11 +123,30 @@ import Testing
 
     @Test func anEditBelongsToTheLayerItStartedOn() {
         let (c, s, ids) = make()
+        let steps = s.history.entries.count
         c.live(.fill, 50)
         #expect(c.draftLayer(.fill) == ids[0])
         s.selectLayer(ids[1])
-        #expect(c.draftLayer(.fill) == nil, "selecting another layer drops the edit")
+        #expect(c.draftLayer(.fill) == nil)
+        #expect(s.document.layer(ids[0])?.fillOpacity == 0.5)
+        #expect(s.history.current.document.layer(ids[0])?.fillOpacity == 0.5)
+        #expect(s.history.entries.count == steps + 1)
         #expect(s.document.layer(ids[1])?.fillOpacity == 1)
+        s.undo()
+        #expect(s.document.layer(ids[0])?.fillOpacity == 1)
+        s.redo()
+        #expect(s.document.layer(ids[0])?.fillOpacity == 0.5)
+    }
+
+    @Test func returningToTheStartingOpacityBeforeChangingLayersAddsNoStep() {
+        let (c, s, ids) = make()
+        let steps = s.history.entries.count
+        c.live(.opacity, 40)
+        c.live(.opacity, 100)
+        s.selectLayer(ids[1])
+        #expect(c.draftLayer(.opacity) == nil)
+        #expect(s.history.entries.count == steps)
+        #expect(s.document.layer(ids[0])?.opacity == 1)
     }
 
     @Test func lockButtonsToggle() throws {

@@ -22,19 +22,24 @@ public enum TextRenderer {
 
     package static func render(_ text: TextContent, colorSpace: CGColorSpace, format: PixelFormat,
                                retaining baseline: RasterContent?) -> RasterContent {
+        checkedRender(text, colorSpace: colorSpace, format: format, retaining: baseline)
+            ?? RasterContent(format: format)
+    }
+
+    /// Invisible text is valid. Failure to rasterize visible glyphs must refuse a transform.
+    package static func checkedRender(_ text: TextContent, colorSpace: CGColorSpace, format: PixelFormat,
+                                      retaining baseline: RasterContent? = nil) -> RasterContent? {
         let space = format == .rgba32f ? VectorDrawing.float32DrawingSpace(colorSpace) : colorSpace
         guard let drawing = drawing(text, colorSpace: space) else { return RasterContent(format: format) }
-        let r = IntRect(enclosing: drawing.bounds).insetBy(dx: -pad, dy: -pad)
-        guard r.width > 0, r.height > 0, r.width <= maxSide, r.height <= maxSide else { return RasterContent(format: format) }
+        guard let r = drawing.rasterBounds(padding: pad) else { return nil }
         if format == .rgba16u {
             return Exact16VectorRasterizer.render(in: r, colorSpace: colorSpace, retaining: baseline, drawing.draw)
-                ?? baseline ?? RasterContent(format: format)
+                ?? baseline
         }
         if format == .rgba32f {
-            return drawing.rasterizingFloat32(in: r, colorSpace: space) ?? RasterContent(format: format)
+            return drawing.rasterizingFloat32(in: r, colorSpace: space)
         }
-        guard let buffer = drawing.pixels(in: r, colorSpace: space) else { return RasterContent(format: format) }
-        return RasterContent(buffer: buffer, at: r.origin, format: format)
+        return drawing.rasterizing(in: r, colorSpace: space, format: format)
     }
 
     static func drawing(_ text: TextContent, colorSpace: CGColorSpace) -> VectorDrawing? {

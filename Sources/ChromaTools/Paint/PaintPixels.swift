@@ -129,6 +129,7 @@ enum PaintImage: Sendable {
     case raster(RasterContent)
     case buffer(PixelBuffer)
     case mask(LayerMask)
+    case composite(PaintComposite)
     case working(RasterContent, original: RasterContent)
     case empty
 
@@ -138,6 +139,11 @@ enum PaintImage: Sendable {
         case .mask(let mask): mask.is16Bit
         default: false
         }
+    }
+
+    /// Whether an image worked out while it is read couldn't be.
+    var failed: Bool {
+        if case .composite(let composite) = self { composite.failed } else { false }
     }
 
     var hasByteChannels: Bool {
@@ -172,6 +178,8 @@ enum PaintImage: Sendable {
             return (raster.surface.tiles[coord] == nil ? original : raster).pixel(atDocument: p)
         case .buffer(let buffer):
             return buffer.pixel(x, y)
+        case .composite(let composite):
+            return composite.pixel(x, y)
         case .mask(let mask):
             let gray = mask.coverage(atDocument: IntPoint(x: x, y: y))
             return SIMD4(gray, gray, gray, 1)
@@ -195,6 +203,8 @@ enum PaintImage: Sendable {
             return result
         case .buffer(let buffer):
             return buffer.cropped(to: rect)
+        case .composite(let composite):
+            return composite.read(rect)
         case .mask:
             var result = PixelBuffer(size: rect.size)
             result.data.withUnsafeMutableBufferPointer { pixels in

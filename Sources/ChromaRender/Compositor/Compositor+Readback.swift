@@ -48,6 +48,13 @@ extension Compositor {
             for y in 0..<pixels.height { for x in 0..<pixels.width { colors.append(pixels.pixel(x, y)) } }
             return (region, colors)
         }
+        return try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.readPreciseStack(document, region: region, exact: exact, float32: float32)
+        }
+    }
+
+    private func readPreciseStack(_ document: Document, region: IntRect, exact: Bool, float32: Bool)
+        throws -> (region: IntRect, colors: [SIMD4<Float>]) {
         let plan = RenderLayer.plan(document)
         let styles = sampleStyleCache(float32: float32)
         _ = styles.prepare(plan, canvas: document.bounds, light: document.globalLight, scopeChanged: false)
@@ -158,6 +165,13 @@ extension Compositor {
 
     private func readComposite(_ document: Document, region: IntRect, only layers: Set<LayerID>?,
                                chunkSize: Int) throws -> PixelBuffer {
+        try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(document)) {
+            try self.readStack(document, region: region, only: layers, chunkSize: chunkSize)
+        }
+    }
+
+    private func readStack(_ document: Document, region: IntRect, only layers: Set<LayerID>?,
+                           chunkSize: Int) throws -> PixelBuffer {
         guard !region.isEmpty else { return PixelBuffer(size: .zero) }
         if document.colorMode == .cmyk {
             guard layers == nil else { throw RenderError.commandFailure("Subsets require a native ink composite.") }

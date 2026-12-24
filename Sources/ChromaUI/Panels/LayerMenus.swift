@@ -101,7 +101,7 @@ enum LayerMenus {
             items.append(ActionMenuItem("Delete Layer Mask") { session.deleteMask(id) })
         } else {
             items.append(ActionMenuItem("Add Layer Mask", unless: a.canAddMask(for: id)) {
-                session.addMask(id, session.document.selection == nil ? .revealAll : .revealSelection)
+                session.addMask(id, .revealSelection)
             })
         }
         if let m = layer.vectorMask {

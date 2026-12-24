@@ -5,7 +5,7 @@ import PrismColorApple
 import PrismColorCore
 
 enum NativePreview {
-    static func png(_ document: Document, flattened: PixelBuffer?, workingPreview: PixelBuffer? = nil) throws -> Data {
+    static func png(_ document: Document, serial: Bool = false, flattened: PixelBuffer?, workingPreview: PixelBuffer? = nil) throws -> Data {
         let maximumSide = 256.0
         let scale = min(1, maximumSide / Double(max(document.size.width, document.size.height)))
         let width = max(1, Int((Double(document.size.width) * scale).rounded()))
@@ -41,13 +41,15 @@ enum NativePreview {
             rows = (0..<height).map { y in (0..<width).map { buffer.pixel($0, y) } }
         } else {
             let composite = CPUComposite(document)
-            rows = ParallelIO.collect(count: height) { y in
+            let row: @Sendable (Int) -> [SIMD4<Float>] = { y in
                 let sourceY = (2*y+1)*document.size.height/(2*height)
                 return (0..<width).map { x in
                     let sourceX = (2*x+1)*document.size.width/(2*width)
                     return composite.pixel(at: IntPoint(x: sourceX, y: sourceY))
                 }
             }
+            // Deep stacks must stay on the reserved stack for per-pixel group blending too.
+            rows = serial ? (0..<height).map(row) : ParallelIO.collect(count: height, row)
         }
         let conversion = try ColorConversion.make(from: document.colorProfile.apple, to: profile.apple,
                                                   options: InkConversionSettings().options(separatingRGB: false))

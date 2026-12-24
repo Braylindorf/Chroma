@@ -1,6 +1,14 @@
 import ChromaCore
 import Foundation
 
+/// A released mask can finish before a command. A gesture still under the pointer cannot.
+@MainActor
+package protocol QueuedSelectionTool: Tool {
+    var hasReleasedSelection: Bool { get }
+    /// The next press can arrive while a previous mask is still being computed.
+    var hasLiveSelection: Bool { get }
+}
+
 /// A selection result is only applicable to the live document it was derived from.
 struct SelectionCheckpoint: Equatable {
     let documentRevision: UInt64
@@ -85,6 +93,8 @@ final class SelectionEditQueue<Preview> {
     struct Edit {
         let preview: Preview
         let canRunInline: Bool
+        /// The history step, when it isn't the tool's own.
+        var name: String? = nil
         let operation: @Sendable (Selection?) throws -> SelectionChange
     }
 
@@ -97,6 +107,7 @@ final class SelectionEditQueue<Preview> {
     init(name: String) { self.name = name }
 
     var isRunning: Bool { work.isRunning }
+    var hasSeveral: Bool { isRunning && !queued.isEmpty }
     var preview: Preview? { queued.last?.preview ?? running?.preview }
 
     func beginGesture(in ctx: any ToolContext) {
@@ -105,6 +116,11 @@ final class SelectionEditQueue<Preview> {
     }
 
     func matches(_ ctx: any ToolContext) -> Bool { checkpoint == SelectionCheckpoint(ctx) }
+
+    /// Escape drops one edit. Only the oldest edit can be running on the worker.
+    func cancelLatest() {
+        if queued.isEmpty { cancel() } else { queued.removeLast() }
+    }
 
     func cancel() {
         work.cancel()
@@ -125,8 +141,8 @@ final class SelectionEditQueue<Preview> {
         running = nil
         guard current, !pending.isEmpty else { checkpoint = nil; return }
         for edit in pending {
-            let change = try? edit.operation(ctx.document.selection)
-            if case .replace(let result) = change { SelectionGesture.publish(result, in: ctx, name: name) }
+            let change = attempt(in: ctx) { try edit.operation(ctx.document.selection) }
+            if case .replace(let result) = change { SelectionGesture.publish(result, in: ctx, name: edit.name ?? name) }
         }
         checkpoint = SelectionCheckpoint(ctx)
         ctx.invalidateOverlay()
@@ -144,14 +160,14 @@ final class SelectionEditQueue<Preview> {
         let base = ctx.document.selection
         let operation = edit.operation
         if edit.canRunInline {
-            complete(try? operation(base), in: ctx)
+            complete(attempt(in: ctx) { try operation(base) }, of: edit, in: ctx)
         } else {
             running = edit
             work.start(in: ctx, operation: { try operation(base) }) { [weak self] outcome, ctx in
                 guard let self else { return }
                 self.running = nil
                 if let outcome {
-                    self.complete(try? outcome.get(), in: ctx)
+                    self.complete(self.attempt(in: ctx) { try outcome.get() }, of: edit, in: ctx)
                 } else {
                     self.cancel()
                     ctx.invalidateOverlay()
@@ -160,8 +176,14 @@ final class SelectionEditQueue<Preview> {
         }
     }
 
-    private func complete(_ change: SelectionChange?, in ctx: any ToolContext) {
-        if case .replace(let result) = change { SelectionGesture.publish(result, in: ctx, name: name) }
+    private func attempt(in ctx: any ToolContext, _ work: () throws -> SelectionChange) -> SelectionChange? {
+        do { return try work() }
+        catch is CancellationError { return nil }
+        catch { ctx.showMessage("\(error)"); return nil }
+    }
+
+    private func complete(_ change: SelectionChange?, of edit: Edit, in ctx: any ToolContext) {
+        if case .replace(let result) = change { SelectionGesture.publish(result, in: ctx, name: edit.name ?? name) }
         checkpoint = SelectionCheckpoint(ctx)
         startNext(in: ctx)
         ctx.invalidateOverlay()

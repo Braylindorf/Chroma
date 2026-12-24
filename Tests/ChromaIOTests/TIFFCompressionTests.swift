@@ -143,6 +143,35 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test(arguments: [TIFFCompression.lzw, .zip])
+    func compressedStripsStayInOrderAcrossLateAlpha(compression: TIFFCompression) throws {
+        try withIOTestDirectory { folder in
+            let url = folder.appendingPathComponent("late.tiff")
+            // After the first strip and a full batch, reveal alpha with a strip still queued.
+            let width = 17, height = (ParallelIO.workers + 2) * 64 + 3
+            var pixels = Data()
+            for i in 0..<(width * height) {
+                pixels.appendBE(UInt16(truncatingIfNeeded: i * 23))
+                pixels.appendBE(i == width * height - 1 ? UInt16(19) : .max)
+            }
+            try TIFFStripWriter.write(size: .init(width: width, height: height), colors: 1, alpha: nil, depth: 16,
+                                      photometric: 1, profile: nil, resolution: 72, compression: compression, to: url) { emit in
+                try emit(pixels.dropLast(width * 4), true)
+                try emit(pixels.suffix(width * 4), false)
+            }
+            var encoded = Data()
+            let stripBytes = width * 4 * 64
+            for start in stride(from: 0, to: pixels.count, by: stripBytes) {
+                var strip = Data(pixels[start..<min(start + stripBytes, pixels.count)])
+                TIFFCompression.horizontal(&strip, width: width, channels: 2, depth: 16, undo: false)
+                encoded.append(try compression.encode(strip))
+            }
+            let output = try Data(contentsOf: url)
+            #expect(try tiffTag(338, in: output) == 2)
+            #expect(output.dropFirst(8).prefix(encoded.count) == encoded)
+        }
+    }
+
     @Test(arguments: TIFFCompression.allCases)
     func oversizedTIFFIsRefusedBeforePixels(compression: TIFFCompression) throws {
         try withIOTestDirectory { folder in

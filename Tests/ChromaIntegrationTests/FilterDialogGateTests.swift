@@ -64,7 +64,9 @@ import Testing
         #expect(previewed != original)
         #expect(session.history.entries.count == steps)
 
-        #expect(preview.commit(session, name: filter.kind.displayName, edit(filter)))
+        var isDone = false
+        preview.commit(session, name: filter.kind.displayName, edit(filter)) { isDone = true }
+        #expect(isDone)
         #expect(preview.error == nil)
         session.activeDialog = nil
         #expect(try words(session) == previewed)
@@ -75,6 +77,31 @@ import Testing
         #expect(try words(session) == original)
         session.redo()
         #expect(try words(session) == previewed)
+    }
+
+    @Test func newSettingsWithPreviewOffCanRecoverFromAFailedPreview() async throws {
+        let session = exactSession(.rgb)
+        let original = try words(session), steps = session.history.entries.count
+        let preview = LayerPreview()
+        try #require(preview.begin(session) == nil)
+        let bad = LayerPreview.Edit(pixels: { _, _, _ in throw FilterError.notEditable("Invalid settings") })
+        preview.update(session, delay: .zero, bad)
+        try #require(await eventually { preview.error != nil })
+        preview.setEnabled(false, session, bad)
+        #expect(preview.okDisabledReason != nil)
+
+        let engine = session.filterEngine
+        let good = LayerPreview.Edit(pixels: { try engine.apply(.mosaic(cellSize: 5), to: &$0, canvas: $1, selection: $2, mode: .rgb) })
+        preview.update(session, good)
+        #expect(preview.okDisabledReason == nil)
+        #expect(try words(session) == original)
+        var done = false
+        preview.commit(session, name: "Mosaic", good) { done = true }
+        try #require(await eventually { !preview.isCommitting })
+        #expect(done && session.history.entries.count == steps + 1)
+        #expect(try words(session) != original)
+        session.undo()
+        #expect(try words(session) == original)
     }
 
     @Test(arguments: [BitDepth.eight, .sixteen])

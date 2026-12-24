@@ -123,10 +123,12 @@ extension FilterEngine {
                                               selection: selection, gray: true, frame: frame)
             }
         } else {
-            try renderByteMask(mask, into: &result, source: area, area: area, selection: selection) { frame, input in
-                let output = try frame.texture(area.size, slot: .output)
-                try adjustments.encode(adjustment, input: input, output: output, origin: area.origin, commandBuffer: frame.command)
-                return output
+            try filterTiles.pointwise.forEach(in: area, source: area) { _, tile in
+                try renderByteMask(mask, into: &result, source: tile, area: tile, selection: selection) { frame, input in
+                    let output = try frame.texture(tile.size, slot: .output)
+                    try adjustments.encode(adjustment, input: input, output: output, origin: tile.origin, commandBuffer: frame.command)
+                    return output
+                }
             }
         }
         return mask.acceptFiltered(result)
@@ -245,7 +247,8 @@ extension FilterEngine {
         }
         try frame.complete()
         let bytes = output.contents().assumingMemoryBound(to: UInt8.self)
-        if area == stored {
+        // An earlier tile can have made the result larger than the mask it came from.
+        if area == stored, area == result.bounds.offset(by: result.origin) {
             let same = result.buffer.data.withUnsafeBytes { memcmp($0.baseAddress!, bytes, area.area) == 0 }
             if !same {
                 result.buffer = GrayBuffer(width: area.width, height: area.height,

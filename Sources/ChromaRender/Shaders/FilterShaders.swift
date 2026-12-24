@@ -848,7 +848,7 @@ extension ShaderSources {
             float4 pixel = float4(input.read(uint2(i % width, i / width)));
             if (pixel.a <= 0) continue;
             float3 rgb = filter_rgb(pixel);
-            uint4 code = uint4(saturate(float4(rgb, chroma_luma(rgb))) * 255);
+            uint4 code = uint4(saturate(float4(rgb, chroma_luma(rgb))) * 255.0f + 0.5f);
             atomic_fetch_add_explicit(&local[code.x], 1, memory_order_relaxed);
             atomic_fetch_add_explicit(&local[256 + code.y], 1, memory_order_relaxed);
             atomic_fetch_add_explicit(&local[512 + code.z], 1, memory_order_relaxed);

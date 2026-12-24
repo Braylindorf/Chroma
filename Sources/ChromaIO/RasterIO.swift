@@ -5,6 +5,9 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum RasterIO {
+    /// Tests can lower the destination limit to exercise the real decoders with small images.
+    @TaskLocal static var maximumRasterBytes = FileIO.maximumRasterBytes
+
     static var sourceOptions: CFDictionary { [kCGImageSourceShouldAllowFloat: true] as CFDictionary }
 
     static func read(_ url: URL, labProfile: (BitDepth) -> WorkingColorProfile = { _ in .sRGB },
@@ -124,7 +127,7 @@ enum RasterIO {
         let hasAlternateColorTags = container == .png || (container == .heif && !useDecoderProfile)
         var colorTag = hasAlternateColorTags ? try RasterColorTag.read(data, container: container, itemID: itemID) : nil
         if case .hdr(let hdr) = colorTag {
-            if let document = try? readHDR(hdr, from: source, index: index) { return document }
+            if let document = try readHDR(hdr, from: source, index: index) { return document }
             colorTag = try RasterColorTag.read(data, container: container, recognizeHDR: false, itemID: itemID)
         }
         let (image, properties) = try decodedImage ?? (
@@ -190,8 +193,8 @@ enum RasterIO {
             ? try Planar16TIFF.alpha(in: data, size: IntSize(width: image.width, height: image.height), gray: monochrome, page: page)
             : nil
         if format == .rgba16u, !preserveClipboardPrecision || planarAlpha != nil {
-            if let direct = ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format,
-                                                      planarAlpha: planarAlpha) {
+            if let direct = try ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format,
+                                                         planarAlpha: planarAlpha) {
                 surface = direct
             } else if mode == .rgb {
                 // Expanded ImageIO layouts that have no packed RGB provider can be drawn at Float32.
@@ -208,8 +211,8 @@ enum RasterIO {
             case .eight: associated ? .rgba32f : .rgba8
             default: bitDepth.pixelFormat
             }
-            if let direct = ImageTiles.decodedSamples(decoded, size: size, orientation: orientation, format: format,
-                                                       preserveClipboardPrecision: true) {
+            if let direct = try ImageTiles.decodedSamples(decoded, size: size, orientation: orientation, format: format,
+                                                         preserveClipboardPrecision: true) {
                 surface = direct
             } else if mode == .rgb {
                 // ColorSync's Float32 context also covers indexed and expanded representations.
@@ -218,10 +221,10 @@ enum RasterIO {
                 throw IOError.corrupt("ImageIO did not expose the grayscale device samples")
             }
         } else if container == .tiff, mode != .bitmap,
-                  let direct = ImageTiles.decodedSamples(decoded, size: size, orientation: orientation, format: format) {
+                  let direct = try ImageTiles.decodedSamples(decoded, size: size, orientation: orientation, format: format) {
             surface = direct
         } else if profile.graySpace != nil {
-            guard let gray = ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format),
+            guard let gray = try ImageTiles.decodedSamples(image, size: size, orientation: orientation, format: format),
                   image.colorSpace?.model == .monochrome else {
                 throw IOError.corrupt("ImageIO did not expose the grayscale device samples")
             }
@@ -244,15 +247,17 @@ enum RasterIO {
             if profile.graySpace != nil {
                 let input = try read(source, data: data)
                 guard input.colorMode != .cmyk, let raster = input.activeLayer?.raster else { return nil }
+                try checkStorage(input.size, bytesPerPixel: PixelBuffer.bytesPerPixel, tiled: false)
                 return try profile.convertIncomingGray(raster.read(documentRect: input.bounds), from: input.colorProfile)
             }
             let container = RasterICC.Container(CGImageSourceGetType(source).map { $0 as String } ?? "")
             let hasAlternateColorTags = container == .png || container == .heif
             var tag = hasAlternateColorTags ? try? RasterColorTag.read(data, container: container) : nil
             if case .hdr(let hdr) = tag {
-                if let input = try? readHDR(hdr, from: source), let raster = input.activeLayer?.raster,
-                   let converted = try? raster.transferring(from: input.colorProfile, to: profile, format: .rgba32f,
-                                                            settings: .init()) {
+                if let input = try readHDR(hdr, from: source) {
+                    guard let raster = input.activeLayer?.raster else { return nil }
+                    let converted = try raster.transferring(from: input.colorProfile, to: profile, format: .rgba32f,
+                                                           settings: .init())
                     return converted.read(documentRect: input.bounds)
                 }
                 tag = nil
@@ -339,12 +344,28 @@ enum RasterIO {
         return try image(from: decoder)
     }
 
+    /// Count whole tiles at the edges of a surface. A contiguous working buffer needs only its pixel rows.
+    static func checkStorage(_ size: IntSize, bytesPerPixel: Int, tiled: Bool = true) throws {
+        guard !size.isEmpty else { throw IOError.corrupt("invalid raster dimensions") }
+        let side = tiled ? Tile.size : 1
+        let columns = (size.width - 1) / side + 1
+        let rows = (size.height - 1) / side + 1
+        let bytes = try FileIO.rasterByteCount(width: columns, height: rows, stride: side * side * bytesPerPixel)
+        guard bytes <= maximumRasterBytes else { throw IOError.tooLarge }
+    }
+
+    /// Estimate from metadata before decoding. The tile decoder checks the actual format, including promotions for Place.
+    static func checkSize(width: Int, height: Int, depth: Int?) throws {
+        let format = depth.map { $0 <= 8 } == true ? ChromaCore.PixelFormat.rgba8 : .rgba16f
+        _ = try FileIO.rasterByteCount(width: width, height: height, stride: format.bytesPerPixel)
+    }
+
     static func image(from source: CGImageSource, index: Int? = nil, options: CFDictionary? = nil) throws -> (CGImage, [CFString: Any]) {
         let index = index ?? CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         if let width = properties[kCGImagePropertyPixelWidth] as? Int,
            let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            _ = try FileIO.rasterByteCount(width: width, height: height, stride: PixelBuffer.bytesPerPixel)
+            try checkSize(width: width, height: height, depth: properties[kCGImagePropertyDepth] as? Int)
         }
         guard let image = CGImageSourceCreateImageAtIndex(source, index, options ?? sourceOptions),
               CGImageSourceGetStatusAtIndex(source, index) == .statusComplete else {
@@ -368,7 +389,7 @@ enum RasterIO {
     }
 
     private static func decode(_ image: CGImage, properties: [CFString: Any], profile: WorkingColorProfile) throws -> PixelBuffer {
-        _ = try FileIO.rasterByteCount(width: image.width, height: image.height, stride: PixelBuffer.bytesPerPixel)
+        try checkStorage(IntSize(width: image.width, height: image.height), bytesPerPixel: PixelBuffer.bytesPerPixel, tiled: false)
         guard let pixels = PixelBuffer(cgImage: image, colorSpace: profile.cgColorSpace) else {
             throw IOError.corrupt("could not convert the image into the working color space")
         }
@@ -474,7 +495,7 @@ enum RasterIO {
         guard let image = layout.image(size: source.size, provider: provider.makeProvider(sequential: sequential)) else {
             throw IOError.writeFailed("could not create the \(format.displayName) image")
         }
-        try FileIO.atomically(to: url, withTemporaryURL: { file, temporary in
+        try FileIO.atomically(to: url, format: format, withTemporaryURL: { file, temporary in
             let output = ExportRasterOutput(file)
             guard let consumer = output.makeConsumer(),
                   let destination = CGImageDestinationCreateWithDataConsumer(consumer, type.identifier as CFString, 1, nil)

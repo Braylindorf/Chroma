@@ -220,6 +220,8 @@ extension RasterContent {
     package func transferring(from source: WorkingColorProfile, to destination: WorkingColorProfile,
                                      format: PixelFormat, settings: InkConversionSettings) throws -> RasterContent {
         var result = self
+        // Only exact storage preserves the source plane outside nontransparent tiles.
+        if format != .rgba16u { result.declaredExtent = nil }
         if source.digest == destination.digest {
             result.surface = surface.converted(to: format)
         } else {

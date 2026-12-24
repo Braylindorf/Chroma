@@ -38,8 +38,11 @@ public struct TransformPreview: Sendable {
     public let source: Source
     public let quad: [CGPoint]
     public let inverse: simd_double3x3
-    /// Document-space transform for vector geometry that is redrawn during the preview.
+    /// Document-space transform for vector geometry and linked patterns.
     public let vectorAffine: CGAffineTransform?
+    /// A flip can move a linked pattern while the layer itself keeps its stored pixels.
+    package let preservesVectorPixels: Bool
+    package var drawingAffine: CGAffineTransform? { preservesVectorPixels ? nil : vectorAffine }
     public private(set) var bounds: IntRect
     public let linkedMaskBounds: IntRect?
     /// Settings after placement. The raw destination remains available for fill alignment.
@@ -56,11 +59,13 @@ public struct TransformPreview: Sendable {
     package private(set) var grid: WarpSurface?
 
     public init(source: Source, quad: [CGPoint], inverse: simd_double3x3, bounds: IntRect,
-                linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil) {
+                linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil,
+                preservesVectorPixels: Bool = false) {
         self.source = source
         self.quad = quad
         self.inverse = inverse
         self.vectorAffine = vectorAffine
+        self.preservesVectorPixels = preservesVectorPixels
         self.bounds = bounds
         self.linkedMaskBounds = linkedMaskBounds
         self.nearest = nearest

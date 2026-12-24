@@ -97,14 +97,18 @@ import Testing
 
     @Test func resolutionChangesKeepPhysicalSizes() {
         // Letter at 300 ppi → 150 ppi in inches: still 8.5 × 11 in, half the pixels.
-        let (w, h) = NewDocumentSummary.pixels(2550, 3300, from: 300, to: 150, unit: .inches)
+        func pixels(_ w: Double, _ h: Double, from old: Double, to new: Double, unit: LengthUnit) -> (Double, Double) {
+            var scaling = ResolutionScaling()
+            return scaling.size(w, h, from: old, to: new, unit: unit) { clamp($0, 1, maxDocumentSide) }
+        }
+        let (w, h) = pixels(2550, 3300, from: 300, to: 150, unit: .inches)
         #expect(w == 1275 && h == 1650)
         // In pixels the pixels stay.
-        let (pw, ph) = NewDocumentSummary.pixels(1920, 1080, from: 72, to: 300, unit: .pixels)
+        let (pw, ph) = pixels(1920, 1080, from: 72, to: 300, unit: .pixels)
         #expect(pw == 1920 && ph == 1080)
         // Typed in px/cm: 118.11 px/cm is 300 ppi.
         let ppi = ResolutionUnit.pixelsPerCentimeter.toPPI(118.11)
-        let (mw, _) = NewDocumentSummary.pixels(2480.3, 3507.9, from: 300, to: ppi, unit: .millimeters)
+        let (mw, _) = pixels(2480.3, 3507.9, from: 300, to: ppi, unit: .millimeters)
         #expect(abs(LengthUnit.millimeters.fromPixels(mw, resolution: ppi, reference: 0) - 210) < 0.01)
     }
 

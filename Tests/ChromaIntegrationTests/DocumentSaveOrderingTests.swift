@@ -7,6 +7,74 @@ import Synchronization
 import Testing
 
 @MainActor @Suite(.serialized) struct DocumentSaveOrderingTests {
+    @Test func exportRefusesARedirectedPanelDestination() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let target = DocumentFile(folder.appending(path: "Chosen.png")).url
+        let other = folder.appending(path: "Other.chroma")
+        let original = Data("unrelated".utf8)
+        try original.write(to: other)
+        try files.createSymbolicLink(at: target, withDestinationURL: other)
+        let document = Document(size: .init(width: 4, height: 4))
+        #expect(throws: IOError.self) {
+            try DocumentActions.exportDocument(document, format: .png, options: .init(), to: target)
+        }
+        #expect(try Data(contentsOf: other) == original)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func saveRefusesALinkSubstitutedForTheResolvedEntry(queued: Bool, redirectFolder: Bool) async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let source = folder.appending(path: "Source"), destination = folder.appending(path: "Other")
+        try files.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        try files.createDirectory(at: destination, withIntermediateDirectories: true)
+        let file = source.appending(path: "Picture.chroma"), other = destination.appending(path: "Picture.chroma")
+        try DocumentIO.writeNative(Document(size: .init(width: 4, height: 4)), to: file)
+        try DocumentIO.writeNative(Document(size: .init(width: 9, height: 9)), to: other)
+        let untouched = try Data(contentsOf: other)
+        let session = try AppModel().open(file)
+        let original = try #require(session.fileURL)
+        // Present a failed save as a sheet on this session's own window.
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        SessionWindows.shared.register(window, for: session)
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            SessionWindows.shared.unregister(window)
+            window.close()
+        }
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        if queued {
+            let written = AsyncStream<Void>.makeStream()
+            DocumentActions.write(session, to: original, format: .chroma, writer: { doc, _, target in
+                try DocumentIO.writeNative(doc, to: target)
+                written.continuation.yield(())
+                release.wait()
+            }, completion: nil)
+            var started = written.stream.makeAsyncIterator()
+            _ = await started.next()
+        }
+        session.newLayer()
+        let entry = redirectFolder ? source : file
+        let redirect = redirectFolder ? destination : other
+        try files.moveItem(at: entry, to: folder.appending(path: "Moved"))
+        try files.createSymbolicLink(at: entry, withDestinationURL: redirect)
+        let saved = await withCheckedContinuation { reply in
+            DocumentActions.save(session) { reply.resume(returning: $0) }
+            release.signal()
+        }
+        #expect(!saved && session.isDirty && !session.isSaving)
+        #expect(session.fileURL == original)
+        #expect(try files.destinationOfSymbolicLink(atPath: entry.path) == redirect.path)
+        #expect(try Data(contentsOf: other) == untouched)
+    }
+
     @Test(arguments: [true, false])
     func closeSaveWaitsForOlderSnapshot(sameSession: Bool) async throws {
         try await checkOrderedSaves(sameSession: sameSession, differentSpelling: false)
@@ -16,6 +84,74 @@ import Testing
         let directory = FileManager.default.temporaryDirectory
         guard try directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false else { return }
         try await checkOrderedSaves(sameSession: false, differentSpelling: true)
+    }
+
+    /// A save through a link replaces the linked file, so it has to wait for a save that names the file itself.
+    @Test(arguments: [true, false])
+    func savesThroughALinkWaitForTheFileItNames(linkFirst: Bool) async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let links = folder.appending(path: "Links")
+        try files.createDirectory(at: links, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let file = folder.appending(path: "Picture.chroma"), link = links.appending(path: "Alias.chroma")
+        let app = AppModel(), spec = NewDocumentSpec(size: .init(width: 4, height: 4), background: .white)
+        let older = app.createDocument(spec), newer = app.createDocument(spec)
+        try DocumentIO.writeNative(older.document, to: file)
+        try files.createSymbolicLink(at: link, withDestinationURL: file)
+        newer.newLayer()
+
+        let release = DispatchSemaphore(value: 0)
+        let started = AsyncStream<Void>.makeStream(), completed = AsyncStream<Int>.makeStream()
+        DocumentActions.write(older, to: linkFirst ? link : file, format: .chroma, writer: { doc, _, target in
+            started.continuation.yield(())
+            release.wait()
+            try DocumentIO.writeNative(doc, to: target)
+        }) { _ in completed.continuation.yield(1) }
+        var begin = started.stream.makeAsyncIterator()
+        _ = await begin.next()
+        DocumentActions.write(newer, to: linkFirst ? file : link, format: .chroma) { _ in completed.continuation.yield(2) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(newer.isSaving, "the newer save didn't wait")
+        release.signal()
+        var done = completed.stream.makeAsyncIterator()
+        #expect(await [done.next(), done.next()] == [1, 2])
+        #expect(try DocumentIO.read(from: file).layers.count == 2, "the older save replaced the newer one")
+        #expect(try files.destinationOfSymbolicLink(atPath: link.path) == file.path)
+    }
+
+    @Test func aQueuedSaveUsesTheDestinationItWaitedFor() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let file = folder.appending(path: "Picture.chroma"), link = folder.appending(path: "Alias.chroma")
+        let other = folder.appending(path: "Other.chroma")
+        let app = AppModel(), session = app.createDocument(.init(size: .init(width: 4, height: 4)))
+        try DocumentIO.writeNative(session.document, to: file)
+        try files.copyItem(at: file, to: other)
+        try files.createSymbolicLink(at: link, withDestinationURL: file)
+        session.newLayer()
+        let started = AsyncStream<Void>.makeStream(), release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        DocumentActions.write(session, to: link, format: .chroma, writer: { doc, _, target in
+            started.continuation.yield(())
+            release.wait()
+            try DocumentIO.writeNative(doc, to: target)
+        }, completion: nil)
+        var begin = started.stream.makeAsyncIterator()
+        _ = await begin.next()
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(at: link, withDestinationURL: other)
+        session.newLayer()
+        let saved = await withCheckedContinuation { reply in
+            DocumentActions.save(session) { reply.resume(returning: $0) }
+            release.signal()
+        }
+        #expect(saved)
+        #expect(try DocumentIO.read(from: file).layers.count == 3)
+        #expect(try DocumentIO.read(from: other).layers.count == 1)
+        #expect(try app.open(file) === session)
     }
 
     private func checkOrderedSaves(sameSession: Bool, differentSpelling: Bool) async throws {

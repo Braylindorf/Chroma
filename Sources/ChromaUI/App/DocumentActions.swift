@@ -74,6 +74,14 @@ public enum SaveFormat: String, CaseIterable, Sendable {
     }
 }
 
+/// A file waiting to be opened.
+struct FileOpen {
+    var url: URL
+    var colors: OpeningColors
+    /// Whether a file with several pages shows the page chooser, or opens its first picture.
+    var asksForPages = true
+}
+
 @MainActor
 public enum DocumentActions {
     // MARK: Open
@@ -95,61 +103,88 @@ public enum DocumentActions {
     }
 
     static func open(_ urls: [URL], app: AppModel, choose: @escaping ChooseRasterPages) {
-        for url in urls { open(url, app: app, choose: choose) }
+        let colors = app.openingColors
+        app.pendingFileOpens += urls.map { FileOpen(url: $0, colors: colors) }
+        openNextFile(app, choose: choose)
     }
 
-    @discardableResult
-    public static func open(_ url: URL, app: AppModel) -> Bool {
-        open(url, app: app, choose: RasterPagesDialog.present)
+    public static func open(_ url: URL, app: AppModel) {
+        open([url], app: app)
     }
 
-    @discardableResult
-    private static func open(_ url: URL, app: AppModel, choose: @escaping ChooseRasterPages) -> Bool {
-        if app.isChoosingRasterPages {
-            app.pendingFileOpens.append(url)
-            return true
+    /// Opens the first picture of each file without asking about its other pages.
+    static func openFirstPictures(_ urls: [URL], app: AppModel) {
+        let colors = app.openingColors
+        app.pendingFileOpens += urls.map { FileOpen(url: $0, colors: colors, asksForPages: false) }
+        openNextFile(app, choose: RasterPagesDialog.present)
+    }
+
+    /// The serial open queue owns one notice. A page chooser pauses the read and has its own feedback.
+    static func withOpeningNotice<T>(_ url: URL, app: AppModel, read: () async throws -> T) async rethrows -> T {
+        let notice = Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(500))
+            try Task.checkCancellation()
+            app.openingMessage = "Opening “\(url.lastPathComponent)”…"
         }
-        app.isChoosingRasterPages = true
-        var hasChooser = false
-        defer { if !hasChooser { advanceFileOpens(app, choose: choose) } }
+        defer {
+            notice.cancel()
+            app.openingMessage = nil
+        }
+        return try await read()
+    }
+
+    private enum OpenResult {
+        case opened(EditorSession)
+        case choosePages(RasterPages)
+    }
+
+    static func pagesForOpen(_ target: DocumentFile, app: AppModel) async throws -> RasterPages? {
         do {
-            if let inventory = try RasterPages.inspect(url), inventory.pages.count > 1 {
-                hasChooser = true
-                choose(inventory) { choice in
-                    Task { @MainActor in
-                        defer { advanceFileOpens(app, choose: choose) }
-                        guard let choice else { return }
-                        do {
-                            finishOpen(try await app.open(inventory, choice: choice), url: url, app: app)
-                        } catch { showOpenError(error, url: url, app: app, window: nil) }
+            return try await Task.detached(priority: .userInitiated) { try RasterPages.inspect(target.url) }.value
+        } catch {
+            // A file can move while its window is still open. The existing session needs no disk read.
+            guard app.session(for: target) != nil else { throw error }
+            return nil
+        }
+    }
+
+    /// Opens the waiting files one at a time, in order, reading each away from the main thread.
+    private static func openNextFile(_ app: AppModel, choose: @escaping ChooseRasterPages) {
+        guard !app.isOpeningFile, !app.pendingFileOpens.isEmpty else { return }
+        app.isOpeningFile = true
+        let file = app.pendingFileOpens.removeFirst(), url = file.url
+        Task { @MainActor in
+            defer {
+                app.isOpeningFile = false
+                openNextFile(app, choose: choose)
+            }
+            do {
+                let result: OpenResult = try await withOpeningNotice(url, app: app) {
+                    let target = await DocumentFile.resolve(url)
+                    // Different pages and the layer stack share a URL. Offer the choice before reusing a window.
+                    if file.asksForPages, let inventory = try await pagesForOpen(target, app: app),
+                       inventory.pages.count > 1 {
+                        return .choosePages(inventory)
+                    }
+                    return .opened(try await app.openInBackground(target, colors: file.colors))
+                }
+                let session: EditorSession
+                switch result {
+                case .opened(let opened):
+                    session = opened
+                case .choosePages(let inventory):
+                    let choice = await withCheckedContinuation { reply in
+                        choose(inventory) { reply.resume(returning: $0) }
+                    }
+                    guard let choice else { return }
+                    session = try await withOpeningNotice(url, app: app) {
+                        try await app.open(inventory, choice: choice, colors: file.colors)
                     }
                 }
-            } else {
-                finishOpen(try app.open(url), url: url, app: app)
+                finishOpen(session, url: url, app: app)
+            } catch {
+                showOpenError(error, url: url, app: app, window: file.asksForPages ? nil : NSApp.keyWindow)
             }
-            return true
-        } catch {
-            showOpenError(error, url: url, app: app, window: nil)
-            return false
-        }
-    }
-
-    private static func advanceFileOpens(_ app: AppModel, choose: @escaping ChooseRasterPages) {
-        app.isChoosingRasterPages = false
-        guard !app.pendingFileOpens.isEmpty else { return }
-        let pending = app.pendingFileOpens
-        app.pendingFileOpens.removeAll()
-        open(pending, app: app, choose: choose)
-    }
-
-    @discardableResult
-    static func openFirstPicture(_ url: URL, app: AppModel) -> Bool {
-        do {
-            finishOpen(try app.open(url), url: url, app: app)
-            return true
-        } catch {
-            showOpenError(error, url: url, app: app, window: NSApp.keyWindow)
-            return false
         }
     }
 
@@ -185,11 +220,35 @@ public enum DocumentActions {
         }
     }
 
+    private typealias Destination = Task<(url: URL, key: SaveDestination?), Never>
+
+    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false) -> Destination {
+        if let pending = sessionWrites[s.id], pending.url == url { return pending.destination }
+        let bound = resolved || s.fileURL?.path == url.path
+        return Task.detached(priority: .userInitiated) {
+            let target = bound ? url : DocumentFile(url).url
+            return (target, SaveDestination(target))
+        }
+    }
+
+    private struct SaveSnapshot {
+        let document: Document
+        let entry: UUID
+        let conversion: InkConversionSettings
+
+        init(_ session: EditorSession) {
+            session.endPendingToolEdits()
+            document = session.committedDocument
+            entry = session.history.current.id
+            conversion = session.app.colorSettings.conversion
+        }
+    }
+
     private struct PendingSave {
         let id: UUID
         let url: URL
         let format: SaveFormat
-        let destination: Task<SaveDestination?, Never>
+        let destination: Destination
         let task: Task<Void, Never>
     }
     // Two windows may name the same file, and Save As can change one window's target.
@@ -204,20 +263,62 @@ public enum DocumentActions {
 
     /// File ▸ Save. Documents from flat formats (or never saved) go through Save As.
     public static func save(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
+        save(s, confirm: PSDSaveWarning.present, completion: completion)
+    }
+
+    static func save(_ s: EditorSession, confirm: PSDSaveWarning.Confirm, completion: ((Bool) -> Void)?) {
         if let pending = sessionWrites[s.id] {
-            write(s, to: pending.url, format: pending.format, completion: completion)
+            write(s, to: pending.url, format: pending.format, confirm: confirm, completion: completion)
             return
         }
         guard s.canSaveInPlace, let url = s.fileURL, let format = SaveFormat(url: url) else {
             saveAs(s, completion: completion); return
         }
-        write(s, to: url, format: format, completion: completion)
+        write(s, to: url, format: format, confirm: confirm, completion: completion)
+    }
+
+    /// Ask once per kind of conversion while the document stays open. Discarding a mask
+    /// outright always needs approval for the current snapshot.
+    static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
+                      completion: ((Bool) -> Void)?) {
+        // Save uses the open file or pending destination. Save As resolves the panel choice at acceptance.
+        do {
+            let output: ExportFormat = format == .chroma ? .chroma : .psd
+            try output.validateDestination(url)
+        } catch {
+            ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
+            completion?(false)
+            return
+        }
+        let bound = destination(for: s, url: url, resolved: true)
+        let snapshot = SaveSnapshot(s)
+        let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
+        func submit() {
+            enqueueWrite(s, snapshot: snapshot, to: url, format: format, destination: bound, completion: completion)
+        }
+        guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
+            submit()
+            return
+        }
+        confirm(s, url, losses) { choice in
+            switch choice {
+            case .savePSD:
+                s.acceptedPSDLosses.formUnion(losses.filter { $0 != .omittedVectorMasks && $0 != .replacedPixelMasks })
+                submit()
+            case .saveChroma: saveAs(s, format: .chroma, completion: completion)
+            case .cancel: completion?(false)
+            }
+        }
     }
 
     /// File ▸ Save As: Chroma or PSD.
     public static func saveAs(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
+        let initial = s.canSaveInPlace ? s.fileURL.flatMap(SaveFormat.init(url:)) : nil
+        saveAs(s, format: initial ?? .chroma, completion: completion)
+    }
+
+    private static func saveAs(_ s: EditorSession, format initial: SaveFormat, completion: ((Bool) -> Void)?) {
         let panel = NSSavePanel()
-        let initial = s.fileURL.flatMap(SaveFormat.init(url:)) ?? .chroma
         panel.allowedContentTypes = [initial.type]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
@@ -227,8 +328,9 @@ public enum DocumentActions {
         panel.accessoryView = picker.view
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { completion?(false); return }
-            write(s, to: url, format: picker.selected, completion: completion)
+            guard response == .OK, let url = panel.url?.resolvingSymlinksInPath() else { completion?(false); return }
+            panel.orderOut(nil) // The PSD warning can follow on the same window.
+            write(s, to: url, format: picker.selected, confirm: PSDSaveWarning.present, completion: completion)
         }
         if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: finish) }
         else { finish(panel.runModal()) }
@@ -238,19 +340,25 @@ public enum DocumentActions {
     static func write(_ s: EditorSession, to url: URL, format: SaveFormat,
                       writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
                       completion: ((Bool) -> Void)?) {
-        s.endPendingToolEdits()
-        let doc = s.committedDocument, entry = s.history.current.id
-        let labConversion = s.app.colorSettings.conversion
+        enqueueWrite(s, snapshot: SaveSnapshot(s), to: url, format: format, destination: destination(for: s, url: url),
+                     writer: writer, completion: completion)
+    }
+
+    private static func enqueueWrite(_ s: EditorSession, snapshot: SaveSnapshot, to url: URL, format: SaveFormat,
+                                     destination: Destination,
+                                     writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
+                                     completion: ((Bool) -> Void)?) {
+        let doc = snapshot.document, entry = snapshot.entry
+        let labConversion = snapshot.conversion
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let destination = Task.detached(priority: .userInitiated) { SaveDestination(url) }
         let predecessors = Array(writes.values)
         let previousSession = sessionWrites[s.id]?.id
         let task = Task {
-            let key = await destination.value
+            let (target, key) = await destination.value
             for prior in predecessors {
-                let priorKey = await prior.destination.value
+                let priorKey = await prior.destination.value.key
                 // If a provider cannot identify its volume, conservatively preserve submission order.
                 if prior.id == previousSession || key == nil || priorKey == nil || key == priorKey {
                     await prior.task.value
@@ -258,8 +366,13 @@ public enum DocumentActions {
             }
             let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    if let writer { try writer(doc, format, url) }
-                    else { try writeSnapshot(doc, format, url, labConversion: labConversion) }
+                    if let key, SaveDestination(target) != key {
+                        throw IOError.writeFailed("the destination folder changed. Choose a new location with Save As.")
+                    }
+                    try DocumentIO.withFixedDestinations([target]) {
+                        if let writer { try writer(doc, format, target) }
+                        else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
+                    }
                     return .success(())
                 } catch { return .failure(error) }
             }.value
@@ -268,8 +381,8 @@ public enum DocumentActions {
             s.isSaving = sessionWrites[s.id] != nil
             switch result {
             case .success:
-                s.markSaved(to: url, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
-                RecentDocuments.shared.add(url)
+                s.markSaved(to: target, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
+                RecentDocuments.shared.add(target)
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
             case .failure(let error):
@@ -319,7 +432,7 @@ public enum DocumentActions {
         if let type = format.imageIODestinationType { panel.allowedContentTypes = [type] }
         panel.nameFieldStringValue = s.displayName + "." + format.fileExtension
         let run: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
             s.endPendingToolEdits()
             let doc = s.committedDocument
             var sharing = ExportOptions()
@@ -359,7 +472,16 @@ public enum DocumentActions {
     /// Runs on the file worker with the snapshot captured by the initiating action.
     nonisolated static func exportDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
                                            to url: URL) throws {
+        try format.validateDestination(url)
+        try DocumentIO.withFixedDestinations([url]) {
+            try encodeDocument(document, format: format, options: options, to: url)
+        }
+    }
+
+    nonisolated private static func encodeDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
+                                                   to url: URL) throws {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
+        if format == .psd { try DocumentIO.validatePSDGroupDepth(document) }
         if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
             return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
         }
@@ -513,6 +635,7 @@ extension EditorSession {
     /// Marks the state at history entry `entry` (when the save started) as the one on disk.
     func markSaved(to url: URL, at entry: UUID, pixelAspectRatio: PixelAspectRatio) {
         fileURL = url
+        requiresSaveAs = false
         displayName = url.deletingPathExtension().lastPathComponent
         setSavedEntry(entry, pixelAspectRatio: pixelAspectRatio)
     }

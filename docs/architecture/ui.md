@@ -58,6 +58,8 @@ when a document opens and returns when the last one closes.
 - `StartView` owns navigation and the sheet. The stored selection `recent` opens Home with Quick start and
   recent files. `recentFiles` opens just the gallery, `templates` opens the catalog, and a project UUID
   opens that project. An unknown value or missing project returns to Home.
+- After half a second of reading a file, Start and the active document's status bar show the filename and
+  progress indicator. The notice clears when the read finishes or fails, and pauses during page selection.
 - `StartTemplates` and `QuickStart` draw on `TemplateCategory` and `DocumentTemplates`. A choice goes through
   `DialogHost` to the New Document sheet. Built-ins set the size, units, resolution and pixel aspect ratio.
   Saved templates also supply mode, depth, profile and background. `TemplateCard` draws a template in both places.
@@ -162,7 +164,9 @@ commit writes.
 - A title ends in "…" only when the item asks for something before it acts.
 - Text focus and what the text can do, full screen, the tab bar and a tool's unfinished edit are state that SwiftUI
   can't observe. Menus read them from `MenuWindowState`, which copies them after each event and writes only when an
-  answer changes.
+  answer changes. Deselect, Reselect, Grow, Similar and Crop can run while a color match, released selection
+  brush stroke, single-pixel marquee or closed magnetic lasso is pending. They finish the edits first
+  and then check the selection. Dialogs that need an existing selection still wait.
 - `TextResponder` is the one rule for when typing goes to text: an AppKit text view or the inline type editor has the
   keyboard. Undo, Redo, Cut, Copy, Paste and Select ▸ All then act on that text and never on the document. For
   the inline editor they follow its own undo steps, its selection and whether the clipboard has text (`TextActions`),
@@ -182,13 +186,15 @@ commit writes.
   The shell presents `DialogHost(request:)` as a sheet; the host builds the dialog's view. Shared frame and
   live-preview plumbing is in `DialogChrome.swift`. What a dialog shows on the canvas ends when `activeDialog` changes,
   not in `onDisappear`: SwiftUI may not call that for a closed sheet, and calls it only after the closing animation.
+  A dialog that edits the document itself (Layer Style, Global Light) gives the session `revertDialogEdits` for this.
 - File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
   the main thread on a value copy of the document; see [Files](files.md).
 - Open, Finder and Open Recent queue multipicture files through `DocumentActions`. [`RasterPagesDialog`](../../Sources/ChromaUI/Dialogs/RasterPagesDialog.swift)
   selects the first row and opens the selection with Return. Escape cancels that file. The next chooser waits
   for the current decision. Rows request thumbnails at display size on a serial worker only while visible.
   The sheet attaches to a window when one is available and opens in a panel otherwise.
-- Status messages have one place: `session.showMessage(_:)`, shown in the status bar. Failures that need a
+- The status bar shows temporary messages from `session.showMessage(_:)` and file progress from
+  `AppModel.openingMessage`, which also appears in [Start](#start-window). Failures that need a
   decision use sheets and alerts from `DocumentActions`. A running profile or mode conversion shows a spinner
   there; when it runs on the cancellable conversion worker the status bar offers Cancel and Esc on the canvas
   cancels it (`EditorSession.cancelRunningConversion`).
@@ -216,7 +222,7 @@ The interface for the profiles in PrismColor's catalog (`PrismColorCatalog`). Re
 | Document facts | `DocumentProfileFacts` in `Panels/LayerRowModels.swift` | The profile's familiar catalog name when its bytes match an entry (`ProfileLibrary.familiarName`), else its ICC description. The status bar's profile name (a menu with Assign, Convert and Color Settings) and the Properties Canvas section's Profile pull-down, with an Assumed or Untagged note. |
 
 Open (`AppModel.open`) reads a file with the reader's own assumptions ([Files](files.md)), then
-`AppModel.assumingColorSettings` substitutes the Color Settings default for the mode only when the profile is
+`AssumedProfiles` substitutes the Color Settings default for the mode only when the profile is
 assumed, its digest matches that mode's reader default (sRGB, Generic Gray Gamma 2.2, Generic CMYK), and the
 default is available and passes the open check. Device codes stay; embedded profiles are never replaced. Paste and
 Place keep the source's reader assumptions ([Paste, Place and clipboard
@@ -264,6 +270,9 @@ A Swatches panel swatch is an sRGB color: RGB, Lab, Bitmap and 32-bit Grayscale 
 (relative colorimetric with compensation) and back to sRGB when added (`InterfaceColors.fromSwatch`, `toSwatch`). In
 a native CMYK pixel target, using one separates it into an ink recipe (`EditorSession.setInk(separating:target:)`)
 and adding one stores the recipe's press preview (`AppModel.useSwatch` and `foregroundSwatch`, `Panels/SwatchesPanel.swift`).
+
+The color picker and Solid Color properties share an `HSBDraft` between the numeric fields and the square and
+strips. Hue survives gray and saturation survives black, even though the corresponding RGB value stays the same.
 
 The Color panel (`Panels/ColorPanel.swift`) edits the same swatches with the square and hue strip or with a slider
 and number per channel in RGB, HSB, Grayscale, CMYK or Lab. `ColorModelConverter` (`Components/ColorModels.swift`)
@@ -572,7 +581,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Snapping | `chroma.snapSettings` | `Canvas/SnapPreferences.swift` |
 | Slice marks, Color Sampler marks, and Artboard Outlines | `chroma.showSlices`, `chroma.showColorSamplers`, `chroma.showArtboardOutlines` | `Canvas/CanvasMarkPreferences.swift` |
 | Move tool gear menu: hover bounds, group expansion, Layers-panel hover bounds | `chroma.move.showLayerBoundsOnHover`, `chroma.move.expandLayerGroupOnClick`, `chroma.move.showHoverBoundsFromLayers` | `Canvas/MovePreferences.swift` |
-| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1` | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift` |
+| Gradient and pattern presets | `chroma.gradientPresets.v1`, `chroma.patternPresets.v1`, `chroma.patternPresets.selected.v1`. The first save after a partial or failed read keeps the original list under its key with `.unreadable` appended. | `Panels/GradientPresetStore.swift`, `PatternPresetStore.swift`, `PresetStorage.swift` |
 | Swatches, their names, groups and open groups | `chroma.swatchPresets.v1`. An entry that can't be read is skipped, and the first save after that adds the original data to `chroma.swatchPresets.v1.unreadable`. Only `AppModel.shared` uses the person's defaults; `AppModel()` keeps its swatches in memory. | `Panels/SwatchStore.swift` |
 | Layer-style defaults | `chroma.layerStyleDefaults` | `Panels/EditorSession+Styles.swift` |
 | Recent documents, Start window layout | `chroma.recentDocuments`, `chroma.start.*` | `App/RecentDocuments.swift`, `StartView.swift` |

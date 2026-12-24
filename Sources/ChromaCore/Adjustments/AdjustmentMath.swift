@@ -67,7 +67,13 @@ public enum AdjustmentMath {
     typealias Transform = @Sendable (SIMD3<Float>, SIMD2<UInt32>) -> SIMD3<Float>
 
     static func prepare(_ adjustment: Adjustment, range: Range = .bounded) -> Transform {
-        range == .unbounded ? prepareUnbounded(adjustment) : prepareBounded(adjustment)
+        let transform = range == .unbounded ? prepareUnbounded(adjustment) : prepareBounded(adjustment)
+        guard case .blackAndWhite = adjustment else { return transform }
+        // Nonfinite channels invalidate both the HDR peak and the hue used to index the six weights.
+        return { c, xy in
+            let finite = SIMD3(c.x.isFinite ? c.x : 0, c.y.isFinite ? c.y : 0, c.z.isFinite ? c.z : 0)
+            return transform(finite, xy)
+        }
     }
 
     private static func prepareBounded(_ adjustment: Adjustment) -> Transform {
@@ -157,7 +163,7 @@ public enum AdjustmentMath {
             let weights = [p.reds, p.yellows, p.greens, p.cyans, p.blues, p.magentas]
             return { c, _ in
                 let hsl = toHSL(c)
-                let sector = hsl.x * 6
+                let sector = hsl.x.isFinite ? hsl.x * 6 : 0
                 let i = min(Int(sector), 5)
                 let weight = lerp(weights[i], weights[(i + 1) % 6], sector - Float(i)) / 100
                 let minimum = c.min()
@@ -449,14 +455,19 @@ package struct AdjustmentCurve {
     package let last: Float
     package let isIdentity: Bool
 
-    package init(_ points: [CurvePoint]) {
+    /// The renderer and editor use the same finite, bounded knots, even for imported empty channels.
+    package static func normalizedPoints(_ points: [CurvePoint]) -> [CurvePoint] {
         var knots: [CurvePoint] = []
         for p in points.filter({ $0.x.isFinite && $0.y.isFinite }).sorted(by: { $0.x < $1.x }) {
             let knot = CurvePoint(clamp(p.x, 0, 1), clamp(p.y, 0, 1))
             if knots.last?.x == knot.x { knots[knots.count - 1] = knot }
             else { knots.append(knot) }
         }
-        if knots.isEmpty { knots = CurvePoint.identity }
+        return knots.isEmpty ? CurvePoint.identity : knots
+    }
+
+    package init(_ points: [CurvePoint]) {
+        let knots = Self.normalizedPoints(points)
         first = knots[0].y
         last = knots[knots.count - 1].y
         isIdentity = knots.first?.x == 0 && knots.last?.x == 1 && knots.allSatisfy { $0.x == $0.y }

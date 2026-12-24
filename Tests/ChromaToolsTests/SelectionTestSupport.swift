@@ -13,6 +13,8 @@ final class SelectionTestContext: ToolContext {
     var viewSize: CGSize
     var paintTarget: PaintTarget = .pixels
     var compositeOverride: PixelBuffer?
+    /// Runs where the tool draws the composite, before it gets the image.
+    var onCompositeRead: (@Sendable () -> Void)?
     private var tools: [ToolID: any Tool] = [:]
     private(set) var activeID: ToolID = .move
     private(set) var commits: [String] = []
@@ -36,6 +38,13 @@ final class SelectionTestContext: ToolContext {
     func invalidate(_ documentRect: IntRect?) { invalidations.append(documentRect) }
     func invalidateOverlay() {}
     func compositeImage() -> PixelBuffer { compositeOverride ?? PixelBuffer(size: document.size) }
+    func paintCompositeSource() -> @Sendable () -> PixelBuffer {
+        let image = compositeImage(), onRead = onCompositeRead
+        return {
+            onRead?()
+            return image
+        }
+    }
     func beginTextEditing(layerID: LayerID) {}
     func showMessage(_ text: String) { messages.append(text) }
 

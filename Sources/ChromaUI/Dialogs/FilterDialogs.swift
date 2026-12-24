@@ -18,11 +18,12 @@ struct FilterDialog: View {
         let colors = session.layerRows.document.profile.interface
         let current = filter ?? kind.defaultValue(foreground: colors.grayCode(app.foregroundColor),
                                                   background: colors.grayCode(app.backgroundColor))
-        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.error, onOK: ok, onCancel: cancel) {
+        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.okDisabledReason, onOK: ok, onCancel: cancel) {
             if let problem {
                 InlineError(text: problem)
             } else {
                 FilterEditor(filter: Binding(get: { current }, set: { filter = $0 }), canvas: session.snapshot.size)
+                    .disabled(preview.isCommitting)
                 if let e = preview.error { InlineError(text: e) }
             }
         } accessory: {
@@ -31,7 +32,7 @@ struct FilterDialog: View {
             }))
             .toggleStyle(.chroma)
             .help("Preview on the canvas")
-            .disabled(because: problem)
+            .disabled(because: problem ?? preview.commitReason)
         }
         .onAppear {
             if filter == nil { filter = current }
@@ -48,15 +49,16 @@ struct FilterDialog: View {
         let format = session.document.pixelFormat
         return LayerPreview.Edit(
             pixels: { try engine.applyDocumentFilter(f, to: &$0, canvas: $1, selection: $2, mode: mode, pixelFormat: format) },
-            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) },
-            filter: f
+            mask: { try engine.apply(f, to: &$0, canvas: $1, selection: $2) }
         )
     }
 
     private func ok() {
-        guard let f = filter, preview.commit(session, name: kind.displayName, edit(f)) else { return }
-        session.recordLastFilter(f)   // Filter ▸ Last Filter (⌃⌘F) repeats it
-        close()
+        guard let f = filter else { return }
+        preview.commit(session, name: kind.displayName, edit(f)) {
+            session.recordLastFilter(f)   // Filter ▸ Last Filter (⌃⌘F) repeats it
+            close()
+        }
     }
     private func cancel() { preview.cancel(session); close() }
 }
@@ -171,19 +173,20 @@ struct AdjustmentDialog: View {
 
     var body: some View {
         let current = adjustment ?? kind.defaultValue
-        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.error,
+        DialogFrame(title: kind.displayName, okDisabledReason: problem ?? preview.okDisabledReason,
                     width: kind == .curves || kind == .levels ? 420 : 380, onOK: ok, onCancel: cancel) {
             if let problem {
                 InlineError(text: problem)
             } else {
                 AdjustmentEditor(adjustment: Binding(get: { adjustment ?? current }, set: { adjustment = $0 }), source: source)
+                    .disabled(preview.isCommitting)
                 if let e = preview.error { InlineError(text: e) }
             }
         } accessory: {
             Toggle("Preview", isOn: Binding(get: { preview.isEnabled }, set: { on in preview.setEnabled(on, session, edit(current)) }))
                 .toggleStyle(.chroma)
                 .help("Preview on the canvas")
-                .disabled(because: problem)
+                .disabled(because: problem ?? preview.commitReason)
         }
         .onAppear {
             if adjustment == nil { adjustment = current }
@@ -210,8 +213,8 @@ struct AdjustmentDialog: View {
     }
 
     private func ok() {
-        guard let a = adjustment, preview.commit(session, name: kind.displayName, edit(a)) else { return }
-        close()
+        guard let a = adjustment else { return }
+        preview.commit(session, name: kind.displayName, edit(a)) { close() }
     }
     private func cancel() { preview.cancel(session); close() }
 }

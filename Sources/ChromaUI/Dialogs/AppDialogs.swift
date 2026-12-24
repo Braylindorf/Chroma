@@ -168,7 +168,7 @@ struct ExportDialog: View {
             panel.allowedContentTypes = [t]
         }
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
         var opts = ExportOptions()
         opts.quality = quality / 100
         opts.scale = format.scaleReason(in: snapshot.colorMode) == nil ? scale / 100 : 1

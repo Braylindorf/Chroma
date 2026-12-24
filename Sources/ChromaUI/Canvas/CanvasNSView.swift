@@ -267,7 +267,10 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         ]
         for (name, object) in pointerExits {
             windowObservers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.clearCanvasPointer() }
+                MainActor.assumeIsolated {
+                    self?.endSpacePan()
+                    self?.clearCanvasPointer()
+                }
             })
         }
         windowObservers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak self] _ in
@@ -337,6 +340,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             session.selectionPreview = nil
             if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor) }
             pointerMonitor = nil
+            endSpacePan()
             clearCanvasPointer()
             stopAnimation()
         }
@@ -665,11 +669,15 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if stripOption { mods.remove(.option) }
         if gestureInput?.tool == .rectangularMarquee || gestureInput?.tool == .ellipticalMarquee,
            CGEventSource.keyState(.combinedSessionState, key: 49) { mods.insert(.space) }
-        let tablet = e.subtype == .tabletPoint || e.type == .tabletPoint
+        let tablet = e.type == .tabletPoint || e.subtype == .tabletPoint
+        let clicks = switch e.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp: e.clickCount
+        default: 0
+        }
         // AppKit's y is positive when the pen leans away from the person, toward the top of the view.
         let tilt = tablet ? Self.documentTilt(CGPoint(x: e.tilt.x, y: -e.tilt.y), in: session.viewport) : .zero
         return ToolEvent(location: session.viewport.viewToDocument(p, viewSize: bounds.size), viewLocation: p,
-                         pressure: tablet ? e.pressure : 1, tilt: tilt, modifiers: mods, clickCount: e.clickCount,
+                         pressure: tablet ? e.pressure : 1, tilt: tilt, modifiers: mods, clickCount: clicks,
                          timestamp: e.timestamp, isTablet: tablet)
     }
 
@@ -726,6 +734,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             return
         }
         session.discardUnfinishedLayers(sparing: session.activeToolID)
+        // Moving the view waits for nothing.
+        if ![.hand, .zoom, .rotateView].contains(tool.id) { SelectionTools.finishMatches(in: session, sparing: tool.id) }
         // High-rate input while drawing: deliver every pointer sample instead of coalescing.
         NSEvent.isMouseCoalescingEnabled = false
         dragTool = tool
@@ -1002,9 +1012,23 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     static var selfTestIgnoresKeyWindow = false
     #endif
 
+    private func endSpacePan() {
+        guard spaceHeld else { return }
+        spaceHeld = false
+        panAnchor = nil
+        mouseIsDown = false
+    }
+
     func handleKey(_ e: NSEvent) -> Bool {
         let signpost = PerfSignpost.input.beginInterval("key", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("key", signpost) }
+        // A canvas that took the press owns its release even if focus or modifiers changed.
+        if e.type == .keyUp, e.keyCode == KeyCode.space, spaceHeld {
+            endSpacePan()
+            refreshOverlay()
+            updateCursor()
+            return true
+        }
         if session.canvasPicker?.takesKey(e) == true { return true }
         var isKey = window?.isKeyWindow == true
         #if DEBUG
@@ -1026,10 +1050,6 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             if e.type == .keyDown, !spaceHeld, !mouseIsDown {
                 spaceHeld = true
                 refreshOverlay(); updateCursor()
-            } else if e.type == .keyUp {
-                spaceHeld = false
-                panAnchor = nil
-                refreshOverlay(); updateCursor()
             }
             return true
         }
@@ -1042,7 +1062,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if let key = specialKey(e) {
             guard canvasHasFocus else { return false }
             if key == .escape,
-               SelectionTools.cancelObjectAnalysis(in: session) || ContentAwareTools.cancelFill(in: session)
+               SelectionTools.cancelObjectAnalysis(in: session) || SelectionTools.cancelMatch(in: session)
+                || ContentAwareTools.cancelFill(in: session)
                 || session.cancelRunningConversion() { return true }
             if key == .tab {
                 if mods.contains(.shift) { session.dockHidden.toggle() } else { session.panelsHidden.toggle() }
@@ -1096,6 +1117,17 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         case .escape where tool.hasPendingState: tool.cancelPending(session); return true
         case .return where tool.hasPendingState: session.endPendingToolEdits(); return true
         case .delete:
+            // A marquee or lasso can commit its shape at command entry, before mouse-up.
+            // Decide between clearing pixels and deleting layers only after the selection settles.
+            if tool.hasPendingState, tool.id.group == .marquee || tool.id.group == .lasso {
+                // A held press can overlap an earlier subtraction that clears the selection.
+                // Only a released-only queue may fall through to layer removal.
+                if (tool as? any QueuedSelectionTool)?.hasLiveSelection != false {
+                    session.endPendingToolEdits()
+                    guard session.document.selection != nil else { return true }
+                }
+                return session.deleteSelectedPixelsIfPossible()
+            }
             guard let input else { return session.deleteSelectedPixelsIfPossible() }
             if input.selection != nil {
                 session.afterPendingToolEdits {

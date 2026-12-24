@@ -211,28 +211,29 @@ extension FilterEngine {
         }
         let bounds = content.intersection(selection?.bounds ?? content)
         guard !bounds.isEmpty else { throw FilterError.notEditable("The selection misses the layer.") }
-        var pixels = raster.readFloatPixels(in: bounds)
-        guard pixels.contains(where: { $0.w > 0 }) else {
-            throw FilterError.notEditable("The selection misses the layer pixels.")
-        }
-        let region = MTLRegionMake2D(0, 0, bounds.width, bounds.height)
-        let rowBytes = bounds.width * MemoryLayout<SIMD4<Float>>.stride
-        try withFilterFrame(format: .rgba32Float) { frame in
-            let input = try frame.texture(bounds.size, slot: .input)
-            let output = try frame.texture(bounds.size, slot: .output)
-            pixels.withUnsafeBytes { bytes in
-                guard let address = bytes.baseAddress else { return }
-                input.replace(region: region, mipmapLevel: 0, withBytes: address, bytesPerRow: rowBytes)
+        try editPointwise(&raster, in: bounds) { raster, tile in
+            var pixels = raster.readFloatPixels(in: tile)
+            guard pixels.contains(where: { $0.w > 0 }) else { return false }
+            let region = MTLRegionMake2D(0, 0, tile.width, tile.height)
+            let rowBytes = tile.width * MemoryLayout<SIMD4<Float>>.stride
+            try withFilterFrame(format: .rgba32Float) { frame in
+                let input = try frame.texture(tile.size, slot: .input)
+                let output = try frame.texture(tile.size, slot: .output)
+                pixels.withUnsafeBytes { bytes in
+                    guard let address = bytes.baseAddress else { return }
+                    input.replace(region: region, mipmapLevel: 0, withBytes: address, bytesPerRow: rowBytes)
+                }
+                try adjustments.encode(adjustment, input: input, output: output, origin: tile.origin,
+                                       frameCommand: .legacy(frame.command), range: .bounded)
+                try frame.complete()
+                pixels.withUnsafeMutableBytes { bytes in
+                    guard let address = bytes.baseAddress else { return }
+                    output.getBytes(address, bytesPerRow: rowBytes, from: region, mipmapLevel: 0)
+                }
             }
-            try adjustments.encode(adjustment, input: input, output: output, origin: bounds.origin,
-                                   frameCommand: .legacy(frame.command), range: .bounded)
-            try frame.complete()
-            pixels.withUnsafeMutableBytes { bytes in
-                guard let address = bytes.baseAddress else { return }
-                output.getBytes(address, bytesPerRow: rowBytes, from: region, mipmapLevel: 0)
-            }
+            raster.writeFloatPixels(pixels, in: tile, selection: selection)
+            return true
         }
-        raster.writeFloatPixels(pixels, in: bounds, selection: selection)
     }
 }
 

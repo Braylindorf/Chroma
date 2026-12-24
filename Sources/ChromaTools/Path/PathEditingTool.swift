@@ -714,6 +714,9 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     }
 
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+        if key == .delete || key.nudgeDelta(modifiers: modifiers) != nil {
+            SelectionTools.finishMatches(in: ctx)
+        }
         discardIfStale(ctx)
         if transform != nil { return transformKey(key, ctx) }
         if magneticGesture != nil {

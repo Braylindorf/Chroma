@@ -2,7 +2,7 @@ import ChromaCore
 import CoreGraphics
 
 @MainActor
-final class MagneticLassoTool: Tool {
+final class MagneticLassoTool: QueuedSelectionTool {
     let id: ToolID = .magneticLasso
     private let trace = MagneticTraceGesture()
     private let edits = SelectionEditQueue<CGPath>(name: ToolID.magneticLasso.displayName)
@@ -10,7 +10,9 @@ final class MagneticLassoTool: Tool {
     private var mode = SelectionMode.replace
     private var size = IntSize.zero
 
-    var hasPendingState: Bool { trace.isActive || edits.isRunning }
+    var hasPendingState: Bool { hasLiveSelection || hasReleasedSelection }
+    var hasLiveSelection: Bool { trace.isActive }
+    var hasReleasedSelection: Bool { edits.isRunning }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     func mouseDown(_ event: ToolEvent, _ ctx: any ToolContext) {

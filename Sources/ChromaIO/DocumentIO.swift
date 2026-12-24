@@ -7,6 +7,8 @@ public enum IOError: LocalizedError, CustomStringConvertible {
     case unsupportedFormat(String)
     case corrupt(String)
     case writeFailed(String)
+    /// A valid picture needs more than the largest raster Chroma handles.
+    case tooLarge
     public var errorDescription: String? { description }
 
     public var description: String {
@@ -14,6 +16,7 @@ public enum IOError: LocalizedError, CustomStringConvertible {
         case .unsupportedFormat(let f): "Chroma doesn't support \(f)."
         case .corrupt(let why): "The file is damaged: \(why)"
         case .writeFailed(let why): "Couldn't save: \(why)"
+        case .tooLarge: "The image is too large. Chroma can use up to 1 GB of memory for each image or layer it reads or writes."
         }
     }
 }
@@ -36,6 +39,39 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
             return "This canvas is too large for CMYK JPEG export."
         }
         return nil
+    }
+
+    /// Check the writer's output dimensions before any slice in a batch replaces a file.
+    package func validateSliceSizes(in document: Document, options: ExportOptions) throws {
+        try validateBatchSizes(document.slices.map { $0.rect.size }, in: document, options: options)
+    }
+
+    package func validateBatchSizes(_ inputs: [IntSize], in document: Document, options: ExportOptions) throws {
+        let sizes = try inputs.map { try ScaledExportBands.outputSize($0, scale: options.scale) }
+        guard sizes.allSatisfy({ $0.width <= 300_000 && $0.height <= 300_000 }) else {
+            throw IOError.writeFailed("invalid export dimensions")
+        }
+        if self == .tiff {
+            let layout = RasterExportLayout(format: .tiff, profile: document.colorProfile, options: options,
+                                            documentMode: document.colorMode, bitDepth: document.bitDepth)
+            let profile = document.colorMode == .lab ? try TIFFLab.outputProfile(options)
+                : (options.embedColorProfile ? layout.exportProfile.bytes : nil)
+            let metadata = PhotoMetadataIO.export(document.photoMetadata, options: options)?.xmpPacket
+            let overhead = (profile?.count ?? 0) + (metadata?.count ?? 0)
+            // As in the writer, allow for alpha until the pixel bands prove the image opaque.
+            let channels = document.colorMode == .bitmap ? 1 : layout.colorChannels + 1
+            for size in sizes {
+                _ = try TIFFStripWriter.plan(size: size, channels: channels, depth: layout.depth,
+                                             profileSize: overhead, compression: options.tiffCompression)
+            }
+        } else if self == .jpeg {
+            // JPEG frame headers use 16-bit dimensions even when the encoder streams rows.
+            guard sizes.allSatisfy({ $0.width <= UInt16.max && $0.height <= UInt16.max }) else {
+                throw IOError.writeFailed("JPEG dimensions cannot exceed 65,535 pixels")
+            }
+        } else if self == .png && options.sixteenBit {
+            for size in sizes { try Exact16PNG.checkSize(size) }
+        }
     }
 
     /// Why the export dialog fixes the color metadata setting.
@@ -85,6 +121,35 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         case .jpeg: "jpg"; case .heic: "heic"; case .tiff: "tiff"; default: rawValue
         }
     }
+
+    /// A save panel constrains the chosen name, but resolving a link can give the writer a different one.
+    package func validateDestination(_ url: URL, directWriteTo original: URL? = nil) throws {
+        let ext = url.pathExtension.lowercased()
+        let type: ExportFormat? = switch ext {
+        case "jpg", "jpe", "jfif": .jpeg
+        case "tif": .tiff
+        case "heif": .heic
+        case "psb": .psd
+        case "rgbe": .hdr
+        default: ExportFormat(rawValue: ext)
+        }
+        if let original {
+            // A direct scratch file can have any name, including in a linked folder. A link at the
+            // file itself must identify a compatible format even if the two filenames are identical.
+            if type == nil, original.lastPathComponent == url.lastPathComponent {
+                let folder = original.deletingLastPathComponent().resolvingSymlinksInPath()
+                if original.path == url.path || folder.path == url.deletingLastPathComponent().path { return }
+            }
+            // PSDWriter chooses the container version from the name it receives, before following links.
+            if self == .psd, (original.pathExtension.lowercased() == "psb") != (ext == "psb") {
+                throw IOError.writeFailed("The link changes the PSD or PSB file type. Choose a different name.")
+            }
+        }
+        guard type == self else {
+            throw IOError.writeFailed("“\(url.lastPathComponent)” doesn’t match \(displayName). Choose a name ending in .\(fileExtension).")
+        }
+    }
+
     /// Whether the format keeps layers.
     public var isLayered: Bool { self == .psd || self == .chroma }
     public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp || self == .avif }
@@ -144,18 +209,25 @@ public enum DocumentIO {
     /// Opens a file with the designated RGB carrier and conversion policy for Lab channels.
     public static func read(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
                             labConversion: InkConversionSettings) throws -> Document {
+        try readForEditing(from: url, labProfile: labProfile, labConversion: labConversion).document
+    }
+
+    /// A recognized file may have a misleading extension. Only replace it in its original container.
+    package static func readForEditing(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
+                                       labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let signature = try file.read(upToCount: 8) ?? Data()
         let ext = url.pathExtension.lowercased()
         if ext == "chroma" || signature == NativeDocument.magic {
-            return try NativeDocument.read(Data(contentsOf: url, options: .mappedIfSafe))
+            return (try NativeDocument.read(Data(contentsOf: url, options: .mappedIfSafe)), ext == "chroma")
         }
         if ext == "psd" || ext == "psb" || signature.starts(with: "8BPS".utf8) {
-            return try PSDReader.read(Data(contentsOf: url, options: .mappedIfSafe),
-                                      labProfile: labProfile, labConversion: labConversion)
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let input = try PSDReader.readForEditing(data, labProfile: labProfile, labConversion: labConversion)
+            return (input.document, ext == "psd" && input.canSaveInPlace)
         }
-        return try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion)
+        return (try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion), false)
     }
 
     /// Reads placement files with their native source precision, including Lab composite channels.
@@ -189,6 +261,14 @@ public enum DocumentIO {
         var copy = document
         copy.photoMetadata = PhotoMetadataIO.export(document.photoMetadata, options: options)
         try NativeDocument.write(copy, flattened: flattened, workingPreview: workingPreview, to: url)
+    }
+
+    /// Check before compositing as well as at the writer boundary. Bitmap stores no group records.
+    package static func validatePSDGroupDepth(_ document: Document) throws {
+        guard document.colorMode != .bitmap else { return }
+        for (layer, depth) in document.layerTree where depth >= PSDStructure.maximumGroupDepth && layer.children != nil {
+            throw IOError.writeFailed("Chroma can reopen a PSD with at most \(PSDStructure.maximumGroupDepth) nested groups.")
+        }
     }
 
     /// Writes a layered 8-bit PSD. `flattened` is the document composite.

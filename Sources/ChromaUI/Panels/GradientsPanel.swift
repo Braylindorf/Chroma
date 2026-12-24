@@ -7,7 +7,7 @@ import SwiftUI
 public struct GradientsPanel: View {
     @Environment(EditorSession.self) private var session: EditorSession?
     @Environment(AppModel.self) private var app
-    private let store = GradientPresetStore.shared
+    private var store: GradientPresetStore { app.gradientStore }
 
     @State private var selectedID: UUID?
     @State private var showingSavePopover = false
@@ -18,13 +18,12 @@ public struct GradientsPanel: View {
     public init() {}
 
     private var activePreset: GradientPresetItem? {
-        if let selectedID, let match = store.presets.first(where: { $0.id == selectedID }) {
-            return match
+        guard app.toolOptions.paint.gradientPreset == .custom else { return nil }
+        let current = app.toolOptions.paint.customGradient
+        if let selectedID, let item = store.presets.first(where: { $0.id == selectedID && $0.gradient == current }) {
+            return item
         }
-        if app.toolOptions.paint.gradientPreset == .custom {
-            return store.presets.first { $0.gradient == app.toolOptions.paint.customGradient }
-        }
-        return nil
+        return store.presets.first { $0.gradient == current }
     }
 
     public var body: some View {
@@ -75,10 +74,9 @@ public struct GradientsPanel: View {
                 actionTitle: "Rename",
                 name: $renameText,
                 onConfirm: {
+                    let wasActive = activePreset?.id == item.id
                     store.rename(id: item.id, to: renameText)
-                    if app.toolOptions.paint.gradientPreset == .custom,
-                       let updated = store.presets.first(where: { $0.id == item.id }),
-                       active?.id == item.id {
+                    if wasActive, let updated = store.presets.first(where: { $0.id == item.id }) {
                         app.toolOptions.paint.customGradient = updated.gradient
                     }
                     renamingItem = nil

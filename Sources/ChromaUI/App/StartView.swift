@@ -86,9 +86,8 @@ struct StartView: View {
         .background(Theme.bg)
         .frame(minWidth: NewDocumentDialog.minSize.width, minHeight: NewDocumentDialog.minSize.height)
         .dropDestination(for: URL.self) { urls, _ in
-            var any = false
-            for u in urls where DocumentActions.openFirstPicture(u, app: app) { any = true }
-            return any
+            DocumentActions.openFirstPictures(urls, app: app)
+            return !urls.isEmpty
         } isTargeted: { targeted = $0 }
         .sheet(item: $host.activeDialog, onDismiss: { startingTemplate = nil }) { [startingTemplate] request in
             DialogHost(request: request, startingTemplate: startingTemplate)
@@ -156,6 +155,13 @@ struct StartView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Projects")
+            if let message = app.openingMessage {
+                HStack(spacing: Theme.space2) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(message).font(Theme.textLabel).lineLimit(2).truncationMode(.middle)
+                }
+                .help(message)
+            }
             if let problem = library.storageProblem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .font(Theme.textLabel).foregroundStyle(Theme.danger)

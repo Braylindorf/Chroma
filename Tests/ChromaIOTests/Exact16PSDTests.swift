@@ -71,6 +71,136 @@ import Testing
         }
     }
 
+    @Test(arguments: [0, 1, 2, 3])
+    func maskBudgetErrorsNeverTriggerByteFallback(compression: Int) throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: compression,
+                                 icc: try exactFixtureICC(gray: false), untagged: false)
+        let data = try fixture.file()
+        let rowBytes = fixture.maskBounds.width * 2
+        try PSDStructure.$maximumMaskBandBytes.withValue(rowBytes) {
+            try fixture.check(PSDReader.read(data))
+        }
+        try PSDStructure.$maximumMaskBandBytes.withValue(rowBytes - 1) {
+            do {
+                _ = try PSDReader.read(data)
+                Issue.record("Reinterpreted an oversized channel as a byte mask")
+            } catch IOError.tooLarge {}
+        }
+    }
+
+    @Test func discardedSourcePlanesAndRecordsRequireSaveAs() throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: 0, icc: Data(), untagged: false)
+        try withIOTestDirectory { (directory: URL) throws -> Void in
+            let url = directory.appendingPathComponent("original.psd")
+            func mayReplace(_ bytes: Data) throws -> Bool {
+                try bytes.write(to: url)
+                let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+                #expect(try Data(contentsOf: url) == bytes)
+                return input.canSaveInPlace
+            }
+            #expect(try mayReplace(fixture.file()))
+            #expect(try mayReplace(fixture.file(problem: .matte)))
+            for problem in [Exact16PSD.Problem.extraLayerPlane, .extraImagePlane, .extendedMask, .typeLayer] {
+                #expect(try !mayReplace(fixture.file(problem: problem)))
+            }
+            for channels in 3...5 {
+                var file = Data("8BPS".utf8)
+                file.testBE(UInt16(1))
+                file.append(Data(count: 6))
+                file.testBE(UInt16(channels))
+                file.testBE(UInt32(1))
+                file.testBE(UInt32(1))
+                file.testBE(UInt16(8))
+                file.testBE(UInt16(3))
+                file.append(Data(count: 14))
+                file.append(Data([255, 0, 0, 255, 37]).prefix(channels))
+                #expect(try mayReplace(file) == (channels == 3))
+            }
+        }
+    }
+
+    /// Photoshop writes these on every layer. Their usual values describe nothing a save would lose.
+    @Test func onlyMeaningfulPhotoshopLayerRecordsRequireSaveAs() throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: 0, icc: Data(), untagged: false)
+        func metadata(_ key: String = "cust", entries: [String]) -> Data {
+            let descriptor = PSDDescriptor(type: "metadata", entries: entries.map { ($0, .double(1_795_000_000.5)) })
+            let body = descriptor.versionedBytes()
+            var data = Data()
+            data.testBE(UInt32(1))
+            data.append(contentsOf: ("8BIM" + key).utf8)
+            data.testBE(UInt32(0))
+            data.testBE(UInt32(body.count))
+            return data + body
+        }
+        let usual: [(String, Data)] = [
+            ("lyid", Data([0, 0, 0, 7])), ("lyvr", Data([0, 0, 0, 160])), ("lnsr", Data("layr".utf8)),
+            ("fxrp", Data(repeating: 63, count: 16)), ("lclr", Data(count: 8)), ("infx", Data(count: 4)),
+            ("knko", Data(count: 4)), ("clbl", Data([1, 0, 0, 0])), ("tsly", Data([1, 0, 0, 0])),
+            ("shmd", metadata(entries: ["layerTime"])), ("shmd", Data(count: 4))
+        ]
+        let lossy: [(String, Data)] = [
+            ("lclr", Data([0, 1, 0, 0, 0, 0, 0, 0])), ("infx", Data([1, 0, 0, 0])), ("knko", Data([2, 0, 0, 0])),
+            ("clbl", Data(count: 4)), ("tsly", Data(count: 4)), ("shmd", metadata(entries: ["layerTime", "note"])),
+            ("shmd", metadata("mlst", entries: ["layerTime"])), ("shmd", Data([0, 0, 0, 1])), ("SoLd", Data(count: 4)),
+            ("zzzz", Data(count: 4))
+        ]
+        try withIOTestDirectory { (directory: URL) throws -> Void in
+            let url = directory.appendingPathComponent("photoshop.psd")
+            func mayReplace(_ blocks: [(String, Data)]) throws -> Bool {
+                try fixture.file(blocks: blocks).write(to: url)
+                return try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init()).canSaveInPlace
+            }
+            #expect(try mayReplace(usual))
+            for block in lossy { #expect(try !mayReplace(usual + [block]), "\(block)") }
+        }
+    }
+
+    @Test func onlyRealLayerCompsRequireSaveAs() throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: 0, icc: Data(), untagged: false)
+        try withIOTestDirectory { (directory: URL) throws -> Void in
+            let url = directory.appendingPathComponent("comps.psd")
+            let comp = PSDDescriptor.Value.object(PSDDescriptor(type: "Comp", entries: [("compID", .number(1))]))
+            for (comps, allowed) in [([], true), ([comp], false)] {
+                let list = PSDDescriptor(type: "CompList", entries: [("list", .list(comps))])
+                try fixture.file(layerComps: list.versionedBytes()).write(to: url)
+                let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+                #expect(input.canSaveInPlace == allowed)
+            }
+        }
+    }
+
+    @Test func partiallyDecodedEffectsKeepTheirSupportedShadowButRequireSaveAs() throws {
+        let fixture = Exact16PSD(gray: false, large: false, compression: 0, icc: Data(), untagged: false)
+        let first = PSDDescriptor(type: "DrSh", entries: [("enab", .boolean(false)), ("Dstn", .unit("#Pxl", 21))])
+        let second = PSDDescriptor(type: "DrSh", entries: [("enab", .boolean(true)), ("Dstn", .unit("#Pxl", 99))])
+        let pattern = PSDDescriptor(type: "Ptrn", entries: [("Idnt", .text("unresolved"))])
+        let missing = PSDDescriptor(type: "patternFill", entries: [("Ptrn", .object(pattern))])
+        let stroke = PSDDescriptor(type: "FrFX", entries: [("PntT", .enumeration("FrFl", "Ptrn"))])
+        let unsupported: [PSDEffects.Entry] = [
+            ("dropShadowMulti", .list([.object(first), .object(second)])),
+            ("patternFill", .object(missing)),
+            ("GrFl", .object(PSDDescriptor(type: "GrFl", entries: []))),
+            ("FrFX", .object(stroke))
+        ]
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("effects.psd")
+            for entry in unsupported {
+                let entries: [PSDEffects.Entry] = entry.0 == "dropShadowMulti" ? [entry] : [("DrSh", .object(first)), entry]
+                let root = PSDDescriptor(type: "null", entries: entries)
+                let bytes = try fixture.file(effects: Data(count: 4) + root.versionedBytes())
+                try bytes.write(to: url)
+                let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+                #expect(!input.canSaveInPlace)
+                #expect(input.document.layers.first?.style?.dropShadow?.distance == 21)
+                #expect(try Data(contentsOf: url) == bytes)
+            }
+            let supported = try fixture.file(effects: PSDEffects.write(configuredStyle()))
+            try supported.write(to: url)
+            let control = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            #expect(control.canSaveInPlace)
+        }
+    }
+
     /// Some writers store a layer mask at 8 bits in a 16-bit document.
     @Test(arguments: [0, 1])
     func anEightBitMaskWidensToWords(compression: Int) throws {
@@ -129,7 +259,7 @@ func maskOverlayRecords(addedTo psd: Data) throws -> Data {
 }
 
 private struct Exact16PSD {
-    enum Problem { case extraLayerPlane, extraImagePlane, extendedMask, eightBitMask, matte }
+    enum Problem { case extraLayerPlane, extraImagePlane, extendedMask, eightBitMask, matte, typeLayer }
     var gray: Bool
     var large: Bool
     var compression: Int
@@ -168,7 +298,8 @@ private struct Exact16PSD {
                 PSDTestLayer(bounds: clear, planes: clearPlanes)]
     }
 
-    func file(problem: Problem? = nil) throws -> Data {
+    func file(problem: Problem? = nil, effects: Data? = nil, blocks: [(String, Data)] = [],
+              layerComps: Data? = nil) throws -> Data {
         var header = Data("8BPS".utf8)
         header.testBE(UInt16(large ? 2 : 1))
         header.append(Data(count: 6))
@@ -189,6 +320,7 @@ private struct Exact16PSD {
         }
         if !icc.isEmpty { resource(1039, bytes: icc) }
         if untagged { resource(1041, bytes: Data([1])) }
+        if let layerComps { resource(1065, bytes: layerComps) }
         header.testBE(UInt32(resources.count))
         header.append(resources)
 
@@ -234,6 +366,15 @@ private struct Exact16PSD {
                 }
                 extra.testBE(UInt32(0))
                 extra.append(contentsOf: [1, UInt8(65 + index), 0, 0])
+                if index == 0 && problem == .typeLayer {
+                    try PSDStructure.appendTaggedBlock("TySh", Data([0, 1]), to: &extra)
+                }
+                if index == 0 {
+                    for (key, body) in blocks { try PSDStructure.appendTaggedBlock(key, body, to: &extra) }
+                }
+                if index == 0, let effects {
+                    try PSDStructure.appendTaggedBlock("lmfx", effects, to: &extra)
+                }
                 records.testBE(UInt32(extra.count))
                 records.append(extra)
             }

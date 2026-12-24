@@ -1,6 +1,6 @@
 import AppKit
 import ChromaCore
-import ChromaTools
+@testable import ChromaTools
 @testable import ChromaUI
 import Observation
 import SwiftUI
@@ -173,6 +173,77 @@ import Testing
                 s.paintTarget = .pixels
                 await bar.expect("its pixels don't") { !paints.contains(where: bar.enabled.contains) }
                 #expect(bar.item("Filter ▸ Blur ▸ Gaussian Blur…")?.toolTip == "“\(s.document.activeLayer?.name ?? "")” isn't a pixel layer. Rasterize it first.")
+            }
+        }
+    }
+
+    @Test func deselectShortcutFollowsQueuedQuickSelectionStrokes() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = await bar.withPendingSelection(.quickSelection) { _ in
+                    #expect(bar.press(2, .maskCommand), "⌘D reaches Deselect")
+                }
+                #expect(s.history.entries.map(\.name) == ["Open", "Quick Selection", "Quick Selection", "Deselect"])
+                #expect(s.document.selection == nil && !s.activeTool.hasPendingState)
+                #expect(!bar.isEnabled("Select", "Deselect"))
+                #expect(!bar.isEnabled("Select", "Grow") && !bar.isEnabled("Select", "Similar") && !bar.isEnabled("Image", "Crop"))
+            }
+        }
+    }
+
+    @Test func reselectShortcutFollowsPendingWandSubtraction() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = await bar.withPendingSelection(.magicWand) { session in
+                    let event = ToolEvent(location: CGPoint(x: 50, y: 100), modifiers: .option)
+                    session.activeTool.mouseDown(event, session)
+                    session.activeTool.mouseUp(event, session)
+                    #expect(session.lastSelection == nil)
+                    #expect(bar.press(2, [.maskCommand, .maskShift]), "⇧⌘D reaches Reselect")
+                }
+                #expect(s.history.entries.map(\.name) == ["Open", "Magic Wand", "Magic Wand", "Reselect"])
+                #expect(s.document.selection?.bounds == IntRect(x: 0, y: 0, width: 300, height: 480))
+            }
+        }
+    }
+
+    @Test func reselectShortcutFollowsQueuedStripSubtraction() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = await bar.withPendingSelection(.singleColumnMarquee) { session in
+                    let event = ToolEvent(location: CGPoint(x: 50, y: 100), modifiers: .option)
+                    session.activeTool.mouseDown(event, session)
+                    session.activeTool.mouseUp(event, session)
+                    #expect(bar.press(2, [.maskCommand, .maskShift]), "⇧⌘D reaches Reselect")
+                }
+                #expect(s.history.current.name == "Reselect")
+                #expect(s.document.selection?.bounds == IntRect(x: 50, y: 0, width: 1, height: 480))
+            }
+        }
+    }
+
+    @Test func selectionCommandsFollowTheFirstPendingWandClick() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                for command in ["Deselect", "Grow", "Similar", "Crop"] {
+                    let s = await bar.withPendingSelection(.magicWand) { session in
+                        switch command {
+                        case "Deselect": #expect(bar.press(2, .maskCommand), "⌘D reaches Deselect")
+                        case "Crop": bar.choose("Image", "Crop")
+                        default:
+                            session.options.selection.wandTolerance = 255
+                            bar.choose("Select", command)
+                            session.endPendingToolEdits()
+                        }
+                    }
+                    #expect(s.history.entries.map(\.name) == ["Open", "Magic Wand", command])
+                    #expect(!s.activeTool.hasPendingState)
+                    switch command {
+                    case "Deselect": #expect(s.document.selection == nil && !bar.isEnabled("Select", "Deselect"))
+                    case "Crop": #expect(s.document.size == IntSize(width: 300, height: 480))
+                    default: #expect(s.document.selection?.bounds == s.document.bounds)
+                    }
+                }
             }
         }
     }
@@ -1150,7 +1221,7 @@ private struct MenuBarApp: App {
         return items
     }()
     /// Menus macOS adds to ours.
-    private static let system: Set = ["AutoFill", "Start Dictation", "Emoji & Symbols", "Minimize", "Zoom", "Bring All to Front",
+    private static let system: Set = ["AutoFill", "Start Dictation", "Start Dictation…", "Emoji & Symbols", "Minimize", "Zoom", "Bring All to Front",
                                       "Services", "Open Recent"]
 
     private let window = NSWindow(contentRect: NSRect(x: -9000, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
@@ -1203,6 +1274,52 @@ private struct MenuBarApp: App {
         await wait { enabled == allowed }
         #expect(enabled.subtracting(allowed).sorted() == [], "enabled with nothing to act on: \(state)")
         #expect(allowed.subtracting(enabled).sorted() == [], "app-wide items stay enabled: \(state)")
+    }
+
+    func withPendingSelection(_ tool: ToolID, perform: (EditorSession) -> Void) async -> EditorSession {
+        let size = IntSize(width: 600, height: 480)
+        var image = PixelBuffer(width: 600, height: 480, fill: .white)
+        image.paste(PixelBuffer(width: 300, height: 480, fill: .black), at: .zero)
+        let layer = Layer.pixels("Halves", buffer: image, format: .rgba8)
+        var document = Document(size: size, layers: [layer])
+        document.setActiveLayer(layer.id)
+        let s = AppModel.shared.adopt(document, name: "Halves")
+        AppModel.shared.activeSession = s
+        s.setActiveTool(tool)
+        s.options.selection.wandSampleAllLayers = false
+        s.options.selection.wandTolerance = 0
+        s.options.selection.antiAlias = false
+        s.options.selection.quickSelectionSampleAllLayers = false
+        await pass(3)
+        #expect(!isEnabled("Select", "Deselect"))
+
+        // Hold the worker until the menu has dispatched the command.
+        let gate = DispatchSemaphore(value: 0), ready = AsyncStream<Void>.makeStream()
+        let blocker = Task {
+            try await SelectionWorker.masks.run {
+                ready.continuation.yield(())
+                if gate.wait(timeout: .now() + 15) == .timedOut { Issue.record("The selection worker timed out") }
+                return .unchanged
+            }
+        }
+        var started = ready.stream.makeAsyncIterator()
+        _ = await started.next()
+        for x in tool == .quickSelection ? [50.0, 450] : [50.0] {
+            let event = ToolEvent(location: CGPoint(x: x, y: 100))
+            s.activeTool.mouseDown(event, s)
+            s.activeTool.mouseUp(event, s)
+        }
+        await pass(3)
+        #expect(s.document.selection == nil && s.activeTool.hasPendingState)
+        #expect(isEnabled("Select", "Deselect"))
+        #expect(isEnabled("Select", "Grow") && isEnabled("Select", "Similar") && isEnabled("Image", "Crop"))
+        #expect(!isEnabled("Select", "Modify", "Feather…"))
+        #expect(!isEnabled("Edit", "Cut") && !isEnabled("Layer", "New", "Layer via Cut"))
+        perform(s)
+        gate.signal()
+        _ = await blocker.result
+        await pass(3)
+        return s
     }
 
     func openDocument() -> EditorSession {
