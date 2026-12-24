@@ -305,9 +305,10 @@ import Testing
         #expect(f.raster?.surface.tiles.mapValues(\.version) == versions, "the events themselves draw nothing")
         #expect(f.tool.overlay(s).contains { if case .pathGeometry(let path, _) = $0 { path.subpaths[0].anchors[2].point.x == 5560 } else { false } })
         #expect(await eventually { f.alpha(5900, 5900) == 0 })
-        // The pixels follow a pointer that never rests, although each render takes longer than an event.
+        // The pixels follow a pointer that never rests, although each render takes longer than an event. In a debug build
+        // on a busy machine one render can take most of a minute.
         var x = 5560.0
-        #expect(await eventually(step: { x -= 0.25; f.drag(x, 5960) }) { f.alpha(5550, 5900) < 1 })
+        #expect(await eventually(within: 300, step: { x -= 0.25; f.drag(x, 5960) }) { f.alpha(5550, 5900) < 1 })
         f.drag(5560, 5960)
         #expect(f.step == 0 && PenShapeFixture.outline(s.committedDocument.layer(layer.id))?[0].anchors == anchors)
         f.up(5560, 5960)

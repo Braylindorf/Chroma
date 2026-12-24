@@ -112,7 +112,9 @@ import zlib
         #expect(try RasterICC.read(bytes, container: .heif) == nil)
         let doc = try DocumentIO.read(from: url)
         #expect(doc.colorProfile == .system(.displayP3, origin: .embedded))
-        #expect(try pixel(doc, 0) == [18, 137, 238, 255])
+        // The system decoder may round a code one step either way.
+        let codes = try pixel(doc, 0)
+        #expect(zip(codes, [18, 137, 238] as [UInt8]).allSatisfy { abs(Int($0) - Int($1)) <= 1 } && codes[3] == 255, "\(codes)")
     }
 
     @Test(arguments: [ExportFormat.png, .heic])
@@ -259,10 +261,18 @@ import zlib
         data[tag.upperBound + 1] = 9
         data[tag.upperBound + 3] = 16
         let pixels = try checkHDROpenAndPlace(data, extension: "avif")
-        // The unchanged nonlinear decoder codes are R=18, G=137, B=238.
-        #expect(abs(pixels[0].x - 0.000663561) < 0.000001)
-        #expect(abs(pixels[0].y - 0.6570256) < 0.00001)
-        #expect(abs(pixels[0].z - 26.242803) < 0.0001)
+        // The unchanged nonlinear decoder codes are R=18, G=137, B=238. The system decoder may round one a step either
+        // way, and each value must still be exactly what its code stands for.
+        for (value, code) in [(pixels[0].x, 18), (pixels[0].y, 137), (pixels[0].z, 238)] {
+            let near = (code - 1...code + 1).map(linearPQ)
+            #expect(near.contains { abs(Double(value) - $0) < $0 * 0.0001 }, "\(value) for code \(code), not one of \(near)")
+        }
+    }
+
+    /// The linear value of an 8-bit PQ code (SMPTE ST 2084), where 1 is 203 nits.
+    private func linearPQ(_ code: Int) -> Double {
+        let e = pow(Double(code) / 255, 32.0 / 2523)
+        return 10000 / 203 * pow(max(e - 3424.0 / 4096, 0) / (2413.0 / 128 - 2392.0 / 128 * e), 16384.0 / 2610)
     }
 
     private func checkHDROpenAndPlace(_ data: Data, extension suffix: String) throws -> [SIMD4<Float>] {

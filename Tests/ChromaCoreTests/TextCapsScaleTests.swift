@@ -236,13 +236,49 @@ import Testing
                 var stretched = plain
                 stretched.transform = CGAffineTransform(scaleX: h, y: v)
                 let d = try Self.difference(scaled, stretched, mode)
-                #expect(d.largest < 0.05 && d.covered > 400, "\(h)×\(v) \(alignment) \(d)")
+                let matches = d.largest < 0.05 && d.covered > 400
+                let parts = matches ? "" : try Self.parts(scaled, stretched)
+                #expect(matches, "\(h)×\(v) \(alignment) \(d) \(parts)")
                 let a = TextLayout(scaled), b = TextLayout(plain)
                 #expect(a.lines.map(\.range) == b.lines.map(\.range))
                 let agree = zip(a.lines, b.lines).allSatisfy { abs($0.baseline - $1.baseline * v) < 0.01 && abs($0.width - $1.width * h) < 0.01 }
                 #expect(agree)
             }
         }
+    }
+
+    /// What differs between scaled and stretched letters: the largest difference with only one kind of line or letter
+    /// drawn, and the metrics Core Text gives each font. Versions of macOS can disagree here.
+    private static func parts(_ scaled: TextContent, _ stretched: TextContent) throws -> String {
+        func only(_ change: (inout TextContent) -> Void) throws -> Float {
+            var a = scaled, b = stretched
+            change(&a)
+            change(&b)
+            return try difference(a, b).largest
+        }
+        func letters(_ part: String, _ text: inout TextContent) {
+            text = text.applyingCharacterStyle(.init(isUnderlined: false, isStrikethrough: false), to: NSRange(location: 0, length: text.string.utf16.count))
+            for other in ["Wide", "AVA", "e\u{301}q", "漢字", "שלום", "مرحبا", "jump"] where other != part {
+                text = text.applyingCharacterStyle(.init(color: .clear), to: range(other, in: text))
+            }
+        }
+        var report = ["no lines \(try only { $0 = all($0, .init(isUnderlined: false, isStrikethrough: false)) })",
+                      "underline \(try only { $0 = all($0, .init(isStrikethrough: false)) })",
+                      "strikethrough \(try only { $0 = all($0, .init(isUnderlined: false)) })"]
+        for part in ["Wide", "AVA", "e\u{301}q", "漢字", "שלום", "مرحبا", "jump"] {
+            report.append("\(part) \(try only { letters(part, &$0) })")
+        }
+        for text in [scaled, stretched] {
+            for line in TextLayout(text).lines {
+                for run in line.ctLine.map({ CTLineGetGlyphRuns($0) as? [CTRun] ?? [] }) ?? [] {
+                    guard let value = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { continue }
+                    let font = value as! CTFont
+                    report.append("\(CTFontCopyPostScriptName(font)) \(CTFontGetMatrix(font).d): \(CTFontGetUnderlinePosition(font)) "
+                        + "\(CTFontGetUnderlineThickness(font)) \(CTFontGetXHeight(font))")
+                }
+            }
+        }
+        return report.joined(separator: "; ")
     }
 
     /// Core Text shares out a justified line's extra width its own way for wider letters, so only the edges can match.
