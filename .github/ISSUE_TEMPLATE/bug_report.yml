@@ -30,7 +30,7 @@ body:
     attributes:
       label: Chroma version
       description: Chroma › About Chroma
-      placeholder: 1.0.1
+      placeholder: 1.0.3
     validations:
       required: true
   - type: input
