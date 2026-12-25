@@ -454,7 +454,7 @@ final class HostedInfoPanel {
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
-        for _ in 0..<50 where rows.isEmpty { layout() }
+        settleView(layout) { !rows.isEmpty }
     }
 
     func close() {
@@ -494,20 +494,10 @@ final class HostedInfoPanel {
     private var leastTurns = 400
     private var patience = Duration.seconds(90)
 
-    private var elements: [NSObject] {
-        var found: [NSObject] = [], seen: Set<ObjectIdentifier> = []
-        func visit(_ element: Any) {
-            guard let element = element as? NSObject, seen.insert(ObjectIdentifier(element)).inserted else { return }
-            found.append(element)
-            (Self.attribute(element, "accessibilityChildren") as? [Any])?.forEach(visit)
-        }
-        visit(host)
-        return found
-    }
+    private var elements: AccessibilityTree { AccessibilityTree(root: host) }
 
     private static func attribute(_ element: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        AccessibilityTree.attribute(element, name)
     }
 
     /// A row of a label and its value is one element: "Profile, sRGB IEC61966-2.1".

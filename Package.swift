@@ -11,6 +11,12 @@ import PackageDescription
 
 let strict: [SwiftSetting] = []
 
+// Most of what the tests wait for is pixel loops, which run many times slower without the optimizer. CI sets
+// CHROMA_FAST_TESTS to optimize the modules that hold them in debug builds too. Assertions and `#if DEBUG` stay on.
+let engine: [SwiftSetting] = strict + (Context.environment["CHROMA_FAST_TESTS"] == "1" ? [
+    .unsafeFlags(["-O", "-assert-config", "Debug"], .when(configuration: .debug)),
+] : [])
+
 let package = Package(
     name: "Chroma",
     platforms: [.macOS(.v26)],
@@ -24,7 +30,7 @@ let package = Package(
         .target(name: "ChromaCore", dependencies: [
             .product(name: "PrismColorCore", package: "PrismColor"),
             .product(name: "PrismColorApple", package: "PrismColor"),
-        ], swiftSettings: strict),
+        ], swiftSettings: engine),
         // Metal shader sources live in Swift string literals, so the renderer needs no resource bundle:
         // scripts/bundle.sh can precompile them into the app, and MetalContext compiles them otherwise.
         .target(name: "ChromaRender", dependencies: [
@@ -32,13 +38,13 @@ let package = Package(
             .product(name: "PrismColorCore", package: "PrismColor"),
             .product(name: "PrismColorApple", package: "PrismColor"),
             .product(name: "PrismColorMetal", package: "PrismColor"),
-        ], swiftSettings: strict),
-        .target(name: "ChromaTools", dependencies: ["ChromaCore"], swiftSettings: strict),
+        ], swiftSettings: engine),
+        .target(name: "ChromaTools", dependencies: ["ChromaCore"], swiftSettings: engine),
         .target(name: "ChromaIO", dependencies: [
             "ChromaCore",
             .product(name: "PrismColorCore", package: "PrismColor"),
             .product(name: "PrismColorApple", package: "PrismColor"),
-        ], swiftSettings: strict),
+        ], swiftSettings: engine),
         .target(
             name: "ChromaUI",
             dependencies: ["ChromaCore", "ChromaRender", "ChromaTools", "ChromaIO",

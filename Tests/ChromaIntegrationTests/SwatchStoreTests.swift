@@ -194,7 +194,7 @@ import Testing
         #expect(item.control("Restore Defaults")?.isEnabled == false)
         #expect(item.control("Restore Defaults")?.help == "No default swatch is missing.")
         store.delete(store.groups[0].swatches[6].id)
-        for _ in 0..<50 where item.control("Restore Defaults")?.isEnabled != true { item.settle() }
+        settleView(item.settle) { item.control("Restore Defaults")?.isEnabled == true }
         item.click("Restore Defaults")
         #expect(store.groups == [SwatchStore.defaultGroup])
     }

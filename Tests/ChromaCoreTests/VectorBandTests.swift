@@ -19,11 +19,22 @@ import Testing
         let banded = ShapeRenderer.render(shape, colorSpace: space, format: format)
         #expect(banded.offset == whole.offset && Set(banded.surface.tiles.keys) == Set(whole.surface.tiles.keys))
         // Quartz rounds edge coverage a little differently in each drawing, so a few edge pixels may be two codes apart.
-        let actual = banded.read(documentRect: area), expected = whole.read(documentRect: area)
+        let actual = banded.read(documentRect: area).data
+        let expected = whole.read(documentRect: area).data
+        try #require(actual.count == expected.count)
+        // Compare every component directly. In a debug test, advancing two generic iterators dominates the drawing.
         var worst: Float = 0, different = 0
-        for (a, b) in zip(actual.data, expected.data) where a != b {
-            worst = max(worst, abs(Float(a) - Float(b)))
-            different += 1
+        actual.withUnsafeBufferPointer { a in
+            expected.withUnsafeBufferPointer { b in
+                var i = 0
+                while i < a.count {
+                    if a[i] != b[i] {
+                        worst = max(worst, abs(Float(a[i]) - Float(b[i])))
+                        different += 1
+                    }
+                    i += 1
+                }
+            }
         }
         #expect(worst <= 2.5 / 255 && different < 1000, "\(different) samples differ by up to \(worst)")
     }

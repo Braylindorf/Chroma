@@ -186,7 +186,9 @@ final class HostedSwatches {
         if on { AssistiveClient.begin(self) }
         // A scroll view takes clicks and drops once it joins the window, in a later pass than the one that lays it out.
         func isScrolling(_ v: NSView) -> Bool { v is NSScrollView || v.subviews.contains(where: isScrolling) }
-        for _ in 0..<100 where (on && controls.isEmpty) || (scrolls && !isScrolling(host)) { settle() }
+        settleView(settle, upTo: 100) {
+            (!scrolls || isScrolling(host)) && (!on || AccessibilityTree(root: host).contains(where: Self.isOperable))
+        }
     }
 
     func close() {
@@ -204,35 +206,26 @@ final class HostedSwatches {
 
     private static let operable: Set<NSAccessibility.Role> = [.button, .checkBox, .popUpButton, .menuButton, .textField]
 
-    private func controls(in root: NSObject) -> [Control] {
-        var found: [Control] = [], seen: Set<ObjectIdentifier> = []
-        func visit(_ item: Any) {
-            guard let node = item as? NSObject, seen.insert(ObjectIdentifier(node)).inserted else { return }
-            if let role = Self.text(node, "accessibilityRole"), Self.operable.contains(NSAccessibility.Role(rawValue: role)) {
-                let label = ["accessibilityLabel", "accessibilityTitle"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? ""
-                found.append(Control(label: label, value: Self.text(node, "accessibilityValue") ?? "", help: Self.text(node, "accessibilityHelp") ?? "",
-                                     isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
-                                     frame: (node as AnyObject).accessibilityFrame?() ?? .zero, element: node))
-            }
-            (Self.attribute(node, "accessibilityChildren") as? [Any])?.forEach(visit)
+    private static func isOperable(_ node: NSObject) -> Bool {
+        text(node, "accessibilityRole").map { operable.contains(NSAccessibility.Role(rawValue: $0)) } ?? false
+    }
+
+    private static func control(_ node: NSObject) -> Control {
+        Control(label: AccessibilityTree.label(node), value: text(node, "accessibilityValue") ?? "", help: text(node, "accessibilityHelp") ?? "",
+                isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
+                frame: (node as AnyObject).accessibilityFrame?() ?? .zero, element: node)
+    }
+
+    private static func attribute(_ node: NSObject, _ name: String) -> Any? { AccessibilityTree.attribute(node, name) }
+    private static func text(_ node: NSObject, _ name: String) -> String? { AccessibilityTree.text(node, name) }
+
+    func control(_ label: String, in root: NSView? = nil, where matches: (Control) -> Bool = { _ in true }) -> Control? {
+        for node in AccessibilityTree(root: root ?? host) where Self.isOperable(node) && AccessibilityTree.label(node) == label {
+            let control = Self.control(node)
+            if matches(control) { return control }
         }
-        visit(root)
-        return found
+        return nil
     }
-
-    var controls: [Control] { controls(in: host) }
-
-    private static func attribute(_ node: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
-    }
-
-    private static func text(_ node: NSObject, _ name: String) -> String? {
-        let value = attribute(node, name)
-        return value as? String ?? (value as? NSAttributedString)?.string
-    }
-
-    func control(_ label: String) -> Control? { controls.first { $0.label == label } }
 
     /// Runs an action assistive apps offer on a control.
     func perform(_ action: String, on label: String) -> Bool {
@@ -298,11 +291,11 @@ final class HostedSwatches {
 
     /// Types `text` into the popover's field, or leaves what it offers, and presses `button`.
     func answer(_ text: String?, _ button: String) -> Bool {
-        for _ in 0..<50 where popover == nil { settle() }
+        settleView(settle) { popover != nil }
         guard let content = popover?.contentView else { return false }
         if let text {
             func field(_ v: NSView) -> NSTextField? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-            for _ in 0..<50 where field(content) == nil { settle() }
+            settleView(settle) { field(content) != nil }
             guard let field = field(content), content.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() as? NSTextView else { return false }
             editor.selectAll(nil)
             editor.insertText(text, replacementRange: editor.selectedRange())
@@ -313,19 +306,19 @@ final class HostedSwatches {
 
     func pressInSheet(_ title: String) -> Bool {
         func button(_ v: NSView) -> NSButton? { (v as? NSButton).flatMap { $0.title == title ? $0 : nil } ?? v.subviews.lazy.compactMap(button).first }
-        for _ in 0..<50 where sheet?.contentView.flatMap(button) == nil { settle() }
+        settleView(settle) { sheet?.contentView.flatMap(button) != nil }
         guard let button = sheet?.contentView.flatMap(button), button.isEnabled else { return false }
         button.performClick(nil)
-        for _ in 0..<100 where sheet != nil { settle() }
+        settleView(settle, upTo: 100) { sheet == nil }
         settle()
         return sheet == nil
     }
 
     private func press(_ button: String, in content: NSView, until done: () -> Bool) -> Bool {
-        for _ in 0..<50 where !controls(in: content).contains(where: { $0.label == button }) { settle() }
-        guard let found = controls(in: content).first(where: { $0.label == button }), found.isEnabled,
+        settleView(settle) { control(button, in: content) != nil }
+        guard let found = control(button, in: content), found.isEnabled,
               (found.element as AnyObject).accessibilityPerformPress?() == true else { return false }
-        for _ in 0..<100 where !done() { settle() }
+        settleView(settle, upTo: 100, until: done)
         settle()
         return done()
     }

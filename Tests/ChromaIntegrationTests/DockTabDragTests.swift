@@ -39,7 +39,7 @@ import Testing
         var tabs: [[PanelKind]] { layout.groups.map(layout.visiblePanels) }
 
         func tab(_ p: PanelKind) -> HostedSwatches.Control? {
-            panel.controls.first { $0.label == p.title && ($0.help == "Show \(p.title)" || $0.help == "Collapse \(p.title)") }
+            panel.control(p.title) { $0.help == "Show \(p.title)" || $0.help == "Collapse \(p.title)" }
         }
 
         func frame(_ p: PanelKind) throws -> CGRect {
@@ -319,7 +319,7 @@ import Testing
         let list = try #require(find(LayersTableView.self, in: dock.panel.host)?.controller)
         let id = try #require(dock.session.document.activeLayerID)
         list.beginRename(id)
-        for _ in 0..<50 where find(RenameFieldBox.self, in: dock.panel.host) == nil { dock.panel.settle() }
+        settleView(dock.panel.settle) { find(RenameFieldBox.self, in: dock.panel.host) != nil }
         let editor = try #require(find(RenameFieldBox.self, in: dock.panel.host)?.field.currentEditor())
         editor.string = "Sky"
         switch departure {

@@ -406,23 +406,23 @@ final class Bar {
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
-        for _ in 0..<50 where labels.isEmpty { settle() }
+        settleView(settle) { hasLabels }
     }
 
     /// The popover this bar has open. It closes with the bar.
     private init(popover: NSWindow, content: NSView) {
         window = popover
         host = content
-        for _ in 0..<50 where labels.isEmpty { settle() }
+        settleView(settle) { hasLabels }
     }
 
     /// Presses a button that opens a popover.
     func openPopover(_ label: String) -> Bar? {
         // The views a popover hangs from join the window with the bar's fields, after its accessibility elements.
         let fields = elements.compactMap { ($0 as? NSCell)?.controlView }
-        for _ in 0..<50 where fields.contains(where: { $0.window == nil }) { settle() }
+        settleView(settle) { fields.allSatisfy { $0.window != nil } }
         guard press(label) else { return nil }
-        for _ in 0..<50 where window.childWindows?.isEmpty != false { settle() }
+        settleView(settle) { window.childWindows?.isEmpty == false }
         guard let panel = window.childWindows?.first, let content = panel.contentView else { return nil }
         return Bar(popover: panel, content: content)
     }
@@ -444,20 +444,10 @@ final class Bar {
         host.layoutSubtreeIfNeeded()
     }
 
-    private var elements: [NSObject] {
-        var found: [NSObject] = [], seen: Set<ObjectIdentifier> = []
-        func visit(_ element: Any) {
-            guard let element = element as? NSObject, seen.insert(ObjectIdentifier(element)).inserted else { return }
-            found.append(element)
-            (Self.attribute(element, "accessibilityChildren") as? [Any])?.forEach(visit)
-        }
-        visit(host)
-        return found
-    }
+    private var elements: AccessibilityTree { AccessibilityTree(root: host) }
 
     private static func attribute(_ element: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        AccessibilityTree.attribute(element, name)
     }
 
     private static func label(_ element: NSObject) -> String? {
@@ -469,6 +459,7 @@ final class Bar {
 
     private func element(_ label: String) -> NSObject? { elements.first { Self.label($0) == label } }
 
+    private var hasLabels: Bool { elements.contains { Self.label($0) != nil } }
     var labels: [String] { elements.compactMap(Self.label) }
     var values: [String] { elements.compactMap { Self.attribute($0, "accessibilityValue") as? String } }
     /// What a control's value reads as: its text, or the description of its number.
@@ -478,14 +469,22 @@ final class Bar {
         }
     }
     func value(_ label: String, settlingOn expected: String) -> String? {
-        for _ in 0..<50 where value(label) != expected { settle() }
+        for _ in 0..<50 {
+            let actual = value(label)
+            if actual == expected { return actual }
+            settle()
+        }
         return value(label)
     }
     /// Nil when no control has this label.
     func isEnabled(_ label: String) -> Bool? { element(label)?.value(forKey: "accessibilityEnabled") as? Bool }
 
     func isEnabled(_ label: String, settlingOn expected: Bool) -> Bool? {
-        for _ in 0..<50 where isEnabled(label) != expected { settle() }
+        for _ in 0..<50 {
+            let actual = isEnabled(label)
+            if actual == expected { return actual }
+            settle()
+        }
         return isEnabled(label)
     }
     func help(_ label: String) -> String? { element(label).flatMap { Self.attribute($0, "accessibilityHelp") as? String } }
@@ -506,7 +505,7 @@ final class Bar {
     func type(_ text: String, into label: String) -> Bool {
         guard let field = (element(label) as? NSCell)?.controlView as? NSTextField else { return false }
         // The field joins the window in a later display pass than the one that builds its accessibility element.
-        for _ in 0..<50 where field.window == nil { settle() }
+        settleView(settle) { field.window != nil }
         guard window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else { return false }
         settle()
         editor.selectAll(nil)

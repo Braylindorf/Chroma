@@ -60,6 +60,36 @@ and checks editable PSD channels with a separate PSD/PSB parser after export.
 `scripts/bench-lock.sh env CHROMA_LAB_TIMING=1 swift test -c release -Xswiftc -enable-testing --filter labReadoutTiming`
 to measure Lab conversion and formatting at the Info pointer.
 
+## Continuous integration
+
+CI builds the tests once on one Mac. Two processes then share the machine, starting with the release app and
+the first integration group. To reproduce CI locally, run the following in a clean checkout. The app build replaces
+`build/Chroma.app`.
+
+```sh
+(
+  export CHROMA_FAST_TESTS=1
+  swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only &&
+    scripts/ci-test.sh
+)
+```
+
+- **Build settings.** `CHROMA_FAST_TESTS=1` optimizes pixel loops in `ChromaCore`, `ChromaIO`, `ChromaRender` and
+  `ChromaTools` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
+  information for backtraces. Switching settings recompiles affected modules.
+- **Run selected groups** with `scripts/ci-test.sh units integration-S` after building. Integration suites are grouped
+  by initial into `integration-A-D`, `integration-E-M`, `integration-N-R`, `integration-S` and `integration-rest`.
+  Each part must report a successful, nonempty run for each target. Update the `units` count when adding a test target.
+  `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
+  bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out
+  of that checkout during the run.
+- **Timeouts.** After a minute without output, a separate process submits an empty Metal command buffer.
+  A minute without a response stops the run. The retry workflow retries a confirmed GPU timeout or an unavailable
+  runner up to three times, provided the run is still current and no other failure was reported.
+- **When CI uses a Mac.** Documentation and issue template changes alone skip the Mac. On `main`, CI also looks for
+  the exact Git tree in recent successful pull request runs from the same repository. A missing match or an
+  unavailable lookup runs the tests. *Run workflow* always runs everything.
+
 ## Which target
 
 | Target | Use it for | Start from |
@@ -80,6 +110,9 @@ Rules of thumb:
 - **An encoder and its decoder can share a mistake.** For a file format, assert bytes or use an independently
   written reader (`CMYKPSDPlateTests` reads PSD blocks without Chroma's decoder).
 - **Preferences in tests** go through `TestDefaults.make(_:)`, never `UserDefaults.standard`.
+- **Find interface elements with `first` or `contains`.** `HostedPanel.elements` and `AccessibilityTree` ask SwiftUI about
+  each node as they reach it. For a bounded layout wait, use `settleView` so queries stop when the view is ready.
+  A Swift `for … where` loop rechecks the condition on every remaining iteration.
 - **A session test is headless.** It proves behavior and main-thread cost, not on-screen latency; that needs
   the real-app probe.
 - Metal 4 parity tests skip on unsupported GPUs. Run the render and canvas presentation suites on both backends
@@ -147,7 +180,8 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
-| `scripts/ci-test.sh <targets> <swift test arguments…>` | Runs built tests for CI, with results as they come. After `CHROMA_TEST_SILENCE` seconds without output (default 480) it lists the tests still running, samples the test process and fails. |
+| `scripts/ci-test.sh [part…]` | Runs the built tests in parts and builds the app, as CI does. `CHROMA_TEST_JOBS` parts run at once (default 2). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
+| `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
 built with `scripts/bundle.sh debug`. It posts synthetic input, so the instance must be yours and frontmost.
