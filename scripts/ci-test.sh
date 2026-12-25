@@ -5,7 +5,7 @@ set -uo pipefail
 zmodload zsh/datetime
 zmodload zsh/stat
 cd "${0:A:h:h}" || exit 1
-JOBS="${CHROMA_TEST_JOBS:-4}"
+JOBS="${CHROMA_TEST_JOBS:-3}"
 QUIET="${CHROMA_TEST_SILENCE:-300}"
 if [[ $JOBS != <1-> || $QUIET != <1-> ]]; then
   echo "CHROMA_TEST_JOBS and CHROMA_TEST_SILENCE must be positive integers." >&2

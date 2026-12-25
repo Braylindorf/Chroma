@@ -2,9 +2,14 @@
 # Builds Chroma.app from the Swift package. Usage: scripts/bundle.sh [debug|release]
 set -euo pipefail
 SHADERS_OVERRIDE="${CHROMA_SHADERS_DIR:+${CHROMA_SHADERS_DIR:A}}"
+SCRATCH_OVERRIDE="${CHROMA_BUNDLE_SCRATCH_PATH:+${CHROMA_BUNDLE_SCRATCH_PATH:A}}"
 cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
-BUILD_ARGS=(-c "$CONFIG" --product Chroma)
+SCRATCH_ARGS=()
+if [[ -n "$SCRATCH_OVERRIDE" ]]; then
+    SCRATCH_ARGS=(--scratch-path "$SCRATCH_OVERRIDE")
+fi
+BUILD_ARGS=("${SCRATCH_ARGS[@]}" -c "$CONFIG" --product Chroma)
 if [[ -n "${CI:-}" ]]; then
     BUILD_ARGS+=(--disable-index-store)
 fi
@@ -12,7 +17,7 @@ if [[ -n "${CHROMA_BUNDLE_JOBS:-}" ]]; then
     BUILD_ARGS+=(--jobs "$CHROMA_BUNDLE_JOBS")
 fi
 swift build "${BUILD_ARGS[@]}"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/Chroma"
+BIN="$(swift build "${SCRATCH_ARGS[@]}" -c "$CONFIG" --show-bin-path)/Chroma"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/chroma-bundle.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 xcrun actool --compile "$STAGING" --app-icon Chroma --platform macosx \

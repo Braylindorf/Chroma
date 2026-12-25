@@ -110,15 +110,30 @@ case "$1" in
   *) exec /usr/bin/xcrun "$@" ;;
 esac
 STUB
-chmod +x bin/xcrun
+cat > bin/swiftc <<'STUB'
+#!/bin/zsh
+echo swiftc >> "$PWD/swiftc-calls"
+exec /usr/bin/swiftc "$@"
+STUB
+chmod +x bin/xcrun bin/swiftc
 scripts/compile-shaders.sh "$work/shaders" | grep -q 'Compiled shaders'
 [[ $(wc -l < "$work/shader-calls") -eq 2 ]]
-[[ -f "$work/shaders/ChromaShaders.metallib" && -f "$work/shaders/ChromaShaders.sha256" ]]
+[[ $(wc -l < "$work/swiftc-calls") -eq 1 ]]
+[[ -f "$work/shaders/ChromaShaders.metallib" && -f "$work/shaders/ChromaShaders.sha256" && -f "$work/shaders/ChromaShaders.inputs.sha256" ]]
+# Fast path skips both swiftc and xcrun metal when shader inputs are unchanged.
 scripts/compile-shaders.sh "$work/shaders" | grep -q 'Precompiled shaders up to date'
 [[ $(wc -l < "$work/shader-calls") -eq 2 ]]
-printf 'struct Ignored {}\nextension ShaderSources {\n    static let preview = "kernel void demo2() {}"\n}\n' > Sources/ChromaRender/Compositor/Compositor+Preview.swift
+[[ $(wc -l < "$work/swiftc-calls") -eq 1 ]]
+# Editing Swift code outside `extension ShaderSources` still hits the fast path.
+printf 'struct Ignored { let x = 1 }\nextension ShaderSources {\n    static let preview = "kernel void demo() {}"\n}\n' > Sources/ChromaRender/Compositor/Compositor+Preview.swift
+scripts/compile-shaders.sh "$work/shaders" | grep -q 'Precompiled shaders up to date'
+[[ $(wc -l < "$work/shader-calls") -eq 2 ]]
+[[ $(wc -l < "$work/swiftc-calls") -eq 1 ]]
+# Editing shader source recompiles both generator and Metal library.
+printf 'struct Ignored { let x = 1 }\nextension ShaderSources {\n    static let preview = "kernel void demo2() {}"\n}\n' > Sources/ChromaRender/Compositor/Compositor+Preview.swift
 scripts/compile-shaders.sh "$work/shaders" | grep -q 'Compiled shaders'
 [[ $(wc -l < "$work/shader-calls") -eq 4 ]]
+[[ $(wc -l < "$work/swiftc-calls") -eq 2 ]]
 # Verify every possible 1- or 2-character ASCII suite prefix matches exactly one integration shard filter.
 python3 - <<'PY'
 import re, string
