@@ -29,6 +29,28 @@ public final class MetalContext: @unchecked Sendable {
         do { return try MetalContext() } catch { fatalError("Chroma needs Metal: \(error)") }
     }()
 
+    /// Reuses a validated or compiled shader library across contexts on the same device and source digest.
+    private final class LibraryCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: any MTLLibrary] = [:]
+
+        func library(for key: String, build: () throws -> any MTLLibrary) throws -> any MTLLibrary {
+            lock.lock()
+            if let existing = entries[key] {
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+            let built = try build()
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = entries[key] { return existing }
+            entries[key] = built
+            return built
+        }
+    }
+    private static let libraryCache = LibraryCache()
+
     public let device: any MTLDevice
     public let queue: any MTLCommandQueue
     public let library: any MTLLibrary
@@ -57,26 +79,46 @@ public final class MetalContext: @unchecked Sendable {
         // legacy queue as a fallback and A/B switch.
         self.metal4Frames = frameBackend == "legacy" ? nil : Metal4FrameQueue(device: device)
         let source = ShaderSources.complete
-        if let bundled = Self.bundledLibrary(device: device, source: source, resources: Bundle.main.resourceURL) {
-            library = bundled
-            return
-        }
-        let options = MTLCompileOptions()
-        options.mathMode = .fast
-        options.languageVersion = .version3_2
-        do {
-            library = try device.makeLibrary(source: source, options: options)
-        } catch {
-            throw RenderError.shaderCompile("\(error)")
+        let sourceDigest = Self.sha256(Data(source.utf8))
+        let cacheKey = "\(device.registryID)|\(sourceDigest)"
+        library = try Self.libraryCache.library(for: cacheKey) {
+            for resources in Self.shaderResourceDirectories() {
+                if let bundled = Self.bundledLibrary(device: device, sourceDigest: sourceDigest, resources: resources) {
+                    return bundled
+                }
+            }
+            let options = MTLCompileOptions()
+            options.mathMode = .fast
+            options.languageVersion = .version3_2
+            do {
+                return try device.makeLibrary(source: source, options: options)
+            } catch {
+                throw RenderError.shaderCompile("\(error)")
+            }
         }
     }
 
-    private static func bundledLibrary(device: any MTLDevice, source: String, resources: URL?) -> (any MTLLibrary)? {
+    private static func shaderResourceDirectories() -> [URL] {
+        var directories: [URL] = []
+        if let path = ProcessInfo.processInfo.environment["CHROMA_SHADERS_DIR"], !path.isEmpty {
+            directories.append(URL(fileURLWithPath: path, isDirectory: true))
+        }
+        if let bundleResources = Bundle.main.resourceURL {
+            directories.append(bundleResources)
+        }
+        return directories
+    }
+
+    static func bundledLibrary(device: any MTLDevice, source: String, resources: URL?) -> (any MTLLibrary)? {
+        bundledLibrary(device: device, sourceDigest: sha256(Data(source.utf8)), resources: resources)
+    }
+
+    private static func bundledLibrary(device: any MTLDevice, sourceDigest: String, resources: URL?) -> (any MTLLibrary)? {
         guard let resources,
               let manifest = try? String(contentsOf: resources.appendingPathComponent("ChromaShaders.sha256"), encoding: .utf8)
         else { return nil }
         let hashes = manifest.split(whereSeparator: \.isWhitespace)
-        guard hashes.count == 2, hashes[0] == sha256(Data(source.utf8)),
+        guard hashes.count == 2, hashes[0] == sourceDigest,
               let bytes = try? Data(contentsOf: resources.appendingPathComponent("ChromaShaders.metallib")),
               hashes[1] == sha256(bytes),
               let library = try? device.makeLibrary(data: bytes.withUnsafeBytes { DispatchData(bytes: $0) })

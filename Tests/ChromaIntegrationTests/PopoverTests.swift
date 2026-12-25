@@ -89,22 +89,23 @@ import Testing
         window.orderFront(nil)
         defer { window.orderOut(nil) }
 
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.waitUntil(hosting) { setOpen != nil && setTall != nil })
         setOpen?(true)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(hosting) { window.childWindows?.first != nil })
 
         let popup = try #require(window.childWindows?.first)
+        #expect(await Self.waitUntil(hosting) { popup.isVisible && abs(popup.frame.height - 52) <= 2 })
         #expect(popup.isVisible)
         #expect(popup.frame.width == Theme.panelWidth)
         #expect(abs(popup.frame.height - 52) <= 2)
 
         setTall?(true)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(hosting) { abs(popup.frame.height - 300) <= 2 })
         #expect(abs(popup.frame.height - 300) <= 2)
 
         // Pressing Escape (cancelOperation) closes the popup and clears the child window.
         popup.cancelOperation(nil)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(hosting) { (window.childWindows ?? []).isEmpty })
         #expect((window.childWindows ?? []).isEmpty)
     }
 
@@ -145,9 +146,12 @@ import Testing
             window.orderFront(nil)
             defer { window.orderOut(nil) }
 
-            try await Task.sleep(for: .milliseconds(50))
+            #expect(await Self.waitUntil(host) { openPopup != nil })
             openPopup?(true)
-            try await Task.sleep(for: .milliseconds(160))
+            #expect(await Self.waitUntil(host) {
+                guard let popup = window.childWindows?.first else { return false }
+                return popup.isVisible && popup.frame.width >= 220
+            })
 
             let popup = try #require(window.childWindows?.first)
             #expect(popup.isVisible)
@@ -157,7 +161,7 @@ import Testing
             #expect(popup.firstResponder === popup || popup.firstResponder == nil)
 
             openPopup?(false)
-            try await Task.sleep(for: .milliseconds(40))
+            #expect(await Self.waitUntil(host) { (window.childWindows ?? []).isEmpty })
             #expect((window.childWindows ?? []).isEmpty)
         }
     }
@@ -195,26 +199,38 @@ import Testing
         window.orderFront(nil)
         defer { window.orderOut(nil) }
 
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.waitUntil(host) { setOuter != nil && setInner != nil })
         setOuter?(true)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(host) { window.childWindows?.first != nil })
         let outerPanel = try #require(window.childWindows?.first)
 
         setInner?(true)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(host) { outerPanel.childWindows?.first?.isVisible == true })
         let innerPanel = try #require(outerPanel.childWindows?.first)
         #expect(innerPanel.isVisible)
 
         // Pressing Escape on the inner popup closes only the inner popup; outer stays open.
         innerPanel.cancelOperation(nil)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(host) { (outerPanel.childWindows ?? []).isEmpty })
         #expect((outerPanel.childWindows ?? []).isEmpty)
         #expect(outerPanel.isVisible)
 
         // Pressing Escape on the outer popup closes it too.
         outerPanel.cancelOperation(nil)
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await Self.waitUntil(host) { (window.childWindows ?? []).isEmpty })
         #expect((window.childWindows ?? []).isEmpty)
+    }
+
+    private static func waitUntil(_ host: NSView, timeout: TimeInterval = 2.0, _ ready: () -> Bool) async -> Bool {
+        settleHost(host, sleep: 0)
+        if ready() { return true }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !ready() {
+            guard Date() < deadline else { return ready() }
+            settleHost(host, sleep: 0.002)
+            await Task.yield()
+        }
+        return true
     }
 
     @Test func iconButtonHighlightAppliesOnlyWhenUnselected() throws {

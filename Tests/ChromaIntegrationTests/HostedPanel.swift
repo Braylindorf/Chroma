@@ -19,30 +19,38 @@ final class HostedPanel {
         window.orderFrontRegardless()
         if hasKeyboard { window.becomeKey() }
         AssistiveClient.begin(self)
-        for _ in 0..<50 where elements.isEmpty { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle) { !elements.isEmpty }
     }
 
     /// Reads a window the app opened itself, such as a panel's sheet. Its owner closes it.
     init(reading window: NSWindow) {
         self.window = window
         host = window.contentView ?? NSView()
-        for _ in 0..<50 where elements.isEmpty { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle) { !elements.isEmpty }
     }
 
     /// The popover this panel has open, once there is one. It closes with the panel.
     func popover() -> HostedPanel? {
-        for _ in 0..<100 where window.childWindows?.isEmpty != false { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle, upTo: 500) { window.childWindows?.isEmpty == false }
         guard let child = window.childWindows?.first, let content = child.contentView else { return nil }
         return HostedPanel(child, content)
     }
     private init(_ window: NSWindow, _ content: NSView) {
         self.window = window
         host = content
-        for _ in 0..<50 where elements.isEmpty { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle) { !elements.isEmpty }
     }
     func closePopover() {
-        for child in window.childWindows ?? [] { child.close() }
-        for _ in 0..<5 { settle() }
+        for child in window.childWindows ?? [] {
+            window.removeChildWindow(child)
+            child.close()
+        }
+        settleHost(host, sleep: 0)
+        settleView(settle) { window.childWindows?.isEmpty ?? true }
     }
 
     /// The test process is never the active app, so its windows never become key on their own.
@@ -61,9 +69,7 @@ final class HostedPanel {
     }
 
     func settle() {
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host)
     }
 
     /// Settles until the interface has caught up. A whole suite running at once can hold it up for seconds; after a
@@ -90,22 +96,41 @@ final class HostedPanel {
         @MainActor var isChecked: Bool? { (HostedPanel.attribute(node, "accessibilityValue") as? NSNumber)?.boolValue }
     }
 
-    var elements: [Element] {
-        var found: [Element] = []
-        func visit(_ item: Any, _ level: Int) {
-            guard level < 40, let node = item as? NSObject else { return }
-            if let element = Self.element(node) { found.append(element) }
-            (Self.attribute(node, "accessibilityChildren") as? [Any])?.forEach { visit($0, level + 1) }
+    /// Every element, read as it is reached.
+    struct Elements: @MainActor Sequence, @MainActor CustomStringConvertible {
+        fileprivate let tree: AccessibilityTree
+
+        struct Iterator: @MainActor IteratorProtocol {
+            fileprivate var nodes: AccessibilityTree.Iterator
+
+            @MainActor mutating func next() -> Element? {
+                while let node = nodes.next() {
+                    if let element = HostedPanel.element(node) { return element }
+                }
+                return nil
+            }
         }
-        visit(host, 0)
-        return found
+        @MainActor func makeIterator() -> Iterator { Iterator(nodes: tree.makeIterator()) }
+        @MainActor var isEmpty: Bool { !tree.contains { HostedPanel.role($0) != nil } }
+        @MainActor var description: String { "\(Array(self))" }
+    }
+    var elements: Elements { Elements(tree: AccessibilityTree(root: host)) }
+
+    /// The first element with this name that `matches`. Only that one is read in full.
+    private func element(named label: String, where matches: (NSObject, NSAccessibility.Role) -> Bool) -> Element? {
+        AccessibilityTree(root: host).first { node in
+            guard let role = Self.role(node) else { return false }
+            return matches(node, role) && AccessibilityTree.label(node) == label
+        }.flatMap(Self.element)
+    }
+
+    private static func role(_ node: NSObject) -> NSAccessibility.Role? {
+        text(node, "accessibilityRole").map(NSAccessibility.Role.init(rawValue:))
     }
 
     private static func element(_ node: NSObject) -> Element? {
-        guard let role = text(node, "accessibilityRole") else { return nil }
-        let label = ["accessibilityLabel", "accessibilityTitle"].compactMap { text(node, $0) }.first { !$0.isEmpty } ?? ""
-        return Element(node: node, role: NSAccessibility.Role(rawValue: role), label: label,
-                       value: ["accessibilityValue", "accessibilityValueDescription"].compactMap { text(node, $0) }.first { !$0.isEmpty } ?? "",
+        guard let role = role(node) else { return nil }
+        return Element(node: node, role: role, label: AccessibilityTree.label(node), value: value(node),
                        help: text(node, "accessibilityHelp") ?? "", isEnabled: (node as AnyObject).isAccessibilityEnabled?() ?? false,
                        frame: (node as AnyObject).accessibilityFrame?() ?? .zero)
     }
@@ -113,17 +138,22 @@ final class HostedPanel {
     /// What an assistive app finds the keyboard in. `elements` has no rows of an AppKit table, so it misses a field there.
     var focused: Element? { (window.accessibilityFocusedUIElement as? NSObject).flatMap(Self.element) }
 
-    func field(_ label: String) -> Element? { elements.first { $0.role == .textField && $0.label == label } }
-    func button(_ label: String) -> Element? { elements.first { $0.role == .button && $0.label == label } }
+    func field(_ label: String) -> Element? { element(named: label) { $1 == .textField } }
+    func button(_ label: String) -> Element? { element(named: label) { $1 == .button } }
     /// A control that steps: a slider, the square or a strip.
     func slider(_ label: String) -> Element? {
-        elements.first { $0.role != .textField && $0.label == label && $0.node.responds(to: NSSelectorFromString("accessibilityPerformIncrement")) }
+        element(named: label) { $1 != .textField && $0.responds(to: NSSelectorFromString("accessibilityPerformIncrement")) }
     }
-    func shows(_ text: String) -> Bool { elements.contains { $0.role == .staticText && ($0.value == text || $0.label == text) } }
+    func shows(_ text: String) -> Bool {
+        AccessibilityTree(root: host).contains {
+            Self.role($0) == .staticText && (Self.value($0) == text || AccessibilityTree.label($0) == text)
+        }
+    }
 
     /// What an element found earlier says at this moment.
-    func value(of element: Element) -> String {
-        ["accessibilityValue", "accessibilityValueDescription"].compactMap { Self.text(element.node, $0) }.first { !$0.isEmpty } ?? ""
+    func value(of element: Element) -> String { Self.value(element.node) }
+    private static func value(_ node: NSObject) -> String {
+        ["accessibilityValue", "accessibilityValueDescription"].lazy.compactMap { text(node, $0) }.first { !$0.isEmpty } ?? ""
     }
 
     private func perform(_ action: String, on element: Element?) -> Bool {
@@ -251,13 +281,6 @@ final class HostedPanel {
         return true
     }
 
-    private static func attribute(_ node: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
-    }
-
-    private static func text(_ node: NSObject, _ name: String) -> String? {
-        let value = attribute(node, name)
-        return value as? String ?? (value as? NSAttributedString)?.string
-    }
+    private static func attribute(_ node: NSObject, _ name: String) -> Any? { AccessibilityTree.attribute(node, name) }
+    private static func text(_ node: NSObject, _ name: String) -> String? { AccessibilityTree.text(node, name) }
 }

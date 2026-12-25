@@ -87,9 +87,9 @@ import Testing
     /// A tool's controls explain themselves whether or not the document lets them work.
     @Test(arguments: ToolID.allCases) func everyOptionHasHelp(_ tool: ToolID) throws {
         let session = try Self.session(tool)
-        let bar = Hosted(OptionsBar().environment(session).environment(session.app), size: CGSize(width: 2400, height: 60))
-        defer { bar.close() }
-        for control in bar.controls { #expect(!control.help.isEmpty, "\(tool.rawValue): \(control.label)") }
+        Hosted.withSharedOptionsBar(session) { bar in
+            for control in bar.controls { #expect(!control.help.isEmpty, "\(tool.rawValue): \(control.label)") }
+        }
     }
 
     @Test func anOptionSaysWhyItIsDisabledAndOtherwiseWhatItDoes() throws {
@@ -118,13 +118,14 @@ import Testing
         let bar = Hosted(OptionsBar().environment(session).environment(session.app).environment(\.colorScheme, scheme),
                          size: CGSize(width: 2400, height: 60))
         defer { bar.close() }
+        let controls = bar.controls
         for label in ["Auto-Select", "Auto-Select Target", "Align Left Edges"] {
-            let control = try #require(bar.controls.first { $0.label == label }, "\(label)")
+            let control = try #require(controls.first { $0.label == label }, "\(label)")
             #expect(control.isEnabled)
             #expect(!control.help.isEmpty)
         }
         for label in ["Show Transform Controls", "Free Transform"] {
-            let control = try #require(bar.controls.first { $0.label == label })
+            let control = try #require(controls.first { $0.label == label })
             #expect(!control.isEnabled)
             #expect(control.help == session.inkReason(.freeTransform))
         }
@@ -146,10 +147,11 @@ import Testing
         let session = try Self.session(.move, mode)
         let palette = Hosted(ToolPalette().environment(session).environment(session.app), size: CGSize(width: 60, height: 1400))
         defer { palette.close() }
+        let buttons = palette.controls
         var checked: Set<Bool> = []
         for group in ToolPalette.clusters.flatMap({ $0 }) {
             let names = Dictionary(uniqueKeysWithValues: ToolID.tools(in: group).map { ($0.displayName, $0) })
-            let button = try #require(palette.controls.first { names[$0.label] != nil }, "\(group)")
+            let button = try #require(buttons.first { names[$0.label] != nil }, "\(group)")
             let tool = try #require(names[button.label])
             let reason = session.observedToolUnavailableReason(tool)
             #expect(button.isEnabled == (reason == nil))
@@ -173,9 +175,14 @@ import Testing
         let host = Hosted(ReasonView(state: state), size: CGSize(width: 300, height: 200))
         defer { host.close() }
         func read(_ expected: [String: String]) {
-            for _ in 0..<50 where host.controls.contains(where: { expected[$0.label] != $0.help }) { host.settle() }
+            var controls = host.controls
+            for _ in 0..<500 {
+                if controls.allSatisfy({ expected[$0.label] == $0.help }) { break }
+                host.settle()
+                controls = host.controls
+            }
             for (label, help) in expected {
-                guard let control = host.controls.first(where: { $0.label == label }) else { Issue.record("no \(label)"); continue }
+                guard let control = controls.first(where: { $0.label == label }) else { Issue.record("no \(label)"); continue }
                 #expect(control.help == help, "\(label)")
                 #expect(host.tag(over: control) == help, "\(label)")
                 #expect(control.isEnabled == (state.reason == nil), "\(label)")
@@ -222,18 +229,54 @@ import Testing
 private final class Hosted {
     struct Control { var label: String; var value: String; var help: String; var isEnabled: Bool; var frame: NSRect }
 
+    private static var sharedOptionsBar: Hosted?
     private let window: NSWindow
     private let host: NSView
+    private let slot: OptionsBarSlot?
 
     init(_ view: some View, size: CGSize) {
         _ = NSApplication.shared
+        slot = nil
         host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
-        for _ in 0..<50 where tags == nil || controls.isEmpty { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle) { tags != nil && accessibilityElements.contains(where: Self.isOperable) }
+    }
+
+    private init(reusableOptionsBar session: EditorSession) {
+        _ = NSApplication.shared
+        let size = CGSize(width: 2400, height: 60)
+        let box = OptionsBarSlot(session)
+        slot = box
+        host = NSHostingView(rootView: SwappableOptionsBar(slot: box).frame(width: size.width, height: size.height))
+        window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+    }
+
+    static func withSharedOptionsBar<R>(_ session: EditorSession, _ body: (Hosted) throws -> R) rethrows -> R {
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        let hosted: Hosted
+        if let existing = sharedOptionsBar {
+            hosted = existing
+            hosted.slot?.session = session
+        } else {
+            hosted = Hosted(reusableOptionsBar: session)
+            sharedOptionsBar = hosted
+        }
+        settleHost(hosted.host, sleep: 0)
+        settleView(hosted.settle) {
+            hosted.tags != nil
+                && hosted.accessibilityElements.contains { Self.label($0) == session.activeToolID.displayName }
+        }
+        defer { AssistiveClient.end(token) }
+        return try body(hosted)
     }
 
     func close() {
@@ -242,9 +285,7 @@ private final class Hosted {
     }
 
     func settle() {
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host)
     }
 
     private static let operable: Set<NSAccessibility.Role> = [.button, .checkBox, .popUpButton, .menuButton, .textField, .slider, .radioButton]
@@ -259,7 +300,7 @@ private final class Hosted {
     }
 
     func press(_ label: String) -> Bool {
-        guard let node = operableElements.first(where: { Self.label($0) == label }),
+        guard let node = accessibilityElements.first(where: { Self.isOperable($0) && Self.label($0) == label }),
               (node as AnyObject).accessibilityPerformPress?() == true else { return false }
         settle()
         return true
@@ -283,37 +324,15 @@ private final class Hosted {
         }
     }
 
-    private static func label(_ node: NSObject) -> String {
-        ["accessibilityLabel", "accessibilityTitle"].compactMap { Self.text(node, $0) }.first { !$0.isEmpty } ?? ""
+    private static func label(_ node: NSObject) -> String { AccessibilityTree.label(node) }
+    private static func text(_ node: NSObject, _ name: String) -> String? { AccessibilityTree.text(node, name) }
+
+    private static func isOperable(_ node: NSObject) -> Bool {
+        text(node, "accessibilityRole").map { operable.contains(NSAccessibility.Role(rawValue: $0)) } ?? false
     }
 
-    private var operableElements: [NSObject] {
-        accessibilityElements.filter {
-            guard let role = Self.text($0, "accessibilityRole") else { return false }
-            return Self.operable.contains(NSAccessibility.Role(rawValue: role))
-        }
-    }
-
-    private var accessibilityElements: [NSObject] {
-        var found: [NSObject] = []
-        func visit(_ item: Any, _ level: Int) {
-            guard level < 40, let node = item as? NSObject else { return }
-            found.append(node)
-            (Self.attribute(node, "accessibilityChildren") as? [Any])?.forEach { visit($0, level + 1) }
-        }
-        visit(host, 0)
-        return found
-    }
-
-    private static func attribute(_ node: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
-    }
-
-    private static func text(_ node: NSObject, _ name: String) -> String? {
-        let value = attribute(node, name)
-        return value as? String ?? (value as? NSAttributedString)?.string
-    }
+    private var operableElements: [NSObject] { accessibilityElements.filter(Self.isOperable) }
+    private var accessibilityElements: AccessibilityTree { AccessibilityTree(root: host) }
 
     private static let tagAtPoint = NSSelectorFromString("dynamicToolTipStringAtPoint:trackingRect:")
 

@@ -60,6 +60,50 @@ and checks editable PSD channels with a separate PSD/PSB parser after export.
 `scripts/bench-lock.sh env CHROMA_LAB_TIMING=1 swift test -c release -Xswiftc -enable-testing --filter labReadoutTiming`
 to measure Lab conversion and formatting at the Info pointer.
 
+## Continuous integration
+
+CI builds the tests once on one Mac, caching `.build` (debug tests) and `.build-release` (the release app) in
+separate scratch paths so debug and release builds never invalidate each other's incremental state, alongside
+precompiled shaders. `scripts/ci-cache-mtimes.py` restores timestamps of byte-identical inputs so SwiftPM compiles
+incrementally. While the release app compiles, it shares the machine with one test shard; once packaging finishes, up
+to three shards run in parallel. To reproduce CI locally, run the following in a clean checkout. The app build replaces
+`build/Chroma.app`.
+
+```sh
+(
+  export CHROMA_FAST_TESTS=1
+  export CHROMA_BUNDLE_SCRATCH_PATH=.build-release
+  scripts/compile-shaders.sh .build/chroma-shaders &&
+    swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only &&
+    CHROMA_SHADERS_DIR="$PWD/.build/chroma-shaders" scripts/ci-test.sh
+)
+```
+
+- **Build settings.** `CHROMA_FAST_TESTS=1` optimizes pixel loops in `ChromaCore`, `ChromaIO`, `ChromaRender` and
+  `ChromaTools` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
+  information for backtraces. Switching settings recompiles affected modules.
+- **Shader library reuse.** `scripts/compile-shaders.sh` precompiles `ShaderSources.complete` once into
+  `.build/chroma-shaders` and hashes the shader Swift inputs plus Metal toolchain version (`ChromaShaders.inputs.sha256`)
+  so cache hits skip both the Swift generator and Metal compilation. Setting
+  `CHROMA_SHADERS_DIR` lets both the test processes and `scripts/bundle.sh` load that verified library instead of
+  compiling Metal sources repeatedly. `MetalContext` also caches the loaded `MTLLibrary` per device and source digest
+  within each process.
+- **Run selected groups** with `scripts/ci-test.sh unit-core integration-S` after building. Unit targets (`unit-core`,
+  `unit-render`, `unit-tools`, `unit-io`) and integration shards (`integration-AB`, `integration-CM`,
+  `integration-C-other`, `integration-D`, `integration-E`, `integration-F-I`, `integration-J-M`, `integration-NOQR`,
+  `integration-Pa-e`, `integration-P-other`, `integration-S`, `integration-T`, `integration-rest`) launch directly
+  through `swiftpm-testing-helper` when available to skip per-shard SwiftPM startup overhead.
+  Each part must report a successful, nonempty run for its target.
+  `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
+  bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out
+  of that checkout during the run.
+- **Timeouts.** After a minute without output, a separate process submits an empty Metal command buffer.
+  A minute without a response stops the run. The retry workflow retries a confirmed GPU timeout or an unavailable
+  runner up to three times, provided the run is still current and no other failure was reported.
+- **When CI uses a Mac.** Documentation and issue template changes alone skip the Mac. On `main`, CI also looks for
+  the exact Git tree in recent successful pull request runs from the same repository. A missing match or an
+  unavailable lookup runs the tests. *Run workflow* always runs everything.
+
 ## Which target
 
 | Target | Use it for | Start from |
@@ -80,6 +124,9 @@ Rules of thumb:
 - **An encoder and its decoder can share a mistake.** For a file format, assert bytes or use an independently
   written reader (`CMYKPSDPlateTests` reads PSD blocks without Chroma's decoder).
 - **Preferences in tests** go through `TestDefaults.make(_:)`, never `UserDefaults.standard`.
+- **Find interface elements with `first` or `contains`.** `HostedPanel.elements` and `AccessibilityTree` ask SwiftUI about
+  each node as they reach it. For a bounded layout wait, use `settleView` so queries stop when the view is ready.
+  A Swift `for … where` loop rechecks the condition on every remaining iteration.
 - **A session test is headless.** It proves behavior and main-thread cost, not on-screen latency; that needs
   the real-app probe.
 - Metal 4 parity tests skip on unsupported GPUs. Run the render and canvas presentation suites on both backends
@@ -138,7 +185,9 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 
 | Script | Use |
 | --- | --- |
-| `scripts/bundle.sh [debug\|release]` | Builds `build/Chroma.app` (default release), replacing the existing bundle. Compiles the app icon; when the Metal toolchain is installed it also precompiles the shader library. |
+| `scripts/bundle.sh [debug\|release]` | Builds `build/Chroma.app` (default release), replacing the existing bundle. Compiles the app icon and precompiles or reuses (`CHROMA_SHADERS_DIR`) the shader library via `scripts/compile-shaders.sh`. |
+| `scripts/compile-shaders.sh <out-dir>` | Compiles `ShaderSources.complete` into `ChromaShaders.metallib` and `ChromaShaders.sha256` when the Metal toolchain is installed, skipping work when the manifest already matches. |
+| `scripts/ci-cache-mtimes.py <save\|restore> <manifest>` | Saves content hashes and timestamps of build inputs before CI caches `.build`, and restores timestamps of unchanged files after checkout so incremental builds stay warm. |
 | `scripts/release.sh` | Builds a release app, strips it, checks it and writes `build/Chroma-<version>-arm64.zip`, its `.sha256` and `build/Chroma.dSYM`. `SIGN_IDENTITY` signs with a certificate instead of ad hoc. See [Release](development.md#release). |
 | `scripts/bench.sh` | The performance gate. `--sizes a,b` `--formats a,b` `--runs N` `--repeats N` `--no-confirm` `--update-baseline` `--app` `--skip-build` `--help`. Default: simple, medium and complex × `rgba8` and `rgba16u`, one process each, failing RGB configurations confirmed up to three runs on ordinary gate runs. Writes `Benchmarks/results/<date>-<sha>.{json,md}`. |
 | `scripts/bench-ab.sh <base-revision>` | Interleaved release comparison against the working copy, with a base-vs-base control. Options: `--sizes a,b` `--formats a,b` `--pairs N` `--repeats N` `--scenario resource` `--mirror PATH` `--help`. Writes `Benchmarks/results/ab-*.{json,md}`. |
@@ -147,7 +196,8 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
-| `scripts/ci-test.sh <targets> <swift test arguments…>` | Runs built tests for CI, with results as they come. After `CHROMA_TEST_SILENCE` seconds without output (default 480) it lists the tests still running, samples the test process and fails. |
+| `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 3; capped to 2 while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
+| `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
 built with `scripts/bundle.sh debug`. It posts synthetic input, so the instance must be yours and frontmost.
@@ -166,6 +216,10 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_METAL_BACKEND=legacy` | Draws display frames on the classic queue instead of Metal 4. Any other value leaves the default. |
 | `CHROMA_METAL_RESIDENCY=frame` | Metal 4: per-frame residency instead of persistent (also turns display heaps off). |
 | `CHROMA_METAL_HEAPS=off` | Metal 4: no heap-backed display caches. |
+| `CHROMA_SHADERS_DIR=<dir>` | Directory holding precompiled `ChromaShaders.metallib` and `ChromaShaders.sha256`. Checked by `MetalContext` before the app bundle (verified by SHA-256) and reused by `scripts/bundle.sh`. |
+| `CHROMA_TEST_BIN_DIR=<dir>` | Directory holding built `.xctest` bundles for `scripts/ci-test.sh` (used by CI fan-out runners to skip `swift build --show-bin-path`). |
+| `CHROMA_BUNDLE_JOBS=<N>` | Caps `swift build --jobs` inside `scripts/bundle.sh` (default `2` when `scripts/ci-test.sh` overlaps `app` with a test shard). |
+| `CHROMA_BUNDLE_SCRATCH_PATH=<dir>` | Passes `--scratch-path <dir>` to `swift build` inside `scripts/bundle.sh` (CI sets `.build-release` so release packaging keeps its own incremental build state separate from `.build`). |
 | `CHROMA_CANVAS_REDUCED_QUALITY` | `1` forces the reduced-quality preview policy on; any other value forces it off; unset follows thermal state and Low Power Mode. |
 | `CHROMA_SELFTEST=<dir>` | Debug builds: runs the shell walkthrough and logs `PASS`/`FAIL` to `<dir>/selftest.log`. |
 
@@ -208,7 +262,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_MEMORY_CASE=photo\|layers\|white` | `memoryFootprint()` in `MemoryFootprintTests.swift` (`ChromaRenderTests`), one case per process. |
 | `CHROMA_INK_PROBE=1` | Native-CMYK display, input, packed document conversion (`ICCConversionTimingTests`), mode conversion and command-latency timing cases across the CMYK suites. `CHROMA_DRAG_TRACE=1` adds a per-thread drag trace to `SemanticCanvasInputTests`. |
 | `CHROMA_CONTENT_AWARE_TIMING=100\|400\|1000` | `ContentAwareTimingTests`: released fill latency and process peak footprint for a square hole on a 6000×4000 layer. Run one size per release process under `scripts/bench-lock.sh`. |
-| `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
+| `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming` and `ToolInvariantSweepTests/mainThreadEventCostOn4000x3000`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
 | `CHROMA_BENCH_LOCK`, `CHROMA_BENCH_LOCKED` | Lock-file override, and the marker `bench-lock.sh` sets for nested calls. Do not set `CHROMA_BENCH_LOCKED` by hand: it skips the lock. |
 
 ### Diagnostics and snapshots

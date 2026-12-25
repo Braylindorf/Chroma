@@ -14,14 +14,17 @@ import Testing
     ]
 
     @Test func everyToolWithABrushHasTheButton() {
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        defer { AssistiveClient.end(token) }
         for tool in ToolID.allCases {
             let has = EditorSession.brushKeyPath(for: tool) != nil
             #expect(has == Self.brushes.contains(tool), "\(tool.rawValue)")
             let session = Self.session(tool)
-            let bar = Bar(session)
-            defer { bar.close() }
-            #expect(bar.labels.contains("Brush Tip") == has, "\(tool.rawValue)")
-            if has { #expect(bar.isEnabled("Brush Tip") == true) }
+            Bar.withShared(session) { bar in
+                #expect(bar.labels.contains("Brush Tip") == has, "\(tool.rawValue)")
+                if has { #expect(bar.isEnabled("Brush Tip") == true) }
+            }
         }
     }
 
@@ -31,33 +34,33 @@ import Testing
         let brush = try #require(EditorSession.brushKeyPath(for: tool))
         session.options[keyPath: brush].diameter = 40
         var expected = session.options
-        let bar = Bar(session)
-        defer { bar.close() }
-        let popover = try #require(bar.openPopover("Brush Tip"))
-        #expect(popover.labels.contains("Hardness") == (tool != .pencil), "\(popover.labels)")
+        try Bar.withShared(session) { bar in
+            let popover = try #require(bar.openPopover("Brush Tip"))
+            #expect(popover.labels.contains("Hardness") == (tool != .pencil), "\(popover.labels)")
 
-        #expect(popover.type("55", into: "Size"))
-        #expect(popover.type("40", into: "Spacing"))
-        #expect(popover.type("30", into: "Angle"))
-        #expect(popover.type("25", into: "Roundness"))
-        #expect(popover.press("Pen tilt sets angle"))
-        #expect(popover.press("Pen tilt sets roundness"))
-        expected[keyPath: brush].diameter = 55
-        expected[keyPath: brush].spacing = 0.4
-        expected[keyPath: brush].angle = -30 // Counterclockwise on screen.
-        expected[keyPath: brush].roundness = 0.25
-        expected[keyPath: brush].tiltControlsAngle = true
-        expected[keyPath: brush].tiltControlsRoundness = true
-        #expect(session.options[keyPath: brush] == expected[keyPath: brush])
-        let onlyThisBrush = session.options == expected
-        #expect(onlyThisBrush)
-        #expect(popover.value("Tip Shape") == "30 degrees, roundness 25%")
+            #expect(popover.type("55", into: "Size"))
+            #expect(popover.type("40", into: "Spacing"))
+            #expect(popover.type("30", into: "Angle"))
+            #expect(popover.type("25", into: "Roundness"))
+            #expect(popover.press("Pen tilt sets angle"))
+            #expect(popover.press("Pen tilt sets roundness"))
+            expected[keyPath: brush].diameter = 55
+            expected[keyPath: brush].spacing = 0.4
+            expected[keyPath: brush].angle = -30 // Counterclockwise on screen.
+            expected[keyPath: brush].roundness = 0.25
+            expected[keyPath: brush].tiltControlsAngle = true
+            expected[keyPath: brush].tiltControlsRoundness = true
+            #expect(session.options[keyPath: brush] == expected[keyPath: brush])
+            let onlyThisBrush = session.options == expected
+            #expect(onlyThisBrush)
+            #expect(popover.value("Tip Shape") == "30 degrees, roundness 25%")
 
-        // Out of range values stop at the limits.
-        #expect(popover.type("0", into: "Roundness"))
-        #expect(popover.type("5000", into: "Spacing"))
-        #expect(session.options[keyPath: brush].roundness == 0.01)
-        #expect(session.options[keyPath: brush].spacing == 10)
+            // Out of range values stop at the limits.
+            #expect(popover.type("0", into: "Roundness"))
+            #expect(popover.type("5000", into: "Spacing"))
+            #expect(session.options[keyPath: brush].roundness == 0.01)
+            #expect(session.options[keyPath: brush].spacing == 10)
+        }
     }
 
     private static let shapeControls = ["Tip Shape", "Angle", "Roundness", "Pen tilt sets angle", "Pen tilt sets roundness"]
@@ -75,42 +78,48 @@ import Testing
             let session = Self.session(tool)
             session.options.paint.eraserMode = mode
             session.options[keyPath: try #require(EditorSession.brushKeyPath(for: tool))].diameter = size
-            let bar = Bar(session)
-            defer { bar.close() }
-            let popover = try #require(bar.openPopover("Brush Tip"))
-            for label in Self.shapeControls {
-                #expect(popover.isEnabled(label) == (reason == nil), "\(tool.rawValue) \(mode.rawValue) \(size): \(label)")
-                let help = try #require(popover.help(label), "\(label)")
-                if let reason { #expect(help == reason, "\(label)") } else { #expect(!help.isEmpty, "\(label)") }
+            try Bar.withShared(session) { bar in
+                let popover = try #require(bar.openPopover("Brush Tip"))
+                for label in Self.shapeControls {
+                    #expect(popover.isEnabled(label) == (reason == nil), "\(tool.rawValue) \(mode.rawValue) \(size): \(label)")
+                    let help = try #require(popover.help(label), "\(label)")
+                    if let reason { #expect(help == reason, "\(label)") } else { #expect(!help.isEmpty, "\(label)") }
+                }
+                for label in ["Size", "Spacing"] { #expect(popover.isEnabled(label) == true, "\(label)") }
+                #expect(popover.labels.contains("Hardness") == (tool == .brush || tool == .eraser && mode == .brush))
             }
-            for label in ["Size", "Spacing"] { #expect(popover.isEnabled(label) == true, "\(label)") }
-            #expect(popover.labels.contains("Hardness") == (tool == .brush || tool == .eraser && mode == .brush))
         }
     }
 
     /// The Pencil's shape controls come on as soon as its tip has a shape.
     @Test func growingThePencilGivesItAShape() throws {
         let session = Self.session(.pencil)
-        let bar = Bar(session)
-        defer { bar.close() }
-        let popover = try #require(bar.openPopover("Brush Tip"))
-        #expect(popover.isEnabled("Roundness") == false)
-        #expect(popover.type("9", into: "Size"))
-        #expect(popover.isEnabled("Roundness", settlingOn: true) == true)
+        try Bar.withShared(session) { bar in
+            let popover = try #require(bar.openPopover("Brush Tip"))
+            #expect(popover.isEnabled("Roundness") == false)
+            #expect(popover.type("9", into: "Size"))
+            #expect(popover.isEnabled("Roundness", settlingOn: true) == true)
+        }
     }
 
     @Test func draggingTheTipTurnsItAndFlattensIt() async throws {
         let session = Self.session(.brush)
-        func drag(_ from: CGPoint, _ points: [CGPoint], until done: () -> Bool = { false }) async throws {
+        func drag(_ from: CGPoint, _ points: [CGPoint], until done: (() -> Bool)? = nil) async throws {
             let window = NSWindow(contentRect: CGRect(x: -4000, y: 0, width: 320, height: 270), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             let options = BrushTipOptions(kp: try #require(EditorSession.brushKeyPath(for: session.activeToolID)), showsHardness: true)
-            window.contentView = NSHostingView(rootView: options.environment(session))
+            let host = NSHostingView(rootView: options.environment(session))
+            window.contentView = host
             window.orderFrontRegardless()
             defer { window.close() }
-            func wait() async throws { try await Task.sleep(for: .milliseconds(30)) }
-            for _ in 0..<5 { try await wait() }
-            let height = try #require(window.contentView).bounds.height
+            func wait() async throws {
+                settleHost(host, sleep: 0.002)
+                try await Task.sleep(for: .milliseconds(3))
+            }
+            settleHost(host, sleep: 0)
+            for _ in 0..<20 where host.bounds.height <= 0 { try await wait() }
+            try await wait()
+            let height = host.bounds.height
             func send(_ type: NSEvent.EventType, _ p: CGPoint) async throws {
                 // The dial is at the top left, inside the popover's margin.
                 let place = CGPoint(x: Theme.space3 + p.x, y: height - Theme.space3 - p.y)
@@ -122,7 +131,11 @@ import Testing
             try await send(.leftMouseDown, from)
             for p in points { try await send(.leftMouseDragged, p) }
             // A busy machine delivers the last drag late, and closing the window would lose it.
-            for _ in 0..<100 where !done() { try await wait() }
+            if let done {
+                for _ in 0..<600 where !done() { try await wait() }
+            } else {
+                for _ in 0..<3 { try await wait() }
+            }
             try await send(.leftMouseUp, points.last ?? from)
         }
         let center = BrushTipDialGeometry.center
@@ -146,12 +159,12 @@ import Testing
 
     @Test func popoverFitsItsContent() throws {
         for tool in [ToolID.brush, .pencil] {
-            let bar = Bar(Self.session(tool))
-            defer { bar.close() }
-            let window = try #require(bar.openPopover("Brush Tip")).window
-            let content = try #require(window.contentView).fittingSize
-            #expect(content.width > 250 && content.width < 400 && content.height > 200 && content.height < 320)
-            #expect(window.frame.size == content)
+            try Bar.withShared(Self.session(tool)) { bar in
+                let window = try #require(bar.openPopover("Brush Tip")).window
+                let content = try #require(window.contentView).fittingSize
+                #expect(content.width > 250 && content.width < 400 && content.height > 200 && content.height < 320)
+                #expect(window.frame.size == content)
+            }
         }
     }
 
@@ -176,11 +189,12 @@ import Testing
         app.openWindow = nil
         let session = try app.createInkDocument(NewDocumentSpec(size: IntSize(width: 64, height: 48), colorMode: .cmyk), profile: .generic())
         session.setActiveTool(.brush)
-        let bar = Bar(session)
-        defer { bar.close() }
-        #expect(try #require(bar.openPopover("Brush Tip")).type("20", into: "Roundness"))
-        #expect(session.options.paint.brush.roundness == 0.2)
-        #expect(app.toolOptions.paint.brush.roundness == 1)
+        try Bar.withShared(session) { bar in
+            let popover = try #require(bar.openPopover("Brush Tip"))
+            #expect(popover.type("20", into: "Roundness"))
+            #expect(session.options.paint.brush.roundness == 0.2)
+            #expect(app.toolOptions.paint.brush.roundness == 1)
+        }
     }
 
     // MARK: Canvas

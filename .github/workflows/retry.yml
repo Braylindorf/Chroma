@@ -1,6 +1,6 @@
 name: Retry dropped jobs
 
-# Runs CI again when GitHub had no free machine for some of its jobs. A run with any other failure is left alone.
+# Retry only missing runners and a GPU timeout confirmed by the independent probe.
 
 on:
   workflow_run:
@@ -26,11 +26,14 @@ jobs:
           BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '
+            .jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .check_run_url | split("/")[-1]')
           [ -n "$jobs" ] || exit 0
           for job in $jobs; do
-            if ! gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
-              echo "Job $job had a machine or was stopped, so the run is left as it is."
+            annotations=$(gh api "repos/$REPO/check-runs/$job/annotations" --paginate --jq '.[].message')
+            if ! grep -Fq "not acquired by Runner" <<< "$annotations" &&
+               ! grep -Fxq "This Mac's GPU stopped answering, so its tests could not finish." <<< "$annotations"; then
+              echo "Check $job has no runner or GPU timeout. Leaving the run as it is."
               exit 0
             fi
           done

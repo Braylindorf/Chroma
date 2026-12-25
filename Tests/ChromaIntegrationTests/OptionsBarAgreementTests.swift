@@ -65,9 +65,9 @@ import Testing
             #expect(session.document.activeLayer?.opacity == opacity)
             #expect(session.history.entries.count == steps)
             // The field the message names is on the bar and shows the new value.
-            let bar = Bar(session)
-            defer { bar.close() }
-            #expect(bar.value(name) == "37%", "\(tool.rawValue) shows \(bar.labels)")
+            Bar.withShared(session) { bar in
+                #expect(bar.value(name) == "37%", "\(tool.rawValue) shows \(bar.labels)")
+            }
         case .ignored:
             #expect(session.statusMessageRevision == revision, "\(tool.rawValue) says \(session.statusMessage ?? "")")
             #expect(session.document.activeLayer?.opacity == opacity)
@@ -88,32 +88,35 @@ import Testing
     func shiftDigitsChangeOnlyAVisibleFlow(_ tool: ToolID) {
         let (_, session) = Self.session(tool)
         let (_, plain) = Self.session(tool)
-        let bar = Bar(session)
-        defer { bar.close() }
-        let showsFlow = bar.labels.contains("Flow")
-        session.setQuickOpacity(0.37, flow: true)
-        if showsFlow {
-            #expect(bar.value("Flow", settlingOn: "37%") == "37%", "\(tool.rawValue)")
-            #expect(session.statusMessage == "Flow 37%")
-            #expect(session.document.activeLayer?.opacity == 1)
-        } else {
-            plain.setQuickOpacity(0.37)
-            let same = session.options == plain.options
-            #expect(same, "\(tool.rawValue) changed a setting its bar doesn't show")
-            #expect(session.statusMessage == plain.statusMessage)
-            #expect(session.document.activeLayer?.opacity == plain.document.activeLayer?.opacity)
+        Bar.withShared(session) { bar in
+            let showsFlow = bar.labels.contains("Flow")
+            session.setQuickOpacity(0.37, flow: true)
+            if showsFlow {
+                #expect(bar.value("Flow", settlingOn: "37%") == "37%", "\(tool.rawValue)")
+                #expect(session.statusMessage == "Flow 37%")
+                #expect(session.document.activeLayer?.opacity == 1)
+            } else {
+                plain.setQuickOpacity(0.37)
+                let same = session.options == plain.options
+                #expect(same, "\(tool.rawValue) changed a setting its bar doesn't show")
+                #expect(session.statusMessage == plain.statusMessage)
+                #expect(session.document.activeLayer?.opacity == plain.document.activeLayer?.opacity)
+            }
         }
     }
 
     /// The table above matches the bars: a tool whose digits change no control shows no strength control.
     @Test func toolsWithoutAStrengthControlShowNone() {
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        defer { AssistiveClient.end(token) }
         for tool in ToolID.allCases {
             if case .control = Self.digits(tool) { continue }
             let (_, session) = Self.session(tool)
-            let bar = Bar(session)
-            defer { bar.close() }
-            #expect(!bar.labels.isEmpty, "\(tool.rawValue)")
-            #expect(Set(bar.labels).isDisjoint(with: ["Opacity", "Flow", "Strength", "Exposure"]), "\(tool.rawValue) shows \(bar.labels)")
+            Bar.withShared(session) { bar in
+                #expect(!bar.labels.isEmpty, "\(tool.rawValue)")
+                #expect(Set(bar.labels).isDisjoint(with: ["Opacity", "Flow", "Strength", "Exposure"]), "\(tool.rawValue) shows \(bar.labels)")
+            }
         }
     }
 
@@ -125,17 +128,17 @@ import Testing
             session.options.vector.fillEnabled = fill
             session.options.vector.strokeEnabled = stroke
             session.options.vector.strokeAlignment = .outside
-            let bar = Bar(session)
-            defer { bar.close() }
-            #expect(bar.labels.contains("Weight"))
-            #expect(bar.labels.contains("Stroke"))
-            #expect(!bar.labels.contains("Fill"), "a line has no fill to turn on: \(bar.labels)")
-            #expect(!bar.labels.contains("Width"), "Weight sets a line's width: \(bar.labels)")
-            #expect(!bar.values.contains("Outside"), "a line's stroke has no alignment: \(bar.values)")
-            // One color is in use: the stroke color with Stroke on, the other one with it off, whatever the Fill
-            // switch of the other shapes says.
-            #expect(bar.isEnabled("Stroke color") == stroke)
-            #expect(bar.isEnabled("Line color") == !stroke, "Fill \(fill), Stroke \(stroke): \(bar.labels)")
+            Bar.withShared(session) { bar in
+                #expect(bar.labels.contains("Weight"))
+                #expect(bar.labels.contains("Stroke"))
+                #expect(!bar.labels.contains("Fill"), "a line has no fill to turn on: \(bar.labels)")
+                #expect(!bar.labels.contains("Width"), "Weight sets a line's width: \(bar.labels)")
+                #expect(!bar.values.contains("Outside"), "a line's stroke has no alignment: \(bar.values)")
+                // One color is in use: the stroke color with Stroke on, the other one with it off, whatever the Fill
+                // switch of the other shapes says.
+                #expect(bar.isEnabled("Stroke color") == stroke)
+                #expect(bar.isEnabled("Line color") == !stroke, "Fill \(fill), Stroke \(stroke): \(bar.labels)")
+            }
         }
     }
 
@@ -168,13 +171,13 @@ import Testing
             let (_, session) = Self.session(tool)
             session.options.vector.strokeEnabled = true
             session.options.vector.strokeAlignment = .outside
-            let bar = Bar(session)
-            defer { bar.close() }
-            for label in ["Fill", "Fill color", "Stroke", "Stroke color", "Width"] {
-                #expect(bar.isEnabled(label) == true, "\(tool.rawValue) \(label): \(bar.labels)")
+            Bar.withShared(session) { bar in
+                for label in ["Fill", "Fill color", "Stroke", "Stroke color", "Width"] {
+                    #expect(bar.isEnabled(label) == true, "\(tool.rawValue) \(label): \(bar.labels)")
+                }
+                #expect(bar.values.contains("Outside"), "\(tool.rawValue): \(bar.values)")
+                #expect(!bar.labels.contains("Line color"))
             }
-            #expect(bar.values.contains("Outside"), "\(tool.rawValue): \(bar.values)")
-            #expect(!bar.labels.contains("Line color"))
         }
     }
 
@@ -183,43 +186,47 @@ import Testing
         for (label, arrow, kind) in [("Arrow at start", \VectorOptions.arrowStart, ShapeKind.line(arrowStart: true, arrowEnd: false)),
                                      ("Arrow at end", \.arrowEnd, .line(arrowStart: false, arrowEnd: true))] {
             let (_, session) = Self.session(.line)
-            let bar = Bar(session)
-            defer { bar.close() }
-            #expect(bar.isEnabled(label) == true, "\(bar.labels)")
-            #expect(bar.help(label)?.isEmpty == false)
-            #expect(bar.press(label))
-            #expect(session.options.vector[keyPath: arrow])
-            #expect(try Self.draw(session).kind == kind)
-            #expect(bar.press(label))
-            #expect(try Self.draw(session).kind == .line(arrowStart: false, arrowEnd: false))
+            try Bar.withShared(session) { bar in
+                #expect(bar.isEnabled(label) == true, "\(bar.labels)")
+                #expect(bar.help(label)?.isEmpty == false)
+                #expect(bar.press(label))
+                #expect(session.options.vector[keyPath: arrow])
+                let drawn = try Self.draw(session)
+                #expect(drawn.kind == kind)
+                #expect(bar.press(label))
+                let plain = try Self.draw(session)
+                #expect(plain.kind == .line(arrowStart: false, arrowEnd: false))
+            }
         }
         for tool in [ToolID.rectangle, .ellipse, .polygon] {
             let (_, session) = Self.session(tool)
-            let bar = Bar(session)
-            defer { bar.close() }
-            #expect(Set(bar.labels).isDisjoint(with: ["Arrow at start", "Arrow at end"]), "\(tool.rawValue): \(bar.labels)")
+            Bar.withShared(session) { bar in
+                #expect(Set(bar.labels).isDisjoint(with: ["Arrow at start", "Arrow at end"]), "\(tool.rawValue): \(bar.labels)")
+            }
         }
     }
 
     @Test(arguments: [ToolID.rectangle, .ellipse, .polygon, .line]) func smoothEdgesAreSetBeforeDrawing(_ tool: ToolID) throws {
         let (_, session) = Self.session(tool)
-        let bar = Bar(session)
-        defer { bar.close() }
-        #expect(bar.isEnabled("Smooth edges") == true, "\(tool.rawValue): \(bar.labels)")
-        #expect(bar.help("Smooth edges")?.isEmpty == false)
-        #expect(try Self.draw(session).antialiased)
-        #expect(bar.press("Smooth edges"))
-        #expect(!session.options.vector.shapeAntialiased)
-        #expect(try !Self.draw(session).antialiased)
-        // Hard edges: every pixel is fully covered or empty.
-        let raster = try #require(session.document.activeLayer?.raster)
-        let bounds = try #require(raster.contentBounds())
-        let soft = (bounds.minY..<bounds.maxY).contains { y in
-            (bounds.minX..<bounds.maxX).contains { x in ![0, 1].contains(raster.pixel(atDocument: IntPoint(x: x, y: y)).w) }
+        try Bar.withShared(session) { bar in
+            #expect(bar.isEnabled("Smooth edges") == true, "\(tool.rawValue): \(bar.labels)")
+            #expect(bar.help("Smooth edges")?.isEmpty == false)
+            let smooth = try Self.draw(session)
+            #expect(smooth.antialiased)
+            #expect(bar.press("Smooth edges"))
+            #expect(!session.options.vector.shapeAntialiased)
+            let hard = try Self.draw(session)
+            #expect(!hard.antialiased)
+            // Hard edges: every pixel is fully covered or empty.
+            let raster = try #require(session.document.activeLayer?.raster)
+            let bounds = try #require(raster.contentBounds())
+            let soft = (bounds.minY..<bounds.maxY).contains { y in
+                (bounds.minX..<bounds.maxX).contains { x in ![0, 1].contains(raster.pixel(atDocument: IntPoint(x: x, y: y)).w) }
+            }
+            #expect(!soft)
+            // The bar keeps its height.
+            #expect(Bar.contentHeight(session) == OptionMetrics.barHeight)
         }
-        #expect(!soft)
-        // The bar keeps its height.
-        #expect(Bar.contentHeight(session) == OptionMetrics.barHeight)
     }
 
     /// A shape dragged with the session's tool.
@@ -243,28 +250,31 @@ import Testing
         let (_, session) = Self.session(.eraser)
         session.options.paint.eraserMode = mode
         session.options.paint.eraser.hardness = 0.5
-        let bar = Bar(session)
-        defer { bar.close() }
-        #expect(bar.labels.contains("Hardness") == (mode == .brush), "\(mode.rawValue): \(bar.labels)")
-        for label in ["Mode", "Size", "Opacity", "Flow", "Smoothing"] {
-            #expect(bar.labels.contains(label), "\(mode.rawValue) lost \(label): \(bar.labels)")
+        Bar.withShared(session) { bar in
+            #expect(bar.labels.contains("Hardness") == (mode == .brush), "\(mode.rawValue): \(bar.labels)")
+            for label in ["Mode", "Size", "Opacity", "Flow", "Smoothing"] {
+                #expect(bar.labels.contains(label), "\(mode.rawValue) lost \(label): \(bar.labels)")
+            }
+            session.stepBrushHardness(up: true)
+            #expect(session.options.paint.eraser.hardness == (mode == .brush ? 0.75 : 0.5))
+            session.stepBrushHardness(up: false)
+            #expect(session.options.paint.eraser.hardness == 0.5)
         }
-        session.stepBrushHardness(up: true)
-        #expect(session.options.paint.eraser.hardness == (mode == .brush ? 0.75 : 0.5))
-        session.stepBrushHardness(up: false)
-        #expect(session.options.paint.eraser.hardness == 0.5)
     }
 
     /// Shift-bracket changes only a hardness the active tool's bar shows.
     @Test func bracketsNeverChangeAHiddenHardness() {
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        defer { AssistiveClient.end(token) }
         for tool in ToolID.allCases {
             let (_, session) = Self.session(tool)
             let before = session.options
             session.stepBrushHardness(up: false)
-            let bar = Bar(session)
-            defer { bar.close() }
-            let changed = session.options != before
-            #expect(changed == bar.labels.contains("Hardness"), "\(tool.rawValue): \(bar.labels)")
+            Bar.withShared(session) { bar in
+                let changed = session.options != before
+                #expect(changed == bar.labels.contains("Hardness"), "\(tool.rawValue): \(bar.labels)")
+            }
         }
     }
 
@@ -387,16 +397,36 @@ import Testing
     }
 }
 
+/// Swappable session container so a single offscreen window can host fresh `OptionsBar` instances per test.
+@Observable @MainActor final class OptionsBarSlot {
+    var session: EditorSession
+    var generation: Int = 0
+    init(_ session: EditorSession) { self.session = session }
+}
+
+struct SwappableOptionsBar: View {
+    let slot: OptionsBarSlot
+    var body: some View {
+        OptionsBar()
+            .id(slot.generation)
+            .environment(slot.session)
+            .environment(slot.session.app)
+    }
+}
+
 /// An options bar in an offscreen window, read and operated through accessibility. SwiftUI builds its accessibility
 /// elements only once an assistive app asks for them, which `assistive` stands in for while the bar is open.
 @MainActor
 final class Bar {
+    private static var shared: Bar?
     let window: NSWindow
     private let host: NSView
+    private let slot: OptionsBarSlot?
 
     init(_ session: EditorSession, scheme: ColorScheme? = nil) {
         _ = NSApplication.shared
         let size = CGSize(width: 2400, height: OptionMetrics.barHeight)
+        slot = nil
         host = NSHostingView(rootView: OptionsBar().environment(session).environment(session.app)
             .frame(width: size.width, height: size.height))
         window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled],
@@ -406,23 +436,85 @@ final class Bar {
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
-        for _ in 0..<50 where labels.isEmpty { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle) { hasLabels }
+    }
+
+    private init(reusable session: EditorSession) {
+        _ = NSApplication.shared
+        let size = CGSize(width: 2400, height: OptionMetrics.barHeight)
+        let box = OptionsBarSlot(session)
+        slot = box
+        host = NSHostingView(rootView: SwappableOptionsBar(slot: box).frame(width: size.width, height: size.height))
+        window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+    }
+
+    /// Reuses a single offscreen window while resetting `OptionsBar` state via `.id(generation)` and scoping
+    /// `AssistiveClient` strictly to `body`.
+    static func withShared<R>(_ session: EditorSession, _ body: (Bar) throws -> R) rethrows -> R {
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        let bar: Bar
+        if let existing = shared {
+            bar = existing
+            bar.retarget(to: session)
+        } else {
+            bar = Bar(reusable: session)
+            shared = bar
+            settleHost(bar.host, sleep: 0)
+            settleView(bar.settle) { bar.hasTool(session.activeToolID) }
+        }
+        defer {
+            bar.closePopovers()
+            AssistiveClient.end(token)
+        }
+        return try body(bar)
+    }
+
+    private func retarget(to session: EditorSession) {
+        closePopovers()
+        guard let slot else { return }
+        slot.session = session
+        settleHost(host, sleep: 0)
+        settleView(settle) { hasTool(session.activeToolID) }
+    }
+
+    private func hasTool(_ tool: ToolID) -> Bool {
+        element(tool.displayName) != nil
+    }
+
+    private func closePopovers() {
+        guard let children = window.childWindows, !children.isEmpty else { return }
+        for child in children {
+            window.removeChildWindow(child)
+            child.close()
+        }
+        // Reset popover `@State isPresented` when a shared bar hosted a popover, without rebuilding non-popover sweeps.
+        if let slot { slot.generation &+= 1 }
+        settleHost(host, sleep: 0)
     }
 
     /// The popover this bar has open. It closes with the bar.
     private init(popover: NSWindow, content: NSView) {
         window = popover
         host = content
-        for _ in 0..<50 where labels.isEmpty { settle() }
+        slot = nil
+        settleHost(host, sleep: 0)
+        settleView(settle) { hasLabels }
     }
 
     /// Presses a button that opens a popover.
     func openPopover(_ label: String) -> Bar? {
         // The views a popover hangs from join the window with the bar's fields, after its accessibility elements.
         let fields = elements.compactMap { ($0 as? NSCell)?.controlView }
-        for _ in 0..<50 where fields.contains(where: { $0.window == nil }) { settle() }
+        settleView(settle) { fields.allSatisfy { $0.window != nil } }
         guard press(label) else { return nil }
-        for _ in 0..<50 where window.childWindows?.isEmpty != false { settle() }
+        settleHost(host, sleep: 0)
+        settleView(settle, upTo: 500) { window.childWindows?.isEmpty == false }
         guard let panel = window.childWindows?.first, let content = panel.contentView else { return nil }
         return Bar(popover: panel, content: content)
     }
@@ -439,25 +531,13 @@ final class Bar {
     }
 
     private func settle() {
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host)
     }
 
-    private var elements: [NSObject] {
-        var found: [NSObject] = [], seen: Set<ObjectIdentifier> = []
-        func visit(_ element: Any) {
-            guard let element = element as? NSObject, seen.insert(ObjectIdentifier(element)).inserted else { return }
-            found.append(element)
-            (Self.attribute(element, "accessibilityChildren") as? [Any])?.forEach(visit)
-        }
-        visit(host)
-        return found
-    }
+    private var elements: AccessibilityTree { AccessibilityTree(root: host) }
 
     private static func attribute(_ element: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        AccessibilityTree.attribute(element, name)
     }
 
     private static func label(_ element: NSObject) -> String? {
@@ -469,6 +549,7 @@ final class Bar {
 
     private func element(_ label: String) -> NSObject? { elements.first { Self.label($0) == label } }
 
+    private var hasLabels: Bool { elements.contains { Self.label($0) != nil } }
     var labels: [String] { elements.compactMap(Self.label) }
     var values: [String] { elements.compactMap { Self.attribute($0, "accessibilityValue") as? String } }
     /// What a control's value reads as: its text, or the description of its number.
@@ -478,14 +559,22 @@ final class Bar {
         }
     }
     func value(_ label: String, settlingOn expected: String) -> String? {
-        for _ in 0..<50 where value(label) != expected { settle() }
+        for _ in 0..<250 {
+            let actual = value(label)
+            if actual == expected { return actual }
+            settle()
+        }
         return value(label)
     }
     /// Nil when no control has this label.
     func isEnabled(_ label: String) -> Bool? { element(label)?.value(forKey: "accessibilityEnabled") as? Bool }
 
     func isEnabled(_ label: String, settlingOn expected: Bool) -> Bool? {
-        for _ in 0..<50 where isEnabled(label) != expected { settle() }
+        for _ in 0..<250 {
+            let actual = isEnabled(label)
+            if actual == expected { return actual }
+            settle()
+        }
         return isEnabled(label)
     }
     func help(_ label: String) -> String? { element(label).flatMap { Self.attribute($0, "accessibilityHelp") as? String } }
@@ -506,7 +595,7 @@ final class Bar {
     func type(_ text: String, into label: String) -> Bool {
         guard let field = (element(label) as? NSCell)?.controlView as? NSTextField else { return false }
         // The field joins the window in a later display pass than the one that builds its accessibility element.
-        for _ in 0..<50 where field.window == nil { settle() }
+        settleView(settle) { field.window != nil }
         guard window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else { return false }
         settle()
         editor.selectAll(nil)

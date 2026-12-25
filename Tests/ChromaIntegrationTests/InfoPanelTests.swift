@@ -454,7 +454,8 @@ final class HostedInfoPanel {
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
-        for _ in 0..<50 where rows.isEmpty { layout() }
+        settleHost(host, sleep: 0)
+        settleView(layout) { !rows.isEmpty }
     }
 
     func close() {
@@ -464,16 +465,14 @@ final class HostedInfoPanel {
 
     private func layout() {
         read = nil
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host, sleep: 0.002)
     }
 
     /// One pass of the main actor, so finished reads land, and then of layout.
     func turn() async {
-        layout()
-        try? await Task.sleep(for: .milliseconds(5))
-        layout()
+        read = nil
+        settleHost(host, sleep: 0.002)
+        await Task.yield()
     }
 
     /// Runs until `done`. The whole suite running at once can hold the main actor for longer than any fixed wait, so it
@@ -494,20 +493,10 @@ final class HostedInfoPanel {
     private var leastTurns = 400
     private var patience = Duration.seconds(90)
 
-    private var elements: [NSObject] {
-        var found: [NSObject] = [], seen: Set<ObjectIdentifier> = []
-        func visit(_ element: Any) {
-            guard let element = element as? NSObject, seen.insert(ObjectIdentifier(element)).inserted else { return }
-            found.append(element)
-            (Self.attribute(element, "accessibilityChildren") as? [Any])?.forEach(visit)
-        }
-        visit(host)
-        return found
-    }
+    private var elements: AccessibilityTree { AccessibilityTree(root: host) }
 
     private static func attribute(_ element: NSObject, _ name: String) -> Any? {
-        let selector = NSSelectorFromString(name)
-        return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        AccessibilityTree.attribute(element, name)
     }
 
     /// A row of a label and its value is one element: "Profile, sRGB IEC61966-2.1".

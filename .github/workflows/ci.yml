@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
   workflow_dispatch:
 
@@ -14,40 +15,122 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # GitHub drops a job that waits 15 minutes for a free Mac, so a run asks for only one.
+  # Keep the check visible even on documentation-only pull requests. A manual run always requests a Mac.
+  changes:
+    name: Check whether a Mac is needed
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      skip: ${{ steps.diff.outputs.skip || steps.look.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compare the merge with its base
+        if: github.event_name == 'pull_request'
+        id: diff
+        run: |
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . ':!*.md' ':!docs/**' ':!.github/ISSUE_TEMPLATE/**'; then
+            echo "Only documentation or issue templates changed." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      # A PR run's head SHA can differ from the merge it tested. Only reuse the exact tree recorded by
+      # a successful Mac step in this repository. If the lookup fails, run the tests.
+      - name: Look for a pull request that tested this tree
+        if: github.event_name == 'push'
+        id: look
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          tree=$(gh api "$api/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          gh api "$api/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=10" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" '
+              .workflow_runs[] | select(.head_repository.full_name == $repo) | [.id, .html_url] | @tsv
+            ' > runs
+          while read -r id url; do
+            if gh api "$api/actions/runs/$id/jobs" |
+              jq -e --arg step "Test and package tree $tree" '
+                any(.jobs[] | select(.name == "Tests and the app" and .conclusion == "success") | .steps[]?;
+                    .name == $step and .conclusion == "success")
+              ' >/dev/null; then
+              echo "These files passed in $url" >> "$GITHUB_STEP_SUMMARY"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done < runs
+
+  # GitHub drops a macOS arm64 job that waits 15 minutes for a free Mac, so a run asks for only one.
   test:
     name: Tests and the app
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 60
+    env:
+      CHROMA_FAST_TESTS: 1
+      CHROMA_BUNDLE_SCRATCH_PATH: .build-release
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
+        id: env
         run: |
           sw_vers
           xcodebuild -version
           swift --version
-      - name: Build
+          os_build=$(sw_vers -buildVersion)
+          xcode_build=$(xcodebuild -version | awk '/Build version/ {print $3}')
+          branch=$(printf '%s' "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" | tr -cs 'A-Za-z0-9._-' '-')
+          echo "toolchain=${os_build}-${xcode_build}" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+      - name: Cache Swift build and precompiled shaders
+        uses: actions/cache@v6
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+            .build/workspace-state.json
+            .build/manifest.pif
+            .build/.buildSystem_debug
+            .build/debug
+            .build/out
+            .build/chroma-shaders
+            .build/ci-file-mtimes.tsv
+            .build-release/checkouts
+            .build-release/repositories
+            .build-release/workspace-state.json
+            .build-release/manifest.pif
+            .build-release/.buildSystem_release
+            .build-release/release
+            .build-release/out
+          key: chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
+          restore-keys: |
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+      - name: Restore unchanged file timestamps
+        run: python3 scripts/ci-cache-mtimes.py restore .build/ci-file-mtimes.tsv
+      - name: Precompile Metal shaders
+        run: scripts/compile-shaders.sh .build/chroma-shaders
+      - name: Build the tests
         id: build
-        run: swift build --build-tests
-      # Every test is in exactly one part, and each part has a process of its own. A failed part doesn't stop the next.
-      - name: Test the units
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci-test.sh 4 --skip '^ChromaIntegrationTests'
-      - name: Test integration A–D
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[A-D]'
-      - name: Test integration E–M
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[E-M]'
-      - name: Test integration N–R
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[N-R]'
-      - name: Test integration S
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.S'
-      - name: Test integration, the rest
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci-test.sh 1 --filter '^ChromaIntegrationTests\.[^A-S]'
-      - name: Build the app
-        if: ${{ !cancelled() }}
-        run: scripts/bundle.sh
+        timeout-minutes: 25
+        run: |
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only
+      - name: Test and package tree ${{ steps.build.outputs.tree }}
+        env:
+          CHROMA_SHADERS_DIR: ${{ github.workspace }}/.build/chroma-shaders
+        run: scripts/ci-test.sh
+      - name: Save file timestamps for build cache
+        run: |
+          rm -rf .build/release .build/.buildSystem_release .build/out/Products/Release .build/out/Intermediates.noindex/*.build/Release
+          python3 scripts/ci-cache-mtimes.py save .build/ci-file-mtimes.tsv
