@@ -62,10 +62,11 @@ to measure Lab conversion and formatting at the Info pointer.
 
 ## Continuous integration
 
-CI builds the tests once on one Mac, caching `.build` (including dependencies and precompiled shaders) across runs
-and restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py` so SwiftPM compiles incrementally.
-While the release app compiles, it shares the machine with one test shard; once packaging finishes, up to three shards
-run in parallel. To reproduce CI locally, run the following in a clean checkout. The app build replaces `build/Chroma.app`.
+CI builds the tests once on `macos-26` (caching `.build`, dependencies and precompiled shaders across runs and
+restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py`), archives the built test bundles,
+and fans the shards out across four `macos-26` runners while a separate cached job builds `Chroma.app` in release.
+To reproduce the full run locally on one Mac, run the following in a clean checkout. The app build replaces
+`build/Chroma.app`.
 
 ```sh
 (
@@ -76,20 +77,20 @@ run in parallel. To reproduce CI locally, run the following in a clean checkout.
 )
 ```
 
-- **Build settings.** `CHROMA_FAST_TESTS=1` optimizes pixel loops in `ChromaCore`, `ChromaIO`, `ChromaRender` and
-  `ChromaTools` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
+- **Build settings.** `CHROMA_FAST_TESTS=1` optimizes `ChromaCore`, `ChromaIO`, `ChromaRender`, `ChromaTools` and
+  `ChromaUI` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
   information for backtraces. Switching settings recompiles affected modules.
 - **Shader library reuse.** `scripts/compile-shaders.sh` precompiles `ShaderSources.complete` once into
   `.build/chroma-shaders` and skips recompilation when the SHA-256 manifest still matches. Setting
   `CHROMA_SHADERS_DIR` lets both the test processes and `scripts/bundle.sh` load that verified library instead of
   compiling Metal sources repeatedly. `MetalContext` also caches the loaded `MTLLibrary` per device and source digest
   within each process.
-- **Run selected groups** with `scripts/ci-test.sh units integration-S` after building. Integration suites are
-  partitioned into balanced shards (`integration-ABD`, `integration-CM`, `integration-C-other`, `integration-E`,
-  `integration-F-I`, `integration-J-M`, `integration-NOQR`, `integration-Pa-e`, `integration-P-other`,
-  `integration-S`, `integration-rest`) and launched directly through `swiftpm-testing-helper` when available to skip
-  per-shard SwiftPM startup overhead.
-  Each part must report a successful, nonempty run for each target. Update the `units` count when adding a test target.
+- **Run selected groups** with `scripts/ci-test.sh unit-core integration-S` after building. Unit targets (`unit-core`,
+  `unit-render`, `unit-tools`, `unit-io`) and integration shards (`integration-AB`, `integration-CM`,
+  `integration-C-other`, `integration-D`, `integration-E`, `integration-F-I`, `integration-J-M`, `integration-NOQR`,
+  `integration-Pa-e`, `integration-P-other`, `integration-S`, `integration-T`, `integration-rest`) launch directly
+  through `swiftpm-testing-helper` when available to skip per-shard SwiftPM startup overhead.
+  Each part must report a successful, nonempty run for its target.
   `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
   bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out
   of that checkout during the run.
@@ -213,6 +214,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_METAL_RESIDENCY=frame` | Metal 4: per-frame residency instead of persistent (also turns display heaps off). |
 | `CHROMA_METAL_HEAPS=off` | Metal 4: no heap-backed display caches. |
 | `CHROMA_SHADERS_DIR=<dir>` | Directory holding precompiled `ChromaShaders.metallib` and `ChromaShaders.sha256`. Checked by `MetalContext` before the app bundle (verified by SHA-256) and reused by `scripts/bundle.sh`. |
+| `CHROMA_TEST_BIN_DIR=<dir>` | Directory holding built `.xctest` bundles for `scripts/ci-test.sh` (used by CI fan-out runners to skip `swift build --show-bin-path`). |
 | `CHROMA_BUNDLE_JOBS=<N>` | Caps `swift build --jobs` inside `scripts/bundle.sh` (default `2` when `scripts/ci-test.sh` overlaps `app` with a test shard). |
 | `CHROMA_CANVAS_REDUCED_QUALITY` | `1` forces the reduced-quality preview policy on; any other value forces it off; unset follows thermal state and Low Power Mode. |
 | `CHROMA_SELFTEST=<dir>` | Debug builds: runs the shell walkthrough and logs `PASS`/`FAIL` to `<dir>/selftest.log`. |

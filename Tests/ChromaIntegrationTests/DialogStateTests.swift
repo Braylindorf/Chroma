@@ -666,33 +666,40 @@ private func bitsPerSample(_ file: Data) -> Int? {
     }
 
     var elements: [Element] {
-        var found: [Element] = []
-        // SwiftUI's nodes answer the accessibility methods without declaring the protocol.
-        func visit(_ item: Any, _ level: Int) {
-            guard level < 40, let node = item as? NSObject else { return }
-            let methods = node as AnyObject
-            let read = NSSelectorFromString("accessibilityValue")
-            let value = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() : nil
-            // A menu drawn in SwiftUI has its name as a title.
-            let title = NSSelectorFromString("accessibilityTitle")
-            let titled = node.responds(to: title) ? node.perform(title)?.takeUnretainedValue() : nil
-            let names = [methods.accessibilityLabel?() ?? nil, titled as? String ?? (titled as? NSAttributedString)?.string]
-            let label = names.compactMap(\.self).first { !$0.isEmpty } ?? ""
-            found.append(Element(label: label.isEmpty ? value as? String ?? "" : label, help: (methods.accessibilityHelp?() ?? nil) ?? "",
-                                 isEnabled: methods.isAccessibilityEnabled?() ?? false,
-                                 isOn: (value as? NSNumber)?.boolValue ?? ((value as? String) == "On")))
-            for child in (methods.accessibilityChildren?() ?? nil) ?? [] { visit(child, level + 1) }
+        AccessibilityTree(root: host).map(Self.makeElement)
+    }
+
+    private static func makeElement(_ node: NSObject) -> Element {
+        let methods = node as AnyObject
+        let read = NSSelectorFromString("accessibilityValue")
+        let value = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() : nil
+        let label = AccessibilityTree.label(node)
+        return Element(label: label.isEmpty ? value as? String ?? "" : label, help: (methods.accessibilityHelp?() ?? nil) ?? "",
+                       isEnabled: methods.isAccessibilityEnabled?() ?? false,
+                       isOn: (value as? NSNumber)?.boolValue ?? ((value as? String) == "On"))
+    }
+
+    private func firstElement(named label: String) -> Element? {
+        for node in AccessibilityTree(root: host) {
+            let name = AccessibilityTree.label(node)
+            if name == label { return Self.makeElement(node) }
+            if name.isEmpty, AccessibilityTree.text(node, "accessibilityValue") == label {
+                return Self.makeElement(node)
+            }
         }
-        visit(host, 0)
-        return found
+        return nil
     }
 
     /// The element with `label`, once `settled` holds for it or after 5 seconds as it is, so a failure shows its state.
     func element(_ label: String, settled: (Element) -> Bool) async throws -> Element {
-        for _ in 0..<250 {
-            if let match = elements.first(where: { $0.label == label }), settled(match) { return match }
-            try await Task.sleep(for: .milliseconds(20))
+        settleHost(host, sleep: 0)
+        if let match = firstElement(named: label), settled(match) { return match }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let match = firstElement(named: label), settled(match) { return match }
+            settleHost(host, sleep: 0.004)
+            await Task.yield()
         }
-        return try #require(elements.first { $0.label == label }, "\(elements)")
+        return try #require(firstElement(named: label), "\(elements)")
     }
 }

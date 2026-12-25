@@ -29,9 +29,11 @@ import Testing
 
     private func spin() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002)) }
 
-    private func pump(_ seconds: Double = 0.3) async {
+    private func pump(_ seconds: Double = 0.06) async {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+        var turns = 0
+        while Date() < end || turns < 4 {
+            turns += 1
             spin()
             try? await Task.sleep(for: .milliseconds(2))
         }
@@ -66,12 +68,12 @@ import Testing
             tries += 1
             if let field = fields(in: window.contentView).first(where: { [old, text].contains($0.stringValue) }),
                window.makeFirstResponder(field) {
-                await pump(0.1)
+                await pump(0.02)
                 if let editor = window.firstResponder as? NSTextView {
                     editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
                 }
             }
-            await pump(0.1)
+            await pump(0.02)
         }
         try #require(took(), "typed \(text) over \(old)")
     }

@@ -14,11 +14,11 @@ import Testing
 @Suite(.serialized) struct WindowFocusTests {
     private func spin() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002)) }
 
-    /// At least twenty turns of the run loop: beside the other suites one turn can outlast `seconds`.
+    /// At least a few turns of the run loop: beside the other suites one turn can outlast `seconds`.
     private func pump(_ seconds: Double) async {
-        let end = Date().addingTimeInterval(seconds)
+        let end = Date().addingTimeInterval(min(seconds, 0.05))
         var turns = 0
-        while Date() < end || turns < 20 {
+        while Date() < end || turns < 6 {
             turns += 1
             spin()
             try? await Task.sleep(for: .milliseconds(2))

@@ -454,6 +454,7 @@ final class HostedInfoPanel {
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
+        settleHost(host, sleep: 0)
         settleView(layout) { !rows.isEmpty }
     }
 
@@ -464,16 +465,14 @@ final class HostedInfoPanel {
 
     private func layout() {
         read = nil
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host, sleep: 0.002)
     }
 
     /// One pass of the main actor, so finished reads land, and then of layout.
     func turn() async {
-        layout()
-        try? await Task.sleep(for: .milliseconds(5))
-        layout()
+        read = nil
+        settleHost(host, sleep: 0.002)
+        await Task.yield()
     }
 
     /// Runs until `done`. The whole suite running at once can hold the main actor for longer than any fixed wait, so it

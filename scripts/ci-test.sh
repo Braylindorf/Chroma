@@ -18,23 +18,29 @@ fi
 # Start long parts early. Filters partition every possible suite name with zero gaps or overlaps.
 ORDER=(
   app
-  integration-C-other
+  integration-D
   integration-Pa-e
   integration-F-I
-  integration-J-M
-  integration-rest
   integration-S
-  integration-ABD
+  integration-T
+  integration-rest
   integration-P-other
+  integration-C-other
+  integration-AB
+  integration-J-M
+  unit-tools
+  unit-render
+  unit-io
+  integration-E
   integration-CM
   integration-NOQR
-  integration-E
-  units
+  unit-core
 )
 typeset -A FILTER=(
-  integration-ABD '[ABD]'
+  integration-AB '[AB]'
   integration-CM 'CM'
   integration-C-other 'C([^M]|$)'
+  integration-D 'D'
   integration-E 'E'
   integration-F-I '[F-I]'
   integration-J-M '[J-M]'
@@ -42,24 +48,31 @@ typeset -A FILTER=(
   integration-Pa-e 'P[a-e]'
   integration-P-other 'P([^a-e]|$)'
   integration-S 'S'
-  integration-rest '[^A-S]'
+  integration-T 'T'
+  integration-rest '[^A-T]'
+)
+typeset -A UNIT_TARGET=(
+  unit-core ChromaCoreTests
+  unit-render ChromaRenderTests
+  unit-tools ChromaToolsTests
+  unit-io ChromaIOTests
 )
 
-# Launch built integration bundles directly through swiftpm-testing-helper when available to skip
+# Launch built test bundles directly through swiftpm-testing-helper when available to skip
 # SwiftPM manifest/plan overhead per shard. Falls back to `swift test --skip-build` otherwise.
 HELPER=""
-INTEGRATION_BUNDLE=""
+BIN_DIR="${CHROMA_TEST_BIN_DIR:-}"
 HELPER_DYLD_FRAMEWORKS=""
 HELPER_DYLD_LIBS=""
 if [[ "${CHROMA_DIRECT_TEST_HELPER:-1}" == 1 ]] && command -v xcrun >/dev/null 2>&1 && command -v xcode-select >/dev/null 2>&1; then
   SWIFT_BIN="$(xcrun --find swift 2>/dev/null || true)"
   DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
   if [[ -n "$SWIFT_BIN" && -n "$DEV_DIR" && -x "${SWIFT_BIN:h:h}/libexec/swift/pm/swiftpm-testing-helper" ]]; then
-    BIN_DIR="$(swift build --show-bin-path 2>/dev/null || true)"
-    CANDIDATE="$BIN_DIR/ChromaIntegrationTests.xctest/Contents/MacOS/ChromaIntegrationTests"
-    if [[ -n "$BIN_DIR" && -x "$CANDIDATE" ]]; then
+    if [[ -z "$BIN_DIR" ]]; then
+      BIN_DIR="$(swift build --show-bin-path 2>/dev/null || true)"
+    fi
+    if [[ -n "$BIN_DIR" && -x "$BIN_DIR/ChromaIntegrationTests.xctest/Contents/MacOS/ChromaIntegrationTests" ]]; then
       HELPER="${SWIFT_BIN:h:h}/libexec/swift/pm/swiftpm-testing-helper"
-      INTEGRATION_BUNDLE="$CANDIDATE"
       HELPER_DYLD_FRAMEWORKS="$DEV_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks"
       HELPER_DYLD_LIBS="$DEV_DIR/Platforms/MacOSX.platform/Developer/usr/lib:${SWIFT_BIN:h:h}/lib/swift/macosx"
     fi
@@ -69,7 +82,7 @@ typeset -aU QUEUE
 QUEUE=("$@")
 (( $# )) || QUEUE=($ORDER)
 for name in $QUEUE; do
-  if [[ $name != (app|units) && -z ${FILTER[$name]:-} ]]; then
+  if [[ $name != app && -z ${FILTER[$name]:-} && -z ${UNIT_TARGET[$name]:-} ]]; then
     echo "Unknown part '$name'. Choose from: $ORDER" >&2
     exit 2
   fi
@@ -154,10 +167,19 @@ start() {
         cmd=(scripts/bundle.sh)
       fi
       ;;
-    units) cmd+=(--skip '^ChromaIntegrationTests\.') ;;
+    unit-*)
+      local target="${UNIT_TARGET[$name]}"
+      local bundle="$BIN_DIR/${target}.xctest/Contents/MacOS/${target}"
+      if [[ -n "$HELPER" && -x "$bundle" ]]; then
+        cmd=(env "DYLD_FRAMEWORK_PATH=$HELPER_DYLD_FRAMEWORKS" "DYLD_LIBRARY_PATH=$HELPER_DYLD_LIBS" "$HELPER" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing)
+      else
+        cmd+=(--filter "^${target}\.")
+      fi
+      ;;
     *)
-      if [[ -n "$HELPER" ]]; then
-        cmd=(env "DYLD_FRAMEWORK_PATH=$HELPER_DYLD_FRAMEWORKS" "DYLD_LIBRARY_PATH=$HELPER_DYLD_LIBS" "$HELPER" --test-bundle-path "$INTEGRATION_BUNDLE" "$INTEGRATION_BUNDLE" --testing-library swift-testing --filter "^ChromaIntegrationTests\.${FILTER[$name]}")
+      local bundle="$BIN_DIR/ChromaIntegrationTests.xctest/Contents/MacOS/ChromaIntegrationTests"
+      if [[ -n "$HELPER" && -x "$bundle" ]]; then
+        cmd=(env "DYLD_FRAMEWORK_PATH=$HELPER_DYLD_FRAMEWORKS" "DYLD_LIBRARY_PATH=$HELPER_DYLD_LIBS" "$HELPER" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing --filter "^ChromaIntegrationTests\.${FILTER[$name]}")
       else
         cmd+=(--filter "^ChromaIntegrationTests\.${FILTER[$name]}")
       fi
@@ -177,7 +199,6 @@ finish() {
   unset "RUNNING[$pid]"
   # A test process that ends early can still exit successfully. Require a complete nonempty run for each target.
   if [[ $result == 0 && $name != app ]]; then
-    [[ $name == units ]] && expected=4
     passed=$(grep -acE 'Test run with [1-9][0-9]* tests?( in [0-9]+ suites?)? passed after ' "$log")
     if (( passed != expected )); then
       echo "$passed of $expected test targets finished." >> "$log"
