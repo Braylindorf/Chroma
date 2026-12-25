@@ -64,8 +64,8 @@ to measure Lab conversion and formatting at the Info pointer.
 
 CI builds the tests once on one Mac, caching `.build` (including dependencies and precompiled shaders) across runs
 and restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py` so SwiftPM compiles incrementally.
-Two processes then share the machine, starting with the release app and the first integration group. To reproduce CI
-locally, run the following in a clean checkout. The app build replaces `build/Chroma.app`.
+While the release app compiles, it shares the machine with one test shard; once packaging finishes, up to three shards
+run in parallel. To reproduce CI locally, run the following in a clean checkout. The app build replaces `build/Chroma.app`.
 
 ```sh
 (
@@ -84,8 +84,11 @@ locally, run the following in a clean checkout. The app build replaces `build/Ch
   `CHROMA_SHADERS_DIR` lets both the test processes and `scripts/bundle.sh` load that verified library instead of
   compiling Metal sources repeatedly. `MetalContext` also caches the loaded `MTLLibrary` per device and source digest
   within each process.
-- **Run selected groups** with `scripts/ci-test.sh units integration-S` after building. Integration suites are grouped
-  by initial into `integration-A-D`, `integration-E-M`, `integration-N-R`, `integration-S` and `integration-rest`.
+- **Run selected groups** with `scripts/ci-test.sh units integration-S` after building. Integration suites are
+  partitioned into balanced shards (`integration-ABD`, `integration-CM`, `integration-C-other`, `integration-E`,
+  `integration-F-I`, `integration-J-M`, `integration-NOQR`, `integration-Pa-e`, `integration-P-other`,
+  `integration-S`, `integration-rest`) and launched directly through `swiftpm-testing-helper` when available to skip
+  per-shard SwiftPM startup overhead.
   Each part must report a successful, nonempty run for each target. Update the `units` count when adding a test target.
   `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
   bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out
@@ -189,7 +192,7 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
-| `scripts/ci-test.sh [part…]` | Runs the built tests in parts and builds the app, as CI does. `CHROMA_TEST_JOBS` parts run at once (default 2). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
+| `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 3; capped to `JOBS - 1` while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
 | `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
@@ -253,7 +256,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_MEMORY_CASE=photo\|layers\|white` | `memoryFootprint()` in `MemoryFootprintTests.swift` (`ChromaRenderTests`), one case per process. |
 | `CHROMA_INK_PROBE=1` | Native-CMYK display, input, packed document conversion (`ICCConversionTimingTests`), mode conversion and command-latency timing cases across the CMYK suites. `CHROMA_DRAG_TRACE=1` adds a per-thread drag trace to `SemanticCanvasInputTests`. |
 | `CHROMA_CONTENT_AWARE_TIMING=100\|400\|1000` | `ContentAwareTimingTests`: released fill latency and process peak footprint for a square hole on a 6000×4000 layer. Run one size per release process under `scripts/bench-lock.sh`. |
-| `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
+| `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming` and `ToolInvariantSweepTests/mainThreadEventCostOn4000x3000`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
 | `CHROMA_BENCH_LOCK`, `CHROMA_BENCH_LOCKED` | Lock-file override, and the marker `bench-lock.sh` sets for nested calls. Do not set `CHROMA_BENCH_LOCKED` by hand: it skips the lock. |
 
 ### Diagnostics and snapshots

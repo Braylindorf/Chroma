@@ -49,7 +49,7 @@ check 2 invalid unknown
 check 2 duplicate integration-S integration-S
 CHROMA_TEST_JOBS=0 check 2 invalid units
 check 0 success
-[[ $(sort -u calls | wc -l) -eq 7 ]]
+[[ $(sort -u calls | wc -l) -eq 13 ]]
 check 0 free integration-S
 check 1 early units
 grep -q '3 of 4 test targets finished' log
@@ -120,4 +120,26 @@ scripts/compile-shaders.sh "$work/shaders" | grep -q 'Precompiled shaders up to 
 printf 'struct Ignored {}\nextension ShaderSources {\n    static let preview = "kernel void demo2() {}"\n}\n' > Sources/ChromaRender/Compositor/Compositor+Preview.swift
 scripts/compile-shaders.sh "$work/shaders" | grep -q 'Compiled shaders'
 [[ $(wc -l < "$work/shader-calls") -eq 4 ]]
+# Verify every possible 1- or 2-character ASCII suite prefix matches exactly one integration shard filter.
+python3 - <<'PY'
+import re, string
+
+script = open("scripts/ci-test.sh").read()
+block = re.search(r'typeset -A FILTER=\(\n(.*?)\n\)', script, re.S)
+assert block, "FILTER map missing"
+patterns = []
+for line in block.group(1).splitlines():
+    line = line.strip()
+    if not line: continue
+    name, pat = line.split(None, 1)
+    pat = pat.strip("'")
+    patterns.append((name, re.compile(rf"^{pat}")))
+
+chars = string.ascii_letters + string.digits + "_"
+for c1 in chars:
+    for suffix in ("", *chars):
+        sample = c1 + suffix
+        matches = [name for name, rx in patterns if rx.search(sample)]
+        assert len(matches) == 1, f"Suite prefix {sample!r} matched {matches}"
+PY
 echo "CI runner checks passed."

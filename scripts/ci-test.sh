@@ -5,7 +5,7 @@ set -uo pipefail
 zmodload zsh/datetime
 zmodload zsh/stat
 cd "${0:A:h:h}" || exit 1
-JOBS="${CHROMA_TEST_JOBS:-2}"
+JOBS="${CHROMA_TEST_JOBS:-3}"
 QUIET="${CHROMA_TEST_SILENCE:-300}"
 if [[ $JOBS != <1-> || $QUIET != <1-> ]]; then
   echo "CHROMA_TEST_JOBS and CHROMA_TEST_SILENCE must be positive integers." >&2
@@ -15,15 +15,56 @@ if [[ -z "${CHROMA_SHADERS_DIR:-}" && -f "$PWD/.build/chroma-shaders/ChromaShade
   export CHROMA_SHADERS_DIR="$PWD/.build/chroma-shaders"
 fi
 
-# Start long parts early. The last filter covers every remaining suite, including non-letter names.
-ORDER=(app integration-A-D integration-N-R integration-E-M integration-rest integration-S units)
+# Start long parts early. Filters partition every possible suite name with zero gaps or overlaps.
+ORDER=(
+  app
+  integration-C-other
+  integration-Pa-e
+  integration-F-I
+  integration-J-M
+  integration-rest
+  integration-S
+  integration-ABD
+  integration-P-other
+  integration-CM
+  integration-NOQR
+  integration-E
+  units
+)
 typeset -A FILTER=(
-  integration-A-D '[A-D]'
-  integration-N-R '[N-R]'
-  integration-E-M '[E-M]'
+  integration-ABD '[ABD]'
+  integration-CM 'CM'
+  integration-C-other 'C([^M]|$)'
+  integration-E 'E'
+  integration-F-I '[F-I]'
+  integration-J-M '[J-M]'
+  integration-NOQR '[NOQR]'
+  integration-Pa-e 'P[a-e]'
+  integration-P-other 'P([^a-e]|$)'
   integration-S 'S'
   integration-rest '[^A-S]'
 )
+
+# Launch built integration bundles directly through swiftpm-testing-helper when available to skip
+# SwiftPM manifest/plan overhead per shard. Falls back to `swift test --skip-build` otherwise.
+HELPER=""
+INTEGRATION_BUNDLE=""
+HELPER_DYLD_FRAMEWORKS=""
+HELPER_DYLD_LIBS=""
+if [[ "${CHROMA_DIRECT_TEST_HELPER:-1}" == 1 ]] && command -v xcrun >/dev/null 2>&1 && command -v xcode-select >/dev/null 2>&1; then
+  SWIFT_BIN="$(xcrun --find swift 2>/dev/null || true)"
+  DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
+  if [[ -n "$SWIFT_BIN" && -n "$DEV_DIR" && -x "${SWIFT_BIN:h:h}/libexec/swift/pm/swiftpm-testing-helper" ]]; then
+    BIN_DIR="$(swift build --show-bin-path 2>/dev/null || true)"
+    CANDIDATE="$BIN_DIR/ChromaIntegrationTests.xctest/Contents/MacOS/ChromaIntegrationTests"
+    if [[ -n "$BIN_DIR" && -x "$CANDIDATE" ]]; then
+      HELPER="${SWIFT_BIN:h:h}/libexec/swift/pm/swiftpm-testing-helper"
+      INTEGRATION_BUNDLE="$CANDIDATE"
+      HELPER_DYLD_FRAMEWORKS="$DEV_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks"
+      HELPER_DYLD_LIBS="$DEV_DIR/Platforms/MacOSX.platform/Developer/usr/lib:${SWIFT_BIN:h:h}/lib/swift/macosx"
+    fi
+  fi
+fi
 typeset -aU QUEUE
 QUEUE=("$@")
 (( $# )) || QUEUE=($ORDER)
@@ -114,7 +155,13 @@ start() {
       fi
       ;;
     units) cmd+=(--skip '^ChromaIntegrationTests\.') ;;
-    *) cmd+=(--filter "^ChromaIntegrationTests\.${FILTER[$name]}") ;;
+    *)
+      if [[ -n "$HELPER" ]]; then
+        cmd=(env "DYLD_FRAMEWORK_PATH=$HELPER_DYLD_FRAMEWORKS" "DYLD_LIBRARY_PATH=$HELPER_DYLD_LIBS" "$HELPER" --test-bundle-path "$INTEGRATION_BUNDLE" "$INTEGRATION_BUNDLE" --testing-library swift-testing --filter "^ChromaIntegrationTests\.${FILTER[$name]}")
+      else
+        cmd+=(--filter "^ChromaIntegrationTests\.${FILTER[$name]}")
+      fi
+      ;;
   esac
   : > "$log" || exit 1
   # A terminal keeps Swift Testing from buffering the progress the watchdog needs.
@@ -196,9 +243,18 @@ while (( ${#QUEUE} || ${#RUNNING} )); do
     fi
   done
   (( GPU_LOST )) && break
-  while (( ${#QUEUE} && ${#RUNNING} < JOBS )); do
+  # While the Release app compiles (using CHROMA_BUNDLE_JOBS cores), leave one test slot fewer so compilation
+  # does not starve the concurrent test shard. Once `app` finishes, use all `JOBS` slots.
+  slot_limit=$JOBS
+  if (( JOBS > 1 )) && { [[ "${RUNNING[(r)app]:-}" == app ]] || { (( ${#QUEUE} )) && [[ "${QUEUE[1]}" == app ]]; }; }; then
+    slot_limit=$(( JOBS - 1 ))
+  fi
+  while (( ${#QUEUE} && ${#RUNNING} < slot_limit )); do
     start "$QUEUE[1]"
     shift QUEUE
+    if (( JOBS > 1 )) && [[ "${RUNNING[(r)app]:-}" == app ]]; then
+      slot_limit=$(( JOBS - 1 ))
+    fi
   done
   (( ${#RUNNING} )) && sleep 1
 done

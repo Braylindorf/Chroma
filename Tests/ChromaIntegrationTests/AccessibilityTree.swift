@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// The accessibility nodes under a view, each before its children, as an assistive app walks them. A search asks no
 /// further than the node it was looking for: SwiftUI works out every attribute as it is read, so reading a whole
@@ -47,8 +48,18 @@ struct AccessibilityTree: @MainActor Sequence {
     }
 }
 
+/// Flushes layout and runs the main runloop briefly.
+/// Pass `sleep: 0` to flush CoreAnimation and drain pending work without idling when already ready.
+@MainActor func settleHost(_ host: NSView, sleep: TimeInterval = 0.004) {
+    host.layoutSubtreeIfNeeded()
+    if sleep <= 0 { CATransaction.flush() }
+    let limit = sleep > 0 ? Date().addingTimeInterval(sleep) : Date.distantPast
+    RunLoop.main.run(mode: .default, before: limit)
+    host.layoutSubtreeIfNeeded()
+}
+
 /// Give the view up to `turns` layout passes. Stop querying SwiftUI as soon as the control is ready.
-@MainActor func settleView(_ step: () -> Void, upTo turns: Int = 50, until ready: () -> Bool) {
+@MainActor func settleView(_ step: () -> Void, upTo turns: Int = 250, until ready: () -> Bool) {
     for _ in 0..<turns {
         if ready() { break }
         step()

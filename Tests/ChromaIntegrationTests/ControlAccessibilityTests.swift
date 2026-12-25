@@ -191,13 +191,45 @@ import Testing
         }
     }
 
+    private static var sharedOptionsBar: (window: NSWindow, host: NSView, slot: OptionsBarSlot)?
+
     @Test(arguments: ToolID.allCases) func everyOptionIsNamed(_ tool: ToolID) throws {
         let session = try Self.session(tool)
         session.options.vector.strokeEnabled = true
-        let bar = Self.bar(session)
-        defer { bar.close() }
-        for control in bar.elements where Self.operable.contains(control.role) {
-            #expect(!control.label.isEmpty, "\(tool.rawValue): \(control.role.rawValue) showing \(control.value), \(control.help)")
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        defer { AssistiveClient.end(token) }
+        let host: NSView
+        if let existing = Self.sharedOptionsBar {
+            existing.slot.session = session
+            host = existing.host
+        } else {
+            _ = NSApplication.shared
+            let size = CGSize(width: 2400, height: 60)
+            let slot = OptionsBarSlot(session)
+            let view = NSHostingView(rootView: SwappableOptionsBar(slot: slot).environment(\.colorScheme, .light)
+                .frame(width: size.width, height: size.height))
+            let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            window.orderFrontRegardless()
+            Self.sharedOptionsBar = (window, view, slot)
+            host = view
+        }
+        settleHost(host, sleep: 0)
+        settleView({ settleHost(host) }) {
+            AccessibilityTree(root: host).contains { AccessibilityTree.label($0) == tool.displayName }
+        }
+        for node in AccessibilityTree(root: host) {
+            guard let rawRole = AccessibilityTree.text(node, "accessibilityRole") else { continue }
+            let role = NSAccessibility.Role(rawValue: rawRole)
+            guard Self.operable.contains(role) else { continue }
+            let label = AccessibilityTree.label(node)
+            if label.isEmpty {
+                let value = ["accessibilityValue", "accessibilityValueDescription"].lazy.compactMap { AccessibilityTree.text(node, $0) }.first { !$0.isEmpty } ?? ""
+                let help = AccessibilityTree.text(node, "accessibilityHelp") ?? ""
+                Issue.record("\(tool.rawValue): \(role.rawValue) showing \(value), \(help)")
+            }
         }
     }
 

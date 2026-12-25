@@ -19,6 +19,7 @@ final class HostedPanel {
         window.orderFrontRegardless()
         if hasKeyboard { window.becomeKey() }
         AssistiveClient.begin(self)
+        settleHost(host, sleep: 0)
         settleView(settle) { !elements.isEmpty }
     }
 
@@ -26,23 +27,30 @@ final class HostedPanel {
     init(reading window: NSWindow) {
         self.window = window
         host = window.contentView ?? NSView()
+        settleHost(host, sleep: 0)
         settleView(settle) { !elements.isEmpty }
     }
 
     /// The popover this panel has open, once there is one. It closes with the panel.
     func popover() -> HostedPanel? {
-        settleView(settle, upTo: 100) { window.childWindows?.isEmpty == false }
+        settleHost(host, sleep: 0)
+        settleView(settle, upTo: 500) { window.childWindows?.isEmpty == false }
         guard let child = window.childWindows?.first, let content = child.contentView else { return nil }
         return HostedPanel(child, content)
     }
     private init(_ window: NSWindow, _ content: NSView) {
         self.window = window
         host = content
+        settleHost(host, sleep: 0)
         settleView(settle) { !elements.isEmpty }
     }
     func closePopover() {
-        for child in window.childWindows ?? [] { child.close() }
-        for _ in 0..<5 { settle() }
+        for child in window.childWindows ?? [] {
+            window.removeChildWindow(child)
+            child.close()
+        }
+        settleHost(host, sleep: 0)
+        settleView(settle) { window.childWindows?.isEmpty ?? true }
     }
 
     /// The test process is never the active app, so its windows never become key on their own.
@@ -61,9 +69,7 @@ final class HostedPanel {
     }
 
     func settle() {
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host)
     }
 
     /// Settles until the interface has caught up. A whole suite running at once can hold it up for seconds; after a

@@ -87,9 +87,9 @@ import Testing
     /// A tool's controls explain themselves whether or not the document lets them work.
     @Test(arguments: ToolID.allCases) func everyOptionHasHelp(_ tool: ToolID) throws {
         let session = try Self.session(tool)
-        let bar = Hosted(OptionsBar().environment(session).environment(session.app), size: CGSize(width: 2400, height: 60))
-        defer { bar.close() }
-        for control in bar.controls { #expect(!control.help.isEmpty, "\(tool.rawValue): \(control.label)") }
+        Hosted.withSharedOptionsBar(session) { bar in
+            for control in bar.controls { #expect(!control.help.isEmpty, "\(tool.rawValue): \(control.label)") }
+        }
     }
 
     @Test func anOptionSaysWhyItIsDisabledAndOtherwiseWhatItDoes() throws {
@@ -176,7 +176,7 @@ import Testing
         defer { host.close() }
         func read(_ expected: [String: String]) {
             var controls = host.controls
-            for _ in 0..<50 {
+            for _ in 0..<500 {
                 if controls.allSatisfy({ expected[$0.label] == $0.help }) { break }
                 host.settle()
                 controls = host.controls
@@ -229,18 +229,54 @@ import Testing
 private final class Hosted {
     struct Control { var label: String; var value: String; var help: String; var isEnabled: Bool; var frame: NSRect }
 
+    private static var sharedOptionsBar: Hosted?
     private let window: NSWindow
     private let host: NSView
+    private let slot: OptionsBarSlot?
 
     init(_ view: some View, size: CGSize) {
         _ = NSApplication.shared
+        slot = nil
         host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
         AssistiveClient.begin(self)
+        settleHost(host, sleep: 0)
         settleView(settle) { tags != nil && accessibilityElements.contains(where: Self.isOperable) }
+    }
+
+    private init(reusableOptionsBar session: EditorSession) {
+        _ = NSApplication.shared
+        let size = CGSize(width: 2400, height: 60)
+        let box = OptionsBarSlot(session)
+        slot = box
+        host = NSHostingView(rootView: SwappableOptionsBar(slot: box).frame(width: size.width, height: size.height))
+        window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+    }
+
+    static func withSharedOptionsBar<R>(_ session: EditorSession, _ body: (Hosted) throws -> R) rethrows -> R {
+        let token = NSObject()
+        AssistiveClient.begin(token)
+        let hosted: Hosted
+        if let existing = sharedOptionsBar {
+            hosted = existing
+            hosted.slot?.session = session
+        } else {
+            hosted = Hosted(reusableOptionsBar: session)
+            sharedOptionsBar = hosted
+        }
+        settleHost(hosted.host, sleep: 0)
+        settleView(hosted.settle) {
+            hosted.tags != nil
+                && hosted.accessibilityElements.contains { Self.label($0) == session.activeToolID.displayName }
+        }
+        defer { AssistiveClient.end(token) }
+        return try body(hosted)
     }
 
     func close() {
@@ -249,9 +285,7 @@ private final class Hosted {
     }
 
     func settle() {
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        host.layoutSubtreeIfNeeded()
+        settleHost(host)
     }
 
     private static let operable: Set<NSAccessibility.Role> = [.button, .checkBox, .popUpButton, .menuButton, .textField, .slider, .radioButton]

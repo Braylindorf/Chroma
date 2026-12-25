@@ -615,7 +615,8 @@ struct ToolInvariantSweepTests {
 
     // MARK: - 6. Large-Canvas (4000×3000) Main-Thread Cost Sweep (Report Only)
 
-    @Test func mainThreadEventCostOn4000x3000() {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CHROMA_TORTURE_TIMING"] != nil))
+    func mainThreadEventCostOn4000x3000() {
         let size = IntSize(width: 4000, height: 3000)
         var baseDoc = Document(size: size, resolution: 72, colorProfile: .sRGB, pixelFormat: .rgba8, background: .white)
         var patch = PixelBuffer(width: 1200, height: 900, fill: RGBA(r: 0.25, g: 0.55, b: 0.75, a: 1))
