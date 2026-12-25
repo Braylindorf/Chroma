@@ -5,9 +5,8 @@ cd "${0:A:h:h}"
 unset CHROMA_TEST_JOBS CHROMA_TEST_SILENCE GITHUB_STEP_SUMMARY
 work=$(mktemp -d "${TMPDIR:-/tmp}/chroma-ci-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/scripts" "$work/bin" "$work/.github/workflows"
+mkdir -p "$work/scripts" "$work/bin"
 cp scripts/ci-test.sh scripts/ci-cache-mtimes.py scripts/compile-shaders.sh "$work/scripts/"
-cp .github/workflows/ci.yml "$work/.github/workflows/"
 cd "$work"
 export PATH="$work/bin:$PATH"
 cat > bin/swift <<'STUB'
@@ -141,16 +140,5 @@ for c1 in chars:
         sample = c1 + suffix
         matches = [name for name, rx in patterns if rx.search(sample)]
         assert len(matches) == 1, f"Suite prefix {sample!r} matched {matches}"
-
-# Verify ci.yml matrix covers every non-app part in scripts/ci-test.sh exactly once.
-order_block = re.search(r'ORDER=\(\n(.*?)\n\)', script, re.S)
-assert order_block, "ORDER missing"
-expected_parts = [p for p in order_block.group(1).split() if p != "app"]
-ci_yml = open(".github/workflows/ci.yml").read()
-matrix_parts = []
-for m in re.finditer(r'^\s*parts:\s*(.+)$', ci_yml, re.M):
-    matrix_parts.extend(m.group(1).split())
-assert sorted(matrix_parts) == sorted(expected_parts), (sorted(matrix_parts), sorted(expected_parts))
-assert len(matrix_parts) == len(set(matrix_parts)), f"Duplicate parts in ci.yml: {matrix_parts}"
 PY
 echo "CI runner checks passed."

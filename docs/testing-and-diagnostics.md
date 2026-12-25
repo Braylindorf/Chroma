@@ -62,11 +62,10 @@ to measure Lab conversion and formatting at the Info pointer.
 
 ## Continuous integration
 
-CI builds the tests once on `macos-26` (caching `.build`, dependencies and precompiled shaders across runs and
-restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py`), archives the built test bundles,
-and fans the shards out across four `macos-26` runners while a separate cached job builds `Chroma.app` in release.
-To reproduce the full run locally on one Mac, run the following in a clean checkout. The app build replaces
-`build/Chroma.app`.
+CI builds the tests once on one Mac, caching `.build` (including dependencies and precompiled shaders) across runs
+and restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py` so SwiftPM compiles incrementally.
+While the release app compiles, it shares the machine with one test shard; once packaging finishes, up to three shards
+run in parallel. To reproduce CI locally, run the following in a clean checkout. The app build replaces `build/Chroma.app`.
 
 ```sh
 (

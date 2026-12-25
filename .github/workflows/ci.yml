@@ -68,17 +68,15 @@ jobs:
             fi
           done < runs
 
-  build:
-    name: Build tests
+  # GitHub drops a macOS arm64 job that waits 15 minutes for a free Mac, so a run asks for only one.
+  test:
+    name: Tests and the app
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' }}
-    runs-on: macos-26
-    timeout-minutes: 35
+    runs-on: xcode-27
+    timeout-minutes: 60
     env:
       CHROMA_FAST_TESTS: 1
-    outputs:
-      tree: ${{ steps.build.outputs.tree }}
-      bin_dir: ${{ steps.bundle.outputs.bin_dir }}
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
@@ -92,7 +90,7 @@ jobs:
           branch=$(printf '%s' "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" | tr -cs 'A-Za-z0-9._-' '-')
           echo "toolchain=${os_build}-${xcode_build}" >> "$GITHUB_OUTPUT"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
-      - name: Cache Swift test build and precompiled shaders
+      - name: Cache Swift build and precompiled shaders
         uses: actions/cache@v6
         with:
           path: |
@@ -101,16 +99,17 @@ jobs:
             .build/workspace-state.json
             .build/manifest.pif
             .build/.buildSystem_debug
+            .build/.buildSystem_release
             .build/debug
+            .build/release
             .build/out
-            .build/arm64-apple-macosx
             .build/chroma-shaders
             .build/ci-file-mtimes.tsv
-          key: chroma-tests-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
+          key: chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
           restore-keys: |
-            chroma-tests-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
-            chroma-tests-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
-            chroma-tests-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
+            chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
+            chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-
       - name: Restore unchanged file timestamps
         run: python3 scripts/ci-cache-mtimes.py restore .build/ci-file-mtimes.tsv
       - name: Precompile Metal shaders
@@ -121,127 +120,9 @@ jobs:
         run: |
           echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
           swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only
-      - name: Archive built test bundles
-        id: bundle
-        run: |
-          set -euo pipefail
-          BIN_DIR="$(swift build --show-bin-path)"
-          REL_BIN="${BIN_DIR#$PWD/}"
-          echo "bin_dir=$REL_BIN" >> "$GITHUB_OUTPUT"
-          ITEMS=(
-            "$REL_BIN/ChromaCoreTests.xctest"
-            "$REL_BIN/ChromaRenderTests.xctest"
-            "$REL_BIN/ChromaToolsTests.xctest"
-            "$REL_BIN/ChromaIOTests.xctest"
-            "$REL_BIN/ChromaIntegrationTests.xctest"
-            "$REL_BIN/Chroma_ChromaIOTests.bundle"
-            "$REL_BIN/Chroma_ChromaIntegrationTests.bundle"
-            "$REL_BIN/Chroma_ChromaUI.bundle"
-          )
-          [[ -d .build/chroma-shaders ]] && ITEMS+=(.build/chroma-shaders)
-          tar -cf test-bundles.tar -C "$PWD" "${ITEMS[@]}"
-          ls -lh test-bundles.tar
-      - name: Upload built test bundles
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-bundles-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-bundles.tar
-          retention-days: 1
-          compression-level: 1
-      - name: Save file timestamps for build cache
-        run: python3 scripts/ci-cache-mtimes.py save .build/ci-file-mtimes.tsv
-
-  app:
-    name: Build the app
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' }}
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - name: Show versions
-        id: env
-        run: |
-          sw_vers
-          xcodebuild -version
-          swift --version
-          os_build=$(sw_vers -buildVersion)
-          xcode_build=$(xcodebuild -version | awk '/Build version/ {print $3}')
-          branch=$(printf '%s' "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" | tr -cs 'A-Za-z0-9._-' '-')
-          echo "toolchain=${os_build}-${xcode_build}" >> "$GITHUB_OUTPUT"
-          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
-      - name: Cache Release app build and precompiled shaders
-        uses: actions/cache@v6
-        with:
-          path: |
-            .build/checkouts
-            .build/repositories
-            .build/workspace-state.json
-            .build/manifest.pif
-            .build/.buildSystem_release
-            .build/release
-            .build/out
-            .build/arm64-apple-macosx
-            .build/chroma-shaders
-            .build/ci-file-mtimes.tsv
-          key: chroma-app-v1-${{ steps.env.outputs.toolchain }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
-          restore-keys: |
-            chroma-app-v1-${{ steps.env.outputs.toolchain }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
-            chroma-app-v1-${{ steps.env.outputs.toolchain }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
-            chroma-app-v1-${{ steps.env.outputs.toolchain }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
-      - name: Restore unchanged file timestamps
-        run: python3 scripts/ci-cache-mtimes.py restore .build/ci-file-mtimes.tsv
-      - name: Build and package Chroma.app
+      - name: Test and package tree ${{ steps.build.outputs.tree }}
         env:
           CHROMA_SHADERS_DIR: ${{ github.workspace }}/.build/chroma-shaders
-        run: scripts/bundle.sh release
+        run: scripts/ci-test.sh
       - name: Save file timestamps for build cache
         run: python3 scripts/ci-cache-mtimes.py save .build/ci-file-mtimes.tsv
-
-  test:
-    name: Test (${{ matrix.group }})
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' && needs.build.result == 'success' }}
-    runs-on: macos-26
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: 1/4
-            parts: integration-D integration-E integration-CM unit-core
-          - group: 2/4
-            parts: integration-T integration-rest integration-NOQR unit-render
-          - group: 3/4
-            parts: integration-Pa-e integration-P-other integration-J-M unit-tools
-          - group: 4/4
-            parts: integration-F-I integration-S integration-AB integration-C-other unit-io
-    steps:
-      - uses: actions/checkout@v7
-      - name: Download built test bundles
-        uses: actions/download-artifact@v8
-        with:
-          name: test-bundles-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Extract built test bundles
-        run: tar -xf test-bundles.tar && rm -f test-bundles.tar
-      - name: Run shard group ${{ matrix.group }}
-        env:
-          CHROMA_TEST_BIN_DIR: ${{ github.workspace }}/${{ needs.build.outputs.bin_dir }}
-          CHROMA_SHADERS_DIR: ${{ github.workspace }}/.build/chroma-shaders
-        run: scripts/ci-test.sh ${{ matrix.parts }}
-
-  # Preserves the single check name and tree-verification step used by `main` PR-tree reuse.
-  verify:
-    name: Tests and the app
-    needs: [changes, build, app, test]
-    if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' && always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Test and package tree ${{ needs.build.outputs.tree }}
-        run: |
-          if [[ "${{ needs.build.result }}" != "success" || "${{ needs.app.result }}" != "success" || "${{ needs.test.result }}" != "success" ]]; then
-            echo "Upstream job failed: build=${{ needs.build.result }} app=${{ needs.app.result }} test=${{ needs.test.result }}" >&2
-            exit 1
-          fi
-          echo "Verified tree ${{ needs.build.outputs.tree }}"
