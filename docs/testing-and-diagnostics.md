@@ -64,7 +64,7 @@ to measure Lab conversion and formatting at the Info pointer.
 
 CI builds the tests once on one Mac, caching `.build` (including dependencies and precompiled shaders) across runs
 and restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py` so SwiftPM compiles incrementally.
-While the release app compiles, it shares the machine with one test shard; once packaging finishes, up to three shards
+While the release app compiles, it shares the machine with one test shard; once packaging finishes, up to four shards
 run in parallel. To reproduce CI locally, run the following in a clean checkout. The app build replaces `build/Chroma.app`.
 
 ```sh
@@ -76,8 +76,8 @@ run in parallel. To reproduce CI locally, run the following in a clean checkout.
 )
 ```
 
-- **Build settings.** `CHROMA_FAST_TESTS=1` optimizes `ChromaCore`, `ChromaIO`, `ChromaRender`, `ChromaTools` and
-  `ChromaUI` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
+- **Build settings.** `CHROMA_FAST_TESTS=1` optimizes pixel loops in `ChromaCore`, `ChromaIO`, `ChromaRender` and
+  `ChromaTools` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
   information for backtraces. Switching settings recompiles affected modules.
 - **Shader library reuse.** `scripts/compile-shaders.sh` precompiles `ShaderSources.complete` once into
   `.build/chroma-shaders` and skips recompilation when the SHA-256 manifest still matches. Setting
@@ -192,7 +192,7 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
-| `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 3; capped to `JOBS - 1` while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
+| `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 4; capped to 2 while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
 | `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle

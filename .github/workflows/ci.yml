@@ -105,11 +105,11 @@ jobs:
             .build/out
             .build/chroma-shaders
             .build/ci-file-mtimes.tsv
-          key: chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
+          key: chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
           restore-keys: |
-            chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
-            chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
-            chroma-build-v2-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-
       - name: Restore unchanged file timestamps
         run: python3 scripts/ci-cache-mtimes.py restore .build/ci-file-mtimes.tsv
       - name: Precompile Metal shaders

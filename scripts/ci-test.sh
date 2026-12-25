@@ -5,7 +5,7 @@ set -uo pipefail
 zmodload zsh/datetime
 zmodload zsh/stat
 cd "${0:A:h:h}" || exit 1
-JOBS="${CHROMA_TEST_JOBS:-3}"
+JOBS="${CHROMA_TEST_JOBS:-4}"
 QUIET="${CHROMA_TEST_SILENCE:-300}"
 if [[ $JOBS != <1-> || $QUIET != <1-> ]]; then
   echo "CHROMA_TEST_JOBS and CHROMA_TEST_SILENCE must be positive integers." >&2
@@ -264,17 +264,17 @@ while (( ${#QUEUE} || ${#RUNNING} )); do
     fi
   done
   (( GPU_LOST )) && break
-  # While the Release app compiles (using CHROMA_BUNDLE_JOBS cores), leave one test slot fewer so compilation
-  # does not starve the concurrent test shard. Once `app` finishes, use all `JOBS` slots.
+  # While the Release app compiles (using CHROMA_BUNDLE_JOBS cores), run at most one test shard alongside it so
+  # compilation does not starve tests. Once `app` finishes, use all `JOBS` slots.
   slot_limit=$JOBS
   if (( JOBS > 1 )) && { [[ "${RUNNING[(r)app]:-}" == app ]] || { (( ${#QUEUE} )) && [[ "${QUEUE[1]}" == app ]]; }; }; then
-    slot_limit=$(( JOBS - 1 ))
+    slot_limit=2
   fi
   while (( ${#QUEUE} && ${#RUNNING} < slot_limit )); do
     start "$QUEUE[1]"
     shift QUEUE
     if (( JOBS > 1 )) && [[ "${RUNNING[(r)app]:-}" == app ]]; then
-      slot_limit=$(( JOBS - 1 ))
+      slot_limit=2
     fi
   done
   (( ${#RUNNING} )) && sleep 1

@@ -52,7 +52,7 @@ let package = Package(
                            .product(name: "PrismColorApple", package: "PrismColor"),
                            .product(name: "PrismColorCatalog", package: "PrismColor")],
             resources: [.process("Resources/AppIcon.png"), .process("Resources/StartArtwork.jpg"), .copy("Resources/PressProfiles")],
-            swiftSettings: engine + [.defaultIsolation(MainActor.self)]
+            swiftSettings: strict + [.defaultIsolation(MainActor.self)]
         ),
         .executableTarget(
             name: "ChromaApp",
