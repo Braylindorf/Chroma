@@ -11,6 +11,9 @@ if [[ $JOBS != <1-> || $QUIET != <1-> ]]; then
   echo "CHROMA_TEST_JOBS and CHROMA_TEST_SILENCE must be positive integers." >&2
   exit 2
 fi
+if [[ -z "${CHROMA_SHADERS_DIR:-}" && -f "$PWD/.build/chroma-shaders/ChromaShaders.metallib" ]]; then
+  export CHROMA_SHADERS_DIR="$PWD/.build/chroma-shaders"
+fi
 
 # Start long parts early. The last filter covers every remaining suite, including non-letter names.
 ORDER=(app integration-A-D integration-N-R integration-E-M integration-rest integration-S units)
@@ -103,7 +106,13 @@ start() {
   local name="$1" log="$WORK/$1.log"
   local -a cmd=(swift test --skip-build --disable-xctest --ignore-lock)
   case "$name" in
-    app) cmd=(scripts/bundle.sh) ;;
+    app)
+      if (( JOBS > 1 )); then
+        cmd=(env "CHROMA_BUNDLE_JOBS=${CHROMA_BUNDLE_JOBS:-2}" scripts/bundle.sh)
+      else
+        cmd=(scripts/bundle.sh)
+      fi
+      ;;
     units) cmd+=(--skip '^ChromaIntegrationTests\.') ;;
     *) cmd+=(--filter "^ChromaIntegrationTests\.${FILTER[$name]}") ;;
   esac

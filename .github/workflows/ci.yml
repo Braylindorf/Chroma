@@ -79,10 +79,40 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Show versions
+        id: env
         run: |
           sw_vers
           xcodebuild -version
           swift --version
+          os_build=$(sw_vers -buildVersion)
+          xcode_build=$(xcodebuild -version | awk '/Build version/ {print $3}')
+          branch=$(printf '%s' "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" | tr -cs 'A-Za-z0-9._-' '-')
+          echo "toolchain=${os_build}-${xcode_build}" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+      - name: Cache Swift build and precompiled shaders
+        uses: actions/cache@v6
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+            .build/workspace-state.json
+            .build/manifest.pif
+            .build/.buildSystem_debug
+            .build/.buildSystem_release
+            .build/debug
+            .build/release
+            .build/out
+            .build/chroma-shaders
+            .build/ci-file-mtimes.tsv
+          key: chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-${{ github.sha }}
+          restore-keys: |
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ steps.env.outputs.branch }}-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-main-
+            chroma-build-v1-${{ steps.env.outputs.toolchain }}-fast1-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+      - name: Restore unchanged file timestamps
+        run: python3 scripts/ci-cache-mtimes.py restore .build/ci-file-mtimes.tsv
+      - name: Precompile Metal shaders
+        run: scripts/compile-shaders.sh .build/chroma-shaders
       - name: Build the tests
         id: build
         timeout-minutes: 25
@@ -90,4 +120,8 @@ jobs:
           echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
           swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only
       - name: Test and package tree ${{ steps.build.outputs.tree }}
+        env:
+          CHROMA_SHADERS_DIR: ${{ github.workspace }}/.build/chroma-shaders
         run: scripts/ci-test.sh
+      - name: Save file timestamps for build cache
+        run: python3 scripts/ci-cache-mtimes.py save .build/ci-file-mtimes.tsv

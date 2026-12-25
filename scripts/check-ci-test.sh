@@ -6,7 +6,7 @@ unset CHROMA_TEST_JOBS CHROMA_TEST_SILENCE GITHUB_STEP_SUMMARY
 work=$(mktemp -d "${TMPDIR:-/tmp}/chroma-ci-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/scripts" "$work/bin"
-cp scripts/ci-test.sh "$work/scripts/"
+cp scripts/ci-test.sh scripts/ci-cache-mtimes.py scripts/compile-shaders.sh "$work/scripts/"
 cd "$work"
 export PATH="$work/bin:$PATH"
 cat > bin/swift <<'STUB'
@@ -60,4 +60,64 @@ grep -q '^app$' calls
 CHROMA_TEST_SILENCE=1 check 1 stuck integration-S
 grep -q '^  waiting()' log
 grep -q '^::error::Stuck: integration-S' log
+
+# Verify mtime save/restore preserves unchanged timestamps and keeps edited or new files fresh.
+mkdir -p Sources/Demo
+printf 'alpha\n' > Sources/Demo/Unchanged.swift
+printf 'beta\n' > Sources/Demo/Changed.swift
+touch -t 202501010101 Sources/Demo/Unchanged.swift Sources/Demo/Changed.swift
+python3 scripts/ci-cache-mtimes.py restore .build/mtimes.tsv | grep -q 'building cold'
+python3 scripts/ci-cache-mtimes.py save .build/mtimes.tsv | grep -q 'Saved mtimes for 2 files'
+touch Sources/Demo/Unchanged.swift
+printf 'beta-edited\n' > Sources/Demo/Changed.swift
+printf 'gamma\n' > Sources/Demo/Added.swift
+python3 scripts/ci-cache-mtimes.py restore .build/mtimes.tsv | grep -q 'Restored mtimes for 1 unchanged files (2 changed or new)'
+python3 - <<'PY'
+import os
+unchanged = os.stat("Sources/Demo/Unchanged.swift").st_mtime
+changed = os.stat("Sources/Demo/Changed.swift").st_mtime
+added = os.stat("Sources/Demo/Added.swift").st_mtime
+assert unchanged < changed - 1000, (unchanged, changed)
+assert unchanged < added - 1000, (unchanged, added)
+PY
+
+# Verify compile-shaders.sh compiles once, skips on cache hit, and recompiles on shader source change.
+mkdir -p Sources/ChromaRender/Shaders Sources/ChromaRender/Canvas Sources/ChromaRender/Compositor
+cat > Sources/ChromaRender/Shaders/ShaderSources.swift <<'SWIFT'
+enum ShaderSources { static var complete: String { preview } }
+SWIFT
+cat > Sources/ChromaRender/Canvas/CanvasRegionShader.swift <<'SWIFT'
+enum CanvasRegionShader {}
+SWIFT
+cat > Sources/ChromaRender/Compositor/Compositor+Preview.swift <<'SWIFT'
+struct Ignored {}
+extension ShaderSources {
+    static let preview = "kernel void demo() {}"
+}
+SWIFT
+cat > bin/xcrun <<'STUB'
+#!/bin/zsh
+case "$1" in
+  metal)
+    [[ "${2:-}" == --version ]] && exit 0
+    echo metal >> "$PWD/shader-calls"
+    while (( $# )); do [[ "$1" == -o ]] && { shift; printf 'air' > "$1"; exit 0; }; shift; done
+    ;;
+  metallib)
+    [[ "${2:-}" == --version ]] && exit 0
+    echo metallib >> "$PWD/shader-calls"
+    while (( $# )); do [[ "$1" == -o ]] && { shift; printf 'metallib' > "$1"; exit 0; }; shift; done
+    ;;
+  *) exec /usr/bin/xcrun "$@" ;;
+esac
+STUB
+chmod +x bin/xcrun
+scripts/compile-shaders.sh "$work/shaders" | grep -q 'Compiled shaders'
+[[ $(wc -l < "$work/shader-calls") -eq 2 ]]
+[[ -f "$work/shaders/ChromaShaders.metallib" && -f "$work/shaders/ChromaShaders.sha256" ]]
+scripts/compile-shaders.sh "$work/shaders" | grep -q 'Precompiled shaders up to date'
+[[ $(wc -l < "$work/shader-calls") -eq 2 ]]
+printf 'struct Ignored {}\nextension ShaderSources {\n    static let preview = "kernel void demo2() {}"\n}\n' > Sources/ChromaRender/Compositor/Compositor+Preview.swift
+scripts/compile-shaders.sh "$work/shaders" | grep -q 'Compiled shaders'
+[[ $(wc -l < "$work/shader-calls") -eq 4 ]]
 echo "CI runner checks passed."

@@ -62,21 +62,28 @@ to measure Lab conversion and formatting at the Info pointer.
 
 ## Continuous integration
 
-CI builds the tests once on one Mac. Two processes then share the machine, starting with the release app and
-the first integration group. To reproduce CI locally, run the following in a clean checkout. The app build replaces
-`build/Chroma.app`.
+CI builds the tests once on one Mac, caching `.build` (including dependencies and precompiled shaders) across runs
+and restoring timestamps of byte-identical inputs with `scripts/ci-cache-mtimes.py` so SwiftPM compiles incrementally.
+Two processes then share the machine, starting with the release app and the first integration group. To reproduce CI
+locally, run the following in a clean checkout. The app build replaces `build/Chroma.app`.
 
 ```sh
 (
   export CHROMA_FAST_TESTS=1
-  swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only &&
-    scripts/ci-test.sh
+  scripts/compile-shaders.sh .build/chroma-shaders &&
+    swift build --build-tests --disable-index-store -Xswiftc -gline-tables-only &&
+    CHROMA_SHADERS_DIR="$PWD/.build/chroma-shaders" scripts/ci-test.sh
 )
 ```
 
 - **Build settings.** `CHROMA_FAST_TESTS=1` optimizes pixel loops in `ChromaCore`, `ChromaIO`, `ChromaRender` and
   `ChromaTools` in debug builds. Assertions and `#if DEBUG` stay on. The CI build skips indexing and keeps line
   information for backtraces. Switching settings recompiles affected modules.
+- **Shader library reuse.** `scripts/compile-shaders.sh` precompiles `ShaderSources.complete` once into
+  `.build/chroma-shaders` and skips recompilation when the SHA-256 manifest still matches. Setting
+  `CHROMA_SHADERS_DIR` lets both the test processes and `scripts/bundle.sh` load that verified library instead of
+  compiling Metal sources repeatedly. `MetalContext` also caches the loaded `MTLLibrary` per device and source digest
+  within each process.
 - **Run selected groups** with `scripts/ci-test.sh units integration-S` after building. Integration suites are grouped
   by initial into `integration-A-D`, `integration-E-M`, `integration-N-R`, `integration-S` and `integration-rest`.
   Each part must report a successful, nonempty run for each target. Update the `units` count when adding a test target.
@@ -171,7 +178,9 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 
 | Script | Use |
 | --- | --- |
-| `scripts/bundle.sh [debug\|release]` | Builds `build/Chroma.app` (default release), replacing the existing bundle. Compiles the app icon; when the Metal toolchain is installed it also precompiles the shader library. |
+| `scripts/bundle.sh [debug\|release]` | Builds `build/Chroma.app` (default release), replacing the existing bundle. Compiles the app icon and precompiles or reuses (`CHROMA_SHADERS_DIR`) the shader library via `scripts/compile-shaders.sh`. |
+| `scripts/compile-shaders.sh <out-dir>` | Compiles `ShaderSources.complete` into `ChromaShaders.metallib` and `ChromaShaders.sha256` when the Metal toolchain is installed, skipping work when the manifest already matches. |
+| `scripts/ci-cache-mtimes.py <save\|restore> <manifest>` | Saves content hashes and timestamps of build inputs before CI caches `.build`, and restores timestamps of unchanged files after checkout so incremental builds stay warm. |
 | `scripts/release.sh` | Builds a release app, strips it, checks it and writes `build/Chroma-<version>-arm64.zip`, its `.sha256` and `build/Chroma.dSYM`. `SIGN_IDENTITY` signs with a certificate instead of ad hoc. See [Release](development.md#release). |
 | `scripts/bench.sh` | The performance gate. `--sizes a,b` `--formats a,b` `--runs N` `--repeats N` `--no-confirm` `--update-baseline` `--app` `--skip-build` `--help`. Default: simple, medium and complex × `rgba8` and `rgba16u`, one process each, failing RGB configurations confirmed up to three runs on ordinary gate runs. Writes `Benchmarks/results/<date>-<sha>.{json,md}`. |
 | `scripts/bench-ab.sh <base-revision>` | Interleaved release comparison against the working copy, with a base-vs-base control. Options: `--sizes a,b` `--formats a,b` `--pairs N` `--repeats N` `--scenario resource` `--mirror PATH` `--help`. Writes `Benchmarks/results/ab-*.{json,md}`. |
@@ -200,6 +209,8 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_METAL_BACKEND=legacy` | Draws display frames on the classic queue instead of Metal 4. Any other value leaves the default. |
 | `CHROMA_METAL_RESIDENCY=frame` | Metal 4: per-frame residency instead of persistent (also turns display heaps off). |
 | `CHROMA_METAL_HEAPS=off` | Metal 4: no heap-backed display caches. |
+| `CHROMA_SHADERS_DIR=<dir>` | Directory holding precompiled `ChromaShaders.metallib` and `ChromaShaders.sha256`. Checked by `MetalContext` before the app bundle (verified by SHA-256) and reused by `scripts/bundle.sh`. |
+| `CHROMA_BUNDLE_JOBS=<N>` | Caps `swift build --jobs` inside `scripts/bundle.sh` (default `2` when `scripts/ci-test.sh` overlaps `app` with a test shard). |
 | `CHROMA_CANVAS_REDUCED_QUALITY` | `1` forces the reduced-quality preview policy on; any other value forces it off; unset follows thermal state and Low Power Mode. |
 | `CHROMA_SELFTEST=<dir>` | Debug builds: runs the shell walkthrough and logs `PASS`/`FAIL` to `<dir>/selftest.log`. |
 

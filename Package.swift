@@ -24,7 +24,7 @@ let package = Package(
         .executable(name: "Chroma", targets: ["ChromaApp"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/Braylindorf/PrismColor", exact: "1.0.0"),
+        .package(url: "https://github.com/Braylindorf/PrismColor", exact: "1.1.0"),
     ],
     targets: [
         .target(name: "ChromaCore", dependencies: [
