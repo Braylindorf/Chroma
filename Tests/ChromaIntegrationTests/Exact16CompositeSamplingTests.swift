@@ -29,6 +29,7 @@ import Testing
         let oldSwatch = session.foregroundColor
         let tool = session.tool(for: .eyedropper)
         tool.mouseDown(event, session)
+        tool.resolvePendingPaint(session, includeInProgress: false)
 
         func associated(_ words: SIMD4<UInt16>) -> SIMD4<Double> {
             let c = SIMD4<Double>(words) / 65535
@@ -84,6 +85,7 @@ import Testing
         let sample = session.tool(for: .eyedropper)
         sample.mouseDown(event, session)
         sample.mouseUp(event, session)
+        sample.resolvePendingPaint(session, includeInProgress: false)
         #expect(!paint.hasPendingState)
         #expect(session.history.entries.count == 2)
         for channel in 0..<4 {

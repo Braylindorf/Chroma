@@ -97,6 +97,7 @@ import Testing
         let tool = session.tool(for: .eyedropper)
         let before = session.foregroundColor
         tool.mouseDown(event, session)
+        tool.resolvePendingPaint(session, includeInProgress: false)
         #expect(session.foregroundColor.simd == precise)
         #expect(tool.keyDown(.escape, modifiers: [], session))
         #expect(session.foregroundColor == before)

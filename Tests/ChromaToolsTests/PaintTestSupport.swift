@@ -6,8 +6,9 @@ import CoreGraphics
 final class MockToolContext: ToolContext {
     var document: Document
     private(set) var committedDocument: Document
-    var foregroundColor = RGBA.black
-    var backgroundColor = RGBA.white
+    var foregroundColor = RGBA.black { didSet { swatchWrites.foreground += 1 } }
+    var backgroundColor = RGBA.white { didSet { swatchWrites.background += 1 } }
+    private var swatchWrites = (foreground: 0, background: 0)
     var options = ToolOptions()
     var viewport = Viewport()
     var viewSize = CGSize(width: 600, height: 400)
@@ -74,6 +75,11 @@ final class MockToolContext: ToolContext {
         for y in region.minY..<region.maxY { for x in region.minX..<region.maxX { sum += image.pixel(x, y) } }
         return RGBA(premultiplied: sum / Float(region.area))
     }
+
+    /// Stands in for a renderer that averages colors on a worker.
+    var colorSampler: (@Sendable (IntRect) throws -> RGBA?)?
+    func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)? { colorSampler }
+    func swatchRevision(background: Bool) -> Int { background ? swatchWrites.background : swatchWrites.foreground }
 
     func beginTextEditing(layerID: LayerID) {}
     func showMessage(_ text: String) { messages.append(text) }

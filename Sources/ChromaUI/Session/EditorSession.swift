@@ -163,6 +163,8 @@ public final class EditorSession: Identifiable, ToolContext {
             } else if case .adjustment(let kind) = newValue, paintTarget == .mask {
                 if let reason = adjustmentReason(kind) { showMessage(reason); return }
             } else if let op = newValue?.inkOperation, !allows(op) { return }
+            // A dialog reads the colors before the command it runs finishes them.
+            if newValue != nil { finishColorSamples() }
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {
                 pickerInk = paintInk(format: format, background: target == .background)
             } else { pickerInk = nil }
@@ -530,6 +532,15 @@ public final class EditorSession: Identifiable, ToolContext {
         try compositor.meanCompositeColor(snapshot, in: region)
     }
 
+    /// The Eyedropper samples in the background and the colors belong to the app. Call this before a press, command,
+    /// dialog, panel button or key uses, stores or replaces them. A sample can come from another document.
+    func finishColorSamples() {
+        for other in app.sessions where other !== self { PaintTools.finishColorSamples(in: other) }
+        PaintTools.finishColorSamples(in: self)
+    }
+
+    public func swatchRevision(background: Bool) -> Int { background ? app.backgroundRevision : app.foregroundRevision }
+
     private func createCompositeCacheSources() {
         let expire: @Sendable () -> Void = { [weak self] in
             MainActor.assumeIsolated { self?.compositeCache = nil }
@@ -652,6 +663,7 @@ public final class EditorSession: Identifiable, ToolContext {
         isEndingPendingToolEdits = true
         defer { isEndingPendingToolEdits = false }
         editingLayerHeader?.finishEdit()
+        finishColorSamples()
         var removed = layers
         func includeChildren(of layer: Layer) {
             for child in layer.children ?? [] where removed.insert(child.id).inserted { includeChildren(of: child) }

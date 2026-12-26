@@ -162,6 +162,13 @@ public protocol ToolContext: AnyObject {
     func compositeImage() -> PixelBuffer
     /// Averages visible composited pixels in a small region of a captured document at working precision.
     func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA?
+    /// Captures `sampleCompositeColor` for a worker, which calls the returned work from one thread at a time. A context
+    /// that provides it calls `PaintTools.finishColorSamples(in:)` before anything uses or replaces the swatches.
+    /// Nil samples inside the event.
+    func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)?
+    /// Changes at every write to a swatch, even of the same color, so that a late sample can tell the person has chosen
+    /// a color since. The swatches are shared by every open document.
+    func swatchRevision(background: Bool) -> Int
     /// Captures a source for paint sampling. The returned work can run on the paint worker.
     func paintCompositeSource() -> @Sendable () -> PixelBuffer
     /// Captures a paint source for a caller-owned document snapshot.
@@ -230,6 +237,8 @@ public extension ToolContext {
     var supportsDeferredBrushCommit: Bool { false }
     func finishReleasedPaint() {}
     func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? { nil }
+    func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)? { nil }
+    func swatchRevision(background: Bool) -> Int { 0 }
     func foregroundAnalysisSource() -> ForegroundAnalysisSource? { nil }
     func setForegroundAnalysisInProgress(_ inProgress: Bool) {}
     func setTransformPreview(_ preview: TransformPreview?) -> Bool { false }

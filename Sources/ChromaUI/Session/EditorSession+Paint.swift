@@ -38,6 +38,10 @@ extension EditorSession {
         PaintRegionCompositor(snapshot).read
     }
 
+    public func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)? {
+        PaintRegionCompositor(snapshot).meanColor
+    }
+
     public func exactCompositeSource() -> (@Sendable (IntRect) throws -> RasterContent)? {
         guard document.exact16BitEditingUnavailableReason != nil else { return nil }
         finishReleasedPaint()
@@ -58,10 +62,18 @@ nonisolated private final class PaintRegionCompositor: Sendable {
     init(_ document: Document) { self.document = document }
 
     @Sendable func read(_ rect: IntRect) throws -> PixelBuffer {
+        try withCompositor { try $0.sample(document, in: rect) }
+    }
+
+    @Sendable func meanColor(_ rect: IntRect) throws -> RGBA? {
+        try withCompositor { try $0.meanCompositeColor(document, in: rect) }
+    }
+
+    private func withCompositor<T: Sendable>(_ body: (Compositor) throws -> T) rethrows -> T {
         try compositor.withLock { compositor in
             let current = compositor ?? Compositor()
             compositor = current
-            return try current.sample(document, in: rect)
+            return try body(current)
         }
     }
 }

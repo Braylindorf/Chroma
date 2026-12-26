@@ -29,6 +29,11 @@ public enum PaintTools {
         }
     }
 
+    /// Puts the colors the Eyedropper has been asked for in their swatches. Waits for a sample that is still being read.
+    package static func finishColorSamples(in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .eyedropper) as? Eyedropper)?.finishSamples(ctx)
+    }
+
     package static func groupDisclosureDidChange(from revision: UInt64, in ctx: any ToolContext) {
         (ctx.pendingTool(for: .remove) as? RemoveTool)?.groupDisclosureDidChange(from: revision, in: ctx)
     }

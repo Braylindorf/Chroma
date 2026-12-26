@@ -122,7 +122,10 @@ private struct LayersBottomBarContent: View, Equatable {
                 .disabled(because: !hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : nil))
                 .help(!hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : "Add layer mask"))
             Menu {
-                Button("Solid Color") { session.addSolidColorLayer(session.document.grayCodeFromInterface(app.foregroundColor)) }
+                Button("Solid Color") {
+                    session.finishColorSamples()
+                    session.addSolidColorLayer(session.document.grayCodeFromInterface(app.foregroundColor))
+                }
                 Button("Gradient") { session.addGradientFillLayer() }
                 Button("Pattern") { session.addPatternFillLayer() }
                     .disabledMenuItem(because: session.newPatternFillReason)

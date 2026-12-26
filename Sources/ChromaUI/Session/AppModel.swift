@@ -95,8 +95,11 @@ public final class AppModel {
 
     public private(set) var sessions: [EditorSession] = []
     public var toolOptions = ToolOptions()
-    public var foregroundColor = RGBA.black
-    public var backgroundColor = RGBA.white
+    public var foregroundColor = RGBA.black { didSet { foregroundRevision += 1 } }
+    public var backgroundColor = RGBA.white { didSet { backgroundRevision += 1 } }
+    /// Count the writes to each color, including writes of the same color (`ToolContext.swatchRevision`).
+    @ObservationIgnored private(set) var foregroundRevision = 0
+    @ObservationIgnored private(set) var backgroundRevision = 0
     /// The colors in `swatchStore`, in order.
     public var swatches: [RGBA] {
         get { swatchStore.colors }

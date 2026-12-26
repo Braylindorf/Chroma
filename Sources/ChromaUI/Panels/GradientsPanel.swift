@@ -95,6 +95,8 @@ public struct GradientsPanel: View {
                 .truncationMode(.tail)
             Spacer(minLength: Theme.space1)
             Button {
+                // The current gradient can use the foreground and background colors.
+                session?.finishColorSamples()
                 saveName = store.nextDefaultName()
                 showingSavePopover = true
             } label: {

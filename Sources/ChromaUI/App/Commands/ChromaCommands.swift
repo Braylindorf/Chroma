@@ -428,6 +428,7 @@ struct LayerCommands: Commands {
                 Menu("New Fill Layer") {
                     Button("Solid Color") {
                         guard let s else { return }
+                        s.finishColorSamples()
                         s.addSolidColorLayer(s.foregroundColor)
                     }
                     Button("Gradient") { s?.addGradientFillLayer() }

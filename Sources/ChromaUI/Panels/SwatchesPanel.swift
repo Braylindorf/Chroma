@@ -49,7 +49,10 @@ public struct SwatchesPanel: View {
     private func footer(_ store: SwatchStore) -> some View {
         HStack(spacing: Theme.space1) {
             Spacer(minLength: 0)
-            Button { store.add(app.foregroundSwatch(in: session)) } label: {
+            Button {
+                session?.finishColorSamples()
+                store.add(app.foregroundSwatch(in: session))
+            } label: {
                 Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
             }
             .buttonStyle(ChromaIconButtonStyle(size: 22))

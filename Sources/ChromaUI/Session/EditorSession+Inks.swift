@@ -329,6 +329,7 @@ extension EditorSession {
     var activeInkSwatches: InkSwatches? { paintTarget == .pixels ? inkSwatches : nil }
 
     func swapPaintColors() {
+        finishColorSamples()
         guard paintTarget == .pixels, let format = document.inkFormat else { app.swapColors(); return }
         let front = paintInk(format: format), back = paintInk(format: format, background: true)
         replacePaintInk(back, background: false)
@@ -336,6 +337,7 @@ extension EditorSession {
     }
 
     func resetPaintColors() {
+        finishColorSamples()
         guard paintTarget == .pixels, let format = document.inkFormat else { app.resetColors(); return }
         replacePaintInk(.black(format), background: false)
         replacePaintInk(.paper(format), background: true)

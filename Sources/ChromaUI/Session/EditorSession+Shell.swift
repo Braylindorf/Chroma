@@ -210,6 +210,7 @@ public extension EditorSession {
     func runFilter(_ kind: FilterKind) {
         if let reason = filterReason(kind) { showMessage(reason); return }
         if kind.isParameterless {
+            finishColorSamples()
             applyFilter(kind.defaultValue(foreground: foregroundColor, background: backgroundColor))
         } else {
             activeDialog = .filter(kind)

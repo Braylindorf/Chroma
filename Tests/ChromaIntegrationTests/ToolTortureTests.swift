@@ -281,7 +281,8 @@ final class Interleaving {
 
     /// Runs the command and returns the check to make once the gesture is finished.
     private func apply() -> () -> Void {
-        let wasPending = run.pending
+        // A released Eyedropper sample is a finished choice of color and no edit, so Undo goes on to the step before it.
+        let wasPending = run.pending && !(phase == .pending && tool.id == .eyedropper)
         let dirty = DocPrint(s.document) != DocPrint(s.committedDocument)
         let countBefore = s.history.entries.count
         let idsAtOp = DocPrint(s.document).ids

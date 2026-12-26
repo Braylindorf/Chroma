@@ -735,7 +735,11 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         }
         session.discardUnfinishedLayers(sparing: session.activeToolID)
         // Moving the view waits for nothing.
-        if ![.hand, .zoom, .rotateView].contains(tool.id) { SelectionTools.finishMatches(in: session, sparing: tool.id) }
+        if ![.hand, .zoom, .rotateView].contains(tool.id) {
+            // Letting go of ⌥ doesn't end the Eyedropper's work, and this press can paint with its color.
+            session.finishColorSamples()
+            SelectionTools.finishMatches(in: session, sparing: tool.id)
+        }
         // High-rate input while drawing: deliver every pointer sample instead of coalescing.
         NSEvent.isMouseCoalescingEnabled = false
         dragTool = tool
