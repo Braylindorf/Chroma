@@ -58,6 +58,7 @@ final class SessionWindows {
         observers.removeValue(forKey: key)?.forEach { NotificationCenter.default.removeObserver($0) }
     }
     func window(for session: EditorSession) -> NSWindow? { windows[session.id]?.window }
+    func contains(_ window: NSWindow) -> Bool { guards[ObjectIdentifier(window)] != nil }
     var documentWindows: [(EditorSession, NSWindow)] {
         AppModel.shared.sessions.compactMap { s in window(for: s).map { (s, $0) } }
     }
@@ -515,17 +516,32 @@ public enum DocumentActions {
 
     // MARK: Close
 
+    /// Everyone waiting to hear whether a session may close. Close and Quit can both ask while a save runs.
+    private static var closeReplies: [UUID: [(Bool) -> Void]] = [:]
+
     /// Asks to save `s` if it has unsaved changes. `proceed(true)` means the window may close.
+    /// A request made before an earlier one is settled shares its answer.
     static func confirmClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
+        closeReplies[s.id, default: []].append(proceed)
+        guard closeReplies[s.id]?.count == 1 else { return }
+        reviewClose(s, in: window) { ok in
+            closeReplies.removeValue(forKey: s.id)?.forEach { $0(ok) }
+        }
+    }
+
+    private static func reviewClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
         s.endPendingToolEdits()
-        if !s.isDirty, let pending = sessionWrites[s.id] {
+        // A running save decides what is left to ask about: it can cover every edit, or fail.
+        if let pending = sessionWrites[s.id] {
             Task {
                 await pending.task.value
-                confirmClose(s, in: window, proceed: proceed)
+                reviewClose(s, in: window, proceed: proceed)
             }
             return
         }
         guard s.isDirty else { proceed(true); return }
+        // The window can close while a save runs, and a sheet on a closed window is never answered.
+        guard SessionWindows.shared.contains(window) else { proceed(false); return }
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes made to “\(s.displayName)”?"
         alert.informativeText = "Your changes will be lost if you don't save them."
@@ -539,7 +555,7 @@ public enum DocumentActions {
             case .alertFirstButtonReturn:
                 save(s) { ok in
                     guard ok else { proceed(false); return }
-                    confirmClose(s, in: window, proceed: proceed)
+                    reviewClose(s, in: window, proceed: proceed)
                 }
             case .alertThirdButtonReturn: proceed(true)
             default: proceed(false)

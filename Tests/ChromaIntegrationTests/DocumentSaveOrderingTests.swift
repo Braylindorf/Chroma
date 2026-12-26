@@ -229,4 +229,165 @@ import Testing
             #expect(reviewed == undoDuringSave)
         }
     }
+
+    /// A document with one unsaved edit, in a closable window of its own.
+    private func editedDocument() throws -> (session: EditorSession, window: NSWindow, url: URL) {
+        _ = NSApplication.shared
+        let session = AppModel().createDocument(.init(size: .init(width: 4, height: 4)))
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".psd")
+        session.markSaved(to: url)
+        session.newLayer()
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 300),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        SessionWindows.shared.register(window, for: session)
+        return (session, window, url)
+    }
+
+    /// Starts a save that holds its writer until `gate` is signaled.
+    private func save(_ session: EditorSession, to url: URL, after gate: DispatchSemaphore, fails: Bool = false) {
+        DocumentActions.write(session, to: url, format: .psd, writer: { doc, _, target in
+            gate.wait()
+            if fails { throw IOError.writeFailed("the disk is full") }
+            try DocumentActions.exportDocument(doc, format: .psd, options: .init(), to: target)
+        }, completion: nil)
+    }
+
+    private func texts(in sheet: NSWindow?) -> [String] {
+        func labels(_ view: NSView) -> [String] {
+            ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels)
+        }
+        return sheet?.contentView.map(labels) ?? []
+    }
+
+    private func asksToSave(_ window: NSWindow) -> Bool {
+        texts(in: window.attachedSheet).contains { $0.hasPrefix("Do you want to save the changes") }
+    }
+
+    @Test(arguments: [false, true])
+    func closeWaitsForTheSaveThatCoversTheEdits(savesAgain: Bool) async throws {
+        let (session, window, url) = try editedDocument()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = DispatchSemaphore(value: 0)
+        defer {
+            gate.signal()
+            gate.signal()
+            for sheet in window.sheets { window.endSheet(sheet) }
+            window.close()
+        }
+        var closes = 0
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                                                              queue: nil) { _ in MainActor.assumeIsolated { closes += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        save(session, to: url, after: gate)
+        #expect(session.isDirty && session.isSaving)
+        window.performClose(nil)
+        window.performClose(nil)
+        try #require(window.attachedSheet == nil, "asked to save edits that are already being saved")
+        if savesAgain {
+            session.newLayer()
+            save(session, to: url, after: gate)
+            gate.signal()
+        }
+        gate.signal()
+        #expect(await eventually { closes > 0 || window.attachedSheet != nil })
+        await DocumentActions.waitForWrites()
+        #expect(closes == 1 && window.attachedSheet == nil && !session.isDirty)
+        #expect(try DocumentIO.read(from: url).layers.count == (savesAgain ? 3 : 2))
+    }
+
+    enum Unsaved: CaseIterable { case laterEdit, undo, failure }
+
+    /// Whatever the save leaves unsaved is asked about once, after the save has finished.
+    @Test(arguments: Unsaved.allCases)
+    func closeAsksOnceAboutWhatASaveLeaves(_ unsaved: Unsaved) async throws {
+        let (session, window, url) = try editedDocument()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = DispatchSemaphore(value: 0)
+        defer {
+            gate.signal()
+            for sheet in window.sheets { window.endSheet(sheet) }
+            SessionWindows.shared.unregister(window)
+            window.close()
+        }
+        save(session, to: url, after: gate, fails: unsaved == .failure)
+        switch unsaved {
+        case .laterEdit: session.newLayer()
+        case .undo: session.undo()
+        case .failure: break
+        }
+        // Close twice, then ask again as Quit does. Each of them needs the one answer.
+        var answers: [Bool] = []
+        window.performClose(nil)
+        window.performClose(nil)
+        DocumentActions.confirmClose(session, in: window) { answers.append($0) }
+        try #require(window.attachedSheet == nil, "asked before the save finished")
+        gate.signal()
+        if unsaved == .failure {
+            #expect(await eventually { texts(in: window.attachedSheet).contains { $0.contains("the disk is full") } })
+            let error = try #require(window.attachedSheet)
+            window.endSheet(error, returnCode: .alertFirstButtonReturn)
+        }
+        #expect(await eventually { asksToSave(window) })
+        #expect(session.isDirty && !session.isSaving && answers.isEmpty)
+        window.endSheet(try #require(window.attachedSheet), returnCode: .alertSecondButtonReturn)
+        #expect(await eventually { !answers.isEmpty })
+        // A second question would be next in the window's queue of sheets.
+        #expect(answers == [false] && window.attachedSheet == nil)
+        #expect(SessionWindows.shared.window(for: session) === window)
+        // Cancelling settles this close only.
+        window.performClose(nil)
+        DocumentActions.confirmClose(session, in: window) { answers.append($0) }
+        #expect(asksToSave(window))
+        window.endSheet(try #require(window.attachedSheet), returnCode: .alertSecondButtonReturn)
+        #expect(await eventually { answers.count == 2 })
+        #expect(answers == [false, false])
+    }
+
+    @Test func aWindowThatClosesDuringTheWaitIsNotAsked() async throws {
+        let (session, window, url) = try editedDocument()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = DispatchSemaphore(value: 0)
+        defer {
+            gate.signal()
+            for sheet in window.sheets { window.endSheet(sheet) }
+            window.close()
+        }
+        save(session, to: url, after: gate)
+        session.newLayer()
+        var answers: [Bool] = []
+        DocumentActions.confirmClose(session, in: window) { answers.append($0) }
+        try #require(window.attachedSheet == nil, "asked before the save finished")
+        window.close()
+        gate.signal()
+        #expect(await eventually { !answers.isEmpty || window.attachedSheet != nil })
+        #expect(answers == [false] && window.attachedSheet == nil && !window.isVisible)
+    }
+
+    /// The question's own Save button waits for a write too, and the window can close before it ends.
+    @Test(arguments: [false, true])
+    func aWindowThatClosesDuringItsOwnSaveIsNotAskedAgain(editsAgain: Bool) async throws {
+        let (session, window, url) = try editedDocument()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = DispatchSemaphore(value: 0)
+        defer {
+            gate.signal()
+            for sheet in window.sheets { window.endSheet(sheet) }
+            window.close()
+        }
+        // Another document's held write to the same file keeps this one's save waiting behind it.
+        let app = AppModel(), other = app.createDocument(.init(size: .init(width: 4, height: 4)))
+        save(other, to: url, after: gate)
+        var answers: [Bool] = []
+        DocumentActions.confirmClose(session, in: window) { answers.append($0) }
+        try #require(asksToSave(window))
+        window.endSheet(try #require(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+        try #require(await eventually { session.isSaving && window.attachedSheet == nil })
+        if editsAgain { session.newLayer() }
+        window.close()
+        gate.signal()
+        #expect(await eventually { !answers.isEmpty || window.attachedSheet != nil })
+        #expect(answers == [!editsAgain] && window.attachedSheet == nil)
+        #expect(session.isDirty == editsAgain && !session.isSaving)
+    }
 }

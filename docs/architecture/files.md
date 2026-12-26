@@ -657,7 +657,9 @@ Export and Quick Export resolve the selected path before waiting for edits.
 
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
-window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/DocumentActions.swift) can await a pending save and reassess.
+window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/DocumentActions.swift) waits for the session's
+outstanding saves before it decides, then asks only about what they left unsaved. Requests to close the same session
+share one question and its answer.
 [`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
 saves are outstanding, then reevaluates dirty sessions before review. These checks cover queued document
 saves. An ordinary Export is a separate task.
@@ -675,4 +677,4 @@ saves. An ordinary Export is a separate task.
 | [PSDGuideArtboardTests.swift](../../Tests/ChromaIOTests/PSDGuideArtboardTests.swift) | Hand-written resource and descriptor bytes, board-edge compositing in each supported layered RGB, Grayscale and Lab depth, and recovery from damaged optional data. |
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaIntegrationTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
-| [DocumentSaveOrderingTests.swift](../../Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. |
+| [DocumentSaveOrderingTests.swift](../../Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
