@@ -192,7 +192,8 @@ import Testing
     }
 
     #if DEBUG
-    private func pressCanvasDelete(_ s: EditorSession) throws {
+    @discardableResult
+    private func pressCanvasDelete(_ s: EditorSession) throws -> Bool {
         let canvas = CanvasNSView(session: s)
         let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 100, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -205,7 +206,7 @@ import Testing
             window.close()
         }
         let key = try deleteKey()
-        _ = canvas.handleKey(key)
+        return canvas.handleKey(key)
     }
 
     @Test(arguments: [ColorMode.rgb, .cmyk])
@@ -220,6 +221,57 @@ import Testing
         try expectRefusal(s) { try pressCanvasDelete(s) }
         #expect(move.hasPendingState)
         #expect(s.transformPreview != nil)
+    }
+
+    @Test(arguments: [PaintTarget.pixels, .mask])
+    func canvasDeleteKeepsLayerWhenTransformTakesSelectionOffCanvas(_ target: PaintTarget) throws {
+        var layer = paintedLayer()
+        if target == .mask { layer.mask = LayerMask(size: size, fill: 255) }
+        var d = Document(size: size, layers: [.pixels("Under"), layer])
+        d.selection = Selection(rect: IntRect(x: 8, y: 8, width: 8, height: 8), canvas: size)
+        let s = session(d)
+        s.paintTarget = target
+        s.beginLayerTransform()
+        let readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+        SelectionTools.enterTransformNumber(readout.numbers.x + 80, for: .x, box: box, in: s)
+        try #require(s.isFreeTransforming && s.document.selection != nil && s.paintTarget == target)
+
+        let handled = try pressCanvasDelete(s)
+        #expect(handled)
+        #expect(s.history.entries.dropFirst().map(\.name) == ["Free Transform"])
+        #expect(!s.isFreeTransforming && s.document.selection == nil)
+        #expect(s.document.layers.map(\.id) == d.layers.map(\.id))
+        let after = s.document.layer(layer.id)
+        #expect(after?.raster?.pixel(atDocument: IntPoint(x: 12, y: 12)).w == 0)
+        #expect(after?.raster?.pixel(atDocument: IntPoint(x: 20, y: 20)).w == 1)
+        #expect(after?.mask?.buffer == layer.mask?.buffer)
+        #expect(s.statusMessage == "No selection is left on the canvas, so nothing was deleted.")
+        s.undo()
+        #expect(DocPrint(s.document) == DocPrint(d))
+        #expect(!s.history.canUndo)
+    }
+
+    /// A released subtraction that takes the whole selection away was the last word on it, so Delete means the layer.
+    @Test func canvasDeleteAfterAReleasedSubtractionOfTheWholeSelectionDeletesTheLayer() throws {
+        let large = IntSize(width: 300, height: 300)
+        let layer = Layer.pixels("Paint", buffer: PixelBuffer(width: large.width, height: large.height, fill: .black), at: .zero)
+        var d = Document(size: large, layers: [.pixels("Under"), layer])
+        d.setActiveLayer(layer.id)
+        d.selection = Selection(rect: IntRect(x: 90, y: 90, width: 20, height: 20), canvas: large)
+        let s = session(d)
+        s.setActiveTool(.selectionBrush)
+        s.options.selection.selectionBrushDiameter = 80
+        s.options.selection.selectionBrushHardness = 1
+        let brush = s.activeTool, press = ToolEvent(location: CGPoint(x: 100, y: 100), modifiers: .option)
+        brush.mouseDown(press, s)
+        brush.mouseUp(press, s)
+        try #require(brush.hasPendingState && s.document.selection != nil)
+
+        let handled = try pressCanvasDelete(s)
+        #expect(handled)
+        #expect(s.history.entries.dropFirst().map(\.name) == ["Selection Brush", "Delete Layer"])
+        #expect(s.document.layer(layer.id) == nil && s.document.selection == nil)
+        #expect(s.statusMessage == nil)
     }
 
     enum PendingMove: CaseIterable { case freeTransform, drag, inkDrag }
