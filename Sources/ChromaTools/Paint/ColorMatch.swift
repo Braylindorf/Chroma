@@ -72,6 +72,11 @@ extension PaintImage {
             let reference = tiles.pixel(seed.x, seed.y)
             return { x, y in ColorMatch.distance(tiles.pixel(x, y), reference) }
         }
+        // Choosing the kind of image again for every pixel takes longer than reading the pixel.
+        if case .composite(let composite) = self {
+            let reference = composite.pixel(seed.x, seed.y)
+            return { x, y in ColorMatch.distance(composite.pixel(x, y), reference) }
+        }
         if let words = matchingWords(seed.x, seed.y) {
             let reference = ColorMatch.associatedCodes(words)
             return { x, y in

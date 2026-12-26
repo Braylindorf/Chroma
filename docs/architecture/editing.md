@@ -615,7 +615,8 @@ target. Native CMYK has its own paint dispatch.
 In 8-bit and half-float documents, a Sample All Layers stroke or fill reads the visible image through
 [`PaintComposite`](../../Sources/ChromaTools/Paint/PaintComposite.swift), which composites a 512-pixel block when the
 tool first reads it. `ToolContext.paintCompositeRegions` supplies the renderer for a snapshot of the document. A stroke
-costs what it touches, whatever the size of the canvas.
+costs what it touches, whatever the size of the canvas. Every request waits for the GPU, so a fill that has reached
+several blocks composites the missing blocks in the same 1024-pixel square together.
 
 Paint Bucket reads the active raster directly and stores coverage in tiles as the flood reaches them.
 [`PaintTileReader`](../../Sources/ChromaTools/Paint/ColorMatch.swift) keeps the last source tile, because a lookup for each pixel dominates a large fill.

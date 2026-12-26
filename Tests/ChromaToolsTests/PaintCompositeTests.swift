@@ -120,6 +120,50 @@ import Testing
         #expect(actual[2 * side + 30, 10] == 0)
     }
 
+    /// Each request waits for the GPU, so a fill across the canvas must not make one for every block. It still composites
+    /// each block once, and never more than a bounded area together.
+    @Test(arguments: [true, false])
+    func wideFillsCompositeBlocksTogether(contiguous: Bool) throws {
+        let seed = IntPoint(x: 1300, y: 900)
+        let size = IntSize(width: 3000, height: 2000)
+        var image = PixelBuffer(width: size.width, height: size.height, fill: .white)
+        // A mark on the way in each block row, so that the coverage shows which pixels were read.
+        for y in stride(from: 100, to: size.height, by: 300) {
+            image.paste(PixelBuffer(width: 40, height: 9, fill: .black), at: IntPoint(x: (y * 7) % 2900, y: y))
+        }
+        let recorder = Recorder(image)
+        let composite = PaintComposite(size: size, sample: recorder.read)
+        let flood = FloodFill(area: IntRect(size: size), selection: nil, seed: seed, tolerance: 0)
+        let actual = flood.coverage(from: .composite(composite), contiguous: contiguous, antialias: true)
+        let expected = flood.coverage(from: .buffer(image), contiguous: contiguous, antialias: true)
+        #expect(actual.bounds == expected.bounds)
+        #expect(stride(from: 0, to: size.height, by: 3).allSatisfy { y in
+            stride(from: y % 7, to: size.width, by: 7).allSatisfy { x in actual[x, y] == expected[x, y] }
+        })
+
+        let side = PaintComposite.blockSide, rects = recorder.rects.withLock { $0 }
+        #expect(rects.count <= 14, "\(rects.count) requests for 24 blocks")
+        #expect(rects.prefix(4).allSatisfy { $0.width <= side && $0.height <= side }, "a small fill pays for single blocks")
+        #expect(rects.allSatisfy { $0.area <= 4 * side * side })
+        #expect(recorder.area == size.area, "each block is composited once")
+        #expect(composite.allocatedPixels == size.area)
+    }
+
+    /// A fill that has already spread stays near the blocks it reaches.
+    @Test func aNarrowFillLeavesDistantBlocksAlone() {
+        let side = PaintComposite.blockSide
+        let size = IntSize(width: 10 * side, height: 6 * side)
+        var image = PixelBuffer(width: size.width, height: size.height, fill: .white)
+        image.paste(PixelBuffer(width: size.width, height: 3, fill: .black), at: IntPoint(x: 0, y: 20))
+        let recorder = Recorder(image)
+        let composite = PaintComposite(size: size, sample: recorder.read)
+        let flood = FloodFill(area: IntRect(size: size), selection: nil, seed: IntPoint(x: 5, y: 21), tolerance: 0)
+        let coverage = flood.coverage(from: .composite(composite), contiguous: true, antialias: false)
+        #expect(coverage.bounds == IntRect(x: 0, y: 20, width: size.width, height: 3))
+        #expect(recorder.area <= 2 * 10 * side * side)
+        #expect(recorder.rects.withLock { $0.allSatisfy { $0.maxY <= 2 * side } })
+    }
+
     @Test(arguments: [true, false])
     func wideFloatFloodReusesCompositeTilesOnTheNextRow(contiguous: Bool) throws {
         let area = IntRect(x: 10, y: 50, width: Tile.size * 9, height: 6)

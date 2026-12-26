@@ -3,16 +3,28 @@ import Synchronization
 
 /// The visible image for tools that sample all layers in 8-bit and half-float documents. It composites a block when a
 /// tool first reads it, so a stroke pays for the area it touches and not for the canvas. Blocks stay until the stroke ends.
+/// A fill reads pixel by pixel. Once it has reached several blocks it gets its missing neighbors along with the next one,
+/// because every request waits for the GPU.
 final class PaintComposite: @unchecked Sendable {
     private typealias Pixel = SIMD4<Float16>
     static let blockSide = 512
+    /// The blocks a fill reaches before it composites more than it asked for.
+    static let singleBlocks = 4
+    /// The most blocks on each side of one request.
+    static let groupSide = 2
+
+    private struct State {
+        var failed = false
+        var allocatedPixels = 0
+        var loads = 0
+    }
 
     private let bounds: IntRect
     private let columns: Int, count: Int
     /// A block is written once, under `state`, and never changes after its address is published.
     private let blocks: UnsafeMutablePointer<Atomic<UnsafeMutablePointer<SIMD4<Float16>>?>>
     private let sample: @Sendable (IntRect) throws -> PixelBuffer
-    private let state = Mutex((failed: false, allocatedPixels: 0))
+    private let state = Mutex(State())
 
     /// `sample` returns the composite of a rectangle of the canvas. It is called for one rectangle at a time.
     init(size: IntSize, sample: @escaping @Sendable (IntRect) throws -> PixelBuffer) {
@@ -39,12 +51,35 @@ final class PaintComposite: @unchecked Sendable {
         let side = Self.blockSide, column = x / side, row = y / side
         guard let block = blocks[row * columns + column].load(ordering: .acquiring) ?? load(column, row) else { return .zero }
         let width = min(side, bounds.width - column * side)
-        return SIMD4<Float>(block[(y - row * side) * width + x - column * side])
+        let pixel = block[(y - row * side) * width + x - column * side]
+        // Converting the whole vector checks the system version for each pixel, which costs as much as the read.
+        return SIMD4(Float(pixel.x), Float(pixel.y), Float(pixel.z), Float(pixel.w))
     }
 
     private func load(_ column: Int, _ row: Int) -> UnsafeMutablePointer<SIMD4<Float16>>? {
-        prepare(IntRect(x: column * Self.blockSide, y: row * Self.blockSide, width: 1, height: 1))
+        state.withLock { state in
+            // Another reader can have loaded it first.
+            guard !state.failed, isMissing(column, row) else { return }
+            state.loads += 1
+            composite(state.loads > Self.singleBlocks ? missingGroup(column, row) : [IntPoint(x: column, y: row)], &state)
+        }
         return blocks[row * columns + column].load(ordering: .acquiring)
+    }
+
+    private func isMissing(_ column: Int, _ row: Int) -> Bool {
+        blocks[row * columns + column].load(ordering: .acquiring) == nil
+    }
+
+    /// The missing blocks around one, as a rectangle without a stored block, within a group on a fixed grid.
+    private func missingGroup(_ column: Int, _ row: Int) -> [IntPoint] {
+        let side = Self.groupSide, left = column / side * side, top = row / side * side
+        var xs = column...column, ys = row...row
+        while xs.lowerBound > left, isMissing(xs.lowerBound - 1, row) { xs = xs.lowerBound - 1...xs.upperBound }
+        while xs.upperBound + 1 < min(left + side, columns), isMissing(xs.upperBound + 1, row) { xs = xs.lowerBound...xs.upperBound + 1 }
+        func isFree(_ y: Int) -> Bool { xs.allSatisfy { isMissing($0, y) } }
+        while ys.lowerBound > top, isFree(ys.lowerBound - 1) { ys = ys.lowerBound - 1...ys.upperBound }
+        while ys.upperBound + 1 < min(top + side, count / columns), isFree(ys.upperBound + 1) { ys = ys.lowerBound...ys.upperBound + 1 }
+        return ys.flatMap { y in xs.map { IntPoint(x: $0, y: y) } }
     }
 
     /// Composites the missing blocks under `rect` together, which takes far fewer trips to the GPU than one at a time.
@@ -52,9 +87,6 @@ final class PaintComposite: @unchecked Sendable {
         let rect = rect.intersection(bounds), side = Self.blockSide
         guard !rect.isEmpty else { return }
         let rows = rect.minY / side...(rect.maxY - 1) / side, columns = rect.minX / side...(rect.maxX - 1) / side
-        func isMissing(_ column: Int, _ row: Int) -> Bool {
-            blocks[row * self.columns + column].load(ordering: .acquiring) == nil
-        }
         guard rows.contains(where: { row in columns.contains { isMissing($0, row) } }) else { return }
         state.withLock { state in
             let step = 4
@@ -64,15 +96,19 @@ final class PaintComposite: @unchecked Sendable {
                     let missing = (top...min(top + step - 1, rows.upperBound)).flatMap { row in
                         (left...min(left + step - 1, columns.upperBound)).filter { isMissing($0, row) }.map { IntPoint(x: $0, y: row) }
                     }
-                    let areas = missing.map { blockRect($0) }
-                    guard let area = areas.reduce(nil as IntRect?, { $0.union($1) }) else { continue }
-                    guard let image = try? sample(area), image.size == area.size else { state.failed = true; return }
-                    for (block, rect) in zip(missing, areas) {
-                        let index = block.y * self.columns + block.x
-                        state.allocatedPixels += store(image, at: area.origin, in: rect, blocks: index)
-                    }
+                    composite(missing, &state)
                 }
             }
+        }
+    }
+
+    /// Composites the rectangle around `missing` and stores those blocks.
+    private func composite(_ missing: [IntPoint], _ state: inout State) {
+        let areas = missing.map { blockRect($0) }
+        guard let area = areas.reduce(nil as IntRect?, { $0.union($1) }) else { return }
+        guard let image = try? sample(area), image.size == area.size else { state.failed = true; return }
+        for (block, rect) in zip(missing, areas) {
+            state.allocatedPixels += store(image, at: area.origin, in: rect, blocks: block.y * columns + block.x)
         }
     }
 
