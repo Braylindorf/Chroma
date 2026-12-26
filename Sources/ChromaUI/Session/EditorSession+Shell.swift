@@ -177,14 +177,10 @@ public extension EditorSession {
 
     /// The Delete key on the canvas clears a selection on the paint target or deletes the selected layers.
     func deleteSelectedPixelsIfPossible() -> Bool {
-        // A refused delete leaves a pending transform or move as it is. An applied transform isn't waited for only to
-        // delete its layers.
-        if document.selection == nil, pendingTool(for: .move) != nil,
-           availability.deleteLayer != nil || SelectionTools.isApplyingTransform(in: self) {
-            return deleteSelectedLayers()
-        }
-        // A selection still being built (a released Selection Brush stroke) decides which of the two this is.
-        endPendingToolEdits()
+        // A selection still being built (a released Selection Brush stroke) decides which of the two this is. What Move
+        // holds goes with its layer instead of being applied first, and a refused delete leaves it as it is.
+        endPendingToolEdits(sparing: .move)
+        if document.selection != nil { endPendingToolEdits() }
         if document.selection != nil {
             guard paintTarget == .mask || document.activeLayer?.kind == .pixels else { return false }
             clearSelectedPixels()

@@ -421,6 +421,8 @@ Rules that follow:
   computing the new mask. In CMYK, Delete, Fill and adjustments finish pending selections before
   choosing the affected pixels. A marquee or freehand lasso can commit its shape before mouse-up.
   If the unfinished gesture leaves no selection, Delete leaves the layer in place.
+  Delete finishes a selection that another tool is still making before it chooses between pixels and layers. With no
+  selection, a transform or move that Move holds is dropped with its layer, as in the Layers panel.
   Both Layers panel actions pass `.revealSelectionOrAll` to `addMask`, which reveals
   the whole layer if no selection remains. Reveal Selection and Hide Selection require
   a selection after pending edits finish. Free Transform calls `SelectionTools.finishMatches` before

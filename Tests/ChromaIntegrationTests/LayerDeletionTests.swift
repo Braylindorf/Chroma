@@ -222,6 +222,58 @@ import Testing
         #expect(s.transformPreview != nil)
     }
 
+    enum PendingMove: CaseIterable { case freeTransform, drag, inkDrag }
+
+    /// What Move holds goes with the layer it was for.
+    @Test(arguments: PendingMove.allCases)
+    func canvasDeleteDropsWhatMoveHoldsForTheLayer(_ pending: PendingMove) throws {
+        var d = try document(pending == .inkDrag ? .cmyk : .rgb)
+        let layer: Layer
+        if pending == .inkDrag {
+            var plates = CMYKRaster(format: .cmyk8, at: IntPoint(x: 8, y: 8))
+            plates.fill(IntRect(x: 8, y: 8, width: 16, height: 16), with: .black(.cmyk8))
+            layer = Layer(name: "Plates", content: .inks(plates))
+        } else { layer = paintedLayer() }
+        d.layers.append(layer)
+        d.setActiveLayer(layer.id)
+        let s = session(d), before = s.document
+        s.setActiveTool(.move)
+        let move = s.activeTool
+        if pending == .freeTransform { _ = try beginTransform(s) } else {
+            move.mouseDown(ToolEvent(location: CGPoint(x: 12, y: 12), modifiers: .control), s)
+            move.mouseDragged(ToolEvent(location: CGPoint(x: 21, y: 17), modifiers: .control), s)
+        }
+        try #require(move.hasPendingState)
+        try pressCanvasDelete(s)
+        #expect(s.history.entries.dropFirst().map(\.name) == ["Delete Layer"])
+        #expect(s.document.layers.count == 1 && !move.hasPendingState && s.transformPreview == nil)
+        move.mouseUp(ToolEvent(location: CGPoint(x: 21, y: 17), modifiers: .control), s)
+        s.undo()
+        #expect(DocPrint(s.document) == DocPrint(before), "one Undo brings the layer back as it was")
+        #expect(!s.history.canUndo)
+    }
+
+    /// A guard for the order in which Delete finishes pending tools, which was already right: a released marquee becomes
+    /// the selection before Delete looks for one, also with a Move press under way. The canvas doesn't let the two
+    /// overlap, so this drives the tools directly.
+    @Test func aReleasedMarqueeStillDecidesWhatDeleteTakes() throws {
+        let large = IntSize(width: 640, height: 480)
+        let layer = Layer.pixels("Paint", buffer: PixelBuffer(width: large.width, height: large.height, fill: .black), at: .zero)
+        let s = session(Document(size: large, layers: [.pixels("Under"), layer]))
+        s.selectLayer(layer.id)
+        s.setActiveTool(.rectangularMarquee)
+        let marquee = s.activeTool, move = s.tool(for: .move)
+        marquee.mouseDown(ToolEvent(location: CGPoint(x: 20, y: 20)), s)
+        marquee.mouseDragged(ToolEvent(location: CGPoint(x: 320, y: 220)), s)
+        marquee.mouseUp(ToolEvent(location: CGPoint(x: 320, y: 220)), s)
+        move.mouseDown(ToolEvent(location: CGPoint(x: 400, y: 400), modifiers: .control), s)
+        try #require(marquee.hasPendingState && move.hasPendingState && s.document.selection == nil)
+        #expect(s.deleteSelectedPixelsIfPossible())
+        #expect(s.document.layers.count == 2)
+        #expect(s.document.layer(layer.id)?.raster?.pixel(atDocument: IntPoint(x: 100, y: 100)).w == 0)
+        #expect(s.document.layer(layer.id)?.raster?.pixel(atDocument: IntPoint(x: 500, y: 100)).w == 1)
+    }
+
     @Test(arguments: [ColorMode.rgb, .cmyk])
     func canvasDeleteClearsSelectedPixelsOfLastLayer(_ mode: ColorMode) throws {
         var d = try document(mode)
