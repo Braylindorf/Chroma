@@ -602,7 +602,9 @@ import Testing
     /// Adding a mask selects it. The layer still transforms, and its linked mask goes with it.
     @Test func aSelectedMaskLeavesTheLayerTransformable() throws {
         let rect = IntRect(origin: origin, size: IntSize(width: 16, height: 12))
-        let s = session(Document(size: size, layers: [rasterLayer(format: .rgba8, rect: rect)]))
+        var unmasked = rasterLayer(format: .rgba8, rect: rect)
+        unmasked.mask = nil
+        let s = session(Document(size: size, layers: [unmasked]))
         let id = try #require(s.document.activeLayerID)
         s.modifyWithoutHistory { $0.selection = Selection(rect: rect, canvas: $0.size) }
         s.addMask(id, .revealSelection)
