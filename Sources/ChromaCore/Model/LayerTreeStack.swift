@@ -6,13 +6,40 @@ import Foundation
 package enum LayerTreeStack {
     package static let maximumDepth = 255
 
+    // A generic element that need not be Copyable forces the subscript to borrow even a
+    // large, copyable Layer. Reading layers[index].children directly can copy the whole layer.
+    private static func withElement<T: ~Copyable, R>(_ span: Span<T>, _ index: Int, _ body: (borrowing T) -> R) -> R {
+        body(span[index])
+    }
+
     package static func needsWorker(_ document: Document) throws -> Bool {
+        // Each entry keeps the siblings to resume after a group. The file limit bounds this
+        // stack even for malformed documents. Inspect only the group case on each layer.
+        var parents = InlineArray<255, (layers: [Layer], next: Int)?>(repeating: nil)
+        assert(parents.count == maximumDepth)
+        var layers = document.layers
+        var index = 0
+        var depth = 0
         var deep = false
-        for (layer, depth) in document.layerTree where depth >= 4 && layer.children != nil {
+        while true {
+            if index == layers.count {
+                guard depth > 0 else { return deep }
+                depth -= 1
+                (layers, index) = parents[depth]!
+                continue
+            }
+            let current = index
+            index += 1
+            let children = withElement(layers.span, current) { $0.children }
+            guard let children else { continue }
             guard depth < maximumDepth else { throw StackError.tooDeep }
-            deep = true
+            if depth >= 4 { deep = true }
+            guard !children.isEmpty else { continue }
+            parents[depth] = (layers, index)
+            depth += 1
+            layers = children
+            index = 0
         }
-        return deep
     }
 
     private enum StackError: LocalizedError {
