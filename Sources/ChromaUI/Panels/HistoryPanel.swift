@@ -135,11 +135,10 @@ private struct SnapshotRow: View, Equatable {
     private func select() {
         CanvasFocus.restore(in: session)
         selected = snapshot.id
+        // Another row's name field that has yet to appear would take the keyboard after this click.
+        if renaming != snapshot.id { renaming = nil }
     }
-    private func restore() {
-        select()
-        session.restoreSnapshot(snapshot.id)
-    }
+    private func restore() { session.restoreSnapshot(snapshot.id) }
     private func rename() {
         select()
         renaming = snapshot.id
@@ -161,9 +160,12 @@ private struct SnapshotActions: ViewModifier {
             content
         } else {
             content
-                // A double-click renames without restoring first, so a click selects at once and restores when no second one follows.
-                .simultaneousGesture(TapGesture().onEnded(select))
+                // A double-click renames without restoring first, so a click restores when no second one follows. By then the
+                // selection and the keyboard may have moved on, and the restore leaves them alone.
                 .gesture(TapGesture(count: 2).onEnded(rename).exclusively(before: TapGesture().onEnded(restore)))
+                // A press gives the list the keyboard, so its end selects and gives it back at once, however long it was and
+                // wherever it ends. Placed before the taps, this would keep them from ending.
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onEnded { _ in select() })
                 .help("Click to restore this snapshot. Double-click to rename it.")
                 .contextMenu {
                     Button("Rename", action: rename)
@@ -173,7 +175,10 @@ private struct SnapshotActions: ViewModifier {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                .accessibilityAction { restore() }
+                .accessibilityAction {
+                    select()
+                    restore()
+                }
                 .accessibilityAction(named: "Rename", rename)
                 .accessibilityAction(named: "New Document from Snapshot", newDocument)
                 .accessibilityAction(named: "Delete", delete)

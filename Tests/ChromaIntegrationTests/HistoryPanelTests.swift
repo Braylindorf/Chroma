@@ -283,4 +283,162 @@ import Testing
         panel.key(.downArrow, throughApp: true)
         #expect(panel.wait { top() == before + 2 })
     }
+
+    // MARK: Before a click restores
+
+    /// Runs `attempt` on two snapshots of different states, the first one selected and restored, beside the canvas. One
+    /// that returns false found that the machine stalled and its clicks weren't what they should be, so it starts again.
+    private func withFirstRestored(_ attempt: (EditorSession, HostedPanel, CanvasNSView) throws -> Bool) throws {
+        for _ in 0..<10 {
+            let s = try session()
+            s.takeSnapshot()
+            s.newLayer()
+            s.takeSnapshot()
+            s.newLayer()
+            let (panel, canvas) = try hostBesideCanvas(s)
+            defer { panel.close() }
+            try #require(panel.wait { panel.button("Snapshot 2") != nil })
+            #expect(panel.press("Snapshot 1") && s.history.current.name == "Restore Snapshot 1")
+            try #require(panel.wait { trash(panel) == "Delete “Snapshot 1”" && panel.window.firstResponder === canvas })
+            if try attempt(s, panel, canvas) { return }
+        }
+        Issue.record("the machine stalled in every attempt")
+    }
+    private func trash(_ panel: HostedPanel) -> String? { panel.button("Delete snapshot")?.help }
+
+    /// Clicks without turning the run loop. False when the presses took so long that SwiftUI can have made something else
+    /// of them: single clicks of a double-click, or nothing of a click held too long.
+    private func click(_ label: String, count: Int, in panel: HostedPanel) throws -> Bool {
+        try #require(panel.click(label, count: count, settling: false), "no row “\(label)”") < min(0.2, NSEvent.doubleClickInterval / 2)
+    }
+    /// Presses a row and lets go below the list, without turning the run loop.
+    private func dragOff(_ label: String, in panel: HostedPanel) throws {
+        let row = try #require(panel.button(label)).frame
+        let p = panel.window.convertPoint(fromScreen: NSPoint(x: row.midX, y: row.midY))
+        let start = CGPoint(x: p.x, y: panel.host.bounds.height - p.y)
+        panel.drag(from: start, to: CGPoint(x: start.x, y: start.y + 120), settling: false)
+    }
+    /// For what must not happen: runs the interface until a click before this can't be waiting for a second one, and then
+    /// some more turns, so a restore that was due has run even if the machine stalled across the deadline.
+    private func passTheDoubleClick(in panel: HostedPanel) {
+        let end = Date().addingTimeInterval(max(0.6, NSEvent.doubleClickInterval + 0.1))
+        var turnsAfter = 0
+        while turnsAfter < 10 {
+            if Date() >= end { turnsAfter += 1 }
+            panel.settle()
+        }
+    }
+
+    /// A click restores only once no second one can follow. The keyboard is back with the canvas before that.
+    @Test func deleteRightAfterAClickDeletesNoSnapshot() throws {
+        try withFirstRestored { s, panel, canvas in
+            guard try click("Snapshot 2", count: 1, in: panel) else { return false }
+            #expect(panel.window.firstResponder === canvas, "\(String(describing: panel.window.firstResponder))")
+            #expect(s.history.current.name == "Restore Snapshot 1", "the click has yet to restore")
+            panel.key(.delete)
+            #expect(s.snapshots.all.map(\.name) == ["Snapshot 1", "Snapshot 2"])
+            var leftCanvas = false
+            #expect(panel.wait {
+                leftCanvas = leftCanvas || panel.window.firstResponder !== canvas
+                return s.history.current.name == "Restore Snapshot 2"
+            })
+            #expect(!leftCanvas, "the list doesn't take the keyboard again")
+            panel.key(.delete)
+            #expect(s.snapshots.all.map(\.name) == ["Snapshot 1", "Snapshot 2"])
+            return true
+        }
+    }
+
+    @Test func theTrashButtonRightAfterAClickDeletesTheClickedSnapshot() throws {
+        try withFirstRestored { s, panel, _ in
+            guard try click("Snapshot 2", count: 1, in: panel) else { return false }
+            panel.host.layoutSubtreeIfNeeded()
+            #expect(trash(panel) == "Delete “Snapshot 2”")
+            #expect(s.history.current.name == "Restore Snapshot 1", "the click has yet to restore")
+            #expect(panel.press("Delete snapshot"))
+            #expect(s.snapshots.all.map(\.name) == ["Snapshot 1"])
+            passTheDoubleClick(in: panel)
+            #expect(s.history.current.name == "Restore Snapshot 1", "a deleted snapshot isn't restored")
+            #expect(trash(panel) == "Select a snapshot to delete it.")
+            return true
+        }
+    }
+
+    /// A press that ends elsewhere restores nothing, but it gave the list the keyboard too.
+    @Test func deleteAfterAPressThatLeavesTheRowDeletesNoSnapshot() throws {
+        try withFirstRestored { s, panel, canvas in
+            try dragOff("Snapshot 2", in: panel)
+            #expect(panel.window.firstResponder === canvas, "\(String(describing: panel.window.firstResponder))")
+            panel.key(.delete)
+            #expect(s.snapshots.all.map(\.name) == ["Snapshot 1", "Snapshot 2"])
+            passTheDoubleClick(in: panel)
+            #expect(s.history.current.name == "Restore Snapshot 1")
+            #expect(trash(panel) == "Delete “Snapshot 2”", "the press was on that row")
+            return true
+        }
+    }
+
+    /// A click's restore comes after a press on another row, and leaves that row selected.
+    @Test func aRestoreLeavesTheSelectionAlone() throws {
+        try withFirstRestored { s, panel, _ in
+            s.newLayer()
+            guard try click("Snapshot 1", count: 1, in: panel) else { return false }
+            #expect(s.history.current.name == "New Layer", "the click has yet to restore")
+            try dragOff("Snapshot 2", in: panel)
+            // SwiftUI also runs a restore that is overdue when it gets the next event.
+            guard s.history.current.name != "Restore Snapshot 1" else { return false }
+            #expect(s.history.current.name == "New Layer")
+            #expect(panel.wait { s.history.current.name == "Restore Snapshot 1" && rows(panel).last == "Restore Snapshot 1" })
+            #expect(trash(panel) == "Delete “Snapshot 2”")
+            return true
+        }
+    }
+
+    @Test func aDoubleClickNeverRestores() throws {
+        try withFirstRestored { s, panel, _ in
+            guard try click("Snapshot 2", count: 2, in: panel) else { return false }
+            #expect(panel.wait { panel.focused?.label == "Snapshot name" })
+            passTheDoubleClick(in: panel)
+            #expect(panel.focused?.label == "Snapshot name", "the field keeps the keyboard")
+            #expect(s.history.current.name == "Restore Snapshot 1")
+            return true
+        }
+    }
+
+    /// A click on another snapshot before the name field appears calls the field off.
+    @Test func aClickElsewhereRightAfterADoubleClickKeepsTheKeyboardWithTheCanvas() throws {
+        try withFirstRestored { s, panel, canvas in
+            s.newLayer()
+            guard try click("Snapshot 2", count: 2, in: panel), try click("Snapshot 1", count: 1, in: panel) else { return false }
+            var fieldAppeared = false, leftCanvas = false
+            #expect(panel.wait {
+                fieldAppeared = fieldAppeared || panel.field("Snapshot name") != nil
+                leftCanvas = leftCanvas || panel.window.firstResponder !== canvas
+                return s.history.current.name == "Restore Snapshot 1"
+            })
+            #expect(!fieldAppeared && !leftCanvas)
+            #expect(!s.history.entries.contains { $0.name == "Restore Snapshot 2" }, "the double-click was one")
+            return true
+        }
+    }
+
+    @Test func aClickElsewhereKeepsTheNameBeingTyped() throws {
+        try withFirstRestored { s, panel, canvas in
+            #expect(panel.perform("Rename", on: "Snapshot 1"))
+            try #require(panel.wait { panel.focused?.label == "Snapshot name" })
+            let editor = try #require(panel.window.firstResponder as? NSTextView)
+            editor.insertText("Sketch", replacementRange: editor.selectedRange())
+            panel.settle()
+            #expect(s.snapshots.all.map(\.name) == ["Snapshot 1", "Snapshot 2"], "the name is still being typed")
+            guard try click("Snapshot 2", count: 1, in: panel) else { return false }
+            #expect(s.snapshots.all.map(\.name) == ["Sketch", "Snapshot 2"])
+            #expect(panel.window.firstResponder === canvas, "\(String(describing: panel.window.firstResponder))")
+            panel.host.layoutSubtreeIfNeeded()
+            #expect(trash(panel) == "Delete “Snapshot 2”")
+            #expect(panel.wait { s.history.current.name == "Restore Snapshot 2" })
+            #expect(panel.button("Sketch") != nil && panel.field("Snapshot name") == nil)
+            #expect(trash(panel) == "Delete “Snapshot 2”" && panel.window.firstResponder === canvas)
+            return true
+        }
+    }
 }

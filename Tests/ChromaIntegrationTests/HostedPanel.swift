@@ -187,13 +187,18 @@ final class HostedPanel {
                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)
     }
 
-    /// Only for a panel that `hasKeyboard`: any other window holds its first press back for later.
-    func click(_ label: String, count: Int) {
-        guard let element = button(label) else { return }
+    /// Only for a panel that `hasKeyboard`: any other window holds its first press back for later. Without `settling`, no
+    /// timer the last press starts can have fired yet, however slow the machine is. Returns the seconds the presses took, or nil
+    /// when there is no such button.
+    @discardableResult func click(_ label: String, count: Int, settling: Bool = true) -> TimeInterval? {
+        guard let element = button(label) else { return nil }
+        let start = ProcessInfo.processInfo.systemUptime
         for n in 1...count {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { mouse(type, element, count: n).map(window.sendEvent) }
         }
-        settle()
+        let seconds = ProcessInfo.processInfo.systemUptime - start
+        if settling { settle() }
+        return seconds
     }
 
     /// A click at a point on the screen, where a panel has nothing to name.
@@ -203,14 +208,14 @@ final class HostedPanel {
     }
 
     /// Drags between two points of the content, measured from its top left corner.
-    func drag(from start: CGPoint, to end: CGPoint) {
+    func drag(from start: CGPoint, to end: CGPoint, settling: Bool = true) {
         func screen(_ p: CGPoint) -> NSPoint {
             window.convertPoint(toScreen: host.convert(NSPoint(x: p.x, y: host.isFlipped ? p.y : host.bounds.height - p.y), to: nil))
         }
         let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
         for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, middle), (.leftMouseDragged, end), (.leftMouseUp, end)] {
             mouse(type, at: screen(point), count: 1).map(window.sendEvent)
-            settle()
+            if settling { settle() }
         }
     }
 
