@@ -314,4 +314,90 @@ import Testing
             }
         }
     }
+
+    // MARK: Escape
+
+    #if DEBUG
+    enum Held: CaseIterable { case activeLayer, allLayers, allLayersArrived }
+    nonisolated static let drags: [(tool: ToolID, held: Held)] = [ToolID.brush, .eyedropper].flatMap { tool in Held.allCases.map { (tool, $0) } }
+
+    /// A press samples through the Eyedropper that ⌥ puts in place of the brush, or through the Eyedropper itself, where
+    /// ⌥ samples the background. Escape goes to whichever tool was pressed.
+    @Test(arguments: [ColorMode.rgb, .grayscale, .cmyk], drags)
+    func escapeTakesBackASampleBeingDragged(_ mode: ColorMode, drag: (tool: ToolID, held: Held)) async throws {
+        let (tool, held) = drag
+        let size = IntSize(width: 60, height: 40), left = IntRect(x: 0, y: 0, width: 30, height: 40)
+        let ink = CMYKSample(ink: SIMD4(1, 111, 90, 0), alpha: 255), other = CMYKSample(ink: SIMD4(80, 3, 0, 20), alpha: 255)
+        var doc: ChromaCore.Document
+        if mode == .cmyk {
+            doc = ChromaCore.Document(size: size, inkFormat: .cmyk8, profile: try .generic())
+            doc.updateLayer(try #require(doc.activeLayerID)) { $0.withInks { $0.fill(IntRect(size: size), with: other); $0.fill(left, with: ink) } }
+        } else {
+            let gray = RGBA(r: 0.4, g: 0.4, b: 0.4)
+            var layer = Layer.pixels("Paint", format: .rgba8)
+            layer.withPixels {
+                $0.surface.fill(premultiplied: gray.premultiplied, in: IntRect(size: size))
+                $0.surface.fill(premultiplied: RGBA(r: 0.8, g: 0.8, b: 0.8).premultiplied, in: left)
+            }
+            doc = ChromaCore.Document(size: size, pixelFormat: .rgba8, layers: [layer])
+            doc.colorMode = mode
+            doc.setActiveLayer(layer.id)
+        }
+        let view = try CanvasBesidePanel(doc)
+        defer { view.close() }
+        let s = view.session
+        s.app.foregroundColor = .black
+        s.app.backgroundColor = .white
+        s.options.paint.eyedropperSampleAllLayers = held != .activeLayer
+        s.options.paint.eyedropperSampleSize = 3
+        s.setActiveTool(tool)
+        func swatches() -> [String] {
+            ["\(s.app.foregroundColor)", "\(s.app.backgroundColor)", "\(String(describing: s.document.foregroundInk))",
+             "\(String(describing: s.document.backgroundInk))"]
+        }
+        let before = swatches(), pixels = s.history.entries.count
+        view.send(.leftMouseDown, at: CGPoint(x: 10.5, y: 10.5), .option)
+        view.send(.leftMouseDragged, at: CGPoint(x: 45.5, y: 10.5), .option)
+        let picker = s.tool(for: .eyedropper)
+        try #require(picker.hasPendingState && s.activeToolID == tool)
+        if held == .allLayersArrived { #expect(await view.wait { swatches() != before }) }
+        if held == .activeLayer, mode != .cmyk { #expect(swatches() != before) }
+        // An offscreen window is never key.
+        let ignored = CanvasNSView.selfTestIgnoresKeyWindow
+        CanvasNSView.selfTestIgnoresKeyWindow = true
+        view.pressEscape()
+        CanvasNSView.selfTestIgnoresKeyWindow = ignored
+        #expect(swatches() == before, "Escape restores both swatches")
+        await view.pause()
+        #expect(swatches() == before, "no sample arrives late")
+        view.send(.leftMouseDragged, at: CGPoint(x: 20.5, y: 10.5), .option)
+        view.send(.leftMouseUp, at: CGPoint(x: 12.5, y: 10.5), .option)
+        await view.pause()
+        s.endPendingToolEdits()
+        #expect(swatches() == before, "the rest of the drag samples nothing")
+        #expect(!picker.hasPendingState && s.activeToolID == tool && s.history.entries.count == pixels)
+    }
+
+    /// With no sample being dragged, Escape is the paint tool's.
+    @Test func escapeStillCancelsAStrokeAfterASample() throws {
+        let view = try CanvasBesidePanel(document())
+        defer { view.close() }
+        let s = view.session
+        s.setActiveTool(.brush)
+        view.send(.leftMouseDown, at: CGPoint(x: 10.5, y: 10.5), .option)
+        view.send(.leftMouseUp, at: CGPoint(x: 10.5, y: 10.5), .option)
+        view.send(.leftMouseDown, at: CGPoint(x: 100.5, y: 60.5))
+        view.send(.leftMouseDragged, at: CGPoint(x: 120.5, y: 60.5))
+        try #require(s.activeTool.hasPendingState)
+        let sampled = s.foregroundColor
+        let ignored = CanvasNSView.selfTestIgnoresKeyWindow
+        CanvasNSView.selfTestIgnoresKeyWindow = true
+        view.pressEscape()
+        CanvasNSView.selfTestIgnoresKeyWindow = ignored
+        #expect(!s.activeTool.hasPendingState)
+        view.send(.leftMouseUp, at: CGPoint(x: 120.5, y: 60.5))
+        s.endPendingToolEdits()
+        #expect(s.foregroundColor == sampled && s.history.entries.count == 1)
+    }
+    #endif
 }

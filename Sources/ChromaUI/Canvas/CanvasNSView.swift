@@ -1073,8 +1073,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
                 if mods.contains(.shift) { session.dockHidden.toggle() } else { session.panelsHidden.toggle() }
                 return true
             }
-            if key == .escape, session.menuFacts.colorMode == .cmyk, let dragTool, dragTool.id == .eyedropper,
-               dragTool.keyDown(key, modifiers: mods, session) {
+            // Holding ⌥ with a paint tool samples through the Eyedropper, which holds the swatches from before the press.
+            if key == .escape, let dragTool, dragTool.id == .eyedropper, dragTool.keyDown(key, modifiers: mods, session) {
                 refreshOverlay()
                 updateCursor()
                 return true

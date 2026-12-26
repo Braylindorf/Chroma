@@ -313,7 +313,8 @@ retains its radius.
    `EditorSession.commit` validates a CMYK document's ink stack (and reverts with a message if it is invalid),
    constrains edits to what the color mode allows, records a `History` entry, makes the live document the
    committed one, and bumps `structureRevision` and `pixelRevision`.
-5. **Cancel.** Escape reaches the tool's `keyDown` or `cancelPending`. `ctx.revert()` restores the whole
+5. **Cancel.** Escape reaches the tool's `keyDown` or `cancelPending`. While a drag samples through the Eyedropper that
+   ⌥ puts in place of a paint tool, the Eyedropper takes it first, in every color mode. `ctx.revert()` restores the whole
    committed document, so a tool calls it only for its own live edit, never from a late callback after
    something else may have committed.
 6. **Inline type editing.** `InlineTextEditorController` re-renders the uncommitted layer as the person types, and
