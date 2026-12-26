@@ -344,6 +344,9 @@ public protocol Tool: AnyObject {
     func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape
     /// True while the tool holds uncommitted state the UI should not interrupt (transform, crop, polygon lasso).
     var hasPendingState: Bool { get }
+    /// Whether that state was made for a document that has since changed without it. The canvas draws none of it, and the
+    /// tool drops it once drawing is over.
+    func hasStaleState(_ ctx: any ToolContext) -> Bool
     /// Commit pending state (Return / menu "Commit"); default no-op.
     func commitPending(_ ctx: any ToolContext)
     /// Cancel pending state (Escape); default no-op.
@@ -379,6 +382,7 @@ public extension Tool {
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] { [] }
     func brushOutlineShape(_ ctx: any ToolContext) -> BrushOutlineShape { .circle }
     var hasPendingState: Bool { false }
+    func hasStaleState(_ ctx: any ToolContext) -> Bool { false }
     func commitPending(_ ctx: any ToolContext) {}
     func cancelPending(_ ctx: any ToolContext) {}
     func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {}

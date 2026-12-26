@@ -1,8 +1,11 @@
-import ChromaCore
-import ChromaTools
+import AppKit
+@testable import ChromaCore
+@testable import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 /// Commands that change the document while a tool holds pending state built on a snapshot (Free Transform,
@@ -62,6 +65,83 @@ import Testing
         drag(tool, s, from: CGPoint(x: 175, y: 175), to: CGPoint(x: 220, y: 230))
         tool.mouseMoved(event(240, 240), s)
         _ = tool.keyDown(.return, modifiers: [], s)
+    }
+
+    // MARK: Stale boxes
+
+    /// Nothing is known to change the document under an open box without closing it first, so this commits directly.
+    /// Drawing finds the box stale, and SwiftUI may be the one drawing, so what the options bar reads changes after that.
+    @Test(arguments: [false, true])
+    func drawingAStaleBoxTurnsFreeTransformOffAfterwards(dragged: Bool) async throws {
+        let s = makeSession()
+        let id = addBox(s)
+        if dragged { _ = beginScaledTransform(s) } else { SelectionTools.beginFreeTransform(s) }
+        let move = s.activeTool, readout = try #require(SelectionTools.transformReadout(s))
+        try #require(s.isFreeTransforming && readout.box != nil && (s.transformPreview != nil) == dragged)
+        s.document.updateLayer(id) { $0.opacity = 0.5 }
+        s.commit("Elsewhere")
+
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = (s.isFreeTransforming, s.freeTransformMode, s.overlayRevision, readout.box, readout.numbers)
+        } onChange: { changed.withLock { $0 = true } }
+        #expect(!showsTransformHandles(move, s) && s.transformPreview == nil, "a stale box isn't drawn")
+        #expect(!changed.withLock { $0 }, "drawing changed what a view observes")
+
+        #expect(await eventually { !s.isFreeTransforming })
+        #expect(s.freeTransformMode == nil && readout.box == nil && !move.hasPendingState)
+        #expect(s.history.current.name == "Elsewhere" && s.document.layer(id)?.opacity == 0.5)
+        #expect(bounds(s, id)?.width == 50)
+    }
+
+    enum StaleGesture: CaseIterable { case box, move }
+
+    /// The guides belong to the drag that found them, and a mask outline is hidden only while its layer is being moved.
+    @Test(arguments: StaleGesture.allCases)
+    func theCanvasDrawsNothingOfAStaleGesture(_ gesture: StaleGesture) async throws {
+        _ = NSApplication.shared
+        let s = makeSession()
+        s.addLayer(Layer.pixels("Neighbor", buffer: PixelBuffer(width: 50, height: 50, fill: .black), at: IntPoint(x: 250, y: 100)),
+                   name: "Paste")
+        let id = addBox(s)
+        let corners = IntRect(x: 105, y: 105, width: 40, height: 40).cgRect.corners
+        let clip = try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [
+            Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)
+        ])))
+        s.document.updateLayer(id) { $0.vectorMask = clip }
+        s.document.choosesVectorMask = true
+        s.commit("Mask")
+        s.selectTool(.move)
+        let canvas = CanvasNSView(session: s)
+        let window = NSWindow(contentRect: CGRect(x: -6000, y: 0, width: 400, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        defer { window.close() }
+        s.setViewport(Viewport(zoom: 1, center: CGPoint(x: 200, y: 150)), animated: false)
+        func showsMaskOutline() -> Bool {
+            canvas.overlay.content.items.contains { if case .pathGeometry = $0 { true } else { false } }
+        }
+
+        let move = s.activeTool
+        if gesture == .box { SelectionTools.beginFreeTransform(s) }
+        press(move, s, at: CGPoint(x: 125, y: 125), dragTo: CGPoint(x: 223, y: 126))
+        canvas.refreshOverlay()
+        try #require(canvas.overlay.content.snap?.isEmpty == false && !showsMaskOutline() && move.hasPendingState)
+        s.document.updateLayer(id) { $0.opacity = 0.5 }
+        s.commit("Elsewhere")
+
+        let changed = Mutex(false)
+        withObservationTracking { _ = (s.isFreeTransforming, s.overlayRevision) } onChange: { changed.withLock { $0 = true } }
+        canvas.refreshOverlay()
+        #expect(canvas.overlay.content.snap == nil, "the guides were for the older document")
+        #expect(showsMaskOutline(), "nothing is moving the mask")
+        #expect(!showsTransformHandles(move, s) && s.transformPreview == nil)
+        #expect(move.hasPendingState && !changed.withLock { $0 }, "the gesture ends after the draw")
+        #expect(await eventually { !move.hasPendingState })
+        canvas.refreshOverlay()
+        #expect(canvas.overlay.content.snap == nil && showsMaskOutline() && !s.isFreeTransforming)
+        #expect(s.history.current.name == "Elsewhere")
     }
 
     // MARK: Delete

@@ -242,18 +242,25 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        discardIfStale(ctx, redraw: false)
-        // The layers are about to be elsewhere, so there is nothing to put handles on.
-        if submitted != nil { return [] }
-        if let transform { return transform.overlay(zoom: ctx.viewport.zoom) }
-        if let preview = move?.inkSelectionPreview { return [.rect(preview.cgRect, .dashed)] }
+        let stale = hasStaleState(ctx)
+        if stale {
+            // SwiftUI may be updating the canvas, and the options bar observes the box, so the box closes once that is
+            // over. The preview isn't observed and must not cover the newer document.
+            _ = ctx.setTransformPreview(nil)
+            Task { [weak self, weak ctx] in if let ctx { self?.discardIfStale(ctx) } }
+        } else {
+            // The layers are about to be elsewhere, so there is nothing to put handles on.
+            if submitted != nil { return [] }
+            if let transform { return transform.overlay(zoom: ctx.viewport.zoom) }
+            if let preview = move?.inkSelectionPreview { return [.rect(preview.cgRect, .dashed)] }
+        }
         guard ctx.document.colorMode != .cmyk, ctx.options.selection.showTransformControls else { return [] }
         if TransformLayers.selected(in: ctx.document).count == 1, let layer = ctx.document.activeLayer,
            case .text(let text, _) = layer.content, text.boxSize != nil,
            !layer.locks.contains(.position) {
             // Paragraph text shows its box: dragging a handle resizes the box and reflows the text.
             var items: [OverlayItem] = [.path(TextRenderer.framePath(of: text), .solid), .handles(TextBoxGeometry.handles(of: text))]
-            if boxResize != nil, let size = text.boxSize {
+            if !stale, boxResize != nil, let size = text.boxSize {
                 items.append(.label(geometryLabel(size), at: TextBoxGeometry.corners(of: text)[2]))
             }
             return items
@@ -368,15 +375,16 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     /// restored history or changed layers outside this tool, or a layer it edits is gone. Its previews
     /// start from that snapshot, so continuing would write the old document back over the newer one. The
     /// newer document stays as it is (no commit, no revert). O(1) plus a layer lookup per pending layer.
-    func discardIfStale(_ ctx: any ToolContext) { discardIfStale(ctx, redraw: true) }
-
-    private func discardIfStale(_ ctx: any ToolContext, redraw: Bool) {
-        guard hasPendingState else { return }
-        guard ctx.structureRevision != pendingRevision || pendingLayerIDs.contains(where: { ctx.document.layer($0) == nil })
-            || submitted.map({ $0.documentRevision != ctx.documentRevision }) == true
-        else { return }
+    func discardIfStale(_ ctx: any ToolContext) {
+        guard hasStaleState(ctx) else { return }
         clearPending(ctx)
-        if redraw { ctx.invalidateOverlay() }
+        ctx.invalidateOverlay()
+    }
+
+    func hasStaleState(_ ctx: any ToolContext) -> Bool {
+        hasPendingState && (ctx.structureRevision != pendingRevision
+            || pendingLayerIDs.contains { ctx.document.layer($0) == nil }
+            || submitted.map { $0.documentRevision != ctx.documentRevision } == true)
     }
 
     private func clearPending(_ ctx: any ToolContext) {
