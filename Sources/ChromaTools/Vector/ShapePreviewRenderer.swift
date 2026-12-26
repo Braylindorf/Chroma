@@ -15,6 +15,8 @@ final class ShapePreviewRenderer: Sendable {
 
     func isLive(_ generation: UInt64) -> Bool { worker.isLive(generation) }
     func cancel() { worker.cancel() }
+    @MainActor var hasPendingResult: Bool { worker.hasPendingResult }
+    @MainActor func finishLatest() { worker.finishLatest() }
 
     /// Queues `shape` for rendering. `deliver` runs on the main actor with the result, unless `cancel()` came first.
     func submit(_ shape: ShapeContent, colorSpace: CGColorSpace, format: PixelFormat,

@@ -18,6 +18,9 @@ final class VectorMockContext: ToolContext, TextEditingState {
     var messages: [String] = []
     var textEditingLayerID: LayerID?
     var invalidations = 0
+    var supportsDeferredBrushCommit = false
+    var onRevisionRead: (() -> Void)?
+    var structureRevision: Int { onRevisionRead?(); return 0 }
 
     init(size: IntSize = IntSize(width: 200, height: 200)) {
         document = Document(size: size)

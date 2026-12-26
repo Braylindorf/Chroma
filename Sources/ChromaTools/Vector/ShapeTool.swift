@@ -14,8 +14,10 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     private var lastBounds: IntRect?
     private var snapper: Snapper?
     public private(set) var snapFeedback: SnapFeedback?
-    /// Drag previews rasterize off the main thread; mouse-up renders the final shape synchronously.
     private let preview = ShapePreviewRenderer()
+    private var requested: ShapeContent?
+    private var requestRevision = 0
+    private var finishing = false
     /// The shape whose pixels the layer holds (the vector content runs ahead of it while a preview renders).
     private var renderedShape: ShapeContent?
     /// The context of the gesture, for delivering previews.
@@ -42,6 +44,7 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     // MARK: Events
 
     public func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        if hasPendingState { commitPending(ctx) }
         snapper = ctx.makeSnapper()
         snapFeedback = nil
         start = snap(e, ctx)
@@ -54,7 +57,7 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     }
 
     public func mouseDragged(_ e: ToolEvent, _ ctx: any ToolContext) {
-        guard start != nil else { return }
+        guard start != nil, !finishing else { return }
         current = snap(e, ctx)
         modifiers = e.modifiers
         snapFeedback = snapper?.feedback(forPoint: current)
@@ -62,15 +65,23 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     }
 
     public func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
-        guard start != nil else { return }
+        guard start != nil, !finishing else { return }
         current = snap(e, ctx)
         modifiers = e.modifiers
         update(ctx)
-        commitPending(ctx)
+        if let shape = requested, shape != renderedShape, ctx.supportsDeferredBrushCommit, preview.hasPendingResult,
+           let bounds = ShapeRenderer.inkBounds(of: shape), bounds.width * bounds.height > 65_536 {
+            finishing = true
+            snapper = nil
+            snapFeedback = nil
+            ctx.invalidateOverlay()
+        } else {
+            commitPending(ctx)
+        }
     }
 
     public func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
-        guard start != nil else { return }
+        guard start != nil, !finishing else { return }
         self.modifiers = modifiers
         update(ctx)
     }
@@ -81,23 +92,37 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
         return true
     }
 
+    public func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {
+        if finishing || includeInProgress { commitPending(ctx) }
+    }
+
     public func commitPending(_ ctx: any ToolContext) {
-        guard let start else { return }
-        if let id = layerID, ctx.document.layer(id) != nil {
-            // Dragged back to nothing: the layer still holds the last shape that had a size.
-            guard currentShape(from: start, ctx) != nil else { cancelPending(ctx); return }
-            renderFinal(id, ctx)
-            if let shape = ctx.document.layer(id)?.shapeContent, let color = shape.fill ?? shape.stroke {
-                ctx.commit("\(kindName) Tool", painting: .color(color))
-            } else {
-                ctx.commit("\(kindName) Tool")
-            }
+        guard start != nil else { return }
+        if finishing {
+            preview.finishLatest()
+            // If no delivery settled the release, finish the matching geometry below.
+            guard finishing else { return }
         }
+        guard let id = layerID, let shape = ctx.document.layer(id)?.shapeContent else { reset(ctx); return }
+        // After a collapse the layer still holds the last nonempty geometry.
+        guard requested != nil else { cancelPending(ctx); return }
+        guard shape == requested else { reset(ctx); return }
+        renderFinal(id, ctx)
+        finish(shape, ctx)
+    }
+
+    private func finish(_ shape: ShapeContent, _ ctx: any ToolContext) {
         reset(ctx)
+        if let color = shape.fill ?? shape.stroke {
+            ctx.commit("\(kindName) Tool", painting: .color(color))
+        } else {
+            ctx.commit("\(kindName) Tool")
+        }
     }
 
     public func cancelPending(_ ctx: any ToolContext) {
         guard start != nil else { return }
+        if finishing { commitPending(ctx); return }
         if let id = layerID {
             ctx.revert()
             // Changes recorded without history mid-drag (selecting a layer) fold the preview layer into the
@@ -111,7 +136,7 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     }
 
     public func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        guard let s = start, let shape = currentShape(from: s, ctx) else { return [] }
+        guard !finishing, let s = start, let shape = currentShape(from: s, ctx) else { return [] }
         var items: [OverlayItem] = [.path(ShapeRenderer.path(of: shape), .solid)]
         if id == .line {
             let a = shape.rect.origin, b = CGPoint(x: a.x + shape.rect.width, y: a.y + shape.rect.height)
@@ -129,6 +154,8 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
     private func reset(_ ctx: any ToolContext) {
         preview.cancel()
         start = nil
+        requested = nil
+        finishing = false
         layerID = nil
         lastBounds = nil
         renderedShape = nil
@@ -194,6 +221,7 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
             // Collapsed back to nothing: keep the layer but show nothing.
             if let id = layerID {
                 preview.cancel()
+                requested = nil
                 let raster = ctx.document.makeRaster()
                 ctx.document.updateLayer(id) { $0.content = .shape($0.shapeContent ?? Self.empty, rendered: raster) }
                 renderedShape = nil
@@ -203,7 +231,8 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
             return
         }
         if let id = layerID {
-            guard ctx.document.layer(id)?.shapeContent != shape else { return }
+            // Group disclosure can advance the revision without ending a live drag.
+            guard requested != shape || requestRevision != ctx.structureRevision else { return }
             ctx.document.updateLayer(id) { layer in
                 if case .shape(_, let raster) = layer.content { layer.content = .shape(shape, rendered: raster) }
             }
@@ -213,18 +242,29 @@ public final class ShapeTool: Tool, SnapFeedbackProviding {
             ctx.document.setActiveLayer(layer.id)
             layerID = layer.id
         }
-        preview.submit(shape, colorSpace: ctx.document.colorSpace, format: ctx.document.pixelFormat) { [weak self] in self?.deliver($0) }
+        requested = shape
+        requestRevision = ctx.structureRevision
+        preview.submit(shape, colorSpace: ctx.document.colorSpace, format: ctx.document.pixelFormat) { [weak self, requestRevision] in
+            self?.deliver($0, revision: requestRevision)
+        }
     }
 
     /// Puts a finished preview into the layer. The pointer may have moved on, so the pixels can be a little behind the
     /// shape until the last one lands.
-    private func deliver(_ result: ShapePreviewRenderer.Result) {
-        guard preview.isLive(result.generation), start != nil, let id = layerID, let ctx = gestureContext,
-              let shape = ctx.document.layer(id)?.shapeContent else { return }
+    private func deliver(_ result: ShapePreviewRenderer.Result, revision: Int) {
+        guard preview.isLive(result.generation), let ctx = gestureContext, let id = layerID, let shape = requested else { return }
+        guard revision == requestRevision, !finishing || result.shape == shape else { return }
+        guard ctx.structureRevision == revision, ctx.document.pixelFormat == result.raster.surface.format,
+              ctx.document.layer(id)?.shapeContent == shape else {
+            if finishing { reset(ctx) }
+            return
+        }
         ctx.document.updateLayer(id) { $0.content = .shape(shape, rendered: result.raster) }
         renderedShape = result.shape
-        if let dirty = lastBounds.union(result.bounds) { ctx.invalidate(dirty) }
+        let dirty = lastBounds.union(result.bounds)
         lastBounds = result.bounds
+        if finishing { finish(shape, ctx) }
+        if let dirty { ctx.invalidate(dirty) }
     }
 
     /// Renders the final shape now unless the last preview already shows it.

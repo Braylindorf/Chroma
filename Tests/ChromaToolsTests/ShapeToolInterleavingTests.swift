@@ -20,6 +20,49 @@ import Testing
         return r
     }
 
+    @Test(arguments: [false, true])
+    func rejectedPreviewCannotStrandRelease(replaced: Bool) async throws {
+        let ctx = VectorMockContext(size: IntSize(width: 640, height: 480))
+        ctx.supportsDeferredBrushCommit = true
+        let tool = ShapeTool(id: .rectangle)
+        var capturedRevision = false
+        ctx.onRevisionRead = { capturedRevision = true }
+        tool.mouseDown(event(20, 20), ctx)
+        tool.mouseDragged(event(420, 320), ctx)
+        try #require(capturedRevision)
+        let id = try #require(ctx.document.activeLayerID)
+        // Deliver the preview against a different format, then restore the format before release.
+        ctx.document.pixelFormat = .rgba16u
+        let (reads, signal) = AsyncStream<Void>.makeStream()
+        ctx.onRevisionRead = { signal.yield() }
+        for await _ in reads { break }
+        ctx.onRevisionRead = nil
+        ctx.document.pixelFormat = .rgba8
+        try #require(raster(ctx, id)?.surface.tiles.isEmpty == true)
+        if replaced {
+            ctx.document.updateLayer(id) { layer in
+                if case .shape(var shape, let pixels) = layer.content {
+                    shape.rect.origin.x += 1
+                    layer.content = .shape(shape, rendered: pixels)
+                }
+            }
+        }
+        tool.mouseUp(event(420, 320), ctx)
+        #expect(!tool.hasPendingState, "Release waited for a preview that was already discarded")
+        tool.commitPending(ctx)
+        #expect(!tool.hasPendingState)
+        #expect(ctx.commits.count == (replaced ? 0 : 1))
+        if replaced { #expect(ctx.document.layer(id)?.shapeContent?.rect.origin.x == 21) }
+        else { #expect(raster(ctx, id)?.opaqueBounds() == IntRect(x: 20, y: 20, width: 400, height: 300)) }
+
+        tool.mouseDown(event(30, 30), ctx)
+        tool.mouseDragged(event(70, 50), ctx)
+        tool.mouseUp(event(70, 50), ctx)
+        #expect(ctx.document.activeLayerID != id)
+        #expect(raster(ctx, ctx.document.activeLayerID)?.opaqueBounds() == IntRect(x: 30, y: 30, width: 40, height: 20))
+        #expect(ctx.commits.count == (replaced ? 1 : 2))
+    }
+
     /// The drag updates the shape's geometry immediately. Rendered pixels arrive from the worker.
     @Test func dragEventsDoNotRasterizeOnTheMainThread() async throws {
         let ctx = VectorMockContext(size: IntSize(width: 3000, height: 2000))

@@ -16,6 +16,8 @@ final class PreviewWorker<Output: Sendable>: @unchecked Sendable {
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var pending: Request?
+    @MainActor private var delivered: UInt64 = 0
+    private var ready: (@MainActor @Sendable () -> Void)?
     private var draining = false
     private var latest: UInt64 = 0
     private var cancelled: UInt64 = 0
@@ -25,11 +27,17 @@ final class PreviewWorker<Output: Sendable>: @unchecked Sendable {
     /// Whether nothing has been cancelled since this request. Results arrive in the order they were requested.
     func isLive(_ generation: UInt64) -> Bool { lock.withLock { generation > cancelled } }
 
+    /// A delivered preview can be rejected by the tool even though the worker has finished it.
+    @MainActor var hasPendingResult: Bool {
+        lock.withLock { latest > cancelled && latest > delivered }
+    }
+
     /// Queues `make`, replacing any request that hasn't started. `deliver` runs on the main actor with the result and
     /// the request's generation, unless `cancel()` came first.
     func submit(_ make: @escaping @Sendable () -> Output, deliver: @escaping @MainActor @Sendable (Output, UInt64) -> Void) {
         let start: Bool = lock.withLock {
             latest &+= 1
+            ready = nil
             pending = Request(generation: latest, make: make, deliver: deliver)
             let idle = !draining
             draining = true
@@ -45,7 +53,15 @@ final class PreviewWorker<Output: Sendable>: @unchecked Sendable {
             latest &+= 1
             cancelled = latest
             pending = nil
+            ready = nil
         }
+    }
+
+    /// A command needs the last request before the main queue can deliver it.
+    @MainActor func finishLatest() {
+        queue.sync {}
+        let delivery = lock.withLock { ready }
+        delivery?()
     }
 
     private func drain() {
@@ -56,9 +72,18 @@ final class PreviewWorker<Output: Sendable>: @unchecked Sendable {
             return next
         }) {
             let output = request.make()
-            guard isLive(request.generation) else { continue }
             let deliver = request.deliver, generation = request.generation
-            DispatchQueue.main.async { MainActor.assumeIsolated { deliver(output, generation) } }
+            let delivery: @MainActor @Sendable () -> Void = { [weak self] in
+                guard let self, generation > delivered, isLive(generation) else { return }
+                delivered = generation
+                lock.withLock { if generation == latest { ready = nil } }
+                deliver(output, generation)
+            }
+            guard lock.withLock({
+                if generation == latest { ready = delivery }
+                return generation > cancelled
+            }) else { continue }
+            DispatchQueue.main.async(execute: delivery)
         }
     }
 }
