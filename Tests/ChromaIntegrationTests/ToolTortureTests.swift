@@ -200,8 +200,9 @@ final class Interleaving {
     static let publishesInBackground: Set<ToolID> = [.brush, .pencil, .eraser, .cloneStamp, .spotHealing, .gradient,
                                                      .paintBucket, .blur, .sharpen, .smudge, .dodge, .burn, .sponge]
 
-    /// Tools whose released stroke commits before Redo if its result is ready by then, and is cancelled otherwise.
-    static let commitsWhenReady: Set<ToolID> = [.healingBrush, .patternStamp, .colorReplacement, .backgroundEraser, .redEye, .magicEraser]
+    /// Tools whose released edit commits before Redo if its result is ready by then, and is cancelled otherwise.
+    static let commitsWhenReady: Set<ToolID> = [.healingBrush, .patternStamp, .colorReplacement, .backgroundEraser, .redEye, .magicEraser,
+                                                .remove, .patch, .contentAwareMove]
 
     /// History names a tool records for its own gesture ("Brush Tool", "Rectangle Tool", "Type Layer"…).
     static func isToolStep(_ name: String, of tool: TortureTool) -> Bool {
