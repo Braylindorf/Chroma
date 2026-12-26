@@ -259,12 +259,15 @@ import Testing
     @Test func snapshotClicksAndRenamingGiveTheKeyboardBack() throws {
         let (s, top) = try paintedSession()
         s.takeSnapshot()
+        // Restoring the state the document is in would do nothing, so there would be nothing to wait for.
+        s.perform("After") { $0.layers[0].opacity = 0.75 }
         let (panel, canvas) = try hostBesideCanvas(s)
         defer { panel.close() }
         #expect(panel.wait { panel.window.firstResponder === canvas && panel.button("Snapshot 1") != nil })
         panel.click("Snapshot 1", count: 1)
-        // A single click waits for a second one before it restores.
-        for _ in 0..<40 { panel.settle() }
+        // A single click restores once no second one can follow, which takes as long as the system waits for one.
+        #expect(panel.wait { s.history.current.name == "Restore Snapshot 1" })
+        #expect(panel.window.firstResponder === canvas, "\(String(describing: panel.window.firstResponder))")
         let before = try #require(top())
         panel.key(.downArrow, throughApp: true)
         #expect(panel.wait { top() == before + 1 })
