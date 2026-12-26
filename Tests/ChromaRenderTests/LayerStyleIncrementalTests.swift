@@ -272,3 +272,41 @@ func layerStyleSoftShadowDabMatchesFreshViewport(backend: String, knockout: Bool
         #expect(actual == expected)
     }
 }
+
+@Test(arguments: [false, true])
+func layerStyleGroupGradientIgnoresChildrenWithNoVisibleFill(withClip: Bool) throws {
+    let square = PixelBuffer(width: 12, height: 12, fill: .white)
+    let left = Layer.pixels("Left", buffer: square, at: IntPoint(x: 4, y: 4))
+    let right = Layer.pixels("Right", buffer: square, at: IntPoint(x: 44, y: 4))
+    var tint = Layer(name: "Tint", content: .solidColor(.black))
+    tint.isClippingMask = true
+    let size = IntSize(width: 64, height: 20)
+    for child in [right, Layer.group("Nested", children: [right]), Layer(name: "Fill", content: .solidColor(.white))] {
+        var group = Layer.group("Gradient", children: withClip ? [left, child, tint] : [left, child])
+        group.style = LayerStyle()
+        group.style?.gradientOverlay = GradientOverlayEffect()
+        group.style?.gradientOverlay?.angle = 0
+        var doc = Document(size: size, layers: [group])
+        let compositor = Compositor()
+        let visible = try compositor.sample(doc, in: doc.bounds)
+        doc.updateLayer(child.id) { $0.fillOpacity = 0 }
+        let empty = try compositor.sample(doc, in: doc.bounds)
+        doc.updateLayer(child.id) { $0.fillOpacity = 1; $0.opacity = 0 }
+        let hidden = try Compositor().sample(doc, in: doc.bounds)
+        #expect(empty == hidden, "\(child.name)")
+        #expect(visible.pixel(12, 8) != hidden.pixel(12, 8))
+
+        doc.updateLayer(child.id) {
+            $0.opacity = 1
+            $0.fillOpacity = 0
+            $0.style = LayerStyle()
+            $0.style?.colorOverlay = ColorOverlayEffect()
+        }
+        let styled = try compositor.sample(doc, in: doc.bounds)
+        #expect(styled.pixel(48, 8).w > 0)
+        doc.updateLayer(child.id) { $0.fillOpacity = 1 }
+        let reference = try Compositor().sample(doc, in: doc.bounds)
+        #expect(styled.pixel(12, 8) == reference.pixel(12, 8))
+        #expect(styled.pixel(12, 8) != hidden.pixel(12, 8))
+    }
+}

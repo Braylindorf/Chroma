@@ -245,8 +245,11 @@ direction, and holds the effects in drawing order. Inside the layer that is, fro
 Gradient Overlay, Color Overlay, Satin, Inner Glow and Inner Shadow, as the Layer Style dialog lists them, then Bevel & Emboss and Stroke. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
 ancestor padding. The geometry cache includes mask revisions over the effect's sampling halo. The
 styled layer's opacity, Fill and blend mode apply after lookup. Inside a styled group, those same
-properties on children affect the group's cached pixels. During a
-mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
+properties on children affect the group's cached pixels. A group’s aligned gradient omits children
+with zero effective opacity. At zero Fill, a child with visible effects still contributes its bounds.
+A skipped clipping base also excludes its clips.
+
+During a mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
 without a backdrop checkpoint, it also shares that halo across viewport chunks. The separable blur
 dispatches only the area its next pass reads. Mask uploads read the crop directly from the live paint snapshot.
 A layer-aligned effect gradient uses the source bounds intersected with finite, zero-outside masks that

@@ -280,10 +280,14 @@ final class LayerStyleCache {
         var base: IntRect?
         for child in node.children {
             var childBounds: IntRect?
-            if child.isDrawn && (child.layer.opacity > 0 || !child.includesLayer) {
+            // Match CompositePass. Fill affects only the content of a styled child.
+            // A skipped base must still reset the clipping chain below.
+            let style = parameters[child.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
+            let opacity = child.layer.opacity * (style == nil ? child.layer.fillOpacity : 1)
+            if child.isDrawn && (!child.includesLayer || opacity > 0) {
                 childBounds = contentBounds(child, measured: &measured)
                 if child.includesLayer {
-                    if let style = parameters[child.layer.id], !style.effects.isEmpty {
+                    if let style {
                         childBounds = maskedBounds(childBounds, of: child, shaping: true)
                         let extent = LayerStyleParameters.extent(style.style)
                         childBounds = childBounds?.insetBy(dx: -extent, dy: -extent)
