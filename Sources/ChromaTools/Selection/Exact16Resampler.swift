@@ -9,7 +9,7 @@ extension ImageResampler {
                             interpolation: Interpolation, area: Bool, clip: IntRect?, sourcePlane: CGPath?,
                             limits: ResampleLimits, shouldContinue: () -> Bool) -> RasterContent? {
         if mapping.isPixelPermutation,
-           let moved = raster.clippingExact16(to: source).permutingExact16(mapping) {
+           let moved = raster.clippingExact16(to: source).permuting(mapping) {
             return clip.map { moved.clippingExact16(to: $0) } ?? moved
         }
 

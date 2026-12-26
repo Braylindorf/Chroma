@@ -41,17 +41,23 @@ public final class CMYKTileStorage: @unchecked Sendable {
     public let format: CMYKFormat
     package let address: UnsafeMutableRawPointer
 
-    fileprivate init(_ format: CMYKFormat, copying source: CMYKTileStorage? = nil) {
+    fileprivate init(_ format: CMYKFormat, writtenBy write: (UnsafeMutableRawPointer) -> Void) {
         self.format = format
         var allocation: UnsafeMutableRawPointer?
         guard posix_memalign(&allocation, TileStorage.alignment, format.byteCount) == 0, let allocation else {
             fatalError("Could not allocate a CMYK tile")
         }
         address = allocation
-        if let source {
-            memcpy(address, source.address, format.byteCount)
-        } else {
-            memset(address, 0, format.byteCount)
+        write(address)
+    }
+
+    fileprivate convenience init(_ format: CMYKFormat, copying source: CMYKTileStorage? = nil) {
+        self.init(format) { address in
+            if let source {
+                memcpy(address, source.address, format.byteCount)
+            } else {
+                memset(address, 0, format.byteCount)
+            }
         }
     }
 
@@ -102,6 +108,19 @@ public struct CMYKTile: Sendable {
         let alpha = UnsafeMutableRawBufferPointer(start: storage.address + format.alphaOffset,
                                                   count: format.byteCount - format.alphaOffset)
         return try body(ink, alpha)
+    }
+
+    /// The same samples in other places. `copy` writes one plane at a time, given its bytes per pixel.
+    func rearranged(by copy: (UnsafeRawPointer, UnsafeMutableRawPointer, Int) -> Void) -> CMYKTile {
+        let clear = format == .cmyk8 ? Self.clear8 : Self.clear16
+        guard storage !== clear else { return self }
+        var result = self
+        result.storage = CMYKTileStorage(format) { output in
+            copy(storage.address, output, 4 * format.sampleBytes)
+            copy(storage.address + format.alphaOffset, output + format.alphaOffset, format.sampleBytes)
+        }
+        result.version = Revision.next()
+        return result
     }
 
     /// Hidden ink counts as a stored sample.

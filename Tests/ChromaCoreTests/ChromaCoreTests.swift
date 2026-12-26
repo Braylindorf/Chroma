@@ -33,6 +33,52 @@ import Testing
         #expect(a.tiles[TileCoord(x: 1, y: 0)]!.version == snapshot.tiles[TileCoord(x: 1, y: 0)]!.version)
     }
 
+    /// The search for the edges skips columns that can't widen what it found, and still finds a pixel in any of them.
+    @Test(arguments: PixelFormat.allCases)
+    func contentBoundsHoldPixelsInAnyOrder(format: PixelFormat) {
+        let points: [[IntPoint]] = [
+            [IntPoint(x: 0, y: 0)], [IntPoint(x: 255, y: 255)], [IntPoint(x: 128, y: 7)],
+            [IntPoint(x: 100, y: 3), IntPoint(x: 20, y: 90), IntPoint(x: 230, y: 91), IntPoint(x: 101, y: 200)],
+            [IntPoint(x: 255, y: 0), IntPoint(x: 0, y: 128)], [IntPoint(x: 254, y: 40), IntPoint(x: 1, y: 40)],
+        ]
+        for set in points {
+            var surface = TiledSurface(format: format)
+            for point in set { surface.fill(premultiplied: SIMD4(0.25, 0, 0, 0.5), in: IntRect(x: point.x, y: point.y, width: 1, height: 1)) }
+            let x = set.map(\.x), y = set.map(\.y)
+            let expected = IntRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()! + 1, height: y.max()! - y.min()! + 1)
+            #expect(surface.contentBounds() == expected)
+        }
+    }
+
+    /// Zero alpha is empty whatever its color or sign, and an alpha that isn't a number is something.
+    @Test func contentBoundsGoByStoredAlpha() {
+        func bounds(_ format: PixelFormat, _ pixel: [UInt8], alone: Bool) -> IntRect? {
+            var surface = TiledSurface(format: format)
+            if !alone { surface.fill(premultiplied: SIMD4(0.5, 0, 0, 1), in: IntRect(x: 90, y: 80, width: 2, height: 3)) }
+            _ = surface.editTileBytes(at: TileCoord(x: 0, y: 0)) { tile in
+                for index in [5 * Tile.size + 7, 200 * Tile.size + 240] {
+                    pixel.withUnsafeBytes { (tile + index * pixel.count).copyMemory(from: $0.baseAddress!, byteCount: pixel.count) }
+                }
+                return true
+            }
+            return surface.contentBounds()
+        }
+        func half(_ r: Float16, _ a: Float16) -> [UInt8] { withUnsafeBytes(of: SIMD4(r, 0, 0, a)) { Array($0) } }
+        func float(_ r: Float, _ a: Float) -> [UInt8] { withUnsafeBytes(of: SIMD4(r, 0, 0, a)) { Array($0) } }
+        let empty: [(PixelFormat, [UInt8])] = [
+            (.rgba8, [200, 100, 50, 0]), (.rgba16u, [9, 9, 8, 8, 7, 7, 0, 0]),
+            (.rgba16f, half(0.5, 0)), (.rgba16f, half(0, -0.0)), (.rgba16f, half(0.5, -0.0)),
+            (.rgba32f, float(0.5, 0)), (.rgba32f, float(0, -0.0)), (.rgba32f, float(0.5, -0.0)),
+        ]
+        for (format, pixel) in empty {
+            #expect(bounds(format, pixel, alone: true) == nil, "\(format) \(pixel)")
+            #expect(bounds(format, pixel, alone: false) == IntRect(x: 90, y: 80, width: 2, height: 3), "\(format) \(pixel)")
+        }
+        for (format, pixel) in [(PixelFormat.rgba16f, half(0, .nan)), (.rgba32f, float(0, .nan))] {
+            #expect(bounds(format, pixel, alone: false) == IntRect(x: 7, y: 5, width: 234, height: 196), "\(format)")
+        }
+    }
+
     @Test func contentBoundsIsTight() {
         var s = TiledSurface()
         s.write(PixelBuffer(width: 3, height: 2, fill: .black), at: IntPoint(x: 260, y: 5))

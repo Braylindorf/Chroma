@@ -111,33 +111,30 @@ public struct Tile: Sendable {
             let clear = includingHiddenColor ? bits == 0 : isFullyTransparent
             return clear ? nil : IntRect(size: IntSize(width: Tile.size, height: Tile.size))
         }
-        if format == .rgba16u { return exact16Bounds(includingHiddenColor: includingHiddenColor) }
-        var x0 = Int.max, y0 = Int.max, x1 = Int.min, y1 = Int.min
-        let bpp = format.bytesPerPixel
-        for y in 0..<Tile.size {
-            for x in 0..<Tile.size {
-                let off = (y * Tile.size + x) * bpp
-                let nonzero: Bool = switch format {
-                case .rgba8: storage.baseAddress.load(fromByteOffset: off + 3, as: UInt8.self) != 0
-                case .rgba16u:
-                    includingHiddenColor ? storage.baseAddress.load(fromByteOffset: off, as: UInt64.self) != 0
-                                         : storage.baseAddress.load(fromByteOffset: off + 6, as: UInt16.self) != 0
-                case .rgba16f: storage.baseAddress.load(fromByteOffset: off + 6, as: Float16.self) != 0
-                case .rgba32f: storage.baseAddress.load(fromByteOffset: off + 12, as: Float.self) != 0
-                }
-                if nonzero { x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) }
-            }
+        let base = storage.baseAddress
+        switch format {
+        case .rgba8:
+            let pixels = base.assumingMemoryBound(to: UInt32.self)
+            return Self.bounds { pixels[$0] & 0xFF00_0000 != 0 }
+        case .rgba16u:
+            let mask = includingHiddenColor ? UInt64.max : 0xFFFF_0000_0000_0000
+            let pixels = base.assumingMemoryBound(to: UInt64.self)
+            return Self.bounds { pixels[$0] & mask != 0 }
+        case .rgba16f:
+            let samples = base.assumingMemoryBound(to: Float16.self)
+            return Self.bounds { samples[$0 * 4 + 3] != 0 }
+        case .rgba32f:
+            let samples = base.assumingMemoryBound(to: Float.self)
+            return Self.bounds { samples[$0 * 4 + 3] != 0 }
         }
-        return x1 < x0 ? nil : IntRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
     }
 
-    private func exact16Bounds(includingHiddenColor: Bool) -> IntRect? {
-        let mask = includingHiddenColor ? UInt64.max : 0xFFFF_0000_0000_0000
+    /// Tight bounds of the pixels that `isSet` accepts, given their index in the tile.
+    @inline(__always)
+    private static func bounds(_ isSet: (Int) -> Bool) -> IntRect? {
         let side = Tile.size
-        let pixels = storage.baseAddress.assumingMemoryBound(to: UInt64.self)
         func hasSamples(in y: Int) -> Bool {
-            let row = pixels + y * side
-            for x in 0..<side where row[x] & mask != 0 { return true }
+            for x in 0..<side where isSet(y * side + x) { return true }
             return false
         }
         guard let top = (0..<side).first(where: { hasSamples(in: $0) }),
@@ -146,12 +143,12 @@ public struct Tile: Sendable {
         var left = side
         var right = -1
         for y in top...bottom {
-            let row = pixels + y * side
-            for x in 0..<left where row[x] & mask != 0 {
+            let row = y * side
+            for x in 0..<left where isSet(row + x) {
                 left = x
                 break
             }
-            for x in ((right + 1)..<side).reversed() where row[x] & mask != 0 {
+            for x in ((right + 1)..<side).reversed() where isSet(row + x) {
                 right = x
                 break
             }
@@ -185,6 +182,18 @@ public struct Tile: Sendable {
         storage = TileStorage.interned(storage)
         version = Revision.next()
         return true
+    }
+
+    /// The same pixels in other places, written by `copy` from these bytes to new ones.
+    fileprivate func rearranged(by copy: (UnsafeRawPointer, UnsafeMutableRawPointer) -> Void) -> Tile {
+        guard storage.uniformBits == nil else { return self }
+        let output = TileStorage(format: format, zeroed: false)
+        copy(storage.baseAddress, output.baseAddress)
+        guard memcmp(output.baseAddress, storage.baseAddress, storage.byteCount) != 0 else { return self }
+        var result = self
+        result.storage = output
+        result.version = Revision.next()
+        return result
     }
 
     /// This tile converted to `format` (same pixels, modulo quantization).
@@ -520,34 +529,19 @@ public struct TiledSurface: Sendable {
         }
     }
 
+    /// The tile grid with every tile at `coord` moved to `target`, and its pixels rearranged by `copy` into a tile of its own.
+    /// Uniform tiles stay shared, and so does a tile whose pixels land where they were.
+    package func rearrangingTiles(to target: (TileCoord) -> TileCoord,
+                                  _ copy: @escaping @Sendable (UnsafeRawPointer, UnsafeMutableRawPointer) -> Void) -> TiledSurface {
+        let moved = mapTiles(to: format) { $0.rearranged(by: copy) }
+        var out = moved
+        out.tiles = Dictionary(uniqueKeysWithValues: moved.tiles.map { (target($0.key), $0.value) })
+        return out
+    }
+
     private func mapTiles(to format: PixelFormat, _ transform: @escaping @Sendable (Tile) -> Tile) -> TiledSurface {
-        var indices: [ObjectIdentifier: Int] = [:]
-        var unique: [Tile] = []
-        for tile in tiles.values {
-            let identity = ObjectIdentifier(tile.storage)
-            if indices[identity] == nil {
-                indices[identity] = unique.count
-                unique.append(tile)
-            }
-        }
-        let sources = unique
-        let lanes = min(ProcessInfo.processInfo.activeProcessorCount, max(1, sources.count / 4))
-        let converted: [Tile]
-        if lanes == 1 {
-            converted = sources.map(transform)
-        } else {
-            converted = [Tile](unsafeUninitializedCapacity: sources.count) { buffer, initialized in
-                nonisolated(unsafe) let output = buffer.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: lanes) { lane in
-                    for i in stride(from: lane, to: sources.count, by: lanes) {
-                        (output + i).initialize(to: transform(sources[i]))
-                    }
-                }
-                initialized = sources.count
-            }
-        }
         var out = TiledSurface(format: format)
-        out.tiles = tiles.mapValues { converted[indices[ObjectIdentifier($0.storage)]!] }
+        out.tiles = tiles.mappingEachStorage({ $0.storage }, transform)
         if !out.tiles.isEmpty { out.storageRevision = Revision.next() }
         return out
     }
@@ -669,5 +663,37 @@ private struct TileByteEdit {
     mutating func run(_ edit: (TileCoord, UnsafeMutableRawPointer) -> Bool) {
         let coord = self.coord
         changed = tile.editBytes { edit(coord, $0) }
+    }
+}
+
+extension Dictionary where Key == TileCoord, Value: Sendable {
+    /// Transforms each distinct storage once, across cores, so tiles that shared one still do.
+    func mappingEachStorage(_ storage: (Value) -> AnyObject, _ transform: @escaping @Sendable (Value) -> Value) -> Self {
+        var indices: [ObjectIdentifier: Int] = [:]
+        var unique: [Value] = []
+        for tile in values {
+            let identity = ObjectIdentifier(storage(tile))
+            if indices[identity] == nil {
+                indices[identity] = unique.count
+                unique.append(tile)
+            }
+        }
+        let sources = unique
+        let lanes = Swift.min(ProcessInfo.processInfo.activeProcessorCount, Swift.max(1, sources.count / 4))
+        let transformed: [Value]
+        if lanes == 1 {
+            transformed = sources.map(transform)
+        } else {
+            transformed = [Value](unsafeUninitializedCapacity: sources.count) { buffer, initialized in
+                nonisolated(unsafe) let output = buffer.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: lanes) { lane in
+                    for i in stride(from: lane, to: sources.count, by: lanes) {
+                        (output + i).initialize(to: transform(sources[i]))
+                    }
+                }
+                initialized = sources.count
+            }
+        }
+        return mapValues { transformed[indices[ObjectIdentifier(storage($0))]!] }
     }
 }

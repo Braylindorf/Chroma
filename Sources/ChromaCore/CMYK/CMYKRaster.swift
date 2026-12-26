@@ -27,6 +27,16 @@ public struct CMYKRaster: Sendable {
         revision = Revision.next()
     }
 
+    /// The tile grid with every tile at `coord` moved to `target`, and the samples of each plane rearranged by `copy`.
+    package func rearrangingTiles(to target: (TileCoord) -> TileCoord,
+                                  _ copy: @escaping @Sendable (UnsafeRawPointer, UnsafeMutableRawPointer, Int) -> Void) -> CMYKRaster {
+        let moved = tiles.mappingEachStorage({ $0.storage }) { $0.rearranged(by: copy) }
+        var out = self
+        out.tiles = Dictionary(uniqueKeysWithValues: moved.map { (target($0.key), $0.value) })
+        out.revision = Revision.next()
+        return out
+    }
+
     /// Edits only intersecting tiles. The callback receives document coordinates and exact native codes.
     public mutating func edit(_ rect: IntRect, _ body: (IntPoint, CMYKSample) -> CMYKSample) {
         guard !rect.isEmpty else { return }

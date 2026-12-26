@@ -319,6 +319,53 @@ import Testing
         #expect(s.history.entries.count == 4)
     }
 
+    /// The layer is centered on the canvas, so the box and the canvas have the same middle.
+    @Test(arguments: PixelFormat.allCases, [false, true])
+    func aFlipFromTheMenuStoresWhatTheBoxStores(format: PixelFormat, horizontal: Bool) throws {
+        let rect = IntRect(x: 22, y: 18, width: 76, height: 64)
+        var raster = RasterContent(format: format, at: IntPoint(x: -9, y: 5))
+        let bytes = format.bytesPerPixel
+        _ = raster.surface.editTileBytes(at: TileCoord(x: 0, y: 0)) { output in
+            for y in rect.minY..<rect.maxY {
+                for x in rect.minX..<rect.maxX {
+                    let i = (y - raster.offset.y) * Tile.size + x - raster.offset.x
+                    let v = Float((x &* 7 &+ y &* 13) % 64 + 1) / 64
+                    PixelConversion.write(SIMD4(v * 0.5, v * 0.25, 0, v), to: output, at: i, format: format)
+                }
+            }
+            // Color under zero alpha, inside the picture and at two opposite corners, as exact 16-bit bounds count it.
+            for index in [40 * Tile.size + 60, 2 * Tile.size + 3, 87 * Tile.size + 134] {
+                (output + index * bytes).storeBytes(of: 0x21, as: UInt8.self)
+                for n in 1..<bytes { (output + index * bytes + n).storeBytes(of: 0, as: UInt8.self) }
+            }
+            return true
+        }
+        let layer = Layer(name: "Centered", content: .pixels(raster))
+        func made(_ flip: (EditorSession) -> Void) throws -> RasterContent {
+            var doc = Document(size: size, pixelFormat: format, layers: [layer])
+            doc.setActiveLayer(layer.id)
+            let s = session(doc)
+            flip(s)
+            #expect(s.history.entries.count == 2)
+            return try #require(s.document.layer(layer.id)?.raster)
+        }
+        let menu = try made { $0.flipActiveLayer(horizontal: horizontal) }
+        let box = try made { s in
+            s.options.selection.linksTransformSize = false
+            s.beginLayerTransform()
+            guard let box = SelectionTools.transformReadout(s)?.box else { return }
+            SelectionTools.enterTransformNumber(-100, for: horizontal ? .width : .height, box: box, in: s)
+            _ = s.activeTool.keyDown(.return, modifiers: [], s)
+        }
+        checkRaster(menu, box)
+        let hidden = menu.surface.tiles.values.reduce(0) { sum, tile in
+            sum + tile.withUnsafeBytes { data in
+                stride(from: 0, to: data.count, by: bytes).count { data[$0] == 0x21 && data[($0 + 1)..<($0 + bytes)].allSatisfy { $0 == 0 } }
+            }
+        }
+        #expect(hidden == 3, "color under zero alpha comes along")
+    }
+
     private func checkRaster(_ lhs: RasterContent, _ rhs: RasterContent) {
         #expect(lhs.offset == rhs.offset)
         #expect(lhs.surface.format == rhs.surface.format)

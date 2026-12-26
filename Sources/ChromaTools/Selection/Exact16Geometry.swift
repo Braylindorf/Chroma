@@ -2,52 +2,6 @@ import ChromaCore
 import CoreGraphics
 
 extension RasterContent {
-    /// Maps the tile grid along with the pixels. Each destination tile comes from one source tile.
-    func permutingExact16(_ mapping: ImageMapping) -> RasterContent? {
-        guard mapping.isPixelPermutation, let affine = mapping.affine else { return nil }
-        if let delta = mapping.integerTranslation {
-            var result = self
-            result.offset = offset + delta
-            return result
-        }
-        let side = Tile.size
-        guard let grid = mapping.bounds(of: IntRect(origin: offset, size: IntSize(width: side, height: side)))
-        else { return nil }
-        var result = RasterContent(format: .rgba16u, at: grid.origin)
-        result.declaredExtent = declaredExtent.flatMap {
-            mapping.bounds(of: $0.offset(by: offset))?.offset(by: .zero - grid.origin)
-        }
-        let a = Int(affine.a.rounded()), b = Int(affine.b.rounded())
-        let c = Int(affine.c.rounded()), d = Int(affine.d.rounded())
-        let tx = a < 0 || c < 0 ? side - 1 : 0
-        let ty = b < 0 || d < 0 ? side - 1 : 0
-        for (coord, tile) in surface.tiles {
-            let target = TileCoord(x: a * coord.x + c * coord.y, y: b * coord.x + d * coord.y)
-            if tile.uniformPixelBits != nil {
-                result.surface.setTile(tile, at: target)
-                continue
-            }
-            tile.withUnsafeBytes { bytes in
-                let source = bytes.bindMemory(to: UInt64.self)
-                _ = result.surface.editTileBytes(at: target) { bytes in
-                    let output = bytes.assumingMemoryBound(to: UInt64.self)
-                    var differs = false
-                    for y in 0..<side {
-                        for x in 0..<side {
-                            let index = (b * x + d * y + ty) * side + a * x + c * y + tx
-                            let word = source[y * side + x]
-                            output[index] = word
-                            differs = differs || word != source[index]
-                        }
-                    }
-                    return differs
-                }
-            }
-            if result.surface.tiles[target] == nil { result.surface.setTile(tile, at: target) }
-        }
-        return result
-    }
-
     /// Hard selection moves are raw replacement, including transparent samples and empty pixels.
     func movingExact16(_ selection: Selection, by delta: IntPoint) -> RasterContent {
         guard delta != .zero, let from = selection.bounds else { return self }

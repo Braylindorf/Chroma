@@ -431,7 +431,7 @@ public enum ImageOps {
                 out.updateLayer(id) {
                     let oldGradientBounds = gradientBounds($0, in: doc.bounds)
                     mapped = mapLayer(&$0, mapping: mapping, interpolation: .nearestNeighbor, area: false,
-                                      colorSpace: colorSpace, format: doc.pixelFormat, linkedMasksOnly: true)
+                                      colorSpace: colorSpace, format: doc.pixelFormat, linkedMasksOnly: true, movesStoredPixels: true)
                     mapGradient(&$0, from: oldGradientBounds, newCanvas: doc.bounds,
                                 by: mapping.affine ?? .identity)
                 }
@@ -639,15 +639,18 @@ public enum ImageOps {
             || Double(output.width) * Double(output.height) <= (mask.is16Bit ? 67_108_864 : 1_073_741_824)
     }
 
+    /// `movesStoredPixels`: a mapping onto whole pixels moves their bytes, color under zero alpha included. Otherwise only
+    /// exact 16-bit pixels move that way. Pixels that also change format are always sampled.
     @discardableResult
     private static func mapLayer(_ layer: inout Layer, mapping: ImageMapping, interpolation: Interpolation, area: Bool,
                                  colorSpace: CGColorSpace, format: PixelFormat, scale: CGSize? = nil,
-                                 linkedMasksOnly: Bool = false, linkedPatternOnly: Bool = false) -> Bool {
+                                 linkedMasksOnly: Bool = false, linkedPatternOnly: Bool = false,
+                                 movesStoredPixels: Bool = false) -> Bool {
         if !linkedMasksOnly || layer.mask?.isLinked == true, !canMapMask(layer.mask, mapping: mapping) { return false }
         var mappedRaster = true
         layer.withPixels { raster in
             if raster.surface.format == .rgba16u {
-                if let mapped = raster.permutingExact16(mapping) {
+                if let mapped = raster.permuting(mapping) {
                     raster = mapped
                 } else if let source = raster.planeBounds() {
                     if let mapped = ImageResampler.raster(raster, source: source, mapping: mapping,
@@ -658,6 +661,10 @@ public enum ImageOps {
             }
             let format = format == .rgba16u ? raster.surface.format : format
             guard let source = raster.surface.allocatedBounds?.offset(by: raster.offset) else { return }
+            if movesStoredPixels, raster.surface.format == format, let moved = raster.permuting(mapping) {
+                raster = moved
+                return
+            }
             guard let result = ImageResampler.raster(raster, source: source, mapping: mapping,
                                                      interpolation: interpolation, area: area, format: format)
             else { mappedRaster = false; return }

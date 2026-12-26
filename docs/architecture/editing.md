@@ -50,7 +50,7 @@ or target raster’s format.
 - Eraser, Clear and Apply Layer Mask write only alpha, preserving the straight color even when
   alpha becomes zero. Paint through a transparency lock edits color with the original alpha
   and skips completely transparent pixels.
-- `Exact16Geometry` permutes whole pixels for flips and canvas quarter turns and uses the original
+- `PixelPermutation` moves whole pixels for flips and canvas quarter turns, and `Exact16Geometry` uses the original
   tile grid for crop and integral translation. Nondestructive crop and Canvas Size keep
   off-canvas samples. Canvas Size translates masks without resampling and composites any
   extension fill beneath the existing Background pixels in Float32. The fill agrees with
@@ -734,15 +734,18 @@ number that is still being typed, and the tool takes it in before the box is dra
 reaches another box or goes in twice. Return in a field enters the number and leaves the box open, and Escape there only
 puts the old number back.
 
-Canvas-centered flips and exact turns use the same layer set. A 90° or 180° turn rotates the open quad
-or applies one undoable turn about the set's current bounds. `LayerTurn` anchors mixed-parity bounds
-on the same integer center. `PixelPermutation` reindexes native RGBA and CMYK samples, selected
-coverage and linked masks. Hard marquee selections lift their selected samples and advance the
-selection, leaving the linked mask in place. The floating samples composite over uncovered pixels
-in RGBA8, RGBA16F and RGBA32F. Hard selections replace native word and ink samples in RGBA16U and
-CMYK. Feathered RGB, Gray and Lab selections use the floating selection's coverage. Native CMYK
-supports discrete turns with whole-layer or hard selection targets. Text and shapes retain their
-editable geometry.
+Canvas-centered flips and exact turns use the same layer set. A 90° or 180° turn rotates the open quad or applies one
+undoable turn about the set's current bounds. `LayerTurn` anchors mixed-parity bounds on the same integer center.
+`PixelPermutation` reindexes native RGBA and CMYK samples, selected coverage and linked masks. It turns the tile grid
+along with the pixels, so each tile of a whole layer comes from one other tile. Every core copies tiles, or bands of a
+mask: whole rows where rows stay rows, and small blocks that stay in the cache for a quarter turn. Tiles that share
+their pixels are copied once and still share them. Flip Horizontal and Flip Vertical move stored pixels the same way,
+color under zero alpha included, as a size of −100% in a box does. Only pixels that the flip has to convert to the
+document's format are sampled. Hard marquee selections lift their selected samples and advance the selection, leaving
+the linked mask in place. The floating samples composite over uncovered pixels in RGBA8, RGBA16F and RGBA32F. Hard
+selections replace native word and ink samples in RGBA16U and CMYK. Feathered RGB, Gray and Lab selections use the
+floating selection's coverage. Native CMYK supports discrete turns with whole-layer or hard selection targets. Text and
+shapes retain their editable geometry.
 
 Again (⇧⌘T) applies the session's last committed transform to the current layer set around its shared
 bounds. `TransformRepeat` keeps affine scale and rotation and the document-pixel center offset, or
