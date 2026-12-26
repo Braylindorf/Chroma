@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import Testing
 
 /// AppKit stops the main run loop whenever an event is posted, so that an app's event loop can take the event. The test
@@ -6,18 +7,36 @@ import Testing
 /// still running. Working with real sheets and windows can post events, depending on the Mac.
 @MainActor enum MainRunLoop {
     private static let running: Void = {
-        // Outside the main queue, which a nested run loop would leave blocked. A stop now ends only the inner run.
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
-            while true { CFRunLoopRun() }
-        }
+        // A stop now ends only the inner run.
+        performOutsideTests { while true { CFRunLoopRun() } }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }()
+
+    /// Runs `body` on the main run loop, but outside the main queue, which a nested run loop would leave blocked. A test
+    /// that runs the loop itself can reach the block first. It has to get control back, so `body` waits until after it.
+    nonisolated fileprivate static func performOutsideTests(_ body: @escaping @Sendable () -> Void) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            let isInsideTest = withUnsafeCurrentTask { $0 != nil }
+            if isInsideTest { performOutsideTests(body) } else { body() }
+        }
+    }
 
     /// Keeps the tests in this process running after a posted event. Call it before showing sheets on a window.
     static func keepRunning() { running }
 }
 
 @MainActor @Suite struct MainRunLoopTests {
+    private func spin() { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+
+    /// An endless `body` would never give the test that spins the loop control back.
+    @Test func aTestThatRunsTheLoopIsLeftFirst() async throws {
+        let ran = Mutex(false)
+        MainRunLoop.performOutsideTests { ran.withLock { $0 = true } }
+        spin()
+        #expect(!ran.withLock { $0 })
+        #expect(await eventually { ran.withLock { $0 } })
+    }
+
     /// Without `keepRunning` the process ends here, and the run has no summary.
     @Test func aPostedEventLeavesTheTestsRunning() async throws {
         MainRunLoop.keepRunning()
