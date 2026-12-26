@@ -53,7 +53,7 @@ struct FreeTransformToggle: View {
         OptionToggle(title: "Free Transform", isOn: Binding(
             get: { transforming },
             set: { on in
-                if on { session.beginLayerTransform() } else { session.endPendingToolEdits() }
+                if on { session.beginLayerTransform() } else { _ = session.activeTool.keyDown(.return, modifiers: [], session) }
             }
         ), help: transforming ? "Apply the transform (Return); Esc cancels it" : "Scale, rotate and skew selected layers (⌘T)")
         .disabled(because: session.layerTransformReason())

@@ -93,14 +93,18 @@ struct TransformCommit: Sendable {
     let preferPermutation: Bool
     let selection: Selection?
 
+    /// `exact`: committing the document has no colors left to bring into its mode.
     typealias Outcome = Result<(document: Document, exact: Bool), TransformRefusal>
 
     func finish() -> Outcome {
         TransformWorker.finish(layerCount: members.count) { apply() } ?? .failure(.rasterOrMaskLimit)
     }
 
-    private func apply() -> Outcome {
-        if let surface { return bend(by: surface) }
+    /// `shouldContinue` is asked before each member and between the blocks of its pixels. Text, shapes, masks and a lifted
+    /// selection are finished once begun. The outcome of a commit that was told to stop means nothing.
+    fileprivate func apply(shouldContinue: () -> Bool = { true }) -> Outcome {
+        guard shouldContinue() else { return .failure(.rasterOrMaskLimit) }
+        if let surface { return bend(by: surface, shouldContinue: shouldContinue) }
         var document = base
         if preferPermutation, let permutation = PixelPermutation(mapping), selection?.isHardEdged != false {
             for member in members {
@@ -120,6 +124,7 @@ struct TransformCommit: Sendable {
             return .failure(refusal)
         }
         for member in members {
+            guard shouldContinue() else { return .failure(.rasterOrMaskLimit) }
             var refusal: TransformRefusal?
             document.updateLayer(member.id) { layer in
                 if let affine, !layer.mapPatternOverlay(by: affine, linkedOnly: true) {
@@ -146,7 +151,8 @@ struct TransformCommit: Sendable {
                 } else if !member.bounds.isEmpty {
                     layer.withPixels { raster in
                         guard let mapped = ImageResampler.raster(raster, source: member.bounds, mapping: mapping,
-                                                                 interpolation: interpolation, format: format(for: raster))
+                                                                 interpolation: interpolation, format: format(for: raster),
+                                                                 shouldContinue: shouldContinue)
                         else { refusal = .rasterOrMaskLimit; return }
                         raster = mapped
                     }
@@ -165,13 +171,14 @@ struct TransformCommit: Sendable {
         return .success((document, false))
     }
 
-    private func bend(by surface: WarpSurface) -> Outcome {
+    private func bend(by surface: WarpSurface, shouldContinue: () -> Bool) -> Outcome {
         var document = base
         if let lifted {
             lifted.bend(in: &document, by: surface, interpolation: interpolation)
             return .success((document, false))
         }
         for member in members {
+            guard shouldContinue() else { return .failure(.rasterOrMaskLimit) }
             var refusal: TransformRefusal?
             document.updateLayer(member.id) { layer in
                 if case .shape(let shape, _) = layer.content {
@@ -189,7 +196,8 @@ struct TransformCommit: Sendable {
                 } else if !member.bounds.isEmpty {
                     layer.withPixels { raster in
                         guard let bent = WarpResampler.raster(raster, source: member.bounds, surface: surface,
-                                                              interpolation: interpolation, format: format(for: raster))
+                                                              interpolation: interpolation, format: format(for: raster),
+                                                              shouldContinue: shouldContinue)
                         else { refusal = .rasterOrMaskLimit; return }
                         raster = bent
                     }
@@ -212,15 +220,18 @@ struct TransformCommit: Sendable {
                                     maximumArea: max(67_108_864, base.size.area * 4))
     }
 
-    private func format(for raster: RasterContent) -> PixelFormat {
-        raster.surface.format == .rgba16u || base.pixelFormat == .rgba16u ? raster.surface.format : base.pixelFormat
+    private func format(for raster: RasterContent) -> PixelFormat { Self.format(for: raster, in: base) }
+
+    /// The format a resampled raster is stored in.
+    static func format(for raster: RasterContent, in document: Document) -> PixelFormat {
+        raster.surface.format == .rgba16u || document.pixelFormat == .rgba16u ? raster.surface.format : document.pixelFormat
     }
 }
 
 // Commands consume the finished edit before taking their own snapshot. Large sets run
 // on one worker in order to keep resampler scratch bounded to one member at a time.
 enum TransformWorker {
-    private static let queue = DispatchQueue(label: "Chroma layer transform", qos: .userInitiated)
+    static let queue = DispatchQueue(label: "Chroma layer transform", qos: .userInitiated)
 
     static func finish<Output: Sendable>(layerCount: Int, _ operation: @escaping @Sendable () -> Output?) -> Output? {
         if layerCount == 1 { return operation() }
@@ -232,5 +243,34 @@ enum TransformWorker {
         }
         finished.wait()
         return result.withLock { $0 }
+    }
+}
+
+/// One commit on the transform worker. It reports on the main actor when it is done, and a command that can't wait for
+/// that takes the outcome with `wait()`.
+final class TransformJob: Sendable {
+    private let group = DispatchGroup()
+    private let outcome = Mutex<TransformCommit.Outcome?>(nil)
+    private let cancelled = Atomic(false)
+
+    init(_ commit: TransformCommit, notify: @escaping @MainActor @Sendable (TransformJob) -> Void) {
+        TransformWorker.queue.async(group: group) { [self] in
+            var result = commit.apply { !cancelled.load(ordering: .relaxed) }
+            if case .success(var made) = result, !made.exact, !cancelled.load(ordering: .relaxed) {
+                // Committing would bring a Grayscale or Bitmap document's new pixels into its colors on the main actor.
+                _ = made.document.constrainEdits(since: commit.base)
+                made.exact = true
+                result = .success(made)
+            }
+            outcome.withLock { $0 = result }
+        }
+        group.notify(queue: .main) { [self] in MainActor.assumeIsolated { notify(self) } }
+    }
+
+    func cancel() { cancelled.store(true, ordering: .relaxed) }
+
+    func wait() -> TransformCommit.Outcome {
+        group.wait()
+        return outcome.withLock { $0 } ?? .failure(.rasterOrMaskLimit)
     }
 }

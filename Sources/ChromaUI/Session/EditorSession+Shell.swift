@@ -177,8 +177,10 @@ public extension EditorSession {
 
     /// The Delete key on the canvas clears a selection on the paint target or deletes the selected layers.
     func deleteSelectedPixelsIfPossible() -> Bool {
-        // A refused delete leaves a pending transform or move as it is.
-        if document.selection == nil, pendingTool(for: .move) != nil, availability.deleteLayer != nil {
+        // A refused delete leaves a pending transform or move as it is. An applied transform isn't waited for only to
+        // delete its layers.
+        if document.selection == nil, pendingTool(for: .move) != nil,
+           availability.deleteLayer != nil || SelectionTools.isApplyingTransform(in: self) {
             return deleteSelectedLayers()
         }
         // A selection still being built (a released Selection Brush stroke) decides which of the two this is.
@@ -290,6 +292,8 @@ public extension EditorSession {
     }
 
     var transformAgainReason: String? {
+        // `transformAgain` waits for this transform and repeats it, or says why it can't.
+        if isApplyingTransform { return nil }
         guard let path = pathTransform, let operation = lastLayerTransform else { return menuFacts.transformAgain }
         return path.reason(for: operation)
     }
@@ -346,6 +350,14 @@ public extension EditorSession {
     }
 
     func transformAgain() {
+        // A transform that has been applied but not landed is the one to repeat. If it comes to nothing, so does this, and
+        // what it said stays. It goes first and alone, so that a step another tool records isn't taken for its own.
+        if SelectionTools.isApplyingTransform(in: self) {
+            let step = history.current.id
+            tool(for: .move).resolvePendingPaint(self, includeInProgress: false)
+            if history.current.id == step { return }
+        }
+        finishReleasedPaint()
         guard let operation = lastLayerTransform else { showMessage("Apply a transform first."); return }
         if let path = currentPathTransform { transformPath(path, operation, named: "Transform Again"); return }
         if let reason = SelectionTools.repeatTransformReason(operation, in: document,

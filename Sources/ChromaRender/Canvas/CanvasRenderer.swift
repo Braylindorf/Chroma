@@ -672,7 +672,7 @@ func encodeCanvasFrame(_ frame: CanvasFrame?, into pass: MTLRenderPassDescriptor
         do {
             try encoder.drawQuad(pipeline: frame.pipeline, uniforms: &uniforms,
                                  texture: frame.image, overview: frame.overview?.texture ?? frame.image, display: frame.displayKernel)
-            if let transform = frame.transform, let pipeline = frame.transformPipeline, let transformStyle {
+            if let transform = frame.transform, transform.showsHandles, let pipeline = frame.transformPipeline, let transformStyle {
                 try encodeTransformHandles(transform, style: transformStyle, viewport: viewport, viewSize: viewSize,
                                            encoder: encoder, pipeline: pipeline)
             }

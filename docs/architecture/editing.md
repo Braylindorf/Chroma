@@ -373,6 +373,7 @@ A tool can hold three kinds of unfinished work:
 | A live edit in `document` that is not committed | A stroke in progress, a move drag | `commit`, or `revert` |
 | Pending geometry, parameters or a snapshot | Free Transform, the Crop frame, a polygonal lasso, a lifted selection, inline text editing | `commitPending` / `cancelPending` |
 | Work still running on a worker after mouse-up | A large brush stroke or shape (`supportsDeferredBrushCommit`), a rectangular or elliptical marquee, a closed freehand or polygonal lasso | `resolvePendingPaint` |
+| An applied Free Transform whose pixels are being made | Free Transform after Return | `resolvePendingPaint` or `resolvePendingBeforeCommand` finishes it, unless the command deletes one of its layers. Escape cancels it. |
 | Released selection or perspective crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
 | Foreground analysis still running after mouse-up or menu invocation | Object Selection, Select Subject | `resolvePendingBeforeCommand` cancels without waiting |
 
@@ -556,6 +557,7 @@ one worker's rules onto another kind of work.
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Magic Wand, Grow, Similar and Quick Selection read their colors and match them there on canvases over 512 × 512 pixels, and inside the event on smaller ones. A command, a tool switch or a press with another tool finishes waiting work first. Quick Selection queues strokes in order. Each takes its colors at the press, starts from the preceding selection and commits a step if it changes the selection. Escape drops only the newest Magic Wand click or Quick Selection stroke, so earlier edits finish even when the worker is busy. History commands cancel a stroke under the pointer and finish earlier strokes. Undo drops a single waiting match. With several released strokes or Magic Wand clicks waiting, Undo finishes them and takes back the last step. Redo and history jumps finish released work first. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
 | Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
+| Free Transform | `Selection/TransformContent.swift` | `TransformJob` makes the pixels of a transform applied with Return on the serial transform queue, one layer at a time. The tool publishes the result as one step if the document is still the one it began from. |
 | Foreground analysis | `Selection/ObjectSelectionTool.swift`, `ForegroundMask.swift` | Object Selection and Select ▸ Subject share a cancellable Vision worker and status-bar progress. The analysis image is bounded to 1024 px on the longest side. The returned mask maps back to the drawn rectangle or lasso, or the full canvas for Subject. |
 
 In automatic mode, `BrushTool.shouldUseWorker` sends deferred ink to the worker at any size. With deferred
@@ -682,6 +684,21 @@ the existing shape transform before the projective map. It fits cubic segments w
 pointwise error and retains the contour operations and fill rules. A control on or across the horizon
 or an outline beyond the supported limits refuses the entire edit. A command
 that resolves the gesture waits for this result before it takes its own snapshot.
+
+Return, or turning the checkbox off, applies a transform that makes many pixels on a worker (`TransformJob`), and the
+canvas takes input meanwhile. `FreeTransform.inlinePixels` is the most pixels, read and written, that are made inside
+the event. A bent box always goes to the worker. A whole layer whose stored samples only change places counts for
+nothing at any size. That goes for exact turns made from the menu or with numbers, for exact flips made with numbers,
+and for moves by whole pixels of 16-bit text and shapes and of pixel layers that keep their stored format. Other text
+and shapes are drawn again wherever they go. A lifted selection is composited with the pixels that stayed, so a large
+one always goes to the worker. While the worker runs, the box is closed and the preview stays without its handles
+(`TransformPreview.hidingHandles`). The preview goes and the layers and history step arrive in one main-actor turn, so
+no frame shows neither. A command, Undo, Redo, a save, another tool, a new drag, a nudge and a group's disclosure
+finish the transform first. Again is available meanwhile and repeats the transform that is landing. Escape cancels it
+and leaves the layers as they were before the box opened. Deleting one of its layers discards it. So does any change
+to the document that doesn't pass the pending-edit boundary, so the result never replaces a newer document. Cancelling
+stops the worker between layers and between blocks of a layer's pixels. Text, shapes, masks and lifted selections are
+finished once begun.
 
 The box is also numbers ([`TransformNumbers`](../../Sources/ChromaTools/Selection/TransformNumbers.swift)): the
 document position of its reference point in pixels, width and height in percent of the original, and an angle, a
@@ -1170,6 +1187,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaIntegrationTests/ToolTortureTests.swift` | Every tool on every kind of layer, with commands interleaved mid-gesture and while pending: unsettled state, extra history steps, a command undone by a tool finishing |
 | `Tests/ChromaIntegrationTests/ToolInvariantSweepTests.swift` | The same invariants from an independent harness, across tools × targets × gestures × interleavings |
 | `Tests/ChromaIntegrationTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
+| `Tests/ChromaIntegrationTests/FreeTransformApplyTests.swift` | Return giving back control before a large layer is resampled, and which transforms are made inside the event; the preview, commands, Undo, gestures, deletion and Escape before the result lands; refused and stale results; the same bytes as an apply inside the event at each depth |
 | `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
 | `Tests/ChromaCoreTests/WarpSurfaceTests.swift`, `Tests/ChromaToolsTests/WarpTests.swift`, `Tests/ChromaIntegrationTests/WarpWorkflowTests.swift` | The patch against one evaluated separately, its net, folds and outlines; each preset's shape and its identity at zero; samples at each depth, across tiles and in split blocks; canvas previews against their commits with masks, groups, selections and folds; dragging, snapping, modes, numbers, Again, interruptions, reasons and the options bar |
 | `Tests/ChromaIntegrationTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |

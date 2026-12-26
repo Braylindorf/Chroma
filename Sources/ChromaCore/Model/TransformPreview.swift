@@ -57,6 +57,8 @@ public struct TransformPreview: Sendable {
     package private(set) var warp: WarpSurface?
     /// The grid that is drawn for the box's frame while it is being bent.
     package private(set) var grid: WarpSurface?
+    /// Whether the frame, its handles and the reference point are drawn. They go once the transform is being applied.
+    package private(set) var showsHandles = true
 
     public init(source: Source, quad: [CGPoint], inverse: simd_double3x3, bounds: IntRect,
                 linkedMaskBounds: IntRect?, nearest: Bool, isIdentity: Bool, vectorAffine: CGAffineTransform? = nil,
@@ -98,6 +100,14 @@ public struct TransformPreview: Sendable {
     package func showing(grid: WarpSurface?) -> Self {
         var result = self
         result.grid = grid
+        result.revision = Revision.next()
+        return result
+    }
+
+    /// The same sample without its handles, for while its pixels are made.
+    package func hidingHandles() -> Self {
+        var result = self
+        result.showsHandles = false
         result.revision = Revision.next()
         return result
     }

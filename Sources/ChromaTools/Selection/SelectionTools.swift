@@ -74,6 +74,11 @@ public enum SelectionTools {
         return nil
     }
 
+    /// Whether a transform of layers has been applied with Return and its pixels are still being made.
+    package static func isApplyingTransform(in ctx: any ToolContext) -> Bool {
+        (ctx.pendingTool(for: .move) as? MoveTool)?.isApplyingTransform ?? false
+    }
+
     /// Whether a Free Transform of layers or of a path is pending.
     public static func hasFreeTransform(_ ctx: any ToolContext) -> Bool { transformHost(ctx) != nil }
 

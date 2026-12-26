@@ -182,8 +182,42 @@ final class FreeTransform: TransformBox {
         return apply(ctx, interpolation: interpolation, selection: selection)
     }
 
+    /// The most pixels an apply reads and writes inside the event. Each takes 5 to 9 ns at any depth, so the event takes
+    /// about 2 ms. That is a layer of some 360 × 360 pixels resampled at its own size.
+    static let inlinePixels = 262_144
+
+    /// The sample to leave on the canvas while a worker applies the box, or nil when applying it inside the event is quick:
+    /// there are few pixels to make. A bent box is resampled on the CPU, which takes that long for 40 × 40 pixels already.
+    var previewWhileApplying: TransformPreview? {
+        guard let sample, changed, let mapping = ImageMapping(source: source, quad: quad) else { return nil }
+        if isBent { return sample.hidingHandles() }
+        // A lifted selection rewrites the mask of the whole canvas.
+        let pixels = ([sample] + sample.additionalLayers).reduce(lifted?.selection.size.area ?? 0) { sum, layer in
+            if keepsSamples(layer, mapping) { return sum }
+            let before = layer.source, masks = (before.linkedMaskBounds?.area ?? 0) + (layer.linkedMaskBounds?.area ?? 0)
+            return sum + before.bounds.area + layer.bounds.area + masks
+        }
+        return pixels > Self.inlinePixels ? sample.hidingHandles() : nil
+    }
+
+    /// Whether applying a box that isn't bent only gives the layer's stored samples other places. Lifted pixels are
+    /// composited with those that stayed, and text and shapes are drawn again unless their stored pixels are kept.
+    private func keepsSamples(_ layer: TransformPreview, _ mapping: ImageMapping) -> Bool {
+        guard lifted == nil else { return false }
+        if preferPermutation, mapping.isPixelPermutation { return true }
+        let raster = layer.source.raster
+        return mapping.integerTranslation != nil && (layer.source.vectorContent == nil || layer.preservesVectorPixels)
+            && TransformCommit.format(for: raster, in: base) == raster.surface.format
+    }
+
     @discardableResult
     func apply(_ ctx: any ToolContext, interpolation: Interpolation, selection: Selection? = nil) -> Bool {
+        guard let commit = makeCommit(ctx, interpolation: interpolation, selection: selection) else { return false }
+        return accept(commit.finish(), in: ctx)
+    }
+
+    /// The work that puts the layers where the box is, or nil when there is none or the box can't be applied.
+    func makeCommit(_ ctx: any ToolContext, interpolation: Interpolation, selection: Selection? = nil) -> TransformCommit? {
         appliedPermutation = false
         if !changed {
             if lastValidPreview {
@@ -191,22 +225,26 @@ final class FreeTransform: TransformBox {
                 ctx.invalidate(nil)
                 ctx.invalidateOverlay()
             }
-            return false
+            return nil
         }
-        guard let mapping = ImageMapping(source: source, quad: quad) else { return false }
+        guard let mapping = ImageMapping(source: source, quad: quad) else { return nil }
         let surface = isBent ? grid : nil
         if isBent, surface == nil {
             ctx.showMessage(TransformRefusal.warpHorizon.reason)
-            return false
+            return nil
         }
         if let reason = invalidMappingReason(mapping, surface, applyingSelection: selection != nil) {
             ctx.showMessage(reason)
-            return false
+            return nil
         }
-        let commit = TransformCommit(base: base, members: members, mapping: mapping, quad: quad, surface: surface, lifted: lifted,
-                                     interpolation: interpolation, preferPermutation: preferPermutation,
-                                     selection: selection ?? lifted?.selection)
-        switch commit.finish() {
+        return TransformCommit(base: base, members: members, mapping: mapping, quad: quad, surface: surface, lifted: lifted,
+                               interpolation: interpolation, preferPermutation: preferPermutation,
+                               selection: selection ?? lifted?.selection)
+    }
+
+    /// Shows the document a commit made, or says why it made none.
+    func accept(_ outcome: TransformCommit.Outcome, in ctx: any ToolContext) -> Bool {
+        switch outcome {
         case .success(let result):
             appliedPermutation = result.exact
             publish(result.document, in: ctx)

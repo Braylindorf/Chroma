@@ -50,10 +50,11 @@ struct WarpResampler: Sendable {
     // MARK: Whole rasters
 
     static func raster(_ raster: RasterContent, source: IntRect, surface: WarpSurface, interpolation: Interpolation,
-                       format: PixelFormat) -> RasterContent? {
+                       format: PixelFormat, shouldContinue: () -> Bool = { true }) -> RasterContent? {
         guard (raster.surface.format == .rgba16u) == (format == .rgba16u) else { return nil }
         if raster.surface.format == .rgba32f, format != .rgba32f {
-            return Self.raster(raster, source: source, surface: surface, interpolation: interpolation, format: .rgba32f).map {
+            return Self.raster(raster, source: source, surface: surface, interpolation: interpolation, format: .rgba32f,
+                               shouldContinue: shouldContinue).map {
                 RasterContent(surface: $0.surface.converted(to: format), offset: $0.offset)
             }
         }
@@ -76,6 +77,7 @@ struct WarpResampler: Sendable {
         let offset = result.offset
         // Sixteen tiles of Float32 pixels are 16 MiB.
         for first in stride(from: 0, to: tiles.count, by: 16) {
+            guard shouldContinue() else { return nil }
             let batch = Array(tiles[first..<min(first + 16, tiles.count)])
             let blocks = batch.map { TiledSurface.tileRect($0).offset(by: offset).intersection(resampler.output) }
             let done = resampler.samples(in: blocks, read: reader.pixels)

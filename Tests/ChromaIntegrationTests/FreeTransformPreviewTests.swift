@@ -702,6 +702,15 @@ import Testing
         #expect(editor.transformPreview?.isIdentity == false)
     }
 
+    /// Presses Return and waits for the layers, so that what is drawn next is the commit and not the preview that stays
+    /// while a worker makes it.
+    private func applyWithReturn(_ editor: EditorSession, sourceLocation: SourceLocation = #_sourceLocation) {
+        let steps = editor.history.entries.count
+        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor), sourceLocation: sourceLocation)
+        editor.endPendingToolEdits()
+        #expect(editor.transformPreview == nil && editor.history.entries.count == steps + 1, sourceLocation: sourceLocation)
+    }
+
     private func adjustableMask(word: Bool, outside: UInt8, feather: Double, density: Double = 0.73) -> LayerMask {
         let size = IntSize(width: 103, height: 81)
         var mask = LayerMask(size: size, fill: outside, origin: IntPoint(x: 98, y: 97))
@@ -731,7 +740,7 @@ import Testing
             try transformMask(editor, by: motion)
             let before = try read(frame(editor, using: full))
             let reduced = try read(frame(editor, using: fit, grid: DisplayGrid(factor: 4)))
-            #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+            applyWithReturn(editor)
             compare(before, try read(frame(editor, using: full)), "word mask: \(word), 100%")
             compare(reduced, try read(frame(editor, using: fit, grid: DisplayGrid(factor: 4))), "word mask: \(word), fit")
         }
@@ -776,7 +785,7 @@ import Testing
         try transformMask(editor, by: motion)
         let before = try read(frame(editor, using: worker))
         let reduced = try read(frame(editor, using: fit, grid: grid))
-        #expect(editor.activeTool.keyDown(.return, modifiers: [], editor))
+        applyWithReturn(editor)
         compare(before, try read(frame(editor, using: worker)))
         compare(reduced, try read(frame(editor, using: fit, grid: grid)))
     }

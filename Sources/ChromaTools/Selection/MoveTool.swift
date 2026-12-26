@@ -10,6 +10,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     }
     /// The open box as the options bar shows it.
     let readout = TransformReadout()
+    /// The transform Return has applied, while a worker makes its pixels. No box or drag is open until it has landed.
+    private var submitted: SubmittedTransform?
     private var move: MoveGesture?
     /// Dragging a paragraph text box's handle with transform controls shown: the box resizes and the text reflows.
     private var boxResize: TextBoxResize?
@@ -20,6 +22,14 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     /// rescanning the selected rasters when their offsets change on a drag.
     private var controlRasterBounds: [LayerID: ControlRasterBounds] = [:]
 
+    private struct SubmittedTransform {
+        let transform: FreeTransform
+        let operation: TransformRepeat
+        let job: TransformJob
+        /// `ctx.documentRevision` at Return. The result holds that document, so it may only replace that document.
+        let documentRevision: UInt64
+    }
+
     private struct ControlRasterBounds {
         let revision: UInt64
         let format: PixelFormat
@@ -29,12 +39,15 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
 
     func didPresentTransform(_ preview: TransformPreview) -> Bool { transform?.didPresent(preview) ?? false }
 
-    var hasPendingState: Bool { transform != nil || move != nil || boxResize != nil }
+    var hasPendingState: Bool { transform != nil || submitted != nil || move != nil || boxResize != nil }
+    /// Whether an applied transform is still being made.
+    var isApplyingTransform: Bool { submitted != nil }
     var snapFeedback: SnapFeedback? { transform?.snapFeedback ?? move?.feedback ?? boxResize?.feedback }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .move }
 
     func beginTransform(_ ctx: any ToolContext, mode: TransformMode? = nil) {
+        finishSubmitted(ctx)
         discardIfStale(ctx)
         if move != nil || boxResize != nil { commitPending(ctx) }
         ctx.finishReleasedPaint()
@@ -88,6 +101,7 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     func turnReason(_ ctx: any ToolContext) -> String? { TransformTarget.permutation.reason(in: ctx.document) }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        finishSubmitted(ctx)
         discardIfStale(ctx)
         if let transform {
             takeTyped(ctx)
@@ -182,7 +196,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         if let transform {
             transform.endDrag()
             ctx.invalidateOverlay()
-        } else {
+        } else if submitted == nil {
+            // Return during a drag leaves its release behind, which has nothing to end.
             commitPending(ctx)
         }
     }
@@ -207,9 +222,11 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
             return true
         }
         if key == .return, hasPendingState {
-            commitPending(ctx)
+            if submitted == nil { commitPending(ctx, onWorker: true) }
             return true
         }
+        // An arrow moves what the transform made.
+        if key.nudgeDelta(modifiers: modifiers) != nil { finishSubmitted(ctx) }
         guard !hasPendingState else { return false }
         guard let delta = key.nudgeDelta(modifiers: modifiers) else { return false }
         // Grow and Similar can still be matching while Move is active. A nudge needs the same selection as a drag.
@@ -226,6 +243,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
         discardIfStale(ctx, redraw: false)
+        // The layers are about to be elsewhere, so there is nothing to put handles on.
+        if submitted != nil { return [] }
         if let transform { return transform.overlay(zoom: ctx.viewport.zoom) }
         if let preview = move?.inkSelectionPreview { return [.rect(preview.cgRect, .dashed)] }
         guard ctx.document.colorMode != .cmyk, ctx.options.selection.showTransformControls else { return [] }
@@ -243,16 +262,31 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         return [.rect(bounds.cgRect, .solid), .handles(BoxHandles.points(bounds.cgRect.corners))]
     }
 
-    func commitPending(_ ctx: any ToolContext) {
+    func commitPending(_ ctx: any ToolContext) { commitPending(ctx, onWorker: false) }
+
+    /// With `onWorker` a transform that resamples a lot of pixels is only submitted. Its preview stays until it lands.
+    private func commitPending(_ ctx: any ToolContext, onWorker: Bool) {
+        finishSubmitted(ctx)
         discardIfStale(ctx)
         takeTyped(ctx)
         if let transform {
             self.transform = nil
-            _ = ctx.setTransformPreview(nil)
             let interpolation = ctx.options.selection.interpolation
             if transform.changed, let operation = transform.repeatOperation(interpolation: interpolation),
-               transform.apply(ctx, interpolation: interpolation) {
-                ctx.commitTransform(transform.isBent ? "Warp" : "Free Transform", repeating: operation, exact: transform.appliedPermutation)
+               let commit = transform.makeCommit(ctx, interpolation: interpolation) {
+                if onWorker, ctx.supportsDeferredBrushCommit, let preview = transform.previewWhileApplying,
+                   ctx.setTransformPreview(preview) {
+                    let job = TransformJob(commit) { [weak self, weak ctx] job in
+                        guard let self, let ctx, submitted?.job === job else { return }
+                        finishSubmitted(ctx)
+                    }
+                    submitted = SubmittedTransform(transform: transform, operation: operation, job: job,
+                                                   documentRevision: ctx.documentRevision)
+                } else {
+                    publish(commit.finish(), of: transform, repeating: operation, ctx)
+                }
+            } else {
+                _ = ctx.setTransformPreview(nil)
             }
         } else if let move {
             self.move = nil
@@ -264,13 +298,36 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         ctx.invalidateOverlay()
     }
 
+    /// Replaces the preview with the finished layers in one turn of the main actor, so no frame shows neither.
+    private func publish(_ outcome: TransformCommit.Outcome, of transform: FreeTransform, repeating operation: TransformRepeat,
+                         _ ctx: any ToolContext) {
+        _ = ctx.setTransformPreview(nil)
+        if transform.accept(outcome, in: ctx) {
+            ctx.commitTransform(transform.isBent ? "Warp" : "Free Transform", repeating: operation, exact: transform.appliedPermutation)
+        }
+    }
+
+    /// Waits for the submitted transform, if there is one, and records it. Nothing happens to an open box.
+    private func finishSubmitted(_ ctx: any ToolContext) {
+        guard submitted != nil else { return }
+        discardIfStale(ctx)
+        guard let submitted else { return }
+        let outcome = submitted.job.wait()
+        self.submitted = nil
+        publish(outcome, of: submitted.transform, repeating: submitted.operation, ctx)
+        ctx.invalidateOverlay()
+    }
+
+    /// Before Undo, a group's disclosure and a snapshot, a transform that was already applied lands. A command
+    /// (`includeInProgress`) goes on to `resolvePendingBeforeCommand`, which knows the layers it deletes.
+    func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {
+        if !includeInProgress { finishSubmitted(ctx) }
+    }
+
     func cancelPending(_ ctx: any ToolContext) {
         discardIfStale(ctx)
-        let edited = transform?.changed == true || (move.map { $0.delta != .zero } ?? false) || boxResize?.changed == true
-        if transform != nil { _ = ctx.setTransformPreview(nil) }
-        transform = nil
-        move = nil
-        boxResize = nil
+        let edited = submitted != nil || transform?.changed == true || (move.map { $0.delta != .zero } ?? false) || boxResize?.changed == true
+        clearPending(ctx)
         if edited { ctx.revert() }
         ctx.invalidateOverlay()
     }
@@ -295,7 +352,7 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
 
     /// Layers the pending transform, move or box resize writes.
     private var pendingLayerIDs: [LayerID] {
-        if let transform { return transform.layerIDs }
+        if let transform = transform ?? submitted?.transform { return transform.layerIDs }
         if let move {
             switch move.target {
             case .lifted(let lifted): return [lifted.layerID]
@@ -316,13 +373,22 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     private func discardIfStale(_ ctx: any ToolContext, redraw: Bool) {
         guard hasPendingState else { return }
         guard ctx.structureRevision != pendingRevision || pendingLayerIDs.contains(where: { ctx.document.layer($0) == nil })
+            || submitted.map({ $0.documentRevision != ctx.documentRevision }) == true
         else { return }
-        // The GPU preview draws from the transform's own source; clear it with the transform.
-        if transform != nil { _ = ctx.setTransformPreview(nil) }
+        clearPending(ctx)
+        if redraw { ctx.invalidateOverlay() }
+    }
+
+    private func clearPending(_ ctx: any ToolContext) {
+        submitted?.job.cancel()
+        let hadPreview = transform != nil || submitted != nil
+        submitted = nil
         transform = nil
         move = nil
         boxResize = nil
-        if redraw { ctx.invalidateOverlay() }
+        // The GPU preview draws from the transform's own source, so it goes with the transform. The session looks at what is
+        // left when it goes.
+        if hadPreview { _ = ctx.setTransformPreview(nil) }
     }
 
     private func makeMove(_ ctx: any ToolContext, from origin: CGPoint, snapping: Bool) -> MoveGesture? {

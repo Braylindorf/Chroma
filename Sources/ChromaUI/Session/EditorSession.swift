@@ -291,6 +291,8 @@ public final class EditorSession: Identifiable, ToolContext {
     /// Whether a Free Transform of layers or of a path is pending (the options bar's checkbox). Written only when it changes.
     public private(set) var isFreeTransforming = false
     public private(set) var freeTransformMode: TransformMode?
+    /// Whether a transform of layers has been applied and its pixels are still being made. Written only when it changes.
+    private(set) var isApplyingTransform = false
     /// The contours Path Selection has selected (its options bar). Written only when they change, so never during a drag.
     private(set) var selectedContours: Set<Int> = []
     /// What the transform commands do with the path under the active path tool. Nil when they take the layers. Written
@@ -507,6 +509,8 @@ public final class EditorSession: Identifiable, ToolContext {
         let mode = SelectionTools.freeTransformMode(self)
         if mode != freeTransformMode { freeTransformMode = mode }
         if (mode != nil) != isFreeTransforming { isFreeTransforming = mode != nil }
+        let applying = SelectionTools.isApplyingTransform(in: self)
+        if applying != isApplyingTransform { isApplyingTransform = applying }
     }
 
     public func finishReleasedPaint() {
