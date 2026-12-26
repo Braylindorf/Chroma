@@ -174,7 +174,7 @@ final class ViewportComposite {
             changed = nil
         } else {
             if !sameDamageScope || structureChanged { damage = CompositeDamage() }
-            changed = damage.update(document.allLayers, within: document.bounds.insetBy(dx: -padding, dy: -padding))
+            changed = damage.update(document.layers, within: document.bounds.insetBy(dx: -padding, dy: -padding))
             damagePadding = padding
         }
         let damageRect = dirty.union(changed).union(transformDamage)

@@ -13,7 +13,7 @@ struct CompositeDamage {
 
     mutating func update(_ layers: [Layer], within bounds: IntRect) -> IntRect? {
         var dirty: IntRect?
-        for layer in layers {
+        LayerTreeStack.visit(layers) { layer in
             if let raster = layer.raster, raster.surface.storageRevision != rasters[layer.id]?.revision {
                 let tiles = raster.surface.tiles
                 let previous = rasters[layer.id]?.tiles ?? [:]

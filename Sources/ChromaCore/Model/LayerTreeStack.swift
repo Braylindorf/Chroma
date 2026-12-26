@@ -42,6 +42,18 @@ package enum LayerTreeStack {
         }
     }
 
+    /// Walk in document order after selecting the stack with needsWorker. Hidden descendants
+    /// also participate in structure and damage comparisons.
+    package static func visit(_ layers: [Layer], _ body: (borrowing Layer) -> Void) {
+        for index in layers.indices {
+            let children = withElement(layers.span, index) { layer in
+                body(layer)
+                return layer.children
+            }
+            if let children { visit(children, body) }
+        }
+    }
+
     private enum StackError: LocalizedError {
         case tooDeep, unavailable
         var errorDescription: String? {

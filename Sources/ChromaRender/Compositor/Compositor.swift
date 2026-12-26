@@ -17,7 +17,7 @@ public final class Compositor: @unchecked Sendable {
     private var lastCommand: FrameCommand?
     private var previousMode: ColorMode?
     private var previousProfile: String?
-    private var previousStructure: [LayerSignature]?
+    private var previousStructure: [LayerSignature] = []
     private var damage = CompositeDamage()
     private let viewportComposite = ViewportComposite()
     let transformRenderer = TransformPreviewRenderer()
@@ -90,7 +90,7 @@ public final class Compositor: @unchecked Sendable {
         lastCommand = nil
         previousMode = nil
         previousProfile = nil
-        previousStructure = nil
+        previousStructure.removeAll()
         damage = CompositeDamage()
         layerStyles.removeAll()
         preciseReadbackStyles.removeAll()
@@ -165,6 +165,28 @@ public final class Compositor: @unchecked Sendable {
         }
     }
 
+    /// Compare in stack order and replace only the signatures that changed.
+    private func updateStructure(_ document: Document) -> Bool {
+        var changed = false
+        var index = 0
+        LayerTreeStack.visit(document.layers) { layer in
+            let signature = LayerSignature(layer, light: document.globalLight).compositeStructure
+            if index == previousStructure.count {
+                previousStructure.append(signature)
+                changed = true
+            } else if previousStructure[index] != signature {
+                previousStructure[index] = signature
+                changed = true
+            }
+            index += 1
+        }
+        if index < previousStructure.count {
+            previousStructure.removeSubrange(index...)
+            changed = true
+        }
+        return changed
+    }
+
     private func renderStack(_ document: Document, dirty: IntRect?, target next: DisplayTarget) throws -> any MTLTexture {
         let bounds = next.region
         let limit = Self.textureLimit
@@ -174,8 +196,7 @@ public final class Compositor: @unchecked Sendable {
 
         if lastCommand?.failed == true { purgeCaches() }
         do {
-            let all = document.allLayers
-            let structure = all.map { LayerSignature($0, light: document.globalLight).compositeStructure }
+            let structureChanged = updateStructure(document)
             let plan = RenderLayer.plan(document)
             let alignmentChanged = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight,
                                                        scopeChanged: false)
@@ -183,9 +204,9 @@ public final class Compositor: @unchecked Sendable {
             let padding = layerStyles.dirtyPadding
             let recreate = next != target || canvasTexture == nil
             let reset = recreate || document.colorMode != previousMode
-                || document.colorProfile.digest != previousProfile || structure != previousStructure || alignmentChanged
+                || document.colorProfile.digest != previousProfile || structureChanged || alignmentChanged
             if reset { damage = CompositeDamage() }
-            let changed = damage.update(all, within: bounds.insetBy(dx: -padding, dy: -padding))
+            let changed = damage.update(document.layers, within: bounds.insetBy(dx: -padding, dy: -padding))
                 .flatMap { $0.isEmpty ? nil : $0.insetBy(dx: -padding, dy: -padding) }
             let update = reset ? bounds : (dirty.union(changed) ?? .zero).intersection(bounds)
 
@@ -216,7 +237,6 @@ public final class Compositor: @unchecked Sendable {
             target = next
             previousMode = document.colorMode
             previousProfile = document.colorProfile.digest
-            previousStructure = structure
             return texture
         } catch {
             purgeCaches()
