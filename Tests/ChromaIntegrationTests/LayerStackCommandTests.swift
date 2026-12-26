@@ -24,6 +24,34 @@ import Testing
         return group
     }
 
+    @Test func adjustmentsUseTheFirstFreeNameAcrossTheStack() throws {
+        let base = layer("Base"), named = layer("Invert 1")
+        let s = session([group("Group", [named]), base], active: base.id)
+        s.addAdjustmentLayer(.invert)
+        let second = try #require(s.document.activeLayerID)
+        #expect(s.document.activeLayer?.name == "Invert 2")
+        s.selectLayer(base.id)
+        s.addAdjustmentLayer(.invert, clipToBelow: true)
+        #expect(s.document.activeLayer?.name == "Invert 3")
+        #expect(s.document.activeLayer?.isClippingMask == true)
+        s.undo()
+        #expect(s.document.layer(second)?.name == "Invert 2")
+        #expect(s.document.layers.count == 3)
+        s.redo()
+        #expect(s.document.activeLayer?.name == "Invert 3")
+        #expect(s.document.activeLayer?.isClippingMask == true)
+
+        s.renameLayer(second, "Custom")
+        s.addAdjustmentLayer(.invert)
+        #expect(s.document.activeLayer?.name == "Invert 2")
+        s.addAdjustmentLayer(.levels(.init()))
+        #expect(s.document.activeLayer?.name == "Levels 1")
+        s.addLayer(Layer(name: "Imported", content: .adjustment(.invert)), name: "Add")
+        #expect(s.document.activeLayer?.name == "Imported")
+        #expect(s.document.layer(second)?.name == "Custom")
+        #expect(s.document.layer(named.id)?.name == "Invert 1")
+    }
+
     // MARK: Group and ungroup
 
     /// A selected child goes wherever its selected group goes.

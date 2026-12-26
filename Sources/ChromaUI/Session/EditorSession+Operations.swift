@@ -78,7 +78,7 @@ public extension EditorSession {
         guard allows(.adjustmentLayer) else { return }
         var l = Layer(name: adjustment.kind.displayName + " 1", content: .adjustment(adjustment))
         l.mask = newEffectLayerMask()
-        addLayer(l, name: "New \(adjustment.kind.displayName) Layer", generatedName: nil, clipToBelow: clipToBelow)
+        addLayer(l, name: "New \(adjustment.kind.displayName) Layer", generatedName: adjustment.kind.displayName, clipToBelow: clipToBelow)
     }
 
     func addSolidColorLayer(_ color: RGBA) {
