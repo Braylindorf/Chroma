@@ -243,7 +243,9 @@ Source bindings remain local to each chunk, while cached effect geometry stays r
 stroke. [`LayerStyleParameters`](../../Sources/ChromaRender/Compositor/LayerStyleParameters.swift) derives extents, blend parameters and light
 direction, and holds the effects in drawing order. Inside the layer that is, from bottom to top, Pattern Overlay,
 Gradient Overlay, Color Overlay, Satin, Inner Glow and Inner Shadow, as the Layer Style dialog lists them, then Bevel & Emboss and Stroke. [`LayerStyleCache.prepare`](../../Sources/ChromaRender/Compositor/LayerStyleCache.swift) expands damage by the effect reach, including
-ancestor padding. The geometry cache includes mask revisions over the effect's sampling halo. During a
+ancestor padding. The geometry cache includes mask revisions over the effect's sampling halo. The
+styled layer's opacity, Fill and blend mode apply after lookup. Inside a styled group, those same
+properties on children affect the group's cached pixels. During a
 mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
 without a backdrop checkpoint, it also shares that halo across viewport chunks. The separable blur
 dispatches only the area its next pass reads. Mask uploads read the crop directly from the live paint snapshot.

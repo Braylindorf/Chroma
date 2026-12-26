@@ -343,7 +343,14 @@ final class LayerStyleCache {
             }
             let pixel = layer.mask.flatMap { $0.isEnabled && (!root || !layer.layerMaskHidesEffects) ? $0 : nil }
             let vector = layer.vectorMask.flatMap { $0.affectsCoverage && (!root || !layer.vectorMaskHidesEffects) ? $0 : nil }
-            result.append(Dependency(layer: LayerSignature(layer), versions: versions,
+            var signature = LayerSignature(layer)
+            if root {
+                // Only the root blends after lookup. Child appearance is baked into the group's source.
+                signature.opacity = 1
+                signature.fillOpacity = 1
+                signature.mode = .normal
+            }
+            result.append(Dependency(layer: signature, versions: versions,
                                      maskRevision: pixel?.coverageRevision(in: grid.documentRect(sampled)),
                                      vectorMaskRevision: vector?.revision,
                                      transformRevision: node.transform?.revision,
