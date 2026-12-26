@@ -326,15 +326,25 @@ final class ProjectLibrary {
         return try? url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
-    private func apply(_ results: [(UUID, Lookup)]) {
+    func apply(_ results: [(UUID, Lookup)], fileID: (ProjectFile) -> UUID = \.id) {
+        // Index the current library once, preserving firstIndex's choice for duplicate IDs.
+        var indices: [UUID: Int] = [:]
+        if results.count > 1 {
+            indices.reserveCapacity(files.count)
+            for (i, file) in files.enumerated() {
+                let id = fileID(file)
+                if indices[id] == nil { indices[id] = i }
+            }
+        }
         var changed = false
         for (id, lookup) in results {
-            guard let i = files.firstIndex(where: { $0.id == id }) else { continue }
+            let index = results.count == 1 ? files.firstIndex { fileID($0) == id } : indices[id]
+            guard let i = index else { continue }
             switch lookup {
             case .found(let path, let refreshed):
                 if missing.contains(id) { missing.remove(id) }
                 if files[i].path != path { files[i].path = path; changed = true }
-                if let refreshed { files[i].bookmark = refreshed; changed = true }
+                if let refreshed, files[i].bookmark != refreshed { files[i].bookmark = refreshed; changed = true }
             case .missing:
                 if !missing.contains(id) { missing.insert(id) }
             }

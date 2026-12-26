@@ -1,6 +1,7 @@
 import ChromaCore
 @testable import ChromaUI
 import Foundation
+import Observation
 import Testing
 
 /// File ▸ New (units, templates, color modes, saved-template compatibility) and Start window projects.
@@ -194,6 +195,62 @@ import Testing
         let url = dir.appendingPathComponent(name)
         try Data("x".utf8).write(to: url)
         return url
+    }
+
+    private func library(with files: [ProjectFile]) throws -> ProjectLibrary {
+        struct Store: Encodable {
+            let version = 1
+            let projects: [Project]
+            let folders: [ProjectFolder] = []
+            let files: [ProjectFile]
+        }
+        let projects = Set(files.map(\.projectID)).map { Project(id: $0, name: $0.uuidString) }
+        let store = Store(projects: projects, files: files)
+        try JSONEncoder().encode(store).write(to: dir.appendingPathComponent("Projects.json"))
+        return library()
+    }
+
+    @Test(arguments: [2_000, 4_000])
+    func bulkRefreshReadsEachFileIDOnceAndLeavesUnchangedFilesAlone(_ count: Int) throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let other = UUID(), project = UUID()
+        let unrelated = (0..<count).map { ProjectFile(projectID: other, path: "/other/\($0)") }
+        let target = (0..<count).map { ProjectFile(projectID: project, path: "/target/\($0)", bookmark: Data([1])) }
+        let lib = try library(with: unrelated + target)
+        let results = target.map { ($0.id, ProjectLibrary.Lookup.found(path: $0.path, refreshedBookmark: $0.bookmark)) }
+        try FileManager.default.removeItem(at: lib.storeURL)
+        withObservationTracking {
+            _ = lib.files
+            _ = lib.missing
+        } onChange: { Issue.record("An unchanged refresh notified the gallery") }
+        var reads = 0
+        lib.apply(results) { file in
+            reads += 1
+            return file.id
+        }
+        #expect(reads == 2 * count, "\(reads) file ID reads for \(count) results")
+        #expect(!FileManager.default.fileExists(atPath: lib.storeURL.path))
+    }
+
+    @Test func refreshSkipsRemovedFilesAndUsesTheFirstDuplicateID() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = ProjectFile(projectID: UUID(), path: "/first")
+        var duplicate = first
+        duplicate.path = "/second"
+        let removed = ProjectFile(projectID: first.projectID, path: "/removed")
+        let lib = try library(with: [first, duplicate, removed])
+        lib.removeFile(removed.id)
+        lib.apply([(removed.id, .missing), (first.id, .found(path: "/moved", refreshedBookmark: Data([2])))])
+        #expect(lib.missing.isEmpty)
+        #expect(library().files.map(\.path) == ["/moved", "/second"])
+        #expect(lib.files.first?.bookmark == Data([2]))
+        var reads = 0
+        lib.apply([(first.id, .missing)]) { file in
+            reads += 1
+            return file.id
+        }
+        #expect(reads == 1)
+        #expect(lib.missing == [first.id])
     }
 
     @Test func projectsAndFoldersPersistRenameAndStayUnique() throws {
