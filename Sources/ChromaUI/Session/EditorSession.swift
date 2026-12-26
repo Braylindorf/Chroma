@@ -148,6 +148,12 @@ public final class EditorSession: Identifiable, ToolContext {
     public var activeDialog: DialogRequest? {
         get { presentedDialog }
         set {
+            switch newValue {
+            case .selectAndMask, .modifySelection:
+                endPendingToolEdits()
+                if let reason = availability.needsSelection { showMessage(reason); return }
+            default: break
+            }
             if newValue == .newGuide, let reason = newGuideUnavailableReason {
                 showMessage(reason)
                 return

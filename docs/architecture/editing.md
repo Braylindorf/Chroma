@@ -418,8 +418,9 @@ Rules that follow:
   computing the new mask. In CMYK, Delete, Fill and adjustments finish pending selections before
   choosing the affected pixels. A marquee or freehand lasso can commit its shape before mouse-up.
   If the unfinished gesture leaves no selection, Delete leaves the layer in place.
-  Both Layers panel actions pass `.revealSelection` to `addMask`, which reveals
-  the whole layer if no selection remains. Free Transform calls `SelectionTools.finishMatches` before
+  Both Layers panel actions pass `.revealSelectionOrAll` to `addMask`, which reveals
+  the whole layer if no selection remains. Reveal Selection and Hide Selection require
+  a selection after pending edits finish. Free Transform calls `SelectionTools.finishMatches` before
   checking the layer target so a mode change can keep the current transform box open.
 - A new kind of pending work joins the existing boundary: implement `resolvePendingPaint` or
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.

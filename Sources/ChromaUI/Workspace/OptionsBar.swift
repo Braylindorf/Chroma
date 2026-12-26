@@ -215,12 +215,12 @@ struct BrushControls: View {
 struct SelectAndMaskButton: View {
     @Environment(EditorSession.self) private var session
     var body: some View {
-        let reason = session.snapshot.selection == nil ? "Make a selection first." : nil
+        let reason = session.availability.needsSelectionAfterPendingEdits
         OptionDivider()
         Button("Select and Mask…") { session.activeDialog = .selectAndMask }
             .buttonStyle(OptionButtonStyle())
+            .help("Refine the selection's edge and choose where it goes (⌥⌘R)")
             .disabled(because: reason)
-            .help(reason ?? "Refine the selection's edge and choose where it goes (⌥⌘R)")
     }
 }
 

@@ -452,9 +452,9 @@ struct LayerCommands: Commands {
                     Button("Reveal All") { if let id = activeID() { s?.addMask(id, .revealAll) } }.disabledMenuItem(because: a?.canAddMask)
                     Button("Hide All") { if let id = activeID() { s?.addMask(id, .hideAll) } }.disabledMenuItem(because: a?.canAddMask)
                     Button("Reveal Selection") { if let id = activeID() { s?.addMask(id, .revealSelection) } }
-                        .disabledMenuItem(because: a?.canAddMask ?? a?.needsSelection)
+                        .disabledMenuItem(because: a?.canAddMask ?? a?.needsSelectionAfterPendingEdits)
                     Button("Hide Selection") { if let id = activeID() { s?.addMask(id, .hideSelection) } }
-                        .disabledMenuItem(because: a?.canAddMask ?? a?.needsSelection)
+                        .disabledMenuItem(because: a?.canAddMask ?? a?.needsSelectionAfterPendingEdits)
                     Divider()
                     Button("Delete") { if let id = activeID() { s?.deleteMask(id) } }.disabledMenuItem(because: a?.hasMask)
                     Button("Apply") { if let id = activeID() { s?.applyMask(id) } }.disabledMenuItem(because: a?.applyMask)
@@ -530,13 +530,13 @@ struct LayerCommands: Commands {
 
 // MARK: - Select
 
-private extension EditorSession.Availability {
+extension EditorSession.Availability {
     /// Only for commands that finish pending matches and check the resulting selection before acting.
     var needsSelectionAfterPendingEdits: String? {
         MenuWindowState.shared.pendingSelectionMatch == session.id ? nil : needsSelection
     }
 
-    var reselectAfterPendingEdits: String? {
+    fileprivate var reselectAfterPendingEdits: String? {
         MenuWindowState.shared.pendingSelectionMatch == session.id ? nil : reselect
     }
 }
@@ -560,7 +560,7 @@ struct SelectCommands: Commands {
                     .disabledMenuItem(because: s?.inkReason(.colorSelection))
                 Button("Select and Mask…") { s?.activeDialog = .selectAndMask }
                     .keyboardShortcut("r", modifiers: [.command, .option])
-                    .disabledMenuItem(because: a?.needsSelection)
+                    .disabledMenuItem(because: a?.needsSelectionAfterPendingEdits)
                 Divider()
                 Menu("Modify") {
                     Button("Border…") { s?.activeDialog = .modifySelection(.border) }
@@ -570,7 +570,7 @@ struct SelectCommands: Commands {
                     Button("Feather…") { s?.activeDialog = .modifySelection(.feather) }
                         .keyboardShortcut(FunctionKey.f6, modifiers: .shift)
                 }
-                .disabled(a?.needsSelection != nil)
+                .disabledMenuItem(because: a?.needsSelectionAfterPendingEdits)
                 Button("Grow") { s?.growSelection(similar: false) }
                     .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.needsSelectionAfterPendingEdits)
                 Button("Similar") { s?.growSelection(similar: true) }

@@ -6,7 +6,7 @@ import ChromaRender
 import ChromaTools
 import Foundation
 
-public enum MaskInit: Sendable { case revealAll, hideAll, revealSelection, hideSelection }
+public enum MaskInit: Sendable { case revealAll, hideAll, revealSelection, hideSelection, revealSelectionOrAll }
 
 public extension EditorSession {
     // MARK: Layer selection
@@ -485,6 +485,11 @@ public extension EditorSession {
 
     func addMask(_ id: LayerID, _ kind: MaskInit) {
         endPendingToolEdits()
+        if kind == .revealSelection || kind == .hideSelection,
+           let reason = availability.canAddMask(for: id) ?? availability.needsSelection {
+            showMessage(reason)
+            return
+        }
         let size = document.size
         let sel = document.selection
         perform("Add Layer Mask") { d in
@@ -493,7 +498,7 @@ public extension EditorSession {
                 switch kind {
                 case .revealAll: l.mask = LayerMask(size: size, fill: 255)
                 case .hideAll: l.mask = LayerMask(size: size, fill: 0)
-                case .revealSelection:
+                case .revealSelection, .revealSelectionOrAll:
                     // Add Layer Mask reveals everything only when the finished selection is empty.
                     if let sel {
                         var mask = LayerMask(size: .zero, fill: 0)

@@ -168,6 +168,28 @@ import Testing
         #expect(session.document.selection == nil)
     }
 
+    @Test(arguments: ["Reveal Selection", "Hide Selection", "Select and Mask", "Modify"])
+    func emptyWandResultRefusesSelectionCommands(_ command: String) throws {
+        let session = session()
+        let id = try #require(session.document.activeLayerID)
+        session.setActiveTool(.magicWand)
+        let steps = session.history.entries.count
+        click(300, .option, in: session)
+        try #require(session.activeTool.hasPendingState)
+        switch command {
+        case "Reveal Selection": session.addMask(id, .revealSelection)
+        case "Hide Selection": session.addMask(id, .hideSelection)
+        case "Select and Mask": session.activeDialog = .selectAndMask
+        default: session.activeDialog = .modifySelection(.expand)
+        }
+        #expect(!session.activeTool.hasPendingState)
+        #expect(session.statusMessage == "Make a selection first.")
+        #expect(session.activeDialog == nil)
+        #expect(session.document.selection == nil && session.document.activeLayer?.mask == nil)
+        #expect(session.history.entries.count == steps + 1)
+        #expect(session.history.current.name == "Magic Wand")
+    }
+
     @Test func addLayerMaskFallsBackToRevealAllAndHonorsExplicitChoices() throws {
         let session = session()
         let id = try #require(session.document.activeLayerID)

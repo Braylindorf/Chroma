@@ -248,6 +248,44 @@ import Testing
         }
     }
 
+    @Test func selectionMasksAndDialogsFollowTheFirstPendingWandClick() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                for command in ["Reveal Selection", "Hide Selection", "Select and Mask…", "Options", "Feather…"] {
+                    let s = await bar.withPendingSelection(.magicWand) { session in
+                        switch command {
+                        case "Select and Mask…":
+                            #expect(bar.press(15, [.maskAlternate, .maskCommand]), "⌥⌘R reaches Select and Mask")
+                        case "Options":
+                            let panel = HostedPanel(HStack { SelectAndMaskButton() }.environment(session),
+                                                    size: CGSize(width: 240, height: 40))
+                            defer { panel.close() }
+                            #expect(panel.button("Select and Mask…")?.isEnabled == true)
+                            #expect(panel.press("Select and Mask…"))
+                        case "Feather…": bar.choose("Select", "Modify", command)
+                        default: bar.choose("Layer", "Layer Mask", command)
+                        }
+                        #expect(!session.activeTool.hasPendingState)
+                        #expect(session.document.selection?.bounds == IntRect(x: 0, y: 0, width: 300, height: 480))
+                    }
+                    switch command {
+                    case "Select and Mask…", "Options": #expect(s.activeDialog == .selectAndMask)
+                    case "Feather…": #expect(s.activeDialog == .modifySelection(.feather))
+                    default:
+                        let reveal = command == "Reveal Selection"
+                        let mask = s.document.activeLayer?.mask
+                        #expect(mask?.buffer[50, 100] == (reveal ? 255 : 0))
+                        #expect(mask?.buffer[450, 100] == (reveal ? 0 : 255))
+                        #expect(s.history.entries.map(\.name) == ["Open", "Magic Wand", "Add Layer Mask"])
+                        s.undo()
+                        #expect(s.document.activeLayer?.mask == nil && s.document.selection != nil)
+                    }
+                    s.activeDialog = nil
+                }
+            }
+        }
+    }
+
     @Test func layerVectorMaskActsOnTheActiveLayer() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in
@@ -1292,6 +1330,8 @@ private struct MenuBarApp: App {
         s.options.selection.quickSelectionSampleAllLayers = false
         await pass(3)
         #expect(!isEnabled("Select", "Deselect"))
+        #expect(!isEnabled("Select", "Modify", "Feather…") && !isEnabled("Select", "Select and Mask…"))
+        #expect(!isEnabled("Layer", "Layer Mask", "Reveal Selection") && !isEnabled("Layer", "Layer Mask", "Hide Selection"))
 
         // Hold the worker until the menu has dispatched the command.
         let gate = DispatchSemaphore(value: 0), ready = AsyncStream<Void>.makeStream()
@@ -1313,7 +1353,8 @@ private struct MenuBarApp: App {
         #expect(s.document.selection == nil && s.activeTool.hasPendingState)
         #expect(isEnabled("Select", "Deselect"))
         #expect(isEnabled("Select", "Grow") && isEnabled("Select", "Similar") && isEnabled("Image", "Crop"))
-        #expect(!isEnabled("Select", "Modify", "Feather…"))
+        #expect(isEnabled("Select", "Modify", "Feather…") && isEnabled("Select", "Select and Mask…"))
+        #expect(isEnabled("Layer", "Layer Mask", "Reveal Selection") && isEnabled("Layer", "Layer Mask", "Hide Selection"))
         #expect(!isEnabled("Edit", "Cut") && !isEnabled("Layer", "New", "Layer via Cut"))
         perform(s)
         gate.signal()
