@@ -2,17 +2,17 @@ import ChromaCore
 import CoreGraphics
 
 @MainActor
-final class MarqueeTool: Tool, SnapFeedbackProviding {
+final class MarqueeTool: QueuedSelectionTool, SnapFeedbackProviding {
     let id: ToolID
     private struct Gesture {
         var origin: CGPoint
         var end: CGPoint
         var last: CGPoint
         var dragged = false
-        let input: CanvasGestureInput?
         var options: SelectionOptions
         var mode: SelectionMode
         var modifiers: ToolModifiers = []
+        var combinedModifiers: ToolModifiers = []
         /// Keys that chose how to combine and are still down. They shape nothing until they are pressed again.
         var combining: ToolModifiers = []
         var snapper: Snapper?
@@ -20,29 +20,33 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
 
         mutating func hold(_ modifiers: ToolModifiers) {
             combining.formIntersection(modifiers)
-            self.modifiers = modifiers.subtracting(combining)
+            self.modifiers = modifiers
+            combinedModifiers = modifiers.subtracting(combining)
         }
 
         var hasShape: Bool { dragged || options.marqueeStyle == .fixedSize }
     }
+    private let edits: SelectionEditQueue<CGRect>
     private var gesture: Gesture?
     var snapFeedback: SnapFeedback? { gesture?.feedback }
 
-    init(id: ToolID) { self.id = id }
+    init(id: ToolID) {
+        self.id = id
+        edits = SelectionEditQueue(name: id.displayName)
+    }
 
-    var hasPendingState: Bool { gesture != nil }
+    var hasPendingState: Bool { hasLiveSelection || hasReleasedSelection }
+    var hasLiveSelection: Bool { gesture != nil }
+    var hasReleasedSelection: Bool { edits.isRunning }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         let options = (e.input?.options ?? ctx.options).selection
         let snapper = e.input.map { $0.snapper } ?? ctx.makeSnapper()
         let origin = e.modifiers.disablesSnapping ? e.location : snapper?.snap(e.location, zoom: e.input?.zoom ?? ctx.viewport.zoom) ?? e.location
-        // With nothing selected there is nothing to combine with, and the keys shape the marquee from the start.
-        let combines = (e.input.map { $0.selection } ?? ctx.document.selection) != nil
-        gesture = Gesture(origin: origin, end: origin, last: e.location, input: e.input, options: options,
-                          mode: combines ? SelectionMode(starting: e.modifiers, fallback: options.mode) : options.mode,
-                          modifiers: combines ? [] : e.modifiers,
-                          combining: combines ? e.modifiers.intersection([.shift, .option]) : [], snapper: snapper)
+        gesture = Gesture(origin: origin, end: origin, last: e.location, options: options,
+                          mode: SelectionMode(starting: e.modifiers, fallback: options.mode), modifiers: e.modifiers,
+                          combining: e.modifiers.intersection([.shift, .option]), snapper: snapper)
         ctx.invalidateOverlay()
     }
 
@@ -73,7 +77,7 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
 
     func mouseUp(_ e: ToolEvent, _ ctx: any ToolContext) {
         mouseDragged(e, ctx)
-        commitPending(ctx)
+        release(ctx)
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
@@ -87,42 +91,71 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
         ctx.invalidateOverlay()
     }
 
+    private func combinesWithSelection(_ ctx: any ToolContext) -> Bool {
+        if let preview = edits.preview { return !preview.isNull }
+        return ctx.document.selection != nil
+    }
+
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        guard let state = gesture, state.hasShape else { return [] }
-        let rect = rectangle(state)
+        let rect: CGRect
+        if let state = gesture, state.hasShape {
+            rect = rectangle(state, combining: combinesWithSelection(ctx))
+        } else if let preview = edits.preview, !preview.isNull {
+            rect = preview
+        } else { return [] }
         let shape: OverlayItem = id == .ellipticalMarquee
             ? .path(CGPath(ellipseIn: rect, transform: nil), .dashed) : .rect(rect, .dashed)
+        guard let state = gesture, state.hasShape else { return [shape] }
         return [shape, .label(geometryLabel(rect.size), at: state.end)]
     }
 
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         guard key == .escape, hasPendingState else { return false }
-        cancelPending(ctx)
+        if hasLiveSelection { gesture = nil } else { edits.cancelLatest() }
+        ctx.invalidateOverlay()
         return true
     }
 
-    func commitPending(_ ctx: any ToolContext) {
+    private func release(_ ctx: any ToolContext) {
         guard let state = gesture else { return }
         gesture = nil
         defer { ctx.invalidateOverlay() }
+        let options = state.options, mode = state.mode
         guard state.hasShape else {
-            if state.mode == .replace { SelectionGesture.finish(nil, in: ctx, name: id.displayName) }
+            if mode == .replace { edits.submitShape(.null, click: true, feather: 0, in: ctx) { _ in nil } }
             return
         }
-        let make = id == .ellipticalMarquee ? SelectionOps.ellipse : SelectionOps.rectangle
-        let mask = make(rectangle(state), ctx.document.size, state.options.antiAlias, state.options.feather)
-        let combined = SelectionGesture.combine(mask, with: state.input.map { $0.selection } ?? ctx.document.selection, mode: state.mode)
-        SelectionGesture.finish(combined, in: ctx, name: id.displayName)
+        // Only the preceding edit knows whether Shift and Option combine or shape this rectangle.
+        let first = rectangle(state, combining: false), combined = rectangle(state, combining: true)
+        let preview = combinesWithSelection(ctx) ? combined : first
+        let size = ctx.document.size, ellipse = id == .ellipticalMarquee
+        edits.submitShape(preview, click: false, feather: options.feather, in: ctx) { base in
+            let make = ellipse ? SelectionOps.ellipse : SelectionOps.rectangle
+            let mask = make(base == nil ? first : combined, size, options.antiAlias, options.feather)
+            return SelectionGesture.combine(mask, with: base, mode: base == nil ? options.mode : mode)
+        }
+    }
+
+    /// History settles released masks before cancelling any gesture still under the pointer.
+    func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {
+        if hasReleasedSelection { edits.finish(in: ctx) }
+    }
+
+    func commitPending(_ ctx: any ToolContext) {
+        release(ctx)
+        if hasReleasedSelection { edits.finish(in: ctx) }
     }
 
     func cancelPending(_ ctx: any ToolContext) {
         gesture = nil
+        edits.cancel()
         ctx.invalidateOverlay()
     }
 
-    private func rectangle(_ state: Gesture) -> CGRect {
+    private func rectangle(_ state: Gesture, combining: Bool) -> CGRect {
+        let modifiers = combining ? state.combinedModifiers : state.modifiers
         let delta = state.end - state.origin
-        let centered = state.modifiers.contains(.option)
+        let centered = modifiers.contains(.option)
         let options = state.options
         let fixedWidth = options.fixedWidth.isFinite ? clamp(options.fixedWidth, 0.01, 1e7) : 1
         let fixedHeight = options.fixedHeight.isFinite ? clamp(options.fixedHeight, 0.01, 1e7) : 1
@@ -131,7 +164,7 @@ final class MarqueeTool: Tool, SnapFeedbackProviding {
             w = fixedWidth
             h = fixedHeight
         } else {
-            let ratio: Double? = state.modifiers.contains(.shift) ? 1
+            let ratio: Double? = modifiers.contains(.shift) ? 1
                 : options.marqueeStyle == .fixedRatio ? fixedWidth / fixedHeight : nil
             if let ratio {
                 w = max(w, h * ratio)

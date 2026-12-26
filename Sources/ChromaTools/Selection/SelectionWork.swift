@@ -1,7 +1,7 @@
 import ChromaCore
 import Foundation
 
-/// A released mask can finish before a command. A gesture still under the pointer cannot.
+/// The canvas distinguishes a released mask from a gesture still under the pointer.
 @MainActor
 package protocol QueuedSelectionTool: Tool {
     var hasReleasedSelection: Bool { get }
@@ -87,7 +87,7 @@ final class SelectionWork {
     }
 }
 
-/// Keeps consecutive brush strokes and strips in input order while their masks are being built.
+/// Keeps consecutive selections in input order while their masks are being built.
 @MainActor
 final class SelectionEditQueue<Preview> {
     struct Edit {
@@ -146,6 +146,16 @@ final class SelectionEditQueue<Preview> {
         }
         checkpoint = SelectionCheckpoint(ctx)
         ctx.invalidateOverlay()
+    }
+
+    /// A click can deselect immediately unless a preceding shape is still building its mask.
+    func submitShape(_ preview: Preview, click: Bool, feather: Double, in ctx: any ToolContext,
+                     make: @escaping @Sendable (Selection?) -> Selection?) {
+        beginGesture(in: ctx)
+        let small = ctx.document.size.area <= SelectionGesture.inlineColorArea && feather <= 16
+        submit(Edit(preview: preview, canRunInline: click || small) { base in
+            .comparing(make(base), with: base)
+        }, in: ctx)
     }
 
     func submit(_ edit: Edit, in ctx: any ToolContext) {

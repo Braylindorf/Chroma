@@ -3,26 +3,30 @@ import CoreGraphics
 import Foundation
 
 @MainActor
-final class LassoTool: Tool {
+final class LassoTool: QueuedSelectionTool {
     let id: ToolID
     private var points: [CGPoint] = []
     private var pointer: CGPoint?
-    private var input: CanvasGestureInput?
+    private let edits: SelectionEditQueue<[CGPoint]>
     private var options = SelectionOptions()
     private var mode = SelectionMode.replace
     private var drawing = false
     private var polygon = false
     private var segment = false
 
-    init(id: ToolID) { self.id = id }
+    init(id: ToolID) {
+        self.id = id
+        edits = SelectionEditQueue(name: id.displayName)
+    }
 
-    var hasPendingState: Bool { !points.isEmpty }
+    var hasPendingState: Bool { hasLiveSelection || hasReleasedSelection }
+    var hasLiveSelection: Bool { !points.isEmpty }
+    var hasReleasedSelection: Bool { edits.isRunning }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         if points.isEmpty {
-            input = e.input
-            options = (input?.options ?? ctx.options).selection
+            options = (e.input?.options ?? ctx.options).selection
             mode = SelectionMode(starting: e.modifiers, fallback: options.mode)
             points = [e.location]
             pointer = e.location
@@ -31,13 +35,13 @@ final class LassoTool: Tool {
         } else if polygon, let first = points.first {
             let closes = points.count >= 3 && first.distance(to: e.location) * (e.input?.zoom ?? ctx.viewport.zoom) <= 7
             if closes {
-                commitPending(ctx)
+                release(ctx)
                 return
             }
             let endpoint = constrained(e.location, with: e.modifiers)
             append(endpoint, minimumDistance: 0.1)
             pointer = endpoint
-            if e.clickCount > 1 { commitPending(ctx) }
+            if e.clickCount > 1 { release(ctx) }
         }
         ctx.invalidateOverlay()
     }
@@ -72,12 +76,15 @@ final class LassoTool: Tool {
             polygon = true
             ctx.invalidateOverlay()
         } else {
-            commitPending(ctx)
+            release(ctx)
         }
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        guard !points.isEmpty else { return [] }
+        guard hasLiveSelection else {
+            guard let preview = edits.preview, preview.count >= 3 else { return [] }
+            return [.path(closedPath(preview), .dashed)]
+        }
         let path = CGMutablePath()
         path.addLines(between: points)
         if let pointer { path.addLine(to: pointer) }
@@ -87,8 +94,10 @@ final class LassoTool: Tool {
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         guard hasPendingState else { return false }
         switch key {
-        case .return: commitPending(ctx)
-        case .escape: cancelPending(ctx)
+        case .return where hasLiveSelection: release(ctx)
+        case .escape:
+            if hasLiveSelection { reset() } else { edits.cancelLatest() }
+            ctx.invalidateOverlay()
         case .delete where polygon:
             points.removeLast()
             if points.isEmpty { reset() }
@@ -98,28 +107,39 @@ final class LassoTool: Tool {
         return true
     }
 
-    func commitPending(_ ctx: any ToolContext) {
-        let selectionAtStart = input.map { $0.selection } ?? ctx.document.selection
-        let polygonPoints = points
+    private func release(_ ctx: any ToolContext) {
+        guard hasLiveSelection else { return }
+        let polygonPoints = points, options = options, mode = mode
         reset()
         defer { ctx.invalidateOverlay() }
         if polygonPoints.count >= 3 {
-            let incoming = SelectionOps.polygon(polygonPoints, canvas: ctx.document.size, antiAlias: options.antiAlias,
-                                                feather: options.feather)
-            let selection = SelectionGesture.combine(incoming, with: selectionAtStart, mode: mode)
-            SelectionGesture.finish(selection, in: ctx, name: id.displayName)
+            let size = ctx.document.size
+            edits.submitShape(polygonPoints, click: false, feather: options.feather, in: ctx) { base in
+                let mask = SelectionOps.polygon(polygonPoints, canvas: size, antiAlias: options.antiAlias, feather: options.feather)
+                return SelectionGesture.combine(mask, with: base, mode: mode)
+            }
         } else if polygonPoints.count == 1, id == .lasso, mode == .replace {
-            SelectionGesture.finish(nil, in: ctx, name: id.displayName)
+            edits.submitShape([], click: true, feather: 0, in: ctx) { _ in nil }
         }
+    }
+
+    /// History settles released masks before cancelling any gesture still under the pointer.
+    func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {
+        if hasReleasedSelection { edits.finish(in: ctx) }
+    }
+
+    func commitPending(_ ctx: any ToolContext) {
+        release(ctx)
+        if hasReleasedSelection { edits.finish(in: ctx) }
     }
 
     func cancelPending(_ ctx: any ToolContext) {
         reset()
+        edits.cancel()
         ctx.invalidateOverlay()
     }
 
     private func reset() {
-        input = nil
         points = []
         pointer = nil
         drawing = false

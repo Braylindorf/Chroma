@@ -371,7 +371,7 @@ A tool can hold three kinds of unfinished work:
 | --- | --- | --- |
 | A live edit in `document` that is not committed | A stroke in progress, a move drag | `commit`, or `revert` |
 | Pending geometry, parameters or a snapshot | Free Transform, the Crop frame, a polygonal lasso, a lifted selection, inline text editing | `commitPending` / `cancelPending` |
-| Work still running on a worker after mouse-up | A large brush stroke or shape (`supportsDeferredBrushCommit`) | `resolvePendingPaint` |
+| Work still running on a worker after mouse-up | A large brush stroke or shape (`supportsDeferredBrushCommit`), a rectangular or elliptical marquee, a closed freehand or polygonal lasso | `resolvePendingPaint` |
 | Released selection or perspective crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
 | Foreground analysis still running after mouse-up or menu invocation | Object Selection, Select Subject | `resolvePendingBeforeCommand` cancels without waiting |
 
@@ -816,6 +816,13 @@ for smaller grids. Reconstruction samples native donor texels and `ContentAwareB
 The worker writes changed tiles in their storage format.
 
 ## Selection tools
+
+Rectangular and Elliptical Marquee, Lasso and Polygonal Lasso use `SelectionEditQueue` for released shapes.
+They build, combine and compare masks on the selection worker when the canvas exceeds 512 × 512 pixels or
+Feather exceeds 16 pixels. A click that deselects follows any waiting masks. Each gesture combines with the
+preceding result, which also determines whether Shift and Option shape the marquee or combine selections.
+Escape drops the live gesture or, if there is none, the newest waiting edit. History and group disclosure
+finish released shapes first. Commands and tool switches also commit geometry still under the pointer.
 
 | Tool or command | What it does |
 | --- | --- |
