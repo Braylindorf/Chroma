@@ -543,6 +543,11 @@ public final class EditorSession: Identifiable, ToolContext {
         PaintTools.finishColorSamples(in: self)
     }
 
+    /// Call this as well before code reads the foreground ink itself. A canvas press, X and the color picker take a pending
+    /// sample along as a `PaintInk` instead, so they don't wait for it. D replaces both inks. Fill and Canvas Size finish
+    /// their samples with the other pending work when OK applies them.
+    func finishForegroundInkSample() { PaintTools.finishForegroundInkSample(in: self) }
+
     public func swatchRevision(background: Bool) -> Int { background ? app.backgroundRevision : app.foregroundRevision }
 
     private func createCompositeCacheSources() {

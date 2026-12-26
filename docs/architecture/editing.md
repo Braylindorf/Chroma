@@ -587,7 +587,10 @@ strokes. Sample All Layers applies only to plates in CMYK.
 before sampling. A paint gesture can capture an unpublished ink sample and resolve it on its
 worker. With a mask target, the sampler averages native mask coverage into the corresponding
 interface swatch. The pressed sampler shows the sample-size outline. Escape restores each
-swatch changed during the drag and discards that drag's queued samples.
+swatch changed during the drag and discards that drag's queued samples. `EditorSession.finishColorSamples` leaves ink
+samples alone, because a canvas press, X and the color picker take a pending one along as a `PaintInk`. D replaces both
+inks. Fill and Canvas Size finish pending samples when OK applies them. Code that reads the foreground ink itself, as
+the Swatches panel's `+` button does, calls `finishForegroundInkSample` first, which waits for no later background sample.
 
 ### Brush tips
 

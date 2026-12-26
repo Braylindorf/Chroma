@@ -34,6 +34,11 @@ public enum PaintTools {
         (ctx.pendingTool(for: .eyedropper) as? Eyedropper)?.finishSamples(ctx)
     }
 
+    /// The same for the foreground ink of a native-ink document, whose swatches are its own.
+    package static func finishForegroundInkSample(in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .eyedropper) as? CMYKEyedropper)?.finishForegroundSample(ctx)
+    }
+
     package static func groupDisclosureDidChange(from revision: UInt64, in ctx: any ToolContext) {
         (ctx.pendingTool(for: .remove) as? RemoveTool)?.groupDisclosureDidChange(from: revision, in: ctx)
     }

@@ -51,6 +51,7 @@ public struct SwatchesPanel: View {
             Spacer(minLength: 0)
             Button {
                 session?.finishColorSamples()
+                session?.finishForegroundInkSample()
                 store.add(app.foregroundSwatch(in: session))
             } label: {
                 Image(systemName: "plus").font(.system(size: 11, weight: .semibold))

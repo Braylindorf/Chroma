@@ -301,9 +301,21 @@ public extension ToolContext {
         return true
     }
 
-    func commitPending(_ ctx: any ToolContext) {
+    /// Publishes the samples asked for so far. A press goes on, and queued paint keeps the recipe it captured.
+    func finishSamples(_ ctx: any ToolContext) {
         for gesture in pending { gesture.worker?.drain() }
         publish(ctx, atCommandBoundary: true)
+    }
+
+    /// The same for the foreground's samples. Waits for those asked for earlier, which publish first, but for no later one.
+    func finishForegroundSample(_ ctx: any ToolContext) {
+        guard let last = pending.lastIndex(where: { $0.key?.background == false }) else { return }
+        for gesture in pending[...last] { gesture.worker?.drain() }
+        publish(ctx, atCommandBoundary: true)
+    }
+
+    func commitPending(_ ctx: any ToolContext) {
+        finishSamples(ctx)
         endGesture(ctx)
     }
     func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) {

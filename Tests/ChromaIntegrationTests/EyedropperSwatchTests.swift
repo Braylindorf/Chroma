@@ -1,8 +1,9 @@
 import AppKit
 import ChromaCore
 import ChromaRender
-import ChromaTools
+@testable import ChromaTools
 @testable import ChromaUI
+import Dispatch
 import Testing
 
 /// Sample All Layers finishes after the Eyedropper's button is up. Whatever uses or changes the app's colors next has to
@@ -313,6 +314,123 @@ import Testing
                 #expect(abs(Double(actual[channel]) - expected[channel]) < 1e-6, "channel \(channel) at \(p)")
             }
         }
+    }
+
+    // MARK: CMYK
+
+    /// A sheet of `paper` with red ink on its left half.
+    private func inkSession(_ red: CMYKSample) throws -> EditorSession {
+        var document = ChromaCore.Document(size: Self.size, inkFormat: .cmyk8, profile: try .generic())
+        document.updateLayer(try #require(document.activeLayerID)) {
+            $0.withInks {
+                $0.fill(IntRect(size: Self.size), with: .paper(.cmyk8))
+                $0.fill(IntRect(x: 0, y: 0, width: 80, height: 120), with: red)
+            }
+        }
+        let app = AppModel()
+        app.openWindow = nil
+        let session = app.adopt(document, name: "Inks")
+        session.options.paint.eyedropperSampleSize = 3
+        session.options.paint.brush.diameter = 20
+        session.options.paint.brush.hardness = 1
+        return session
+    }
+
+    /// Keeps the Eyedropper's worker busy until `gate` opens, so the samples asked for next wait behind it.
+    private func holdInkSamples(_ session: EditorSession, until gate: DispatchSemaphore) {
+        let paper = CMYKSample.paper(.cmyk8)
+        session.replacePaintInk(PaintInk(stored: paper, pending: CMYKSampleJob { gate.wait(); return paper }), background: true)
+    }
+
+    /// The button waits for the sample, so another thread has to let the worker go on.
+    @Test func theSwatchesPanelStoresTheInkBeingSampled() throws {
+        let red = CMYKSample(ink: SIMD4(1, 200, 180, 0), alpha: 255)
+        let session = try inkSession(red), app = session.app
+        let panel = HostedPanel(SwatchesPanel().environment(session).environment(app), size: CGSize(width: 300, height: 400))
+        defer { panel.close() }
+        try #require(panel.wait { panel.button("New Swatch") != nil })
+        let button = try #require(panel.button("New Swatch")?.node), count = app.swatches.count
+        let gate = DispatchSemaphore(value: 0)
+        holdInkSamples(session, until: gate)
+        try sample(session)
+        #expect(session.document.foregroundInk != red)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(200)) { gate.signal() }
+        try #require(button.value(forKey: "accessibilityPerformPress") as? Bool == true)
+        let profile = try #require(session.document.cmykProfile)
+        let expected = try #require(try InkPreviewTransforms.for(profile).preview([red], format: .cmyk8).first)
+        #expect(app.swatches.count == count + 1 && app.swatches.last == expected)
+        #expect(session.document.foregroundInk == red)
+    }
+
+    /// Strokes keep the ink they were pressed with, and a sample being dragged goes on.
+    @Test func storingASampledInkLeavesQueuedPaintAndTheDragAlone() throws {
+        let red = CMYKSample(ink: SIMD4(1, 200, 180, 0), alpha: 255), black = CMYKSample.black(.cmyk8)
+        let session = try inkSession(red)
+        session.setActiveTool(.brush)
+        func dab(_ p: IntPoint) {
+            session.activeTool.mouseDown(event(p), session)
+            session.activeTool.mouseUp(event(p), session)
+        }
+        session.replacePaintInk(black, background: false)
+        let gate = DispatchSemaphore(value: 0)
+        dab(IntPoint(x: 100, y: 30))
+        holdInkSamples(session, until: gate)
+        try sample(session)
+        dab(IntPoint(x: 140, y: 30))
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { gate.signal() }
+        session.finishForegroundInkSample()
+        #expect(session.document.foregroundInk == red)
+        session.endPendingToolEdits()
+        let raster = try #require(session.document.activeLayer?.inkRaster)
+        #expect(raster.sample(at: IntPoint(x: 100, y: 30)) == black && raster.sample(at: IntPoint(x: 140, y: 30)) == red)
+
+        let picker = session.tool(for: .eyedropper)
+        picker.mouseDown(event(sampled), session)
+        session.finishForegroundInkSample()
+        #expect(session.document.foregroundInk == red && picker.hasPendingState)
+        picker.mouseDragged(event(IntPoint(x: 120, y: 90)), session)
+        picker.mouseUp(event(IntPoint(x: 120, y: 90)), session)
+        session.endPendingToolEdits()
+        #expect(session.document.foregroundInk == .paper(.cmyk8))
+    }
+
+    /// The button stores the foreground. A background sample asked for later has nothing to do with it.
+    @Test func storingAnInkDoesNotWaitForALaterBackgroundSample() throws {
+        let red = CMYKSample(ink: SIMD4(1, 200, 180, 0), alpha: 255), blue = CMYKSample(ink: SIMD4(200, 120, 0, 0), alpha: 255)
+        let session = try inkSession(red), background = session.document.backgroundInk
+        let gate = DispatchSemaphore(value: 0)
+        try sample(session)
+        session.replacePaintInk(PaintInk(stored: blue, pending: CMYKSampleJob { gate.wait(); return blue }), background: true)
+        // Waiting for the background would let this pass before the gate opens.
+        let opened = DispatchTime.now() + .seconds(5)
+        DispatchQueue.global().asyncAfter(deadline: opened) { gate.signal() }
+        session.finishForegroundInkSample()
+        #expect(DispatchTime.now() < opened, "waited for the background's sample")
+        #expect(session.document.foregroundInk == red && session.document.backgroundInk == background)
+        gate.signal()
+        session.endPendingToolEdits()
+        #expect(session.document.foregroundInk == red && session.document.backgroundInk == blue)
+    }
+
+    /// A press on the canvas paints with the sample on the brush's worker. It must not wait for it.
+    @Test func aPressOnTheCanvasDoesNotWaitForAnInkSample() throws {
+        let red = CMYKSample(ink: SIMD4(1, 200, 180, 0), alpha: 255)
+        let session = try inkSession(red)
+        session.setActiveTool(.brush)
+        let canvas = Canvas(session)
+        defer { canvas.window.close() }
+        let gate = DispatchSemaphore(value: 0)
+        holdInkSamples(session, until: gate)
+        try sample(session)
+        // A press that waited would let this pass before the gate opens.
+        let opened = DispatchTime.now() + .seconds(20)
+        DispatchQueue.global().asyncAfter(deadline: opened) { gate.signal() }
+        try canvas.click(painted)
+        #expect(DispatchTime.now() < opened, "the press waited for the sample")
+        #expect(session.document.foregroundInk != red)
+        gate.signal()
+        session.endPendingToolEdits()
+        #expect(session.document.activeLayer?.inkRaster?.sample(at: painted) == red)
     }
 
     // MARK: Escape
