@@ -81,14 +81,18 @@ extension FreeTransform {
         showNumbers()
     }
 
-    func setWarp(_ next: Warp, in ctx: any ToolContext) {
+    /// False when the box can't be bent that way.
+    @discardableResult
+    func setWarp(_ next: Warp, in ctx: any ToolContext) -> Bool {
         endDrag()
-        if !show(quad, next, in: ctx), next != warp, let mapping = ImageMapping(source: source, quad: quad),
+        let taken = show(quad, next, in: ctx) || next == warp
+        if !taken, let mapping = ImageMapping(source: source, quad: quad),
            WarpSurface(next.patch, over: source, through: mapping.forward) != nil {
             ctx.showMessage(TransformRefusal.rasterOrMaskLimit.reason)
         }
         showNumbers()
         ctx.invalidateOverlay()
+        return taken
     }
 
     func gridOverlay() -> [OverlayItem]? {

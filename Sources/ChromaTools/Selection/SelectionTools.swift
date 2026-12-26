@@ -82,6 +82,12 @@ public enum SelectionTools {
     /// Whether a Free Transform of layers or of a path is pending.
     public static func hasFreeTransform(_ ctx: any ToolContext) -> Bool { transformHost(ctx) != nil }
 
+    /// What applying the open box would do, with a number still in its field taken in.
+    package static func openTransform(in ctx: any ToolContext) -> OpenTransform { transformHost(ctx)?.openTransform(ctx) ?? .nothing }
+
+    /// Applies the open box as one step. Nothing else that is pending ends with it.
+    package static func applyOpenTransform(in ctx: any ToolContext) { transformHost(ctx)?.commitPending(ctx) }
+
     /// Advances the current transform handles to the sample shown by the canvas.
     public static func didPresentTransform(_ preview: TransformPreview, in ctx: any ToolContext) -> Bool {
         (ctx.tool(for: .move) as? MoveTool)?.didPresentTransform(preview) ?? false

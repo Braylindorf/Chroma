@@ -12,6 +12,16 @@ protocol TransformHost: Tool {
     func turnReason(_ ctx: any ToolContext) -> String?
 }
 
+/// What applying the open box would do.
+package enum OpenTransform {
+    /// No box is open, or it changes nothing.
+    case nothing
+    /// `movesSelection`: the box is around a layer's selected pixels.
+    case transform(TransformRepeat, movesSelection: Bool)
+    /// The box doesn't take the number in a field, and has said why.
+    case refused
+}
+
 extension TransformHost {
     /// The box named `box`, if it is still the open one.
     private func openBox(_ box: UInt64, _ ctx: any ToolContext) -> TransformBox? {
@@ -23,8 +33,7 @@ extension TransformHost {
     func enter(_ value: Double, for field: TransformField, box: UInt64, _ ctx: any ToolContext) {
         guard let open = openBox(box, ctx) else { return }
         let taken = readout.taken
-        readout.typed = nil
-        readout.taken = nil
+        forget(field)
         if let taken, taken.field == field, taken.value == value { return }
         open.set(field, to: value, in: ctx)
     }
@@ -34,8 +43,18 @@ extension TransformHost {
         if let value {
             readout.typed = (field, value)
             readout.taken = nil
-        } else if readout.typed?.field == field {
-            readout.typed = nil
+            readout.isRefused = false
+        } else {
+            forget(field)
+        }
+    }
+
+    /// `field` no longer shows a number that was typed. Another one can: scrubbing a label doesn't leave it.
+    private func forget(_ field: TransformField) {
+        if readout.typed?.field == field { readout.typed = nil }
+        if readout.taken?.field == field {
+            readout.taken = nil
+            readout.isRefused = false
         }
     }
 
@@ -52,12 +71,29 @@ extension TransformHost {
     }
 
     /// A number still in its field was typed for the box as it is, so it goes in before the box is dragged, turned or
-    /// applied. The field enters it again when it is left.
-    func takeTyped(_ ctx: any ToolContext) {
-        guard let openBox, let typed = readout.typed else { return }
+    /// applied. The field enters it again when it is left. False when the box refuses it, and then nothing tries it again:
+    /// by the time the field is left, the box or its options may take a number that the person was told doesn't work.
+    @discardableResult
+    func takeTyped(_ ctx: any ToolContext) -> Bool {
+        guard let openBox, let typed = readout.typed else { return true }
         readout.typed = nil
         readout.taken = typed
-        openBox.set(typed.field, to: typed.value, in: ctx)
+        readout.isRefused = !openBox.set(typed.field, to: typed.value, in: ctx)
+        return !readout.isRefused
+    }
+
+    /// What applying the open box would do, with a number still in its field taken in. It is refused for as long as the
+    /// field shows a number that the box didn't take.
+    func openTransform(_ ctx: any ToolContext) -> OpenTransform {
+        discardIfStale(ctx)
+        if readout.isRefused {
+            ctx.showMessage("The box can't take the number in the options bar. Change it, or press Escape there.")
+            return .refused
+        }
+        guard takeTyped(ctx) else { return .refused }
+        guard let openBox, openBox.changed,
+              let operation = openBox.repeatOperation(interpolation: ctx.options.selection.interpolation) else { return .nothing }
+        return .transform(operation, movesSelection: openBox.movesSelection)
     }
 
     /// Turns the pending box and consumes any mouse-up from the previous drag.

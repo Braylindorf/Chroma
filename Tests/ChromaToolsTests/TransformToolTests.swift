@@ -138,6 +138,19 @@ import Testing
         #expect(ctx.committedDocument.activeLayer?.raster?.contentBounds() == IntRect(x: 10, y: 10, width: 40, height: 40))
     }
 
+    /// Without a GPU preview, a box that is back where it began has nothing to show, which isn't a refusal.
+    @Test func twoHalfTurnsBringTheAngleBack() throws {
+        let layer = Layer.pixels("Transform", buffer: PixelBuffer(width: 20, height: 20, fill: selectionRed),
+                                 at: IntPoint(x: 10, y: 10))
+        let ctx = SelectionTestContext(Document(size: size, layers: [layer]))
+        SelectionTools.beginFreeTransform(ctx)
+        let readout = try #require(SelectionTools.transformReadout(ctx))
+        for angle in [180.0, 0, 180, 0] {
+            SelectionTools.turnOpenTransform(.half, in: ctx)
+            #expect(readout.numbers.angle == angle && ctx.messages.isEmpty)
+        }
+    }
+
     @Test func freeTransformMovesSelectionAndEscapeRestoresSource() {
         let layer = Layer.pixels("Transform", buffer: PixelBuffer(width: 40, height: 40, fill: selectionRed))
         var doc = Document(size: size, layers: [layer])

@@ -288,8 +288,9 @@ public extension EditorSession {
     }
 
     var transformAgainReason: String? {
-        // `transformAgain` waits for this transform and repeats it, or says why it can't.
-        if isApplyingTransform { return nil }
+        // `transformAgain` finishes this transform and repeats it, or says why it can't. A number still in its field can
+        // be all that changes an open box, so only the command knows whether there is something to repeat.
+        if isApplyingTransform || isFreeTransforming { return nil }
         guard let path = pathTransform, let operation = lastLayerTransform else { return menuFacts.transformAgain }
         return path.reason(for: operation)
     }
@@ -345,6 +346,11 @@ public extension EditorSession {
         SelectionTools.applyLayerTransform(operation, named: turn.title, in: self)
     }
 
+    private func transformAgainRefusal(_ operation: TransformRepeat) -> String? {
+        if let path = currentPathTransform { return path.reason(for: operation) }
+        return SelectionTools.repeatTransformReason(operation, in: document, hardSelection: hardInkTransformSelection())
+    }
+
     func transformAgain() {
         // A transform that has been applied but not landed is the one to repeat. If it comes to nothing, so does this, and
         // what it said stays. It goes first and alone, so that a step another tool records isn't taken for its own.
@@ -353,14 +359,27 @@ public extension EditorSession {
             tool(for: .move).resolvePendingPaint(self, includeInProgress: false)
             if history.current.id == step { return }
         }
+        // The same goes for the open box, unless the command or a number in a field is refused, which leaves the box open.
+        // An untouched box has nothing to repeat, and ends below like any other pending edit.
+        switch SelectionTools.openTransform(in: self) {
+        case .nothing: break
+        case .refused: return
+        case .transform(let open, let movesSelection):
+            if let reason = transformAgainRefusal(open) { showMessage(reason); return }
+            endPreviewIfNeeded()
+            let step = history.current.id
+            SelectionTools.applyOpenTransform(in: self)
+            if history.current.id == step { return }
+            // Without a selection the repeat would take the whole layer, pixels that were never in the box included.
+            if movesSelection, document.selection == nil {
+                showMessage("The transform left nothing selected on the canvas, so it wasn't repeated.")
+                return
+            }
+        }
         finishReleasedPaint()
         guard let operation = lastLayerTransform else { showMessage("Apply a transform first."); return }
+        if let reason = transformAgainRefusal(operation) { showMessage(reason); return }
         if let path = currentPathTransform { transformPath(path, operation, named: "Transform Again"); return }
-        if let reason = SelectionTools.repeatTransformReason(operation, in: document,
-                                                             hardSelection: hardInkTransformSelection()) {
-            showMessage(reason)
-            return
-        }
         endPreviewIfNeeded()
         endPendingToolEdits()
         SelectionTools.applyLayerTransform(operation, named: "Transform Again", in: self)

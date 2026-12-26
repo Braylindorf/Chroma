@@ -191,6 +191,8 @@ public final class TransformReadout {
     @ObservationIgnored var typed: (field: TransformField, value: Double)?
     /// A number the tool took from a field that has yet to enter it.
     @ObservationIgnored var taken: (field: TransformField, value: Double)?
+    /// The box refused `taken`, and its field still shows it.
+    @ObservationIgnored var isRefused = false
 
     init() {}
 
@@ -205,6 +207,7 @@ public final class TransformReadout {
     func close() {
         typed = nil
         taken = nil
+        isRefused = false
         if box != nil { box = nil }
     }
 }

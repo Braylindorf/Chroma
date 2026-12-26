@@ -743,7 +743,15 @@ editable geometry.
 Again (⇧⌘T) applies the session's last committed transform to the current layer set around its shared
 bounds. `TransformRepeat` keeps affine scale and rotation and the document-pixel center offset, or
 normalizes a projective quad to the source bounds. Discrete turns and flips repeat around the new
-bounds. The session holds no saved transform state.
+bounds. The session holds no saved transform state. While a box is open, on layers or on a path, Again applies it and
+repeats that transform. If applying it comes to nothing, so does Again. If the box was around selected pixels and
+applying it leaves none selected on the canvas, Again keeps that step and says why it repeats nothing, because a repeat
+would take the whole layer. An untouched box closes and the last committed transform is repeated, as after Return.
+Again leaves the box open when it can tell beforehand that the transform doesn't work on the layers or path, and when
+the box refuses a number that is still in its field (`OpenTransform`). A repeat that fails only while it is applied,
+because the result would be too large or a warp would lose a hidden layer, finds the box already closed: an untouched
+one is gone and a changed one keeps its step. The menu item stays available while a box is open, because a number still
+in its field may be all that changes it.
 [`ImageResampler`](../../Sources/ChromaTools/Selection/ImageResampler.swift) resamples rasters and masks in
 tile-aligned output blocks. It projects occupied source tiles to find candidate blocks and uses the
 inverse mapping to bound each block's source window, including the filter's taps and area footprint.

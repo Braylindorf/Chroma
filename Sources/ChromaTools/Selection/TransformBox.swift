@@ -61,6 +61,8 @@ class TransformBox {
     func refusal(of mapping: ImageMapping) -> String { "" }
     func affine(of turn: LayerTurn) -> CGAffineTransform { turn.affine(for: quad) }
     func referenceMoved(_ ctx: any ToolContext) {}
+    /// Whether the box is around selected pixels, which take the selection along.
+    var movesSelection: Bool { false }
     /// Whether dragging a corner on its own is refused where perspective is. Otherwise it takes its edge along.
     var refusesDistortion: Bool { false }
 
@@ -74,10 +76,15 @@ class TransformBox {
         self.mode = mode
     }
 
-    func turn(_ turn: LayerTurn, in ctx: any ToolContext) {
+    /// False when the box can't go there, which it says.
+    @discardableResult
+    func turn(_ turn: LayerTurn, in ctx: any ToolContext) -> Bool {
         endDrag()
-        let affine = affine(of: turn)
-        guard present(quad.map { $0.applying(affine) }, wholePixels: true, in: ctx) else { return }
+        let affine = affine(of: turn), proposed = quad.map { $0.applying(affine) }
+        guard present(proposed, wholePixels: true, in: ctx) || matches(quad, proposed) else {
+            if let mapping = ImageMapping(source: source, quad: proposed) { ctx.showMessage(refusal(of: mapping)) }
+            return false
+        }
         if let count = quarterTurns {
             let steps = turn == .half ? 2 : turn == .clockwise90 ? 1 : 3
             quarterTurns = (count + steps) % 4
@@ -85,6 +92,7 @@ class TransformBox {
         shape.angle = TransformNumbers.turn(shape.angle + (turn == .half ? 180 : turn == .clockwise90 ? 90 : -90))
         showNumbers()
         ctx.invalidateOverlay()
+        return true
     }
 
     func repeatOperation(interpolation: Interpolation) -> TransformRepeat? {
@@ -265,9 +273,10 @@ class TransformBox {
     func setWarpStyle(_ style: WarpStyle, in ctx: any ToolContext) {}
 
     /// Changes one number and leaves the others. The corners turn, scale and skew about the reference point, so a
-    /// distorted box keeps its distortion. A number the transform can't have changes nothing and says why.
-    func set(_ field: TransformField, to entered: Double, in ctx: any ToolContext) {
-        guard entered.isFinite else { return }
+    /// distorted box keeps its distortion. A number the transform can't have changes nothing, says why and returns false.
+    @discardableResult
+    func set(_ field: TransformField, to entered: Double, in ctx: any ToolContext) -> Bool {
+        guard entered.isFinite else { return false }
         endDrag()
         defer {
             showNumbers()
@@ -275,7 +284,7 @@ class TransformBox {
         }
         let current = numbers, value = TransformNumbers.shown(entered, field)
         // The number on show stands for the exact one.
-        guard value != TransformNumbers.shown(current[field], field) else { return }
+        guard value != TransformNumbers.shown(current[field], field) else { return true }
         var next = current
         next[field] = value
         if ctx.options.selection.linksTransformSize {
@@ -285,19 +294,18 @@ class TransformBox {
         }
         guard min(abs(next.width), abs(next.height)) >= TransformNumbers.leastScale else {
             ctx.showMessage("Width and height must be at least 0.1%. A negative number flips.")
-            return
+            return false
         }
         guard max(abs(next.horizontalSkew), abs(next.verticalSkew)) < 90 else {
             ctx.showMessage("A skew must be between −90° and 90°.")
-            return
+            return false
         }
         let turns = changed ? quarterTurns : 0
         if field == .angle, reference == .center, let turns {
             let rest = TransformNumbers.turn(value - current.angle)
             if let exact: LayerTurn = rest == 90 ? .clockwise90 : rest == -90 ? .counterClockwise90 : rest == 180 ? .half : nil {
                 quarterTurns = turns
-                turn(exact, in: ctx)
-                return
+                return turn(exact, in: ctx)
             }
         }
         let proposed = corners(next, from: current)
@@ -306,10 +314,11 @@ class TransformBox {
         let wholePixels = mapping.map { $0.isPixelPermutation && $0.integerTranslation == nil }
         if !present(proposed, wholePixels: wholePixels, in: ctx), !matches(quad, proposed) {
             ctx.showMessage(mapping.map(refusal) ?? "These numbers would leave nothing to see.")
-            return
+            return false
         }
         shape = next
         quarterTurns = changed ? nil : 0
+        return true
     }
 
     private func corners(_ next: TransformNumbers, from current: TransformNumbers) -> [CGPoint] {

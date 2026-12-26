@@ -476,16 +476,18 @@ import Testing
         let s = session([pixels()])
         let none = "Apply a transform first."
         #expect(s.transformAgainReason == none)
-        scale(s)
-        #expect(s.transformAgainReason == none)
         // The menu follows what it has read.
         let changed = Mutex(false)
         withObservationTracking { _ = s.transformAgainReason } onChange: { changed.withLock { $0 = true } }
+        scale(s)
+        #expect(s.transformAgainReason == nil && changed.withLock { $0 }, "an open box can be repeated")
         withWorkerHeld {
             #expect(press(.return, s))
-            #expect(s.transformAgainReason == nil && changed.withLock { $0 })
+            #expect(s.transformAgainReason == nil)
+            changed.withLock { $0 = false }
+            withObservationTracking { _ = s.transformAgainReason } onChange: { changed.withLock { $0 = true } }
             #expect(press(.escape, s))
-            #expect(s.transformAgainReason == none, "nothing was applied")
+            #expect(s.transformAgainReason == none && changed.withLock { $0 }, "nothing was applied")
             scale(s)
             #expect(press(.return, s) && s.transformAgainReason == nil)
         }
@@ -494,6 +496,194 @@ import Testing
 
         let early = try await applied { #expect($0.transformAgainReason == nil); $0.transformAgain() }
         #expect(steps(early) == ["Free Transform", "Transform Again"] && early.transformAgainReason == nil)
+    }
+
+    /// The box that is open is the one to repeat, whatever was applied before it.
+    @Test(arguments: [false, true])
+    func againAppliesTheOpenBoxAndRepeatsIt(hasEarlier: Bool) throws {
+        let photo = pixels()
+        let s = session([photo])
+        if hasEarlier { try moveAndUndo(s) }
+        scale(s)
+        #expect(s.transformAgainReason == nil)
+        s.transformAgain()
+        #expect(steps(s) == ["Free Transform", "Transform Again"])
+        #expect(!s.isFreeTransforming && s.transformPreview == nil)
+        let width = Double(Self.rect.width), once = width - 41
+        #expect(abs(Double(raster(s, photo)?.contentBounds()?.width ?? 0) - once * once / width) <= 1, "it scales twice")
+        s.undo()
+        #expect(raster(s, photo)?.contentBounds()?.width == Self.rect.width - 41)
+    }
+
+    @Test func againTakesANumberStillInItsField() throws {
+        let photo = pixels()
+        let s = session([photo])
+        s.beginLayerTransform()
+        let readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+        SelectionTools.typeTransformNumber(readout.numbers.x + 12, for: .x, box: box, in: s)
+        #expect(s.transformAgainReason == nil)
+        s.transformAgain()
+        #expect(steps(s) == ["Free Transform", "Transform Again"])
+        #expect(raster(s, photo)?.contentBounds() == Self.rect.offset(by: IntPoint(x: 24, y: 0)))
+    }
+
+    /// Again moves selected pixels again only while some are selected. Once the open box has taken all of them off the
+    /// canvas, the rest of the layer isn't what the person was transforming.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [20.0, 740])
+    func againNeverMovesPixelsThatWereNotSelected(format: PixelFormat, distance: Double) throws {
+        let area = IntRect(x: 10, y: 10, width: 30, height: 30)
+        let layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 30, height: 30, fill: .black), at: area.origin, format: format)
+        let s = session([layer], format: format,
+                        selection: Selection(rect: IntRect(x: 30, y: 10, width: 10, height: 30), canvas: Self.canvas))
+        s.beginLayerTransform()
+        let readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+        SelectionTools.enterTransformNumber(readout.numbers.x + distance, for: .x, box: box, in: s)
+        s.transformAgain()
+        let leaves = distance > 700
+        #expect(steps(s) == (leaves ? ["Free Transform"] : ["Free Transform", "Transform Again"]))
+        #expect((s.document.selection == nil) == leaves && !s.isFreeTransforming)
+        #expect(s.statusMessage == (leaves ? "The transform left nothing selected on the canvas, so it wasn't repeated." : nil))
+        func alpha(_ x: Int) -> Float? { raster(s, layer)?.pixel(atDocument: IntPoint(x: x, y: 15)).w }
+        #expect(alpha(15) == 1 && alpha(29) == 1, "pixels that weren't selected stay")
+        #expect(alpha(35) == 0 && alpha(75) == (leaves ? 0 : 1))
+        s.undo()
+        if leaves { #expect(alpha(35) == 1 && s.document.selection != nil && !s.history.canUndo) }
+    }
+
+    /// An untouched box has nothing to repeat, so Again does what it would after Return.
+    @Test func againWithAnUntouchedBoxRepeatsTheEarlierTransform() throws {
+        let photo = pixels()
+        let s = session([photo])
+        s.beginLayerTransform()
+        s.transformAgain()
+        #expect(s.statusMessage == "Apply a transform first.")
+        #expect(steps(s).isEmpty && s.isFreeTransforming, "a refused command leaves the box open")
+        #expect(press(.escape, s))
+        try moveAndUndo(s)
+        s.beginLayerTransform()
+        s.transformAgain()
+        #expect(steps(s) == ["Transform Again"] && !s.isFreeTransforming)
+        #expect(raster(s, photo)?.contentBounds() != Self.rect)
+    }
+
+    /// Numbers no box takes: no width, a skew that leaves nothing to see and a size past the limits.
+    nonisolated static let refusedNumbers: [(field: TransformField, value: Double)] = [(.width, 0), (.horizontalSkew, 90), (.width, 1e11)]
+
+    /// A number the box refuses isn't an untouched box. Again stops with what the field said, for as long as it is there.
+    @Test(arguments: refusedNumbers.indices, [(false, false), (false, true), (true, false), (true, true)])
+    func againStopsAtANumberTheBoxRefuses(number: Int, state: (hasEarlier: Bool, isChanged: Bool)) throws {
+        let photo = pixels(), typed = Self.refusedNumbers[number]
+        let s = session([photo])
+        if state.hasEarlier { try moveAndUndo(s) }
+        let before = steps(s)
+        if state.isChanged { scale(s) } else { s.beginLayerTransform() }
+        let quad = corners(s), readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+        SelectionTools.typeTransformNumber(typed.value, for: typed.field, box: box, in: s)
+        for _ in 0..<2 {
+            s.statusMessage = nil
+            s.transformAgain()
+            #expect(s.statusMessage?.isEmpty == false && s.statusMessage != "Apply a transform first.", "\(s.statusMessage ?? "no message")")
+            #expect(s.isFreeTransforming && readout.box == box && corners(s) == quad, "the box stays as it was")
+            #expect(steps(s) == before && raster(s, photo)?.contentBounds() == Self.rect)
+        }
+        // Escape in the field takes the number back, and the box is what it was without it.
+        SelectionTools.typeTransformNumber(nil, for: typed.field, box: box, in: s)
+        s.transformAgain()
+        let expected = state.isChanged ? ["Free Transform", "Transform Again"] : state.hasEarlier ? ["Transform Again"] : []
+        #expect(steps(s) == expected && s.isFreeTransforming == expected.isEmpty)
+    }
+
+    /// Turning the box or changing its options doesn't make a refused number acceptable while its field still shows it, and
+    /// nothing but the field enters it.
+    @Test func aRefusedNumberIsNeitherForgottenNorAppliedLater() throws {
+        let photo = pixels(), s = session([photo])
+        s.beginLayerTransform()
+        let readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+        s.options.selection.linksTransformSize = true
+        SelectionTools.typeTransformNumber(1e11, for: .width, box: box, in: s)
+        s.transformAgain()
+        s.turnActiveLayer(.clockwise90)
+        SelectionTools.setTransformReference(.topLeft, box: box, in: s)
+        s.options.selection.linksTransformSize = false
+        // Scrubbing another label leaves the field alone.
+        SelectionTools.enterTransformNumber(readout.numbers.height, for: .height, box: box, in: s)
+        let turned = corners(s)
+        s.statusMessage = nil
+        s.transformAgain()
+        #expect(s.statusMessage == "The box can't take the number in the options bar. Change it, or press Escape there.")
+        #expect(steps(s).isEmpty && s.isFreeTransforming && corners(s) == turned)
+        // Leaving the field ends that. The number doesn't go in, and Again applies and repeats the turn.
+        SelectionTools.enterTransformNumber(1e11, for: .width, box: box, in: s)
+        #expect(corners(s) == turned)
+        s.transformAgain()
+        #expect(steps(s) == ["Free Transform", "Transform Again"] && !s.isFreeTransforming)
+        #expect(raster(s, photo)?.contentBounds()?.size == Self.rect.size)
+    }
+
+    /// Escape takes a refused number back. The same number typed or stepped to later is a new one.
+    @Test func aRefusedNumberCanBeEnteredAgainAfterEscape() throws {
+        let s = session([pixels()])
+        s.beginLayerTransform()
+        let box = try #require(SelectionTools.transformReadout(s)?.box)
+        SelectionTools.typeTransformNumber(0, for: .width, box: box, in: s)
+        s.transformAgain()
+        SelectionTools.typeTransformNumber(nil, for: .width, box: box, in: s)
+        s.statusMessage = nil
+        SelectionTools.enterTransformNumber(0, for: .width, box: box, in: s)
+        #expect(s.statusMessage == "Width and height must be at least 0.1%. A negative number flips.")
+        // Two half turns come back to where the box began, which nothing refuses.
+        s.statusMessage = nil
+        s.turnActiveLayer(.half)
+        s.turnActiveLayer(.half)
+        #expect(s.statusMessage == nil && SelectionTools.transformReadout(s)?.numbers.angle == 0)
+    }
+
+    /// A box around pixels this far apart can open, but is too large to be drawn anywhere else.
+    @Test(arguments: [90.0, 180, -90, 91]) func anExactAngleTheBoxRefusesSaysWhy(angle: Double) throws {
+        var sparse = TiledSurface(format: .rgba8)
+        sparse.write(PixelBuffer(width: 1, height: 1, fill: .black), at: IntPoint(x: 1, y: 1))
+        sparse.write(PixelBuffer(width: 1, height: 1, fill: .black), at: IntPoint(x: 9000, y: 9000))
+        let s = session([Layer(name: "Sparse", content: .pixels(RasterContent(surface: sparse)))])
+        s.beginLayerTransform()
+        let box = try #require(SelectionTools.transformReadout(s)?.box), quad = corners(s)
+        s.statusMessage = nil
+        SelectionTools.typeTransformNumber(angle, for: .angle, box: box, in: s)
+        s.transformAgain()
+        #expect(s.statusMessage == "The transform exceeds the supported raster dimensions.")
+        #expect(steps(s).isEmpty && s.isFreeTransforming && corners(s) == quad)
+    }
+
+    /// The earlier perspective can't go to a type layer, so its open box stays.
+    @Test func aRefusedAgainLeavesTheBoxOpen() throws {
+        let photo = pixels()
+        let text = TextContent(string: "Type", fontSize: 90, color: .black, origin: CGPoint(x: 40, y: 60))
+        let type = Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: ColorProfile.sRGB.cgColorSpace)))
+        let s = session([type, photo])
+        s.beginLayerTransform(.distort)
+        let corner = try #require(corners(s).first)
+        drag(s, from: corner, to: corner + CGPoint(x: 15, y: 9))
+        s.activeTool.commitPending(s)
+        try #require(steps(s) == ["Free Transform"])
+        s.selectLayer(type.id)
+        s.beginLayerTransform()
+        s.statusMessage = nil
+        s.transformAgain()
+        #expect(s.statusMessage == "Convert “Type” to a shape or rasterize it to use perspective.")
+        #expect(steps(s) == ["Free Transform"] && s.isFreeTransforming)
+    }
+
+    /// The box can be shown, but applying it is refused. Again says so and doesn't fall back to an earlier transform.
+    @Test(arguments: [false, true])
+    func againDoesNothingAfterARefusedBox(hasEarlier: Bool) throws {
+        let layer = try outline(), photo = pixels()
+        let s = session([photo, layer], selected: [layer, photo])
+        if hasEarlier { try moveAndUndo(s) }
+        let before = steps(s)
+        try openRefused(s)
+        s.transformAgain()
+        #expect(s.statusMessage?.contains("horizon") == true, "\(s.statusMessage ?? "no message")")
+        #expect(steps(s) == before && !s.history.canUndo && raster(s, photo)?.contentBounds() == Self.rect)
+        #expect(!s.activeTool.hasPendingState && s.transformPreview == nil)
     }
 
     @Test func aHistoryJumpAndASnapshotFindTheFinishedTransform() async throws {
@@ -664,12 +854,16 @@ import Testing
         return Layer(name: "Outline", content: .shape(shape, rendered: raster))
     }
 
-    /// Presses Return on a perspective that can be shown, but that the commit refuses for the selected `outline`.
-    private func applyRefused(_ s: EditorSession) throws {
+    /// Opens a perspective that can be shown, but that the commit refuses for the selected `outline`.
+    private func openRefused(_ s: EditorSession) throws {
         s.beginLayerTransform(.perspective)
         let corner = try #require(corners(s).first)
         drag(s, from: corner, to: corner - CGPoint(x: 600, y: 0))
         try #require(s.transformPreview?.isIdentity == false)
+    }
+
+    private func applyRefused(_ s: EditorSession) throws {
+        try openRefused(s)
         try #require(press(.return, s) && SelectionTools.isApplyingTransform(in: s) && s.statusMessage == nil)
     }
 

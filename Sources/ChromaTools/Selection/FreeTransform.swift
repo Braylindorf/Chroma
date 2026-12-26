@@ -42,6 +42,8 @@ final class FreeTransform: TransformBox {
                    mode: mode, readout: readout)
     }
 
+    override var movesSelection: Bool { lifted != nil }
+
     /// Why a grid over the box would lose a part of what it bends.
     private(set) lazy var warpRefusal = lifted == nil ? layers.warpRefusal(regions, in: region) : nil
 
@@ -303,13 +305,14 @@ final class FreeTransform: TransformBox {
         return numbers
     }
 
-    override func set(_ field: TransformField, to entered: Double, in ctx: any ToolContext) {
+    @discardableResult
+    override func set(_ field: TransformField, to entered: Double, in ctx: any ToolContext) -> Bool {
         guard field.bends else { return super.set(field, to: entered, in: ctx) }
-        guard entered.isFinite, warp.style.isPreset else { return }
+        guard entered.isFinite, warp.style.isPreset else { return false }
         var next = numbers
         next[field] = clamp(TransformNumbers.shown(entered, field), -100, 100)
-        setWarp(Warp(warp.style, bend: next.bend, horizontal: next.horizontalDistortion, vertical: next.verticalDistortion,
-                     size: source.size), in: ctx)
+        return setWarp(Warp(warp.style, bend: next.bend, horizontal: next.horizontalDistortion, vertical: next.verticalDistortion,
+                            size: source.size), in: ctx)
     }
 
     override func setWarpStyle(_ style: WarpStyle, in ctx: any ToolContext) {

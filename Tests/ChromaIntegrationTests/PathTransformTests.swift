@@ -550,6 +550,61 @@ import Testing
         #expect(s.statusMessage == reason && scene.steps == steps)
     }
 
+    /// The box that is open is the one to repeat, on a path as on layers.
+    @Test(arguments: Subject.allCases, [false, true])
+    func againAppliesTheOpenBoxAndRepeatsIt(_ subject: Subject, hasEarlier: Bool) throws {
+        let scene = try Scene(subject), f = scene.f, s = scene.s
+        if hasEarlier {
+            s.turnActiveLayer(.half)
+            s.undo()
+            try #require(s.lastLayerTransform != nil && scene.steps.count == 1)
+        }
+        let before = scene.outline, box = try scene.open()
+        f.dragged(box[2], CGPoint(x: box[2].x + (box[2].x - box[0].x) / 4, y: box[2].y + (box[2].y - box[0].y) / 4))
+        let quad = try scene.corners()
+        #expect(s.transformAgainReason == nil)
+        s.transformAgain()
+        let name = s.history.entries.dropFirst().first?.name
+        #expect(scene.steps == [name, "Transform Again"] && name?.hasPrefix("Free Transform") == true && scene.quad == nil)
+        // The same scale about the middle of the new box, whose middle goes as far as the first one's did.
+        let once = affine(box, quad), from = CGPoint(x: (box[0].x + box[2].x) / 2, y: (box[0].y + box[2].y) / 2), to = once(from)
+        let twice = mapped(mapped(before, once)) {
+            CGPoint(x: 2 * to.x - from.x + ($0.x - to.x) * 1.25, y: 2 * to.y - from.y + ($0.y - to.y) * 1.25)
+        }
+        expect(scene.outline, twice, "\(subject.rawValue)", within: 1e-3)
+    }
+
+    @Test func againWithAnUntouchedBoxHasNothingOfItsOwnToRepeat() throws {
+        let scene = try Scene(.path), s = scene.s
+        _ = try scene.open()
+        s.statusMessage = nil
+        s.transformAgain()
+        #expect(s.statusMessage == "Apply a transform first." && scene.steps.isEmpty && scene.quad != nil && s.isFreeTransforming)
+    }
+
+    @Test(arguments: FreeTransformApplyTests.refusedNumbers.indices, [(false, false), (false, true), (true, false), (true, true)])
+    func againStopsAtANumberTheBoxRefuses(number: Int, state: (hasEarlier: Bool, isChanged: Bool)) throws {
+        let typed = FreeTransformApplyTests.refusedNumbers[number]
+        for subject in Subject.allCases {
+            let scene = try Scene(subject), f = scene.f, s = scene.s, name = Comment(rawValue: subject.rawValue)
+            if state.hasEarlier {
+                s.turnActiveLayer(.half)
+                s.undo()
+                try #require(s.lastLayerTransform != nil)
+            }
+            let before = scene.steps, corner = try scene.open()[2]
+            if state.isChanged { f.dragged(corner, CGPoint(x: corner.x + 9, y: corner.y + 7)) }
+            let quad = scene.quad, readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+            SelectionTools.typeTransformNumber(typed.value, for: typed.field, box: box, in: s)
+            for _ in 0..<2 {
+                s.statusMessage = nil
+                s.transformAgain()
+                #expect(s.statusMessage?.isEmpty == false && s.statusMessage != "Apply a transform first.", name)
+                #expect(s.isFreeTransforming && readout.box == box && scene.quad == quad && scene.steps == before, name)
+            }
+        }
+    }
+
     // MARK: Ending it
 
     @Test(arguments: Subject.allCases) func cancellingPutsBackWhatWasThere(_ subject: Subject) async throws {
