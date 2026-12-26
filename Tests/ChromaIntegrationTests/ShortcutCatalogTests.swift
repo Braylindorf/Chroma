@@ -229,6 +229,7 @@ import Testing
                     let paints = entry.name.hasSuffix("painting"), steps = stage.session.history.entries.count
                     stage.session.setActiveTool(paints ? .brush : .eyedropper)
                     try stage.drag([CGPoint(x: 30, y: 30)], chord)
+                    stage.session.finishColorSamples()
                     #expect((paints ? app.foregroundColor : app.backgroundColor).hex == Stage.paper.hex, "\(entry)")
                     #expect((paints ? app.backgroundColor : app.foregroundColor).hex != Stage.paper.hex, "\(entry): the other one stays")
                     #expect(stage.session.history.entries.count == steps, "\(entry): nothing is painted")
