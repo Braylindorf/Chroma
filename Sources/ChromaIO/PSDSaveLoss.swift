@@ -20,16 +20,21 @@ public enum PSDSaveLoss: Hashable, Sendable {
     case omittedVectorMasks
     /// The writer leaves out an adjustment layer it cannot encode.
     case adjustment(AdjustmentKind)
+    /// Document paths too far from the canvas for the format, by name. `writePSD` refuses them until
+    /// `withoutDistantPSDPaths` takes them out.
+    case omittedPaths([String])
 }
 
 public extension DocumentIO {
     /// What `writePSD` would flatten or leave out, each kind once. Empty when the layers reopen as they are.
     static func psdSaveLosses(in document: Document) -> [PSDSaveLoss] {
+        let distant = PSDPathResources.distantPaths(in: document)
+        var losses: [PSDSaveLoss] = distant.isEmpty ? [] : [.omittedPaths(distant.map(PSDPathResources.displayName))]
         if document.colorMode == .bitmap {
-            guard let layer = document.layers.first else { return [] }
-            return document.layers.count == 1 && isPlainImage(layer, in: document.bounds) ? [] : [.layers]
+            guard let layer = document.layers.first else { return losses }
+            if document.layers.count != 1 || !isPlainImage(layer, in: document.bounds) { losses.append(.layers) }
+            return losses
         }
-        var losses: [PSDSaveLoss] = []
         func add(_ loss: PSDSaveLoss) { if !losses.contains(loss) { losses.append(loss) } }
         for layer in document.allLayers {
             var keepsPattern = false
@@ -54,6 +59,17 @@ public extension DocumentIO {
             }
         }
         return losses
+    }
+
+    /// A copy of `document` for a PSD, without the paths `psdSaveLosses` lists as omitted.
+    static func withoutDistantPSDPaths(_ document: Document) -> Document {
+        let distant = Set(PSDPathResources.distantPaths(in: document).map(\.id))
+        guard !distant.isEmpty else { return document }
+        var copy = document
+        if let path = copy.workPath, distant.contains(path.id) { copy.workPath = nil }
+        copy.paths.removeAll { distant.contains($0.id) }
+        if let active = copy.activePathID, distant.contains(active) { copy.activePathID = nil }
+        return copy
     }
 
     /// Whether merging `layer` alone drops nothing but transparency, which a Bitmap file shows as white.

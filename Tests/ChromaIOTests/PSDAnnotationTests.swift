@@ -238,6 +238,80 @@ import Testing
         }
     }
 
+    /// The save question and the writer have to agree on what a PSD can hold, down to the encoder's rounding.
+    @Test(arguments: [ColorMode.rgb, .cmyk])
+    func pathsBeyondThePSDRangeAreReportedAndRefused(mode: ColorMode) throws {
+        // Signed 8.24 fractions of a 12-pixel side reach from -128 up to one step short of 128.
+        let step = 12 / 16_777_216.0
+        let cases: [(coordinate: Double, fits: Bool)] = [
+            (1536, false), (1536 - 0.4 * step, false), (1536 - 0.6 * step, true),
+            (-1536, true), (-1536 - 0.4 * step, true), (-1536 - 0.6 * step, false), (1e300, false),
+        ]
+        let near = CGPoint(x: 5, y: 5)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("existing.psd")
+            let previous = Data([1, 2, 3])
+            for (coordinate, fits) in cases {
+                for vertical in [false, true] {
+                    let size = vertical ? IntSize(width: 32, height: 12) : IntSize(width: 12, height: 32)
+                    let far = vertical ? CGPoint(x: 5, y: coordinate) : CGPoint(x: coordinate, y: 5)
+                    let anchors = [PathAnchor(far), PathAnchor(near, in: far, out: near), PathAnchor(near, in: near, out: far)]
+                    for (index, anchor) in anchors.enumerated() {
+                        var doc = mode == .cmyk ? Document(size: size, inkFormat: .cmyk8, profile: try .generic())
+                            : Document(size: size)
+                        let path = VectorPath(name: "Outline", subpaths: [Subpath(anchors: [PathAnchor(near), anchor])])
+                        if index == 0 { doc.workPath = path } else { doc.paths = [VectorPath(name: "Near"), path] }
+                        try previous.write(to: url)
+                        let label = Comment(rawValue: "\(coordinate), vertical: \(vertical), anchor \(index)")
+                        #expect(DocumentIO.psdSaveLosses(in: doc).isEmpty == fits, label)
+                        let preview = PixelBuffer(size: size)
+                        if fits {
+                            try DocumentIO.writePSD(doc, flattened: preview, to: url)
+                            let read = try DocumentIO.read(from: url)
+                            expectPath(try #require(index == 0 ? read.workPath : read.paths.last),
+                                       index == 0 ? VectorPath(name: "Work Path", subpaths: path.subpaths) : path, size: size)
+                        } else {
+                            let error = #expect(throws: IOError.self, label) {
+                                try DocumentIO.writePSD(doc, flattened: preview, to: url)
+                            }
+                            #expect(error?.description.contains("“Outline”") == true, label)
+                            #expect(try Data(contentsOf: url) == previous, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A Bitmap file holds one image, and still carries the document's paths.
+    @Test func bitmapReportsPathsBeyondThePSDRange() {
+        var doc = Document(size: IntSize(width: 12, height: 32), layers: [.pixels("Background")])
+        doc.colorMode = .bitmap
+        doc.paths = [VectorPath(name: "", subpaths: [Subpath(anchors: [PathAnchor(CGPoint(x: 1536, y: 10))])])]
+        #expect(DocumentIO.psdSaveLosses(in: doc).count == 1)
+        doc.layers.append(.pixels("Second"))
+        #expect(DocumentIO.psdSaveLosses(in: doc).count == 2)
+    }
+
+    /// Leaving out a damaged path is not a choice to offer. The writer refuses it by name.
+    @Test func pathsWithoutAPositionAreRefusedRatherThanReported() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("damaged.psd")
+            for value in [Double.nan, .infinity, -.infinity] {
+                var doc = Document(size: IntSize(width: 12, height: 32))
+                doc.paths = [VectorPath(name: "Outline", subpaths: [
+                    Subpath(anchors: [PathAnchor(CGPoint(x: 1536, y: 10)), PathAnchor(CGPoint(x: 5, y: value))])
+                ])]
+                #expect(DocumentIO.psdSaveLosses(in: doc).isEmpty)
+                let error = #expect(throws: IOError.self) {
+                    try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: doc.size), to: url)
+                }
+                #expect(error?.description.contains("“Outline”") == true)
+                #expect(!FileManager.default.fileExists(atPath: url.path))
+            }
+        }
+    }
+
     private func expectPath(_ actual: VectorPath, _ expected: VectorPath, size: IntSize) {
         #expect(actual.name == expected.name)
         #expect(actual.subpaths.count == expected.subpaths.count)

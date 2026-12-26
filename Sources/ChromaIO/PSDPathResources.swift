@@ -10,6 +10,42 @@ enum PSDPathResources {
     private static let recordBytes = 26
     private static let scale = 16_777_216.0 // Signed 8.24 fixed point.
 
+    private enum Fit { case fits, tooFar, invalid }
+
+    /// Whether `write` can encode every coordinate of `path`.
+    private static func fit(_ path: VectorPath, size: IntSize) -> Fit {
+        var fit = Fit.fits
+        for anchor in path.subpaths.lazy.flatMap(\.anchors) {
+            for point in [anchor.inHandle, anchor.point, anchor.outHandle] {
+                guard point.x.isFinite, point.y.isFinite else { return .invalid }
+                if encoded(point.x, extent: size.width) == nil || encoded(point.y, extent: size.height) == nil { fit = .tooFar }
+            }
+        }
+        return fit
+    }
+
+    /// The Work Path and saved paths that reach past what the format can hold on this canvas.
+    static func distantPaths(in document: Document) -> [VectorPath] {
+        ([document.workPath].compactMap(\.self) + document.paths).filter { fit($0, size: document.size) == .tooFar }
+    }
+
+    /// How messages refer to a path. An imported one can have an empty name.
+    static func displayName(_ path: VectorPath) -> String { path.name.isEmpty ? "Unnamed path" : path.name }
+
+    /// Names the first document path the format can't hold, before anything is written.
+    static func validate(_ document: Document) throws {
+        for path in [document.workPath].compactMap(\.self) + document.paths {
+            switch fit(path, size: document.size) {
+            case .fits: continue
+            case .tooFar:
+                throw IOError.writeFailed("the path “\(displayName(path))” is too far from the canvas. PSD paths can reach up to "
+                    + "128 times the canvas width or height. Move or delete the path, or save a Chroma document instead.")
+            case .invalid:
+                throw IOError.writeFailed("the path “\(displayName(path))” has a point without a valid position. Delete the path and try again.")
+            }
+        }
+    }
+
     static func read(_ body: inout ByteReader, name: String, size: IntSize) throws -> VectorPath {
         guard body.remaining % recordBytes == 0 else { throw IOError.corrupt("truncated PSD path record") }
         var path = VectorPath(name: name)
@@ -178,11 +214,15 @@ enum PSDPathResources {
     }
 
     private static func appendCoordinate(_ value: CGFloat, extent: Int, to body: inout Data) throws {
-        let fixed = (Double(value) / Double(extent) * scale).rounded()
-        guard let encoded = Int32(exactly: fixed) else {
+        guard let encoded = encoded(value, extent: extent) else {
             throw IOError.writeFailed("a path coordinate is outside the PSD 8.24 fixed-point range")
         }
         body.appendBE(encoded)
+    }
+
+    /// `value` as a signed 8.24 fraction of the canvas side, or nil when it is out of range or not a number.
+    private static func encoded(_ value: CGFloat, extent: Int) -> Int32? {
+        Int32(exactly: (Double(value) / Double(extent) * scale).rounded())
     }
 
     /// Legacy resource name. The document's pths block carries the full Unicode name.

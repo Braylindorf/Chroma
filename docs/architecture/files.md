@@ -359,14 +359,18 @@ A save past a limit stops before it writes and names what is too large.
 
 [`DocumentIO.psdSaveLosses`](../../Sources/ChromaIO/PSDSaveLoss.swift) lists the kinds of content a PSD flattens or
 leaves out: text layers, shape layers, Pattern Fills and vector masks the writer renders, adjustments without a PSD
-encoding and the layers of a Bitmap document, including what a single layer carries: a mask, effects, blending, hidden
-pixels or pixels past the canvas. It shares the writer's own checks for pattern fills
-(`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`) and adjustments.
+encoding, document paths too far from the canvas to encode and the layers of a Bitmap document, including what a single
+layer carries: a mask, effects, blending, hidden pixels or pixels past the canvas. It shares the writer's own checks for
+pattern fills (`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`), adjustments and document
+paths (`PSDPathResources`).
 `DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save or Save As writes
 such a file, with the choice of a Chroma document, the PSD or neither. Converting a vector mask and merging
 two enabled masks are distinct losses. Agreement covers each kind until the document closes
-(`EditorSession.acceptedPSDLosses`), except when a path cannot be stored and the writer would omit a vector
+(`EditorSession.acceptedPSDLosses`), except when a path cannot be stored and the PSD would omit it, omit a vector
 mask or overwrite a disabled pixel mask. Those losses require approval on every save.
+`DocumentIO.writePSD` refuses a distant document path and names it. After approval `DocumentActions` takes those paths out
+of the snapshot with `DocumentIO.withoutDistantPSDPaths`, so the `pths` names and active path still match and the open
+document keeps every path. Paths with nonfinite coordinates are refused, never offered as an omission.
 Export makes a copy and doesn't ask. When the writer
 starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
 
@@ -381,7 +385,7 @@ starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
 | Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. The reader maps recognized descriptor fields into Chroma’s model. |
 | Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. On import, a vector-masked solid shape can use its cached pixels so the fill retains its original coverage. |
 | Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |
-| Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions. A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and retains component operations and fill rules. Clipping, symmetry and shape origination are outside document-path exchange. |
+| Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions, which reach from −128 up to just under 128 times each side. Cropping keeps paths outside the canvas, so a narrow crop can put one [out of range](#what-a-psd-save-asks-about). A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and retains component operations and fill rules. Clipping, symmetry and shape origination are outside document-path exchange. |
 | User slices and color samplers | [`PSDAnnotationResources`](../../Sources/ChromaIO/PSDAnnotationResources.swift) writes version 6 of resource 1050 and reads versions 6, 7 and 8. User slice bounds, names and order survive. Auto and layer slices and web metadata are omitted. Sampler positions and order use resource 1073 (version 3 on write, versions 1–3 on read). The reader also accepts legacy resource 1038 and skips alpha-channel DisplayInfo (1077). Sampler readout settings are outside the document model. [`Document.validateAnnotations`](../../Sources/ChromaCore/Model/Annotations.swift) clips imported slices, drops off-canvas samplers and enforces the sampler limit. |
 | Document guides | [`PSDGuideResource`](../../Sources/ChromaIO/PSDGuideResource.swift) reads and writes resource 1032. Guide positions round to the nearest signed 1/32 pixel, including positions outside the canvas. Non-finite positions and rounded values outside the representable range are omitted. The last valid resource supplies the guide list when the file contains duplicates. |
 | Other document state | [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes resolution, aspect, global light and applicable profile data. The native pixel selection and selected-layer set remain native-format fields. |
@@ -673,7 +677,7 @@ saves. An ordinary Export is a separate task.
 | [NativeV12Tests.swift](../../Tests/ChromaIOTests/NativeV12Tests.swift) | `readsLegacyContainer` and `predictorRoundTripsRawBits` exercise old containers and lossless tile coding. |
 | [NativeDocumentTests.swift](../../Tests/ChromaIOTests/NativeDocumentTests.swift) | `roundTrip` and `emptyLayerTreeAndSelectionPresence` check native editable state. |
 | [CMYKPSDPlateTests.swift](../../Tests/ChromaIOTests/CMYKPSDPlateTests.swift) | `layerAndMergedChannels` and `maskPrecision` inspect plate encoding and mask limits. |
-| [PSDAnnotationTests.swift](../../Tests/ChromaIOTests/PSDAnnotationTests.swift) | `roundTripDocumentAnnotations` checks the PSD resource layout and editable annotations in RGB and native CMYK PSD and PSB. `ignoresDamagedOptionalResourcePayloads` checks malformed metadata and adjacent resource recovery. |
+| [PSDAnnotationTests.swift](../../Tests/ChromaIOTests/PSDAnnotationTests.swift) | `roundTripDocumentAnnotations` checks the PSD resource layout and editable annotations in RGB and native CMYK PSD and PSB. `ignoresDamagedOptionalResourcePayloads` checks malformed metadata and adjacent resource recovery. `pathsBeyondThePSDRangeAreReportedAndRefused` holds the save question and the writer to the same limit. |
 | [PSDGuideArtboardTests.swift](../../Tests/ChromaIOTests/PSDGuideArtboardTests.swift) | Hand-written resource and descriptor bytes, board-edge compositing in each supported layered RGB, Grayscale and Lab depth, and recovery from damaged optional data. |
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaIntegrationTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |

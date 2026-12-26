@@ -1,6 +1,7 @@
 import AppKit
 import ChromaCore
 import ChromaIO
+import ChromaTools
 @testable import ChromaUI
 import Foundation
 import Testing
@@ -55,7 +56,7 @@ import Testing
     }
 
     /// Host failed saves as sheets so the alert can be dismissed without entering a modal run loop.
-    private func saveAsPSD(_ session: EditorSession, to url: URL, confirm: PSDSaveWarning.Confirm) async -> Bool {
+    private func hosting<T>(_ session: EditorSession, _ body: () async throws -> T) async rethrows -> T {
         let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 300),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -65,8 +66,14 @@ import Testing
             SessionWindows.shared.unregister(window)
             window.close()
         }
-        return await withCheckedContinuation { done in
-            DocumentActions.write(session, to: url, format: .psd, confirm: confirm) { done.resume(returning: $0) }
+        return try await body()
+    }
+
+    private func saveAsPSD(_ session: EditorSession, to url: URL, confirm: PSDSaveWarning.Confirm) async -> Bool {
+        await hosting(session) {
+            await withCheckedContinuation { done in
+                DocumentActions.write(session, to: url, format: .psd, confirm: confirm) { done.resume(returning: $0) }
+            }
         }
     }
 
@@ -216,6 +223,117 @@ import Testing
             session.newLayer()
             #expect(await save(session, choice: .cancel).asked == [losses])
         }
+    }
+
+    /// A closed path near the right edge of a 2048-pixel canvas. A 12-pixel canvas puts it beyond a PSD's reach.
+    private func distantPath(_ name: String) -> VectorPath {
+        let points = [CGPoint(x: 1536, y: 10), CGPoint(x: 1534, y: 12), CGPoint(x: 1532, y: 11)]
+        return VectorPath(name: name, subpaths: [Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)])
+    }
+
+    private func croppedSession(_ directory: URL, width: Int, deletePixels: Bool = true, layers: [Layer] = [],
+                                paths: (inout Document) -> Void) -> EditorSession {
+        var document = Document(size: IntSize(width: 2048, height: 32), layers: layers)
+        paths(&document)
+        let session = EditorSession(document: document, name: "poster", app: AppModel())
+        session.fileURL = directory.appendingPathComponent("poster.psd")
+        session.perform("Crop") {
+            $0 = ImageOps.crop($0, to: IntRect(x: 0, y: 0, width: width, height: 32), deletePixels: deletePixels)
+        }
+        return session
+    }
+
+    @Test(arguments: [false, true])
+    func aNarrowCropAsksBeforeLeavingOutADistantPath(deletePixels: Bool) async throws {
+        try await withDirectory { directory in
+            let path = distantPath("Work Path")
+            let fits = croppedSession(directory, width: 13, deletePixels: deletePixels) { $0.workPath = path }
+            let url = try #require(fits.fileURL)
+            let kept = await hosting(fits) { await save(fits, choice: .cancel) }
+            #expect(kept.asked.isEmpty && kept.saved)
+            #expect(try DocumentIO.read(from: url).workPath?.subpaths.first?.anchors.count == 3)
+            let previous = try Data(contentsOf: url)
+
+            let session = croppedSession(directory, width: 12, deletePixels: deletePixels) { $0.workPath = path }
+            let cancelled = await hosting(session) { await save(session, choice: .cancel) }
+            try #require(cancelled.asked.count == 1, "nothing was asked before a save that can't succeed")
+            #expect(!cancelled.saved && session.isDirty)
+            #expect(PSDSaveWarning.explanation(of: cancelled.asked[0])
+                == "The path “Work Path” is too far from the canvas and will be left out. PSD paths can reach up to "
+                 + "128 times the canvas width or height. Move the path closer to keep it. A Chroma document keeps them all.")
+            #expect(try Data(contentsOf: url) == previous)
+
+            let saved = await save(session, choice: .savePSD)
+            #expect(saved.saved && saved.asked == cancelled.asked && !session.isDirty)
+            #expect(try DocumentIO.read(from: url).workPath == nil)
+            #expect(session.document.workPath == path && session.committedDocument.workPath == path)
+            #expect(session.document.activePathID == session.committedDocument.activePathID)
+
+            // Agreeing once doesn't cover the next save.
+            session.newLayer()
+            #expect(await save(session, choice: .cancel).asked == cancelled.asked)
+        }
+    }
+
+    /// The remaining path keeps its own Unicode name, and the active path is never one the file lacks.
+    @Test(arguments: [false, true])
+    func theRemainingPathsStayInStep(distantIsActive: Bool) async throws {
+        try await withDirectory { directory in
+            let distant = distantPath("Détourage 🖋")
+            let near = VectorPath(name: "東の輪郭", subpaths: [Subpath(anchors: [PathAnchor(CGPoint(x: 3, y: 4)),
+                                                                           PathAnchor(CGPoint(x: 6, y: 8))])])
+            let title = text
+            let session = croppedSession(directory, width: 12, layers: [title]) {
+                $0.paths = [distant, near]
+                $0.activePathID = distantIsActive ? distant.id : near.id
+            }
+            let url = try #require(session.fileURL)
+            let result = await hosting(session) { await save(session, choice: .savePSD) }
+            // One question covers the text and the path.
+            try #require(result.saved && result.asked.count == 1)
+            let explanation = PSDSaveWarning.explanation(of: result.asked[0])
+            #expect(explanation.contains("Text layers") && explanation.contains("“Détourage 🖋”"))
+            #expect(!explanation.contains("東の輪郭"))
+            #expect(session.acceptedPSDLosses == [.text])
+            let read = try DocumentIO.read(from: url)
+            #expect(read.paths.map(\.name) == ["東の輪郭"])
+            #expect(read.paths.first?.subpaths.first?.anchors.count == 2)
+            #expect(read.activePathID == (distantIsActive ? nil : read.paths.first?.id))
+            #expect(session.document.paths == [distant, near])
+            #expect(session.document.activePathID == (distantIsActive ? distant.id : near.id))
+        }
+    }
+
+    @Test func aDamagedPathIsRefusedWithoutAsking() async throws {
+        try await withDirectory { directory in
+            let session = session(directory, layers: [.pixels("Pixels")])
+            let url = try #require(session.fileURL), previous = Data([1, 2, 3])
+            try previous.write(to: url)
+            session.perform("Damage") {
+                $0.workPath = VectorPath(name: "Work Path", subpaths: [
+                    Subpath(anchors: [PathAnchor(CGPoint(x: Double.nan, y: 1))])
+                ])
+            }
+            let saved = await saveAsPSD(session, to: url) { _, _, losses, decide in
+                Issue.record("Offered to leave out a damaged path: \(losses)")
+                decide(.savePSD)
+            }
+            #expect(!saved && session.isDirty)
+            #expect(try Data(contentsOf: url) == previous)
+        }
+    }
+
+    @Test func theWarningNamesAFewPathsAndCountsTheRest() {
+        func explanation(_ names: [String]) -> String {
+            var document = Document(size: IntSize(width: 12, height: 32))
+            document.paths = names.map(distantPath)
+            return PSDSaveWarning.explanation(of: DocumentIO.psdSaveLosses(in: document))
+        }
+        let advice = " are too far from the canvas and will be left out. PSD paths can reach up to 128 times the canvas "
+            + "width or height. Move the paths closer to keep them. A Chroma document keeps them all."
+        #expect(explanation(["One", ""]) == "The paths “One” and “Unnamed path”" + advice)
+        #expect(explanation(["One", "Two", "Three", "Four"]) == "The paths “One”, “Two”, “Three”, and “Four”" + advice)
+        #expect(explanation(["One", "Two", "Three", "Four", "Five"]) == "The paths “One”, “Two”, “Three”, and 2 more" + advice)
     }
 
     @Test func layersThePSDKeepsAreSavedWithoutAsking() async throws {

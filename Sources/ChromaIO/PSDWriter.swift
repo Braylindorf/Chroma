@@ -199,6 +199,7 @@ enum PSDWriter {
         guard compositeSize == size, (1...300_000).contains(size.width), (1...300_000).contains(size.height) else {
             throw IOError.writeFailed("PSD export requires a matching composite and dimensions from 1 to 300,000 pixels")
         }
+        try PSDPathResources.validate(document)
     }
 
     private static func write(_ document: Document, options: ExportOptions, to url: URL,

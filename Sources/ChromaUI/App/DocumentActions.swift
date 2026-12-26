@@ -235,7 +235,7 @@ public enum DocumentActions {
     }
 
     private struct SaveSnapshot {
-        let document: Document
+        var document: Document
         let entry: UUID
         let conversion: InkConversionSettings
 
@@ -280,7 +280,7 @@ public enum DocumentActions {
         write(s, to: url, format: format, confirm: confirm, completion: completion)
     }
 
-    /// Ask once per kind of conversion while the document stays open. Discarding a mask
+    /// Ask once per kind of conversion while the document stays open. Discarding a mask or a path
     /// outright always needs approval for the current snapshot.
     static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
                       completion: ((Bool) -> Void)?) {
@@ -294,7 +294,7 @@ public enum DocumentActions {
             return
         }
         let bound = destination(for: s, url: url, resolved: true)
-        let snapshot = SaveSnapshot(s)
+        var snapshot = SaveSnapshot(s)
         let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
         func submit() {
             enqueueWrite(s, snapshot: snapshot, to: url, format: format, destination: bound, completion: completion)
@@ -306,7 +306,13 @@ public enum DocumentActions {
         confirm(s, url, losses) { choice in
             switch choice {
             case .savePSD:
-                s.acceptedPSDLosses.formUnion(losses.filter { $0 != .omittedVectorMasks && $0 != .replacedPixelMasks })
+                s.acceptedPSDLosses.formUnion(losses.filter {
+                    switch $0 {
+                    case .omittedVectorMasks, .replacedPixelMasks, .omittedPaths: false
+                    default: true
+                    }
+                })
+                snapshot.document = DocumentIO.withoutDistantPSDPaths(snapshot.document)
                 submit()
             case .saveChroma: saveAs(s, format: .chroma, completion: completion)
             case .cancel: completion?(false)
