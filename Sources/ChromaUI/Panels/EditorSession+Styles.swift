@@ -198,11 +198,15 @@ extension EditorSession {
     }
 
     /// Opens the Layer Style dialog on `page`. With `enable`, an effect page also switches that effect on
-    /// (as a live edit, so Cancel takes it away again).
+    /// (as a live edit, so Cancel takes it away again). The dialog copies the style and writes it back whole, so pending
+    /// edits finish first: a transform still to come would move a linked pattern that the copy then puts back.
     func openLayerStyle(_ id: LayerID, page: LayerStylePage = .blending, enable: Bool = false) {
-        guard activeDialog == nil else { return }
+        guard activeDialog == nil, allows(.layerEffects), document.layer(id) != nil else { return }
         if enable, page == .effect(.patternOverlay), let layer = document.layer(id), layer.style?.patternOverlay == nil,
            styleProblem(layer) == nil, let reason = newPatternOverlayReason { showMessage(reason); return }
+        endPendingToolEdits()
+        // Settling an inline text edit can remove an empty text layer.
+        guard document.layer(id) != nil else { return }
         LayerStyleRouting.pending[self.id] = .init(page: page, enable: enable)
         activeDialog = .layerStyle(id)
     }

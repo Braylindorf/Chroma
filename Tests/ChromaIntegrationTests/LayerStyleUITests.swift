@@ -1,4 +1,5 @@
 import ChromaCore
+import ChromaTools
 @testable import ChromaUI
 import Foundation
 import SwiftUI
@@ -69,6 +70,87 @@ import Testing
         s.undo()
         #expect(s.document.layer(id)?.style == nil, "one undo removes the whole edit")
         #expect(s.document.globalLight.altitude == 30)
+    }
+
+    // MARK: Opening it with a transform pending
+
+    /// A layer whose Pattern Overlay is linked, with a Free Transform of it open. A large one is applied on a worker.
+    private func transformedOverlay(large: Bool = false) throws -> (session: EditorSession, id: LayerID, overlay: PatternOverlayEffect) {
+        app.openWindow = nil
+        let side = large ? 700 : 40
+        let cells = ChromaCore.Pattern(name: "Cells", width: 2, height: 1, rgba8: Data([255, 0, 0, 255, 0, 0, 255, 255]))
+        let overlay = PatternOverlayEffect(pattern: cells, scale: 5, linkWithLayer: true)
+        var layer = Layer.pixels("Box", buffer: PixelBuffer(width: side, height: side, fill: .black), at: IntPoint(x: 10, y: 10))
+        layer.style = LayerStyle()
+        layer.style?.patternOverlay = overlay
+        let s = app.createDocument(NewDocumentSpec(name: "Overlay", size: IntSize(width: 800, height: 800)))
+        s.addLayer(layer, name: "Add")
+        SelectionTools.beginFreeTransform(s)
+        let corner = CGPoint(x: 10 + side, y: 10 + side)
+        s.activeTool.mouseDown(ToolEvent(location: corner, modifiers: .control), s)
+        s.activeTool.mouseDragged(ToolEvent(location: corner - CGPoint(x: 10, y: 10), modifiers: .control), s)
+        s.activeTool.mouseUp(ToolEvent(location: corner - CGPoint(x: 10, y: 10), modifiers: .control), s)
+        try #require(s.isFreeTransforming && s.document.layer(layer.id)?.style?.patternOverlay == overlay)
+        return (s, layer.id, overlay)
+    }
+
+    enum Opening: CaseIterable { case openBox, applying }
+
+    @Test(arguments: Opening.allCases)
+    func openingFinishesATransformSoItsOverlayStaysMoved(_ opening: Opening) throws {
+        let (s, id, overlay) = try transformedOverlay(large: opening == .applying)
+        if opening == .applying {
+            #expect(s.activeTool.keyDown(.return, modifiers: [], s))
+            try #require(SelectionTools.isApplyingTransform(in: s))
+        }
+        s.openLayerStyle(id)
+        #expect(s.activeDialog == .layerStyle(id))
+        #expect(s.history.current.name == "Free Transform" && !s.activeTool.hasPendingState)
+        let moved = try #require(s.document.layer(id)?.style?.patternOverlay)
+        #expect(moved != overlay)
+
+        // The dialog reads the layer now. Its first change writes the whole style back.
+        let cancelled = LayerStyleEditor(session: s, layerID: id, route: nil, defaults: freshDefaults())
+        cancelled.start()
+        cancelled.blending.opacity = 50
+        #expect(s.document.layer(id)?.style?.patternOverlay == moved)
+        cancelled.cancel()
+        #expect(s.document.layer(id)?.style?.patternOverlay == moved && s.document.layer(id)?.opacity == 1)
+        #expect(s.history.current.name == "Free Transform")
+
+        let kept = LayerStyleEditor(session: s, layerID: id, route: nil, defaults: freshDefaults())
+        kept.start()
+        kept.setEnabled(.dropShadow, true)
+        kept.commit()
+        #expect(s.history.current.name == "Layer Style")
+        #expect(s.document.layer(id)?.style?.patternOverlay == moved && s.document.layer(id)?.style?.dropShadow != nil)
+    }
+
+    @Test func aRefusedOpeningLeavesTheBoxOpen() throws {
+        let (s, id, _) = try transformedOverlay()
+        s.activeDialog = .imageSize
+        s.openLayerStyle(id)
+        #expect(s.activeDialog == .imageSize && s.isFreeTransforming)
+        s.activeDialog = nil
+        s.openLayerStyle(LayerID())
+        #expect(s.activeDialog == nil && s.isFreeTransforming && s.history.current.name == "Add", "that layer is gone")
+
+        // No pattern is left to start a Pattern Overlay from.
+        let store = PatternPresetStore(defaults: TestDefaults.make("tests.styles.patterns"))
+        for pattern in store.patterns { store.delete(id: pattern.id) }
+        let patterns = app.patternStore
+        app.patternStore = store
+        defer { app.patternStore = patterns }
+        s.document.updateLayer(id) { $0.style = nil }
+        s.openLayerStyle(id, page: .effect(.patternOverlay), enable: true)
+        #expect(s.activeDialog == nil && s.isFreeTransforming && s.history.current.name == "Add")
+        #expect(s.statusMessage == "Define a pattern first.")
+
+        // In CMYK the color mode is the reason, with or without a pattern.
+        let ink = EditorSession(document: Document(size: IntSize(width: 8, height: 8), inkFormat: .cmyk8, profile: try .generic()),
+                                name: "Ink", app: app, viewDefaults: TestDefaults.make("tests.styles.ink"))
+        ink.openLayerStyle(try #require(ink.document.activeLayerID), page: .effect(.patternOverlay), enable: true)
+        #expect(ink.activeDialog == nil && ink.statusMessage == ink.inkReason(.layerEffects) && ink.statusMessage != nil)
     }
 
     @Test func okWithoutChangesRecordsNothing() throws {
