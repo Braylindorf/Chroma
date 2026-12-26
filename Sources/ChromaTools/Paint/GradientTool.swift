@@ -186,6 +186,8 @@ final class GradientTool: Tool {
 
     private func publish(_ g: Gesture, _ ctx: any ToolContext) {
         guard gesture === g, let preview = g.worker?.takeResult(), validate(g, ctx) else { return }
+        // A render from before the pointer returned to the start must not cover the original pixels again.
+        guard g.endpoint != g.origin else { return }
         apply(preview, to: g, ctx)
         if g.finishing, g.renderedEndpoint == g.endpoint { finish(g, ctx) }
     }
@@ -204,6 +206,16 @@ final class GradientTool: Tool {
         }
     }
 
+    /// An axis without length paints nothing, so its preview is the original pixels. The worker keeps running for the
+    /// rest of the drag.
+    private func showOriginal(_ g: Gesture, _ ctx: any ToolContext) {
+        g.renderedEndpoint = g.endpoint
+        guard let dirty = g.dirty else { return }
+        g.dirty = nil
+        g.destination.restorePreview(ctx, revision: g.revision, dirty: dirty)
+        if let revision = g.destination.revision(of: ctx.document.layer(g.destination.id)) { g.revision = revision }
+    }
+
     private func preview(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
         guard let g = gesture, validate(g, ctx) else { return }
         let delta = g.pointer - g.origin
@@ -217,7 +229,9 @@ final class GradientTool: Tool {
 
         if g.requestedEndpoint != g.endpoint {
             g.requestedEndpoint = g.endpoint
-            if let worker = g.worker {
+            if g.endpoint == g.origin {
+                showOriginal(g, ctx)
+            } else if let worker = g.worker {
                 worker.submit(g.endpoint)
             } else {
                 let result = g.renderer.render(g.endpoint)

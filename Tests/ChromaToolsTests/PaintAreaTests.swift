@@ -1,5 +1,6 @@
 import ChromaCore
 import CoreGraphics
+import Dispatch
 import Metal
 import Testing
 @testable import ChromaTools
@@ -213,11 +214,98 @@ import Testing
                 #expect(ctx.color(8, 8) != paintBlue)
                 tool.mouseDragged(paintEvent(8.5, 8.5), ctx)
             }
+            // Shift redraws the preview without moving the pointer.
+            for modifiers: ToolModifiers in [.shift, []] { tool.modifiersChanged(modifiers, ctx) }
+            for (x, y) in [(1, 1), (8, 8), (20, 12)] { #expect(ctx.color(x, y) == paintBlue, "\(style) before release") }
+            #expect(ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version) == before)
             tool.mouseUp(paintEvent(8.5, 8.5), ctx)
             #expect(ctx.actions.isEmpty)
             #expect(!tool.hasPendingState)
             for (x, y) in [(1, 1), (8, 8), (20, 12)] { #expect(ctx.color(x, y) == paintBlue) }
-            if !draggedBack { #expect(ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version) == before) }
+            #expect(ctx.document.activeLayer?.raster?.surface.tiles.mapValues(\.version) == before)
+        }
+    }
+
+    enum GradientTarget: CaseIterable { case rgba8, rgba16u, rgba16f, rgba32f, mask, wordMask }
+
+    /// Returning to the start shows the original again while the button is down, in each kind of storage. The rest of the
+    /// drag still draws, including to the endpoint it had before.
+    @Test(arguments: GradientTarget.allCases, [false, true])
+    func gradientDraggedBackShowsTheOriginal(_ target: GradientTarget, deferred: Bool) async throws {
+        let size = IntSize(width: 96, height: 64)
+        let format: PixelFormat = switch target {
+        case .rgba8, .mask: .rgba8
+        case .rgba16u, .wordMask: .rgba16u
+        case .rgba16f: .rgba16f
+        case .rgba32f: .rgba32f
+        }
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: size.width, height: size.height, fill: paintBlue), format: format)
+        if target == .mask || target == .wordMask {
+            var mask = LayerMask(size: size, fill: 90)
+            if target == .wordMask { mask.promoteTo16Bit() }
+            layer.mask = mask
+        }
+        for style in GradientStyle.allCases {
+            let ctx = MockToolContext(Document(size: size, pixelFormat: format, layers: [layer]))
+            ctx.supportsDeferredBrushCommit = deferred
+            ctx.paintTarget = layer.mask == nil ? .pixels : .mask
+            ctx.foregroundColor = paintRed
+            ctx.options.paint.gradientStyle = style
+            ctx.options.paint.gradientDither = false
+            func showsOriginal() -> Bool {
+                let shown = ctx.document.activeLayer
+                return shown?.raster?.surface.storageRevision == layer.raster?.surface.storageRevision
+                    && shown?.mask?.revision == layer.mask?.revision && shown?.mask?.code(atDocument: .zero) == layer.mask?.code(atDocument: .zero)
+                    && ctx.color(40, 30) == RGBA(premultiplied: layer.raster?.pixel(atDocument: IntPoint(x: 40, y: 30)) ?? .zero)
+            }
+            let tool = GradientTool()
+            var renders: DispatchGroup? {
+                Mirror(reflecting: tool).descendant("gesture", "some", "worker", "some", "tasks") as? DispatchGroup
+            }
+            let start = paintEvent(20.5, 20.5), away = paintEvent(70.5, 20.5)
+            /// Lets the worker finish and its result reach the tool.
+            func settle() async {
+                await withCheckedContinuation { turn in
+                    if let renders { renders.notify(queue: .main) { turn.resume() } } else { turn.resume() }
+                }
+            }
+            tool.mouseDown(start, ctx)
+            #expect((renders != nil) == deferred)
+            tool.mouseDragged(away, ctx)
+            await settle()
+            #expect(!showsOriginal())
+            let invalidations = ctx.dirty.count
+            tool.mouseDragged(start, ctx)
+            #expect(showsOriginal(), "\(style) back at the start")
+            #expect(ctx.dirty.count == invalidations + 1, "the canvas redraws the area the gradient covered")
+            await settle()
+            #expect(showsOriginal())
+
+            // The render of an earlier point finishes after the pointer is back.
+            tool.mouseDragged(away, ctx)
+            tool.mouseDragged(start, ctx)
+            await settle()
+            #expect(showsOriginal(), "\(style) after a late render")
+
+            tool.mouseDragged(away, ctx)
+            tool.mouseUp(away, ctx)
+            await settle()
+            #expect(ctx.actions == ["Gradient Tool"])
+            #expect(!tool.hasPendingState && !showsOriginal())
+
+            let direct = MockToolContext(Document(size: size, pixelFormat: format, layers: [layer]))
+            direct.paintTarget = ctx.paintTarget
+            direct.foregroundColor = paintRed
+            direct.options = ctx.options
+            let other = GradientTool()
+            other.mouseDown(start, direct)
+            other.mouseUp(away, direct)
+            for point in [IntPoint(x: 0, y: 0), IntPoint(x: 45, y: 20), IntPoint(x: 90, y: 60)] {
+                #expect(ctx.document.activeLayer?.raster?.pixel(atDocument: point)
+                        == direct.document.activeLayer?.raster?.pixel(atDocument: point))
+                #expect(ctx.document.activeLayer?.mask?.code(atDocument: point)
+                        == direct.document.activeLayer?.mask?.code(atDocument: point))
+            }
         }
     }
 
