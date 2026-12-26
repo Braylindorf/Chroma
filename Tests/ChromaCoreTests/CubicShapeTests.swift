@@ -1,4 +1,4 @@
-import ChromaCore
+@testable import ChromaCore
 import CoreGraphics
 import Foundation
 import Testing
@@ -121,5 +121,43 @@ import Testing
             }
         }
         #expect(matches)
+    }
+
+    /// The tools decide from the reach whether a shape is small enough to draw at once, so it can't be too short.
+    @Test(arguments: [StrokeAlignment.center, .inside, .outside], [true, false])
+    func strokeReachCoversEveryCorner(alignment: StrokeAlignment, antialiased: Bool) throws {
+        let transforms = [CGAffineTransform.identity, .init(rotationAngle: 0.7), .init(a: 1, b: 0, c: 1, d: 1, tx: 9, ty: -4),
+                          .init(a: 10, b: 0, c: 10, d: 0.1, tx: 0, ty: 0), .init(a: 0.1, b: 10, c: 0, d: -10, tx: 0, ty: 0),
+                          .init(a: 0.05, b: 0, c: 0, d: 0.05, tx: 3, ty: 3)]
+        let space = CGColorSpaceCreateDeviceRGB()
+        var longest = 0.0
+        for transform in transforms {
+            for width in [0.001, 4, 70] {
+                // Spikes in every direction, on both sides of the sharpest corner a miter joins.
+                for turn in stride(from: 0.0, to: 2 * .pi, by: .pi / 12) {
+                    for (opening, closed) in [(0.4, true), (0.51, true), (1.2, true), (0.51, false)] {
+                        let tip = CGPoint(x: 50, y: 50)
+                        let ends = [turn - opening / 2, turn + opening / 2].map { CGPoint(x: 50 + 300 * cos($0), y: 50 + 300 * sin($0)) }
+                        let points = [ends[0], tip, ends[1]]
+                        let outline = try #require(CubicOutline(subpaths: [Subpath(anchors: points.map { PathAnchor($0) }, isClosed: closed)]))
+                        var shape = ShapeContent(kind: .cubicPath(outline), rect: .zero, fill: .white)
+                        shape.stroke = .black
+                        shape.strokeWidth = width
+                        shape.strokeAlignment = alignment
+                        shape.transform = transform
+                        shape.antialiased = antialiased
+                        let corners = points.map { $0.applying(transform) }, reach = ShapeRenderer.strokeReach(of: shape)
+                        let box = CGRect(x: corners.map(\.x).min()!, y: corners.map(\.y).min()!, width: 0, height: 0)
+                            .union(CGRect(x: corners.map(\.x).max()!, y: corners.map(\.y).max()!, width: 0, height: 0))
+                        let painted = try #require(ShapeRenderer.drawing(shape, colorSpace: space)).bounds
+                        let allowed = box.insetBy(dx: -reach.width - 1e-3, dy: -reach.height - 1e-3)
+                        #expect(allowed.contains(painted), "\(transform) \(width) \(turn) \(opening) \(closed)")
+                        if reach.width > 0 { longest = max(longest, (painted.maxX - box.maxX) / reach.width, (box.minX - painted.minX) / reach.width) }
+                    }
+                }
+            }
+        }
+        // An inside stroke is trimmed at closed contours, but an open one is centered.
+        #expect(longest > 0.9, "a reach far too long would call small shapes large")
     }
 }

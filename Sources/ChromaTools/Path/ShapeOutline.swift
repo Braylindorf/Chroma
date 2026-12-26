@@ -71,7 +71,8 @@ extension VectorPath {
 }
 
 /// Reads and writes shape layers for `PathEditingTool`. A drag shows its pixels in the live document once they are
-/// rendered off the main thread. Every edit ends in `write` or `cancel`.
+/// rendered off the main thread. Every edit ends in `write` or `cancel`. A release can leave the last pixels to the same
+/// worker (`finishLater`) and `write` once they are there.
 @MainActor
 final class ShapeOutlineEditor {
     private struct Edit {
@@ -85,10 +86,19 @@ final class ShapeOutlineEditor {
         var dirty: IntRect?
     }
 
+    /// A finished outline that waits for its pixels.
+    private struct Release {
+        let shape: ShapeContent
+        let settle: @MainActor () -> Void
+    }
+
+    /// Outlines whose raster can't cover more than this finish inside the event.
+    private static let largestImmediateArea = 65_536.0
     nonisolated static let unsupported = "The path is too complex or contains coordinates outside the supported range."
     private let preview = ShapePreviewRenderer()
     private var cached: ShapeOutline?
     private var edit: Edit?
+    private var release: Release?
     private weak var context: (any ToolContext)?
 
     /// The outline the path tools edit: the active layer's, when it is curved and visible and no path is selected.
@@ -113,6 +123,7 @@ final class ShapeOutlineEditor {
         guard let layer = ctx.document.layer(outline.layer) else { return }
         edit = Edit(outline: outline, original: layer.content, revision: ctx.structureRevision, draft: outline.path,
                     shown: outline.shape, dirty: Self.bounds(layer))
+        release = nil
         context = ctx
     }
 
@@ -128,15 +139,59 @@ final class ShapeOutlineEditor {
         guard let edit else { return }
         let outline = edit.outline
         preview.submit({ make().flatMap(outline.shape) }, colorSpace: ctx.document.colorSpace,
-                       format: ctx.document.vectorRasterFormat(edit.outline.layer)) { [weak self] in
+                       format: ctx.document.vectorRasterFormat(edit.outline.layer), retaining: Self.drawn(edit.original)) { [weak self] in
             self?.deliver($0)
         }
     }
 
     private func deliver(_ result: ShapePreviewRenderer.Result) {
-        guard let edit, let ctx = context, preview.isLive(result.generation),
-              edit.revision == ctx.structureRevision, holdsEdit(edit, ctx) else { return }
-        put(result.shape, result.raster, edit, ctx)
+        guard let edit, let ctx = context, preview.isLive(result.generation) else { return }
+        if let release, release.shape != result.shape { return }
+        if edit.revision == ctx.structureRevision, holdsEdit(edit, ctx) { put(result.shape, result.raster, edit, ctx) }
+        guard let release else { return }
+        self.release = nil
+        release.settle()
+    }
+
+    /// Leaves a released outline that is still being drawn to the preview worker, and calls `settle` when its pixels are
+    /// in the layer or can't go there any more. Returns false when `write` has nothing slow left to do.
+    func finishLater(_ draft: VectorPath, _ ctx: any ToolContext, settle: @escaping @MainActor () -> Void) -> Bool {
+        guard ctx.supportsDeferredBrushCommit, let edit, edit.draft == draft, preview.hasPendingResult, holdsEdit(edit, ctx),
+              let shape = edit.outline.shape(drawing: draft), shape != edit.shown, movedPixels(shape, draft, edit) == nil,
+              !Self.isSmall(shape, draft) else { return false }
+        release = Release(shape: shape, settle: settle)
+        return true
+    }
+
+    /// Waits for the pixels of a released outline.
+    func finishRelease() {
+        guard release != nil else { return }
+        preview.finishLatest()
+        release = nil
+    }
+
+    /// Whether the raster is sure to be small. Working out what `shape` paints can take as long as drawing it, so this
+    /// looks only at a box around the control points and the stroke's reach, which can be far larger than the shape.
+    private static func isSmall(_ shape: ShapeContent, _ draft: VectorPath) -> Bool {
+        var box = boundingRect(draft.subpaths.flatMap(\.anchors).flatMap { [$0.point, $0.inHandle, $0.outHandle] })
+        if let filled = shape.initialPathFillBounds { box = box.union(filled.applying(shape.transform)) }
+        let reach = ShapeRenderer.strokeReach(of: shape)
+        // Whole pixels, the one the renderer adds on each side, and one more because the points are stored in the shape's
+        // own space and can come back a little farther out.
+        let raster = box.insetBy(dx: -reach.width, dy: -reach.height).integral.insetBy(dx: -2, dy: -2)
+        return raster.width * raster.height <= largestImmediateArea
+    }
+
+    /// The pixels the edit began with, when the outline only moved by whole pixels.
+    private func movedPixels(_ shape: ShapeContent, _ draft: VectorPath, _ edit: Edit) -> RasterContent? {
+        guard shape.initialPathFillBounds == nil, let delta = edit.outline.path.wholePixelMove(to: draft),
+              var drawn = Self.drawn(edit.original) else { return nil }
+        drawn.offset = drawn.offset + delta
+        return drawn
+    }
+
+    private static func drawn(_ content: LayerContent?) -> RasterContent? {
+        if case .shape(_, let drawn)? = content { drawn } else { nil }
     }
 
     private func holdsEdit(_ edit: Edit, _ ctx: any ToolContext) -> Bool {
@@ -154,20 +209,20 @@ final class ShapeOutlineEditor {
 
     /// Writes the finished outline and its pixels. Returns false, with the layer as it was, when they can't be stored.
     func write(_ draft: VectorPath, _ ctx: any ToolContext) -> Bool {
-        preview.cancel()
+        stopPreview()
         guard let edit, holdsEdit(edit, ctx) else { cancel(ctx); return false }
         guard let shape = edit.outline.shape(drawing: draft) else { return refuse(ctx) }
-        return finish(shape, edit, ctx) {
-            guard shape.initialPathFillBounds == nil, let delta = edit.outline.path.wholePixelMove(to: draft),
-                  case .shape(_, var drawn) = edit.original else { return nil }
-            drawn.offset = drawn.offset + delta
-            return drawn
-        }
+        return finish(shape, edit, ctx) { movedPixels(shape, draft, edit) }
+    }
+
+    private func stopPreview() {
+        preview.cancel()
+        release = nil
     }
 
     /// Writes contours in the shape's own space that draw without operations or an initial fill, as `write` does.
     func replaceOutline(with contours: [Subpath], _ ctx: any ToolContext) -> Bool {
-        preview.cancel()
+        stopPreview()
         guard let edit, holdsEdit(edit, ctx) else { cancel(ctx); return false }
         guard let outline = CubicOutline(subpaths: contours) else { return refuse(ctx) }
         var shape = edit.outline.shape
@@ -182,7 +237,10 @@ final class ShapeOutlineEditor {
             let raster = drawn() ?? Self.render(shape, format: ctx.document.vectorRasterFormat(edit.outline.layer),
                                                 retaining: edit.original, ctx)
             put(shape, raster, edit, ctx)
-            if raster.surface.tiles.isEmpty, Self.isTooLarge(shape) { return refuse(ctx) }
+        }
+        // The preview can have drawn it, so look at what the layer holds.
+        if Self.drawn(ctx.document.layer(edit.outline.layer)?.content)?.surface.tiles.isEmpty == true, Self.isTooLarge(shape) {
+            return refuse(ctx)
         }
         self.edit = nil
         return true
@@ -196,7 +254,7 @@ final class ShapeOutlineEditor {
 
     /// Puts back the layer the edit began with.
     func cancel(_ ctx: any ToolContext) {
-        preview.cancel()
+        stopPreview()
         guard let edit else { return }
         defer { self.edit = nil }
         guard edit.shown != edit.outline.shape, holdsEdit(edit, ctx) else { return }
@@ -249,8 +307,7 @@ final class ShapeOutlineEditor {
 
     private static func render(_ shape: ShapeContent, format: PixelFormat, retaining original: LayerContent? = nil,
                                _ ctx: any ToolContext) -> RasterContent {
-        let baseline: RasterContent? = if case .shape(_, let drawn)? = original { drawn } else { nil }
-        return ShapeRenderer.render(shape, colorSpace: ctx.document.colorSpace, format: format, retaining: baseline)
+        ShapeRenderer.render(shape, colorSpace: ctx.document.colorSpace, format: format, retaining: drawn(original))
     }
 
     /// Whether the shape draws nothing because its pixels would not fit a layer.

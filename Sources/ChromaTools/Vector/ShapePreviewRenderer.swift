@@ -24,12 +24,13 @@ final class ShapePreviewRenderer: Sendable {
         submit({ shape }, colorSpace: colorSpace, format: format, deliver: deliver)
     }
 
-    /// The same for a shape worked out on the worker. Nil shows nothing.
+    /// The same for a shape worked out on the worker. Nil shows nothing. 16-bit pixels share the tiles of `baseline` that
+    /// come out the same.
     func submit(_ make: @escaping @Sendable () -> ShapeContent?, colorSpace: CGColorSpace, format: PixelFormat,
-                deliver: @escaping @MainActor @Sendable (Result) -> Void) {
+                retaining baseline: RasterContent? = nil, deliver: @escaping @MainActor @Sendable (Result) -> Void) {
         worker.submit({
             guard let shape = make() else { return nil }
-            let raster = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format)
+            let raster = ShapeRenderer.render(shape, colorSpace: colorSpace, format: format, retaining: baseline)
             return (shape, raster, raster.contentBounds())
         }, deliver: { output, generation in
             guard let output else { return }

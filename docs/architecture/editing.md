@@ -373,7 +373,7 @@ A tool can hold three kinds of unfinished work:
 | --- | --- | --- |
 | A live edit in `document` that is not committed | A stroke in progress, a move drag | `commit`, or `revert` |
 | Pending geometry, parameters or a snapshot | Free Transform, the Crop frame, a polygonal lasso, a lifted selection, inline text editing | `commitPending` / `cancelPending` |
-| Work still running on a worker after mouse-up | A large brush stroke or shape (`supportsDeferredBrushCommit`), a rectangular or elliptical marquee, a closed freehand or polygonal lasso | `resolvePendingPaint` |
+| Work still running on a worker after mouse-up | A large brush stroke, shape or edited shape outline (`supportsDeferredBrushCommit`), a rectangular or elliptical marquee, a closed freehand or polygonal lasso | `resolvePendingPaint` |
 | An applied Free Transform whose pixels are being made | Free Transform after Return | `resolvePendingPaint` or `resolvePendingBeforeCommand` finishes it, unless the command deletes one of its layers. Escape cancels it. |
 | Released selection or perspective crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
 | Foreground analysis still running after mouse-up or menu invocation | Object Selection, Select Subject | `resolvePendingBeforeCommand` cancels without waiting |
@@ -1017,9 +1017,13 @@ points an edit leaves alone keep their stored coordinates. A pixel or position l
 Deleting the last segment deletes the layer. A linked mask stays where it is.
 
 During a drag, pointer events only submit the outline to `ShapePreviewRenderer`, and `ShapeOutlineEditor` puts each
-finished result into the live document, so the pixels follow a pointer that outruns the renderer. Release renders the
-shape unless the preview already has it, and moving the whole outline by whole pixels moves the drawn pixels.
-Cancelling puts the original pixels back.
+finished result into the live document, so the pixels follow a pointer that outruns the renderer. Release commits at
+once when the preview already has the shape, when the whole outline moved by whole pixels, which moves the drawn
+pixels, and when a box around the control points and the stroke's reach is small. Otherwise the event returns, the
+gesture stays pending and the worker's result commits it (`ShapeOutlineEditor.finishLater`). A command, history
+change, tool switch, new press or key that edits the path finishes it first. Keys, commands and Return in a transform
+render inside the event. An outline too large for a layer is refused, after a release once the worker has found that
+out. Cancelling a drag puts the original pixels back.
 
 ### Vector masks and the path tools
 
@@ -1195,6 +1199,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
 | `Tests/ChromaCoreTests/WarpSurfaceTests.swift`, `Tests/ChromaToolsTests/WarpTests.swift`, `Tests/ChromaIntegrationTests/WarpWorkflowTests.swift` | The patch against one evaluated separately, its net, folds and outlines; each preset's shape and its identity at zero; samples at each depth, across tiles and in split blocks; canvas previews against their commits with masks, groups, selections and folds; dragging, snapping, modes, numbers, Again, interruptions, reasons and the options bar |
 | `Tests/ChromaIntegrationTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |
+| `Tests/ChromaIntegrationTests/PendingShapeOutlineTests.swift` | A released outline of a large curved shape is left to the worker and a small one drawn inside the event; shapes far larger or smaller than their outline suggests; pixels, geometry, history, the saved file and each following command against a release that had finished; stale and oversized results |
 | `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
 | `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
 | `Tests/ChromaIntegrationTests/CMYKBrushParityTests.swift` | Mask parity with RGB, constrained and connected strokes, locked Eraser, queue ordering and target-specific options in both ink depths |

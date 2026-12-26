@@ -244,6 +244,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_BENCH_BRUSH` | `all` or one scenario key: the `BenchBrush` sweep. `1`: `BrushStorageBenchmarks` in `ChromaToolsTests`. |
 | `CHROMA_BENCH_MOVE_HOVER` | *Presence.* `BenchMoveHover`: main-thread cost of a canvas pointer move with the Move tool (Auto-Select off, Layer, Group) at fit and 100%, in µs. |
 | `CHROMA_BENCH_TOOLS`, `CHROMA_BENCH_PANELS` | *Presence.* `BenchSelectionTools` (per-event cost of selection, crop, type, shape and navigation tools) and `BenchPanels` (main-thread cost of the default dock after commits and selection). |
+| `CHROMA_BENCH_SHAPE_RELEASE=1` | `ShapeReleaseBenchmark`: main-thread time of releasing an anchor of a curved shape on a 6000 × 4000 canvas, before and after its preview is drawn, in each storage format. Run under `scripts/bench-lock.sh`. |
 | `CHROMA_BENCH_CONVERSIONS=1` | `PixelConversionBenchmarks` in `ChromaCoreTests`. |
 | `CHROMA_BENCH_GRAY=1` | `GrayProfileBenchmark/paintFillAndNativeFiles`: managed Grayscale paint, fill and native file timings. |
 | `CHROMA_LAB_TIMING=1` | `LabReadoutTests/labReadoutTiming`: Lab conversion and formatting at the Info pointer. |

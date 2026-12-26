@@ -312,6 +312,7 @@ import Testing
         f.drag(5560, 5960)
         #expect(f.step == 0 && PenShapeFixture.outline(s.committedDocument.layer(layer.id))?[0].anchors == anchors)
         f.up(5560, 5960)
+        s.endPendingToolEdits()
         #expect(f.step == 1 && f.outline?[0].anchors[2].point.x == 5560 && f.alpha(5900, 5900) == 0 && f.alpha(5500, 5900) == 1)
     }
 
@@ -334,6 +335,7 @@ import Testing
         let f = try fixture(), s = f.session, before = DocPrint(s.document)
         s.setActiveTool(.directSelection)
         f.dragged(CGPoint(x: 41.3, y: 50.1), CGPoint(x: 60_000, y: 50))
+        s.endPendingToolEdits()
         #expect(s.statusMessage == "The path is too complex or contains coordinates outside the supported range.")
         #expect(DocPrint(s.document) == before && f.step == 0)
         f.checkSettled()

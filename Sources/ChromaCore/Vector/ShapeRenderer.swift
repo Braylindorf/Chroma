@@ -48,11 +48,7 @@ public enum ShapeRenderer {
 
     static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace, previewScale: CGFloat = 1) -> VectorDrawing? {
         var shape = shape
-        if !shape.antialiased, shape.strokeWidth > 0 {
-            // Between pixel centers a thinner stroke would leave gaps or disappear.
-            let scale = abs(shape.transform.a * shape.transform.d - shape.transform.b * shape.transform.c).squareRoot() * previewScale
-            if scale > 0 { shape.strokeWidth = max(shape.strokeWidth, 1 / scale) }
-        }
+        shape.strokeWidth = drawnStrokeWidth(shape, previewScale: previewScale)
         let cubic: CubicShapeDrawing?
         let bounds: CGRect?
         if case .cubicPath(let outline) = shape.kind {
@@ -70,6 +66,24 @@ public enum ShapeRenderer {
             if let cubic { cubic.draw(shape, in: ctx, colorSpace: colorSpace) }
             else { draw(shape, in: ctx, colorSpace: colorSpace) }
         }
+    }
+
+    /// The stroke's width in the shape's own space, as it is drawn.
+    private static func drawnStrokeWidth(_ shape: ShapeContent, previewScale: CGFloat = 1) -> Double {
+        guard !shape.antialiased, shape.strokeWidth > 0 else { return shape.strokeWidth }
+        // Between pixel centers a thinner stroke would leave gaps or disappear.
+        let scale = abs(shape.transform.a * shape.transform.d - shape.transform.b * shape.transform.c).squareRoot() * previewScale
+        return scale > 0 ? max(shape.strokeWidth, 1 / scale) : shape.strokeWidth
+    }
+
+    /// The farthest a curved shape's stroke can paint outside the box around its control points, in document pixels.
+    /// It needs only the style, and is never too small.
+    package static func strokeReach(of shape: ShapeContent) -> CGSize {
+        guard shape.stroke != nil, shape.strokeWidth > 0 else { return .zero }
+        // Half of what is stroked, out to the tip of the sharpest corner. An outside stroke is cut from one twice as wide.
+        let reach = drawnStrokeWidth(shape) * miterLimit * (shape.strokeAlignment == .outside ? 1 : 0.5)
+        let t = shape.transform
+        return CGSize(width: reach * hypot(t.a, t.c), height: reach * hypot(t.b, t.d))
     }
 
     /// The shape's outline path in document coordinates (transform applied).

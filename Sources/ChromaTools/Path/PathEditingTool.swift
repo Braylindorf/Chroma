@@ -42,6 +42,8 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
 
     let id: ToolID
     private var gesture: Gesture?
+    /// `gesture` was released and commits once the preview worker has drawn its shape.
+    private var isReleased = false
     private lazy var magneticTrace = MagneticTraceGesture()
     private var magneticGesture: Gesture?
     var trackedPath: VectorPath?
@@ -172,6 +174,7 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     }
 
     func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        finishRelease(ctx)
         discardIfStale(ctx)
         if let transform {
             takeTyped(ctx)
@@ -370,7 +373,7 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     // All feedback belongs to the gesture. The document is written once on release; a shape's pixels and a vector mask
     // follow the drag.
     private func update(_ e: ToolEvent, _ ctx: any ToolContext) {
-        guard let revision = gesture?.revision else { return }
+        guard !isReleased, let revision = gesture?.revision else { return }
         guard revision == ctx.structureRevision else { cancelPending(ctx); return }
         let map = transform(ctx)
         if let last = gesture?.trace.last {
@@ -496,6 +499,7 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     }
 
     func mouseUp(_ event: ToolEvent, _ ctx: any ToolContext) {
+        guard !isReleased else { return }
         discardIfStale(ctx)
         if let transform {
             transform.update(event, ctx)
@@ -512,15 +516,37 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
         if let last = gesture?.trace.last, last != event.location {
             gesture?.trace.append(event.location)
         }
+        if let g = gesture, case .shape = g.destination, g.draft != g.original, g.drawing != nil || g.draft.hasSegments,
+           shapes.finishLater(g.draft, ctx, settle: { [weak self, weak ctx] in if let ctx { self?.commitGesture(ctx) } }) {
+            isReleased = true
+            hover = nil
+            ctx.invalidateOverlay()
+            return
+        }
         commitPending(ctx)
     }
+
+    /// Commits an outline whose pixels were still being drawn when it was released.
+    private func finishRelease(_ ctx: any ToolContext) {
+        guard isReleased else { return }
+        shapes.finishRelease()
+        // Nothing arrived, so the outline is drawn now.
+        if isReleased { commitGesture(ctx) }
+    }
+
+    private func commitGesture(_ ctx: any ToolContext) {
+        isReleased = false
+        guard let g = gesture else { return }
+        gesture = nil
+        finish(g, ctx)
+    }
+
+    func resolvePendingPaint(_ ctx: any ToolContext, includeInProgress: Bool) { finishRelease(ctx) }
 
     func commitPending(_ ctx: any ToolContext) {
         if transform != nil { commitTransform(ctx); return }
         if magneticGesture != nil { finishMagnetic(closed: false, ctx); return }
-        guard let g = gesture else { return }
-        gesture = nil
-        finish(g, ctx)
+        if isReleased { finishRelease(ctx) } else { commitGesture(ctx) }
     }
 
     private func finish(_ gesture: Gesture, closesTrace: Bool? = nil, _ ctx: any ToolContext) {
@@ -593,6 +619,8 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
 
     func cancelPending(_ ctx: any ToolContext) {
         guard hasPendingState else { return }
+        // A release is a finished edit.
+        if isReleased { finishRelease(ctx); return }
         if transform != nil { endTransform(ctx); return }
         if magneticGesture != nil {
             magneticTrace.reset()
@@ -625,6 +653,11 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     }
 
     func mouseMoved(_ event: ToolEvent, _ ctx: any ToolContext) {
+        if isReleased {
+            pointer = event.location
+            modifiers = event.modifiers
+            return
+        }
         discardIfStale(ctx)
         guard transform == nil else { return }
         if magneticGesture != nil {
@@ -658,6 +691,7 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
             return
         }
         self.modifiers = modifiers
+        guard !isReleased else { return }
         hover = pointer.flatMap { point in trackedPath.flatMap { hit($0, at: point, ctx) } }
     }
 
@@ -714,6 +748,10 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     }
 
     func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
+        if isReleased {
+            if case .character = key { return false }
+            finishRelease(ctx)
+        }
         if key == .delete || key.nudgeDelta(modifiers: modifiers) != nil {
             SelectionTools.finishMatches(in: ctx)
         }
