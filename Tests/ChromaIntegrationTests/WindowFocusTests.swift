@@ -145,6 +145,42 @@ import Testing
 
     // MARK: Focus
 
+    private func documentWindow() -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 300, height: 200),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    private func emptySession() -> EditorSession {
+        EditorSession(document: Document(size: IntSize(width: 4, height: 4)), name: "Empty", app: AppModel())
+    }
+
+    @Test func closingADocumentForgetsItsWindow() {
+        let registry = SessionWindows.shared
+        // Holding every pair keeps the registry's weak references alive, so only its own cleanup can empty it.
+        let documents = (0..<20).map { _ in (session: emptySession(), window: documentWindow()) }
+        for (session, window) in documents {
+            registry.register(window, for: session)
+            registry.register(window, for: session) // A tab that moves registers again.
+            #expect(registry.window(for: session) === window)
+            window.close()
+        }
+        #expect(documents.filter { registry.window(for: $0.session) != nil }.isEmpty)
+    }
+
+    @Test func aLateCloseKeepsTheReplacementWindow() {
+        let registry = SessionWindows.shared
+        let session = emptySession(), first = documentWindow(), second = documentWindow()
+        registry.register(first, for: session)
+        registry.register(second, for: session)
+        first.close()
+        #expect(registry.window(for: session) === second)
+        second.close()
+        #expect(registry.window(for: session) == nil)
+    }
+
     /// Bug: a new document window opened with the Color panel's saturation/brightness square focused (its ring
     /// drawn, Return / Escape / arrows taken from the tools): AppKit gave focus to the first view in the key-view
     /// loop before the canvas joined the window, and the canvas only claimed focus when nobody held it.

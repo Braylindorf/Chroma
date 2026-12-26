@@ -51,6 +51,8 @@ final class SessionWindows {
         if window.isMainWindow { AppModel.shared.activeSession = session }
     }
     func unregister(_ window: NSWindow) {
+        // The session can already have a newer window, so forget only this one and any that are gone.
+        windows = windows.filter { $0.value.window != nil && $0.value.window !== window }
         let key = ObjectIdentifier(window)
         guards[key] = nil
         observers.removeValue(forKey: key)?.forEach { NotificationCenter.default.removeObserver($0) }
