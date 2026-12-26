@@ -172,7 +172,13 @@ package struct RasterPages: Sendable {
 
         package init(_ inventory: RasterPages) { self.inventory = inventory }
 
-        package func close() { closed = true }
+        var thumbnailCacheBytes: Int { exactAnimation?.thumbnailCacheBytes ?? 0 }
+
+        package func close() {
+            closed = true
+            exactAnimation = nil
+            decoder = nil
+        }
 
         package func image(_ index: Int, maxPixels: Int) -> CGImage? {
             guard !closed, !Task.isCancelled, inventory.pages.indices.contains(index), (1...256).contains(maxPixels) else { return nil }
@@ -180,7 +186,10 @@ package struct RasterPages: Sendable {
             guard (try? FileIO.rasterByteCount(width: page.size.width, height: page.size.height, stride: 8)) != nil else {
                 return nil
             }
-            if let thumbnail = exactAnimation?.thumbnail(index, maxPixels: maxPixels) { return thumbnail }
+            if let thumbnail = exactAnimation?.thumbnail(index, maxPixels: maxPixels) {
+                return Task.isCancelled ? nil : thumbnail
+            }
+            guard !Task.isCancelled else { return nil }
             let source: CGImageSource
             let sourceIndex: Int
             if inventory.tiffPages.isEmpty {

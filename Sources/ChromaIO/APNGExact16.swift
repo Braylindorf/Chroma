@@ -164,37 +164,99 @@ final class APNGExact16 {
         return result
     }
 
+    @TaskLocal static var didDecodeThumbnailPatch: (@Sendable (Int) -> Void)?
+
+    /// Retained bitmap bytes for one chooser, including the working canvas and all checkpoints.
+    static let thumbnailCacheByteLimit = 4 << 20
+    private var preview: Preview?
+    var thumbnailCacheBytes: Int { preview?.bytes ?? 0 }
+
+    /// Each saved canvas is the input to its numbered frame, after the preceding disposal.
+    private final class Preview {
+        let maxPixels: Int
+        let context: CGContext
+        let interval: Int
+        private(set) var next = 0
+        private(set) var bytes: Int
+        private var checkpoints: [Int: CGImage] = [:]
+
+        init?(maxPixels: Int, width: Int, height: Int, count: Int) {
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            self.maxPixels = maxPixels
+            self.context = context
+            bytes = context.bytesPerRow * height
+            // Spread checkpoints across long animations, leaving one slot for the working canvas.
+            let capacity = APNGExact16.thumbnailCacheByteLimit / bytes
+            guard capacity > 0 else { return nil }
+            interval = max(8, (count + capacity - 1) / capacity)
+        }
+
+        func seek(to index: Int, bounds: CGRect) {
+            if next == index { return }
+            var start = index / interval * interval
+            while start > 0 && checkpoints[start] == nil { start -= interval }
+            if (next > index || start > next), let checkpoint = checkpoints[start] {
+                context.setBlendMode(.copy)
+                context.draw(checkpoint, in: bounds)
+                next = start
+            } else if next > index {
+                context.clear(bounds)
+                next = 0
+            }
+        }
+
+        func advance(count: Int) {
+            next += 1
+            if next < count, next.isMultiple(of: interval), checkpoints[next] == nil,
+               let image = context.makeImage(), bytes + image.bytesPerRow * image.height <= APNGExact16.thumbnailCacheByteLimit {
+                checkpoints[next] = image
+                bytes += image.bytesPerRow * image.height
+            }
+        }
+    }
+
     func thumbnail(_ index: Int, maxPixels: Int) -> CGImage? {
-        guard frames.indices.contains(index) else { return nil }
+        guard !Task.isCancelled, frames.indices.contains(index), (1...256).contains(maxPixels) else { return nil }
         let scale = min(1, Double(maxPixels) / Double(max(size.width, size.height)))
         let width = max(1, Int((Double(size.width) * scale).rounded()))
         let height = max(1, Int((Double(size.height) * scale).rounded()))
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        if preview?.maxPixels != maxPixels {
+            preview = Preview(maxPixels: maxPixels, width: width, height: height, count: frames.count)
+        }
+        guard let preview else { return nil }
+        let context = preview.context
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        for i in 0...index {
+        preview.seek(to: index, bounds: bounds)
+        while preview.next <= index {
             if Task.isCancelled { return nil }
+            let i = preview.next
             let frame = frames[i]
             let rect = CGRect(x: Double(frame.rect.x) * scale, y: Double(height) - Double(frame.rect.maxY) * scale,
                               width: Double(frame.rect.width) * scale, height: Double(frame.rect.height) * scale)
-            let previous = frame.disposal == 2 && i != index ? context.makeImage() : nil
             let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(max(rect.width, rect.height).rounded(.up)))] as CFDictionary
             guard let source = CGImageSourceCreateWithData(patch(frame) as CFData, nil),
                   let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+            Self.didDecodeThumbnailPatch?(i)
+            let previous = frame.disposal == 2 ? context.makeImage() : nil
+            guard !Task.isCancelled, frame.disposal != 2 || previous != nil else { return nil }
+            // Complete drawing and disposal together, even for the requested frame.
             context.setBlendMode(frame.blend == 0 ? .copy : .normal)
             context.draw(thumbnail, in: rect)
-            if i == index {
-                guard let image = context.makeImage() else { return nil }
-                guard (2...8).contains(orientation) else { return image }
-                let rotated = CIImage(cgImage: image).oriented(forExifOrientation: Int32(orientation))
-                return CIContext(options: [.useSoftwareRenderer: true]).createCGImage(rotated, from: rotated.extent)
-            }
+            let image = i == index ? context.makeImage() : nil
             if frame.disposal == 1 { context.clear(rect) }
             if let previous {
                 context.setBlendMode(.copy)
                 context.draw(previous, in: bounds)
+            }
+            preview.advance(count: frames.count)
+            if let image {
+                guard !Task.isCancelled else { return nil }
+                guard (2...8).contains(orientation) else { return image }
+                let rotated = CIImage(cgImage: image).oriented(forExifOrientation: Int32(orientation))
+                return CIContext(options: [.useSoftwareRenderer: true]).createCGImage(rotated, from: rotated.extent)
             }
         }
         return nil

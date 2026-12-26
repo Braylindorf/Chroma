@@ -2,6 +2,7 @@ import ChromaCore
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import ChromaIO
@@ -306,6 +307,120 @@ import UniformTypeIdentifiers
         }
         await thumbnails.close()
         #expect(await thumbnails.image(0, maxPixels: 4) == nil)
+    }
+
+    private func deepAnimation(count: Int, poster: Bool = false, orientation: Int = 1) throws -> Data {
+        let full = try png(sixteen(width: 256, height: 256, SIMD4(50_000, 100, 1, 55_555)))
+        let patch = try png(sixteen(width: 41, height: 32, SIMD4(1, 19_001, 62_345, 32_767)))
+        var frames: [APNGFrame] = []
+        if !poster { frames.append(APNGFrame(pixels: full.pixels, width: 256, height: 256)) }
+        for i in frames.count..<count {
+            frames.append(APNGFrame(pixels: patch.pixels, width: 41, height: 32, x: (i * 17) % 215,
+                                    disposal: UInt8(i % 3), over: i % 2 == 1))
+        }
+        let header = orientation == 1 ? full.header : full.header + exif(orientation: orientation)
+        return apng(header: header, poster: poster ? full.pixels : nil, frames: frames)
+    }
+
+    @Test func scrollingDeepAnimationDecodesEachPatchOnce() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try deepAnimation(count: 100).write(to: url)
+        let thumbnails = RasterPages.Thumbnails(try #require(try RasterPages.inspect(url)))
+        let decodes = Mutex(0)
+        try await APNGExact16.$didDecodeThumbnailPatch.withValue({ _ in decodes.withLock { $0 += 1 } }) {
+            for index in 0..<100 {
+                _ = try #require(await thumbnails.image(index, maxPixels: 256))
+            }
+            let forward = decodes.withLock { $0 }
+            #expect(forward == 100, "\(forward) patch decodes scrolling forward")
+            #expect(APNGExact16.thumbnailCacheByteLimit == 4 << 20)
+            let bytes = await thumbnails.thumbnailCacheBytes
+            #expect(bytes > 256 * 256 * 4 && bytes <= APNGExact16.thumbnailCacheByteLimit)
+            for index in (0..<100).reversed() {
+                _ = try #require(await thumbnails.image(index, maxPixels: 256))
+            }
+            let reverse = decodes.withLock { $0 } - forward
+            #expect(reverse <= 800, "\(reverse) patch decodes scrolling back")
+        }
+        #expect(await thumbnails.thumbnailCacheBytes <= APNGExact16.thumbnailCacheByteLimit)
+        _ = try #require(await thumbnails.image(1, maxPixels: 112))
+        #expect(await thumbnails.thumbnailCacheBytes <= 256 * 256 * 4)
+        await thumbnails.close()
+        #expect(await thumbnails.thumbnailCacheBytes == 0)
+    }
+
+    @Test func forwardJumpReusesTheLastAvailableThumbnailCheckpoint() throws {
+        let data = try deepAnimation(count: 100)
+        let animation = try #require(try APNGExact16(data))
+        _ = try #require(animation.thumbnail(80, maxPixels: 256))
+        _ = try #require(animation.thumbnail(0, maxPixels: 256))
+
+        // The checkpoint for frame 80 exists, but the one for frame 88 has yet to be made.
+        let decodes = Mutex(0)
+        let image = APNGExact16.$didDecodeThumbnailPatch.withValue({ _ in decodes.withLock { $0 += 1 } }) {
+            animation.thumbnail(89, maxPixels: 256)
+        }
+        let count = decodes.withLock { $0 }
+        #expect(count == 10, "\(count) patch decodes jumping to frame 89")
+        try expectFresh(#require(image), data: data, index: 89, maxPixels: 256)
+    }
+
+    @Test func deepThumbnailCheckpointsFitTheBitmapBudget() throws {
+        let data = try deepAnimation(count: 256)
+        let animation = try #require(try APNGExact16(data))
+        for index in [255, 128, 0, 250] {
+            _ = try #require(animation.thumbnail(index, maxPixels: 256))
+            #expect(animation.thumbnailCacheBytes == APNGExact16.thumbnailCacheByteLimit)
+        }
+    }
+
+    private func expectFresh(_ image: CGImage, data: Data, index: Int, maxPixels: Int) throws {
+        let fresh = try #require(try APNGExact16(data)?.thumbnail(index, maxPixels: maxPixels))
+        try #require(image.width == fresh.width && image.height == fresh.height && image.bitsPerPixel == fresh.bitsPerPixel)
+        let actual = try #require(image.dataProvider?.data) as Data
+        let expected = try #require(fresh.dataProvider?.data) as Data
+        let row = image.width * image.bitsPerPixel / 8
+        let matches = (0..<image.height).allSatisfy { y in
+            let a = y * image.bytesPerRow, b = y * fresh.bytesPerRow
+            return actual[a..<(a + row)] == expected[b..<(b + row)]
+        }
+        #expect(matches, "Frame \(index) at \(maxPixels) pixels")
+    }
+
+    @Test(arguments: [false, true], 1...8)
+    func deepThumbnailsMatchFreshDecodesAcrossSeeksAndSizes(poster: Bool, orientation: Int) throws {
+        let data = try deepAnimation(count: 27, poster: poster, orientation: orientation)
+        let animation = try #require(try APNGExact16(data))
+        for limit in [112, 37, 112] {
+            for index in Array(0..<10) + [26, 24, 23, 16, 18, 8, 2, 0, 25] {
+                let image = try #require(animation.thumbnail(index, maxPixels: limit))
+                try expectFresh(image, data: data, index: index, maxPixels: limit)
+            }
+        }
+    }
+
+    @Test func cancellingADecodedPatchLeavesItForTheNextRequest() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try deepAnimation(count: 14, poster: true, orientation: 6)
+        try data.write(to: url)
+        let thumbnails = RasterPages.Thumbnails(try #require(try RasterPages.inspect(url)))
+        let cancelled = await Task {
+            await APNGExact16.$didDecodeThumbnailPatch.withValue({ index in
+                if index == 9 { withUnsafeCurrentTask { $0?.cancel() } }
+            }) {
+                await thumbnails.image(9, maxPixels: 112) == nil && Task.isCancelled
+            }
+        }.value
+        #expect(cancelled)
+        let decoded = Mutex([Int]())
+        let image = await APNGExact16.$didDecodeThumbnailPatch.withValue({ i in decoded.withLock { $0.append(i) } }) {
+            await thumbnails.image(10, maxPixels: 112)
+        }
+        #expect(decoded.withLock { $0 } == [9, 10])
+        try expectFresh(#require(image), data: data, index: 10, maxPixels: 112)
+        await thumbnails.close()
     }
 
     @Test func singlePicturesHaveNoPages() throws {

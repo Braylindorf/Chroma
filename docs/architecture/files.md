@@ -43,7 +43,11 @@ a standalone TIFF. Its ImageIO source addresses one directory over the original 
 ImageIO's composed frames, including blend and disposal. For an APNG with a separate poster, [`APNGFrames`](../../Sources/ChromaIO/APNGFrames.swift)
 presents the poster as an initial frame that clears the canvas. The picker exposes the real animation frames.
 [`APNGExact16`](../../Sources/ChromaIO/APNGExact16.swift) composes exact-row 16-bit patches in straight
-device codes and composes their thumbnails at display size.
+device codes and composes their thumbnails at display size. Each `RasterPages.Thumbnails` actor
+keeps one preview size. The canvas advances after disposal, with checkpoints for backward seeks.
+The canvas and checkpoints share a 4 MiB bitmap budget (`APNGExact16.thumbnailCacheByteLimit`).
+Changing size replaces them and closing the chooser releases them. Cancellation before drawing
+leaves the patch for the next request.
 
 Open All as Layers checks a memory estimate for the stored layers and decode scratch before loading any of them.
 It uses the first picture's precision and color settings, with the same conversion as Place for other pictures.
