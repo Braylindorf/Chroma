@@ -233,6 +233,7 @@ import Testing
     /// A document with one unsaved edit, in a closable window of its own.
     private func editedDocument() throws -> (session: EditorSession, window: NSWindow, url: URL) {
         _ = NSApplication.shared
+        MainRunLoop.keepRunning()
         let session = AppModel().createDocument(.init(size: .init(width: 4, height: 4)))
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".psd")
         session.markSaved(to: url)
