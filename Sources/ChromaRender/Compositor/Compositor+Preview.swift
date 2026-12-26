@@ -81,8 +81,8 @@ extension Compositor {
     }
 
     /// Composites a proportionally sized preview with exact box filtering of premultiplied
-    /// pixels. The maximum side is clamped to Metal's texture limit. This can run concurrently
-    /// with display rendering and reads back only the preview.
+    /// pixels. The maximum side is clamped to Metal's texture limit. Only the preview is read back.
+    /// Use a separate Compositor to make thumbnails while another thread renders. One Compositor's caches aren't synchronized.
     public func thumbnail(_ document: Document, maxDimension: Int) throws -> PixelBuffer {
         guard !document.bounds.isEmpty, maxDimension > 0 else { return PixelBuffer(size: .zero) }
         if document.colorMode == .cmyk { return try displayPreview(document, maxDimension: maxDimension).pixels }
