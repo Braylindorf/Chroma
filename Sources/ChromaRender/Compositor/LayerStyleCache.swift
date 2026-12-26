@@ -7,6 +7,7 @@ final class LayerStyleCache {
     struct Dependency: Equatable {
         let layer: LayerSignature
         let versions: [TileCoord: UInt64]
+        let wordMask: Bool
         let maskRevision: UInt64?
         let vectorMaskRevision: UInt64?
         let transformRevision: UInt64?
@@ -353,8 +354,18 @@ final class LayerStyleCache {
                 signature.opacity = 1
                 signature.fillOpacity = 1
                 signature.mode = .normal
+                signature.isClippingMask = false
+                if layer.layerMaskHidesEffects {
+                    signature.maskOrigin = nil
+                    signature.maskSize = nil
+                    signature.maskDefault = nil
+                    signature.maskEnabled = nil
+                    signature.maskAdjustments = nil
+                }
+                if layer.vectorMaskHidesEffects { signature.vectorMaskAdjustments = nil }
             }
-            result.append(Dependency(layer: signature, versions: versions,
+            // A word mask selects Float32 scratch even when applied at the final blend.
+            result.append(Dependency(layer: signature, versions: versions, wordMask: layer.mask?.is16Bit == true,
                                      maskRevision: pixel?.coverageRevision(in: grid.documentRect(sampled)),
                                      vectorMaskRevision: vector?.revision,
                                      transformRevision: node.transform?.revision,

@@ -260,7 +260,10 @@ use the document rectangle for their gradient coordinates.
 
 [`LayerStylePass`](../../Sources/ChromaRender/Compositor/LayerStylePass.swift) builds effect geometry from the premultiplied layer composite after multiplying by the masks that shape
 effects. Layer Mask Hides Effects and Vector Mask Hides Effects independently move either mask to the
-final blend, where it clips the whole appearance. Both switches default to off. Each stage uses the mask's
+final blend, where it clips the whole appearance. Both switches default to off. Final masks and clipping
+on the styled root can reuse geometry. Mask depth can still change scratch precision, and moving a mask
+can realign a Gradient Fill, which invalidates the source tiles and geometry together. A child’s final
+blend is part of its styled parent’s source, so the parent tracks both mask stages. Each stage uses the mask's
 effective density and feather, and a linked transform samples each mask in its destination stage. When adding an effect, account for input pixels outside the
 output rectangle in `LayerStyleCache.contentRegion` and dependencies. Otherwise a chunk edge can cut off
 a shadow or retain stale geometry. Compare incremental display with a fresh render at the same grid.

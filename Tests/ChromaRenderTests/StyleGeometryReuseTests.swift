@@ -1,5 +1,6 @@
 import ChromaCore
 @testable import ChromaRender
+import CoreGraphics
 import Metal
 import simd
 import Testing
@@ -72,6 +73,14 @@ private func styleMasksFollowContentAndSurviveAppearanceEdits(backend: String, s
         #expect(previousImage != before)
         let after = try mask(RenderLayer.plan(document, transform: nil)[1].children[1])
         #expect(after === childMask)
+        document.updateLayer(paint.id) {
+            $0.layerMaskHidesEffects = true
+            $0.mask = LayerMask(size: rect.size, origin: rect.origin)
+            $0.mask?.defaultValue = 0
+        }
+        try check("child final mask")
+        document.updateLayer(paint.id) { $0.mask?.origin.x += 3 }
+        try check("move child final mask")
         return
     }
     document.layers[1].opacity = 0
@@ -127,13 +136,76 @@ private func styleMasksFollowContentAndSurviveAppearanceEdits(backend: String, s
     try check("enable mask")
     document.layers[1].layerMaskHidesEffects = true
     try check("clip effects")
+    document.layers[1].mask?.defaultValue = 0
+    try check("change outside coverage", reuse: true)
+    document.layers[1].mask?.origin.x += 3
+    try check("move final mask", reuse: true)
+    document.layers[1].mask?.adjustments = MaskAdjustments(feather: 2)
+    try check("feather final mask", reuse: true)
+    document.layers[1].mask?.isEnabled = false
+    try check("disable final mask", reuse: true)
+    document.layers[1].mask?.isEnabled = true
+    try check("enable final mask", reuse: true)
+    document.layers[1].mask?.promoteTo16Bit()
+    try check("word mask changes style precision")
+    document.layers[1].layerMaskHidesEffects = false
+    try check("shape effects again")
 
+    document.layers[1].mask = nil
+    let corners = [CGPoint(x: 9, y: 6), CGPoint(x: 20, y: 6), CGPoint(x: 20, y: 24), CGPoint(x: 9, y: 24)]
+    let path = Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)
+    let vector = try #require(VectorMask(path: VectorPath(name: "Clip", subpaths: [path])))
+    document.layers[1].vectorMask = vector
+    try check("vector shape")
+    document.layers[1].vectorMaskHidesEffects = true
+    try check("clip vector effects")
+    let moved = try #require(vector.applying(CGAffineTransform(translationX: 3, y: 0)))
+    document.layers[1].vectorMask = moved
+    try check("move final vector mask", reuse: true)
+    document.layers[1].vectorMask?.adjustments = MaskAdjustments(feather: 2)
+    try check("feather final vector mask", reuse: true)
+    document.layers[1].vectorMask?.isEnabled = false
+    try check("disable final vector mask", reuse: true)
+    document.layers[1].vectorMask?.isEnabled = true
+    try check("enable final vector mask", reuse: true)
+    document.layers[1].vectorMaskHidesEffects = false
+    try check("shape vector effects again")
+    document.layers[1].vectorMaskHidesEffects = true
+    try check("hide transformed vector effects")
+
+    document.layers[0].opacity = 0.5
+    document.layers[1].isClippingMask = true
+    try check("clip styled layer to backdrop", reuse: true)
+    document.layers[1].isClippingMask = false
+    try check("release clipping", reuse: true)
+
+    if !group {
+        document.layers[1].mask = LayerMask(size: rect.size, origin: rect.origin)
+        document.layers[1].mask?.defaultValue = 0
+        document.layers[1].layerMaskHidesEffects = true
+    }
     let raster = try #require(document.layer(paint.id)?.raster)
     let source = TransformPreview.Source(layerID: paint.id, raster: raster, bounds: rect, remainder: nil, selection: nil)
     for x in [2, 5] {
         let inverse = simd_double3x3(SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(-Double(x), 0, 1))
         let preview = TransformPreview(source: source, quad: [], inverse: inverse, bounds: rect.offsetBy(dx: x, dy: 0),
-                                       linkedMaskBounds: nil, nearest: true, isIdentity: false)
+                                       linkedMaskBounds: group ? nil : rect.offsetBy(dx: x, dy: 0), nearest: true, isIdentity: false)
         try check("transform \(x)", transform: preview)
     }
+}
+
+@Test func styleGeometryFollowsGradientFillAlignedToFinalMask() throws {
+    var layer = Layer(name: "Gradient", content: .gradientFill(GradientFill(angle: 0)))
+    layer.style = LayerStyle()
+    layer.style?.dropShadow = DropShadowEffect()
+    layer.layerMaskHidesEffects = true
+    layer.mask = LayerMask(size: IntSize(width: 24, height: 16))
+    layer.mask?.defaultValue = 0
+    var document = Document(size: IntSize(width: 48, height: 16), layers: [layer])
+    let compositor = Compositor()
+    let before = try compositor.sample(document, in: document.bounds)
+    document.layers[0].mask?.origin.x += 8
+    let after = try compositor.sample(document, in: document.bounds)
+    #expect(after.pixel(16, 8) != before.pixel(16, 8))
+    #expect(after == (try Compositor().sample(document, in: document.bounds)))
 }
