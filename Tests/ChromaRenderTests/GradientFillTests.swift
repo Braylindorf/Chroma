@@ -5,7 +5,9 @@ import Testing
 
 @Test(arguments: GradientStyle.allCases)
 func gradientFillCoordinates(style: GradientStyle) {
-    let fill = GradientFill(style: style, angle: 0)
+    var fill = GradientFill(style: style, angle: 0)
+    fill.usesCoverageDrawing = nil
+    fill.reflectedAngle = false
     let layer = Layer(name: "Gradient Fill", content: .gradientFill(fill))
     let doc = Document(size: IntSize(width: 20, height: 20), layers: [layer])
     let point = IntPoint(x: 14, y: 6)

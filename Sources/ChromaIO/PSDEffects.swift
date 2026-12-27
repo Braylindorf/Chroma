@@ -345,7 +345,7 @@ enum PSDEffects {
         return fields
     }
 
-    static func gradientFill(_ descriptor: PSDDescriptor, nativeWriter: Bool = false,
+    static func gradientFill(_ descriptor: PSDDescriptor, nativeWriter: Bool = false, keepsEarlierLook: Bool = false,
                              gray: GrayWorkingSpace? = nil, onLoss: () -> Void) -> GradientFill? {
         guard let gradient = descriptor.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss) else { return nil }
         let styleID = descriptor.enumeration("Type")
@@ -359,15 +359,17 @@ enum PSDEffects {
                                 dither: descriptor.boolean("Dthr") ?? false,
                                 offset: SIMD2(offset?.scalar("Hrzn") ?? 0, offset?.scalar("Vrtc") ?? 0) / 100,
                                 alignWithLayer: descriptor.boolean("Algn") ?? true)
-        fill.reflectedAngle = reflected
+        fill.usesCoverageDrawing = Drawing.current(descriptor, nativeWriter: nativeWriter, keepsEarlierLook: keepsEarlierLook)
+        fill.reflectedAngle = reflected != (fill.usesPixelAxis && fill.style == .angle)
         return fill.isValid ? fill : nil
     }
 
     static func writeGradientFill(_ fill: GradientFill) -> Data {
-        let reflected = fill.style == .angle && fill.reflectedAngle
+        let reflected = fill.style == .angle && (fill.reflectedAngle != fill.usesPixelAxis)
         var fields = gradientFields(fill.gradient, style: fill.style, angle: fill.angle, align: fill.alignWithLayer,
                                     scale: fill.scale, reverse: fill.reverse != reflected, dither: fill.dither,
                                     displacement: fill.offset)
+        fields += Drawing.fields(fill.usesCoverageDrawing)
         if reflected { fields.append(("chromaReflectedAngle", .boolean(true))) }
         return PSDDescriptor(type: "null", entries: fields).versionedBytes()
     }
@@ -383,8 +385,8 @@ enum PSDEffects {
     }
 }
 
-private extension PSDDescriptor {
-    var hasDefaultStrokePlacement: Bool {
+extension PSDDescriptor {
+    fileprivate var hasDefaultStrokePlacement: Bool {
         guard hasCenteredGradient else { return false }
         return entries.allSatisfy { key, value in
             switch (key, value) {

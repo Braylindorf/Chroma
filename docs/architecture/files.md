@@ -318,6 +318,14 @@ was saved. The writer stores that as `earlierFormula` with the settings. PSD has
 Save therefore asks before it writes over a [PSD or PSB without Version Info](#psd-and-psb-fidelity) that has such a layer.
 Reset replaces the settings with defaults that use the current formula. Undo brings the earlier one back with the settings.
 
+### Layer effects and fills
+
+The optional `usesCoverageDrawing` field selects fractional Stroke and Spread boundaries and triangular
+shadow and softer glow filters. It also selects pixel-aligned axes on nonlinear Gradient Fills,
+Gradient Overlays and gradient Strokes. Styles and fills using that drawing require
+`layer-effect-drawing` in the 1.9 feature list. A missing field preserves the binary silhouette,
+Gaussian blur, continuous axes and layer-sized stroke gradient.
+
 ### Compatibility names and numbers
 
 Keep existing wire values when adding a case. Old manifests, projects, templates, preferences, shaders
@@ -392,6 +400,12 @@ The unused first descriptor midpoint maps to the unused final model midpoint.
 Independent tracks that split a nonlinear ramp require Save As. An omitted Gradient Fill angle
 means zero degrees. The interpolation method uses `gs99` on Gradient Overlay and
 `gradientsInterpolationMethod` on fills and strokes. `Intr` stores smoothness on a 0–4096 scale.
+Effect modes accept short IDs and long names. An unknown mode requires Save As.
+Effects and Gradient Fill use the same writer recognition and Version Info check described below.
+A recognized layer without Version Info retains the earlier drawing. When saving a copy,
+the writer adds `chromaEarlierDrawing` only to styles and fills that retain that drawing.
+A recognized layer with Version Info uses the current drawing unless its descriptor has this flag.
+Other writers’ records always use the current drawing.
 A methodless 4096 ramp uses zero smoothness and starting-stop midpoints only with the writer's resource prefix, first terminated
 Unicode layer name, empty blending ranges, terminated ramp name, ordered fields and paired RGB and opacity stops.
 The writer marks imported smooth ramps with an explicit method to distinguish them from this layout.
@@ -402,8 +416,10 @@ replaces the editable gradient in that case. Without a usable cache the fill ret
 and draws an approximation, as effects do. A partially decoded fill without a vector mask also
 prefers its raster, including unsupported methods, unreadable stops, gray paint and nonlinear
 ramps with independent tracks. For padded or wrapped shapes, a nonzero or missing smoothness
-or a non-Classic method requires a two-color, axis-aligned linear gradient without dither for
-live import. Other such shapes keep cached coverage and placement and require Save As.
+or a non-Classic method requires two colors for live import. Linear fills must be axis-aligned
+without dither. Radial, angle, reflected and diamond fills must be centered. Dithered diamonds
+keep their raster because endpoint placement can differ. Other unsupported shapes keep cached
+coverage and placement and require Save As.
 
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
 number, version, name source, transform pivot and change time. A color label, the clipped or interior blending

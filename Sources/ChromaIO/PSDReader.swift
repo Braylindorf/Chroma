@@ -400,7 +400,8 @@ enum PSDReader {
                     fillDescriptor = descriptor
                     if key == "PtFl", let fill = patterns.fill(descriptor, gray: gray) {
                         content = .patternFill(fill)
-                    } else if key == "GdFl", let fill = PSDEffects.gradientFill(descriptor, nativeWriter: nativeName, gray: gray, onLoss: {
+                    } else if key == "GdFl", let fill = PSDEffects.gradientFill(descriptor, nativeWriter: nativeName,
+                                                                               keepsEarlierLook: keepsEarlierLook, gray: gray, onLoss: {
                         partialGradient = true
                         skippedFeature = true
                     }) {

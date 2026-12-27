@@ -5,7 +5,11 @@ import simd
 /// A live fill in the document's working color space.
 public struct GradientFill: Codable, Hashable, Sendable {
     public var gradient: Gradient
-    public var style: GradientStyle
+    public var style: GradientStyle {
+        didSet {
+            if oldValue != style, usesCoverageDrawing == true { reflectedAngle = style == .angle }
+        }
+    }
     /// Degrees counterclockwise from the right in document space.
     public var angle: Double
     public var scale: Double
@@ -18,6 +22,9 @@ public struct GradientFill: Codable, Hashable, Sendable {
     public var alignWithLayer: Bool
     /// Reflection changes the winding of an angle gradient.
     package var reflectedAngle = false
+    package var usesCoverageDrawing: Bool? = true
+
+    package var usesPixelAxis: Bool { usesCoverageDrawing == true && style != .linear }
 
     /// The axis meets the first edge of the frame. At full size its two pixel
     /// indices are snapped separately. Scaling quantizes the displacement.
@@ -44,10 +51,11 @@ public struct GradientFill: Codable, Hashable, Sendable {
         self.dither = dither
         self.offset = offset
         self.alignWithLayer = alignWithLayer
+        self.reflectedAngle = style == .angle
     }
 
     private enum CodingKeys: String, CodingKey {
-        case gradient, style, angle, scale, reverse, dither, offset, alignWithLayer, reflectedAngle
+        case gradient, style, angle, scale, reverse, dither, offset, alignWithLayer, reflectedAngle, usesCoverageDrawing
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,6 +69,7 @@ public struct GradientFill: Codable, Hashable, Sendable {
                   offset: try fields.decode(SIMD2<Double>.self, forKey: .offset),
                   alignWithLayer: try fields.decode(Bool.self, forKey: .alignWithLayer))
         reflectedAngle = try fields.decodeIfPresent(Bool.self, forKey: .reflectedAngle) ?? false
+        usesCoverageDrawing = try fields.decodeIfPresent(Bool.self, forKey: .usesCoverageDrawing)
         guard isValid else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
                                                     debugDescription: "Invalid gradient fill"))
@@ -169,19 +178,31 @@ private struct GradientFillCoordinate: Sendable {
     private let style: GradientStyle
     private let reverse: Bool
     private let reflectedAngle: Bool
+    private let pixelAxis: Bool
     private let dither: Bool
     private let seed: UInt32
 
     init(fill: GradientFill, bounds: IntRect, layer: LayerID) {
         let size = SIMD2(Float(bounds.width), Float(bounds.height))
-        center = SIMD2(Float(bounds.x), Float(bounds.y)) + size * (SIMD2(repeating: 0.5) + SIMD2(Float(fill.offset.x), Float(fill.offset.y)))
+        let origin = SIMD2(Float(bounds.x), Float(bounds.y))
+        let offset = SIMD2<Float>(fill.offset)
         let halfSize = simd_max(size * 0.5, SIMD2(repeating: 0.5))
-        axis = fill.direction
-        let absolute = simd_abs(axis)
-        scale = Float(max(0.000001, fill.scale))
-        radius = simd_max(SIMD2(simd_dot(absolute, halfSize), simd_dot(SIMD2(absolute.y, absolute.x), halfSize)) * scale,
-                          SIMD2(repeating: 0.001))
-        radialRadius = max(halfSize.x, halfSize.y) * scale
+        pixelAxis = fill.usesPixelAxis
+        if pixelAxis {
+            center = origin + halfSize.rounded(.down) + 0.5 + size * offset
+            axis = GradientFill.pixelAxis(size: size, direction: fill.direction, scale: Float(max(0.000001, fill.scale)))
+            radius = SIMD2(repeating: simd_length_squared(axis))
+            radialRadius = simd_length(axis)
+            scale = 1
+        } else {
+            center = origin + size * (0.5 + offset)
+            axis = fill.direction
+            let absolute = simd_abs(axis)
+            scale = Float(max(0.000001, fill.scale))
+            radius = simd_max(SIMD2(simd_dot(absolute, halfSize), simd_dot(SIMD2(absolute.y, absolute.x), halfSize)) * scale,
+                              SIMD2(repeating: 0.001))
+            radialRadius = max(halfSize.x, halfSize.y) * scale
+        }
         style = fill.style
         reverse = fill.reverse
         reflectedAngle = fill.reflectedAngle
@@ -190,7 +211,8 @@ private struct GradientFillCoordinate: Sendable {
     }
 
     func index(at point: IntPoint) -> Float {
-        let delta = SIMD2(Float(point.x) + 0.5, Float(point.y) + 0.5) - center
+        var delta = SIMD2(Float(point.x) + 0.5, Float(point.y) + 0.5) - center
+        if pixelAxis && style == .angle && delta == .zero { delta = SIMD2(1, 0) }
         let x = simd_dot(delta, axis), y = simd_dot(delta, SIMD2(-axis.y, axis.x))
         var t: Float
         switch style {

@@ -435,8 +435,21 @@ extension PSDLayerRecordTests {
         guard case .object(let base) = Gradient.blackWhite.descriptorValue else { return }
         let fields = base.entries.map { $0.0 == "Intr" ? ("Intr", PSDDescriptor.Value.double(4096)) : $0 }
         let ramp = PSDDescriptor(type: "Grdn", entries: fields)
-        let variants: [PSDEffects.Entry] = [("Type", .enumeration("GrdT", "Angl")),
-                                           ("Dthr", .boolean(true)), ("Angl", .unit("#Ang", 30))]
+        for style in ["Angl", "Rflc", "Rdl ", "Dmnd"] {
+            let entries: [PSDEffects.Entry] = [("Grad", .object(ramp)), ("Type", .enumeration("GrdT", style)),
+                                               ("Angl", .unit("#Ang", 30))]
+            let live = PSDDescriptor(type: "null", entries: entries)
+            let shape = try open(bottom: 16, channels: channels, blocks: [("GdFl", live.versionedBytes()), ("vmsk", path)])
+            #expect(shape.document.layers.first?.kind == .gradientFill)
+            let dithered = PSDDescriptor(type: "null", entries: entries + [("Dthr", .boolean(true))])
+            let dither = try open(bottom: 16, channels: channels, blocks: [("GdFl", dithered.versionedBytes()), ("vmsk", path)])
+            #expect(dither.document.layers.first?.kind == (style == "Dmnd" ? .pixels : .gradientFill))
+            let offset = PSDDescriptor(type: "Pnt ", entries: [("Hrzn", .number(15))])
+            let cached = PSDDescriptor(type: "null", entries: entries + [("Ofst", .object(offset))])
+            let moved = try open(bottom: 16, channels: channels, blocks: [("GdFl", cached.versionedBytes()), ("vmsk", path)])
+            #expect(moved.document.layers.first?.kind == .pixels)
+        }
+        let variants: [PSDEffects.Entry] = [("Dthr", .boolean(true)), ("Angl", .unit("#Ang", 30))]
         for option in variants {
             let d = PSDDescriptor(type: "null", entries: [("Grad", .object(ramp)), option])
             let input = try open(bottom: 16, channels: channels, blocks: [("GdFl", d.versionedBytes()), ("vmsk", path)])

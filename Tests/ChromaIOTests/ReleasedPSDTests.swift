@@ -132,6 +132,74 @@ import Testing
         simd_reduce_max(simd_abs(a - b)) < tolerance
     }
 
+    @Test(arguments: ["psd", "psb"])
+    func mixedEffectAndFillDrawing(_ type: String) throws {
+        var layer = Layer(name: "New", content: .gradientFill(GradientFill(style: .reflected, angle: 0)))
+        var style = LayerStyle()
+        style.stroke = StrokeEffect()
+        layer.style = style
+        let source = Document(size: Self.size, layers: [layer])
+        let key = Data("chromaEarlierDrawing".utf8)
+        func check(_ document: Document, _ expected: [Bool?]) throws {
+            #expect(document.layers.count == expected.count)
+            for (layer, current) in zip(document.layers, expected) {
+                let style = try #require(layer.style)
+                #expect(style.usesCoverageDrawing == current)
+                guard case .gradientFill(let fill) = layer.content else {
+                    Issue.record("Expected editable gradient fill")
+                    return
+                }
+                #expect(fill.usesCoverageDrawing == current)
+            }
+        }
+        let fresh = try Self.written(source, type) { file in
+            #expect(file.range(of: key) == nil)
+            #expect(file.range(of: Data("chromaCoverageDrawing".utf8)) == nil)
+            return file
+        }
+        try check(fresh.document, [true])
+        let old = try Self.written(source, type, Self.released).document
+        try check(old, [nil])
+        let copy = try Self.written(old, type) { file in
+            #expect(file.range(of: key) != nil)
+            return file
+        }
+        try check(copy.document, [nil])
+
+        // A different writer can retain private fields from a Chroma file.
+        let originalName = try #require("Chroma".data(using: .utf16BigEndian))
+        let foreignName = try #require("Editor".data(using: .utf16BigEndian))
+        let foreign = try Self.written(old, type) { file in
+            Self.resources(of: file) { list in
+                #expect(list.contains { $0.id == 1057 && $0.bytes.range(of: originalName) != nil })
+                return list.reversed().map { item in
+                    var bytes = item.bytes
+                    if item.id == 1057, let name = bytes.range(of: originalName) {
+                        bytes.replaceSubrange(name, with: foreignName)
+                    }
+                    return bytes
+                }
+            }
+        }
+        try check(foreign.document, [true])
+
+        var earlier = try Self.edited(old)
+        earlier.name = "Earlier"
+        let mixed = Document(size: Self.size, layers: [earlier, layer])
+        try check(Self.written(mixed, type).document, [nil, true])
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("mixed.chroma")
+            var native = mixed
+            native.layers.append(Self.light(.colorDodge))
+            native.layers.append(Self.adjustment(.brightnessContrast(.init(brightness: 10))))
+            try DocumentIO.writeNative(native, to: url)
+            let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String]
+            #expect(features == ["content-fill", "adjustment-formulas", "gradient-fills", "layer-effect-drawing"])
+            let opened = try DocumentIO.read(from: url)
+            try check(Document(size: Self.size, layers: Array(opened.layers.prefix(2))), [nil, true])
+        }
+    }
+
     @Test(arguments: ["psd", "psb"], formats)
     func fillBecomesOpacity(_ type: String, _ format: PixelFormat) throws {
         for item in Self.fills {

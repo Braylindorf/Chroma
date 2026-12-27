@@ -90,14 +90,22 @@ extension PSDDescriptor {
     func canRenderShapeFill(bounds: IntRect, outline: IntRect) -> Bool {
         if let gradient = object("Grad") {
             // Promoting a cached shape also replaces its geometry and dither.
-            // Only extend live interpolation to the axis-aligned two-color case.
+            // Keep diagonal linear gradients and unverified offsets cached.
             let method = enumeration("gradientsInterpolationMethod") ?? enumeration("gs99") ?? "Gcls"
             if gradient.scalar("Intr") != 0 || method != "Gcls" {
-                guard (enumeration("Type") ?? "Lnr ") == "Lnr ",
-                      (angle("Angl") ?? 0).truncatingRemainder(dividingBy: 90) == 0,
-                      boolean("Dthr") != true, gradient.objects("Clrs").count == 2 else { return false }
+                guard gradient.objects("Clrs").count == 2 else { return false }
+                let style = enumeration("Type") ?? "Lnr "
+                switch style {
+                case "Lnr ":
+                    guard (angle("Angl") ?? 0).truncatingRemainder(dividingBy: 90) == 0,
+                          boolean("Dthr") != true else { return false }
+                case "Angl", "Rdl ", "Rflc", "Dmnd":
+                    if style == "Dmnd", boolean("Dthr") == true { return false }
+                    guard hasCenteredGradient else { return false }
+                default: return false
+                }
             }
-            let fields = ["Grad", "Type", "Angl", "Scl ", "Algn", "Rvrs", "Dthr", "Ofst", "chromaReflectedAngle",
+            let fields = ["Grad", "Type", "Angl", "Scl ", "Algn", "Rvrs", "Dthr", "Ofst", "chromaReflectedAngle", "chromaEarlierDrawing",
                           "gradientsInterpolationMethod", "gs99"]
             return entries.allSatisfy { fields.contains($0.0) }
                 && gradient.entries.allSatisfy { ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"].contains($0.0) }

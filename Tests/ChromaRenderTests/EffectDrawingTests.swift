@@ -78,6 +78,49 @@ private func sample(_ layer: Layer, width: Int = 160, height: Int = 160) -> Pixe
     #expect(abs(image.pixel(101, 119).x * 255 - 7) < 1)
 }
 
+@Test func fillDrawingReflectedDiagonal() {
+    let fill = GradientFill(style: .reflected, angle: 30)
+    let layer = Layer(name: "Reflected", content: .gradientFill(fill))
+    let document = Document(size: IntSize(width: 4, height: 4), layers: [layer])
+    let cpu = CPUComposite(document)
+    let image = Compositor().flatten(document)
+    for y in 0..<4 {
+        for x in 0..<4 {
+            let expected = Float(abs(x - y)) / 4
+            #expect(abs(cpu.pixel(at: .init(x: x, y: y)).x - expected) < 0.001)
+            #expect(abs(image.pixel(x, y).x - expected) < 0.001)
+        }
+    }
+}
+
+@Test(arguments: [ColorMode.rgb, .grayscale, .lab])
+func fillDrawingTilesAndReducedEdges(mode: ColorMode) throws {
+    let compositor = Compositor()
+    for depth in mode.supportedDepths {
+        for style in [GradientStyle.angle, .reflected, .radial, .diamond] {
+            let fill = GradientFill(style: style, angle: 17, scale: 0.75)
+            var layer = Layer(name: "Masked fill", content: .gradientFill(fill))
+            layer.mask = LayerMask(size: IntSize(width: 33, height: 17), fill: 128, origin: .init(x: 244, y: 0))
+            layer.mask?.defaultValue = 0
+            var doc = Document(size: IntSize(width: 277, height: 17), layers: [layer])
+            doc.convertColorMode(to: mode, depth: depth)
+            try #require(doc.colorMode == mode && doc.pixelFormat.bitDepth == depth)
+            let cpu = CPUComposite(doc)
+            let band = IntRect(x: 254, y: 7, width: 23, height: 2)
+            let pixels = try compositor.samplePrecise(doc, in: band).colors
+            for x in band.minX..<band.maxX {
+                let p = IntPoint(x: x, y: 8)
+                expectPixel(pixels[band.width + x - band.x], cpu.pixel(at: p), tolerance: depth == .eight ? 0.0006 : 0.00005)
+            }
+            // Both dimensions end in a one-pixel display cell.
+            let target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: 4))
+            let texture = try compositor.renderForDisplay(doc, dirty: nil, target: target)
+            let image = try readPrivateDrawable(texture, compositor: compositor)
+            expectPixel(image.pixel(69, 4), cpu.pixel(at: .init(x: 276, y: 16)), tolerance: 0.002)
+        }
+    }
+}
+
 @Test(arguments: [ColorMode.rgb, .grayscale, .lab])
 func effectDrawingMaskAtTileBoundary(mode: ColorMode) throws {
     let compositor = Compositor()

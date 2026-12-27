@@ -259,6 +259,16 @@ data. Their inputs are the fill settings, alignment, layer ID and display grid. 
 the raw tiles through the normal layer path, so a sibling stroke and a mask edit that leaves alignment
 unchanged reuse the source. The CPU composite and explicit raster bakes sample the same Float32 table.
 
+For nonlinear fills and effects, `GradientFill.pixelAxis` projects the direction from the frame
+center to the first edge. At unit scale it floors the endpoint and center separately. At other
+scales it truncates each scaled component toward zero. A zero-length result uses the continuous
+vector. The center sample is at pixel index floor(size / 2), plus the fill displacement.
+Radial uses distance divided by axis length. Reflected uses the absolute projection, and diamond
+sums the absolute projections along the axis and its perpendicular. Angle uses one clockwise
+turn from the axis. Scale changes the axis but never the turn count. A transform maps
+the center pixel and resolved axis into the destination frame and chooses the nearest pixel
+displacement. The fill keeps its drawing convention through later edits.
+
 ### Pattern Fill and Pattern Overlay
 
 [`PatternFill`](../../Sources/ChromaCore/Model/PatternFill.swift) repeats a shared pixel tile
