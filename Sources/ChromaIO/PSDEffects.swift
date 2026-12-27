@@ -139,6 +139,7 @@ enum PSDEffects {
             var fx = GradientOverlayEffect()
             readPaint(d, into: &fx)
             fx.gradient = gradient
+            if !d.hasCenteredGradient { onLoss() }
             fx.reverse = d.boolean("Rvrs") ?? fx.reverse
             fx.style = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.style
             fx.alignWithLayer = d.boolean("Algn") ?? fx.alignWithLayer
@@ -161,6 +162,7 @@ enum PSDEffects {
             fx.size = length(d, "Sz  ", fallback: fx.size)
             fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
             if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient(onLoss: onLoss) }
+            if fx.gradient != nil, !d.hasCenteredGradient { onLoss() }
             fx.gradientStyle = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.gradientStyle
             fx.gradientAngle = d.angle("Angl") ?? fx.gradientAngle
             if d.enumeration("PntT") != "GrFl" || fx.gradient != nil { style.stroke = fx }
@@ -353,6 +355,16 @@ enum PSDEffects {
         return [("Grad", gradient.descriptorValue), ("Type", .enumeration("GrdT", gradientStyles[style] ?? "Lnr ")),
                 angle("Angl", degrees), percent("Scl ", scale), ("Algn", .boolean(align)),
                 ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))]
+    }
+}
+
+private extension PSDDescriptor {
+    // Fill layers carry a displacement. Effect gradients always draw centered.
+    var hasCenteredGradient: Bool {
+        guard let offset = object("Ofst") else { return itemCounts["Ofst"] == nil }
+        return offset.entries.allSatisfy { key, _ in
+            (key == "Hrzn" || key == "Vrtc") && offset.scalar(key) == 0
+        }
     }
 }
 
