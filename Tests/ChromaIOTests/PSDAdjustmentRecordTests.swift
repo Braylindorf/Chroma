@@ -347,7 +347,9 @@ import Testing
         let pad = Data([0, 0])
         let colors = header + red + pad + blue + pad
         let opacity = Data([0, 2, 0, 0, 0, 0, 0, 0, 0, 25, 0, 64, 0, 0, 16, 0, 0, 0, 0, 50, 0, 191])
-        let expansion = Data([0, 2, 16, 0, 0, 32]) + Data(count: 32)
+        let expansionHeader = Data([0, 2, 16, 0, 0, 32])
+        let expansion = expansionHeader + Data(count: 10)
+            + Data([0, 0, 8, 0, 0, 3]) + Data(count: 8) + Data([128, 0, 128, 0, 128, 0, 128, 0])
         let full = colors + opacity + expansion + pad
         #expect(colors.count == 54 && full.count == 116)
         var p = GradientMapParams()
@@ -358,7 +360,7 @@ import Testing
         ])
         let standard = try #require(PSDAdjustments.write(.gradientMap(.init())).first?.1)
         #expect(standard.count == 140)
-        #expect(standard.suffix(4) == Data(count: 4))
+        #expect(standard.suffix(42) == expansion + Data(count: 4))
         let input = try open("grdm", full)
         #expect(input.adjustment == .gradientMap(p))
         #expect(input.canSave)
@@ -366,7 +368,7 @@ import Testing
         var percent = opacity
         percent[11] = 25
         percent[21] = 75
-        let legacy = header + red + blue + percent + expansion
+        let legacy = header + red + blue + percent + expansionHeader + Data(count: 32)
         p.gradient.stops[0].color.a = 0.25
         p.gradient.stops[1].color.a = 0.75
         #expect(try open("grdm", legacy).adjustment == .gradientMap(p))

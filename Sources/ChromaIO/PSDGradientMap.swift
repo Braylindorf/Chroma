@@ -120,7 +120,11 @@ extension PSDAdjustments {
         body.appendBE(UInt16(2))
         body.appendBE(UInt16(4096))
         body.appendBE(UInt16(32))
-        body.append(Data(count: 32))
+        body.append(Data(count: 10)) // Solid mode, seed and flags.
+        body.appendBE(UInt32(0x0800)) // Roughness.
+        body.appendBE(UInt16(3)) // RGB.
+        body.append(Data(count: 8)) // Minimum components.
+        for _ in 0..<4 { body.appendBE(UInt16(0x8000)) } // Maximum components.
         body.appendBE(UInt16(0)) // Dummy word after the expansion, before alignment.
         body.append(Data(count: (4 - body.count % 4) % 4))
         return body
