@@ -62,10 +62,17 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
     public var lightness: Float = 0     // −100…100
     public var colorize = false
     private var rangeEdits: [HueSaturationRange: HueSaturationRangeEdit]?
+    private var earlierFormula: Bool?
     public init() {}
 
+    /// Applies Lightness to the L of HSL after the other shifts and at most doubles Saturation. Set on layers read from files that were drawn that way.
+    public var usesEarlierFormula: Bool {
+        get { earlierFormula == true }
+        set { earlierFormula = newValue ? true : nil }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case hue, saturation, lightness, colorize
+        case hue, saturation, lightness, colorize, earlierFormula
         case rangeEdits = "ranges"
     }
 
@@ -75,6 +82,7 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
         saturation = try values.decode(Float.self, forKey: .saturation)
         lightness = try values.decode(Float.self, forKey: .lightness)
         colorize = try values.decode(Bool.self, forKey: .colorize)
+        usesEarlierFormula = try values.decodeIfPresent(Bool.self, forKey: .earlierFormula) ?? false
         if let edits = try values.decodeIfPresent([HueSaturationRange: HueSaturationRangeEdit].self, forKey: .rangeEdits) {
             for (range, edit) in edits { self[range] = edit }
         }
@@ -195,6 +203,34 @@ public enum Adjustment: Codable, Sendable, Equatable {
         case .threshold: .threshold
         case .gradientMap: .gradientMap
         case .desaturate: .desaturate
+        }
+    }
+}
+
+extension Adjustment {
+    /// Whether the settings look different under the earlier formula of their kind.
+    package var dependsOnFormula: Bool {
+        switch self {
+        case .hueSaturation(let p):
+            !p.colorize && (p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 })
+        default: false
+        }
+    }
+
+    package var usesEarlierFormula: Bool {
+        get {
+            switch self {
+            case .hueSaturation(let p): p.usesEarlierFormula
+            default: false
+            }
+        }
+        set {
+            switch self {
+            case .hueSaturation(var p):
+                p.usesEarlierFormula = newValue
+                self = .hueSaturation(p)
+            default: break
+            }
         }
     }
 }

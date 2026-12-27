@@ -724,8 +724,16 @@ public struct Layer: Identifiable, Sendable {
         fillOpacity = 1
     }
 
-    /// Keeps the look of a file that was drawn with Fill as opacity.
+    /// Keeps the earlier formula where the look of an adjustment depends on it.
+    package mutating func keepEarlierFormula() {
+        guard case .adjustment(var adjustment) = content, adjustment.dependsOnFormula else { return }
+        adjustment.usesEarlierFormula = true
+        content = .adjustment(adjustment)
+    }
+
+    /// Keeps the look of a file that was drawn with Fill as opacity and the earlier formulas.
     package mutating func keepEarlierLook() {
+        keepEarlierFormula()
         moveFillIntoOpacity()
     }
 

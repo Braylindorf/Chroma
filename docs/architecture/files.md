@@ -304,6 +304,16 @@ position out of range fails the open. The writer applies the same limits to canv
 before replacing the file. A slice out of range, a selection of another canvas size and an unusable
 resolution are left out, because the artwork is intact without them.
 
+### Adjustment formulas
+
+A document declares `adjustment-formulas` when the look of an adjustment depends on the formula and the layer uses the current
+one, `Adjustment.dependsOnFormula`. Those are Hue/Saturation layers with a Lightness other than 0
+or a positive Saturation in Master or a range, and Colorize off.
+In a file without the declaration the reader sets `usesEarlierFormula` on such layers, so they look as they did when the file
+was saved. The writer stores that as `earlierFormula` with the settings. PSD has no place for it, so `psdSaveLosses` lists it.
+Save therefore asks before it writes over a [PSD or PSB without Version Info](#psd-and-psb-fidelity) that has such a layer.
+Reset replaces the settings with defaults that use the current formula. Undo brings the earlier one back with the settings.
+
 ### Compatibility names and numbers
 
 Keep existing wire values when adding a case. Old manifests, projects, templates, preferences, shaders
@@ -410,9 +420,10 @@ One that reaches the Background, or that is combined with clipping, effects or a
 written file doesn't mark the Background and Chroma ignores the knockout of such layers or simplifies it.
 The writer adds Version Info, image resource 1057, after the resolution and light resources that every Chroma PSD and PSB
 starts with. A layer record is taken for Chroma's own when the file starts with those and the record has no blending ranges and a
-terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity, so
-the reader calls `Layer.keepEarlierLook` once a layer has its group and artboard settings. That moves Fill into Opacity, as in a
-`.chroma` file without the declaration. CMYK documents keep their Fill. The layers of any other file are read as they are. [`ReleasedPSDTests`](../../Tests/ChromaIOTests/ReleasedPSDTests.swift)
+terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity and the earlier
+[adjustment formulas](#adjustment-formulas), so the reader calls `Layer.keepEarlierLook` once a layer has its group and artboard
+settings. That moves Fill into Opacity and sets `usesEarlierFormula`, as in a `.chroma` file without the declarations. CMYK
+documents keep their Fill. The layers of any other file are read as they are. [`ReleasedPSDTests`](../../Tests/ChromaIOTests/ReleasedPSDTests.swift)
 checks all three kinds of file.
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses
 an RGB carrier with three copies of the Gray ICC tone curve. `PSDFloatGray` writes that curve
@@ -485,7 +496,7 @@ The same checks apply to PSB.
 
 [`DocumentIO.psdSaveLosses`](../../Sources/ChromaIO/PSDSaveLoss.swift) lists the kinds of content a PSD flattens or
 leaves out: text layers, shape layers, Pattern Fills and vector masks the writer renders, adjustments without a PSD
-encoding, document paths too far from the canvas to encode and the layers of a Bitmap document, including what a single
+encoding or with an [earlier formula](#adjustment-formulas), document paths too far from the canvas to encode and the layers of a Bitmap document, including what a single
 layer carries: a mask, effects, blending, hidden pixels or pixels past the canvas. It shares the writer's own checks for
 pattern fills (`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`), adjustments and document
 paths (`PSDPathResources`).

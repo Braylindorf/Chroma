@@ -24,6 +24,8 @@ public enum PSDSaveLoss: Hashable, Sendable {
     case omittedVectorMasks
     /// The writer leaves out an adjustment layer it cannot encode.
     case adjustment(AdjustmentKind)
+    /// An adjustment uses an earlier formula, which the format can't state.
+    case earlierFormulas
     /// Document paths too far from the canvas for the format, by name. `writePSD` refuses them until
     /// `withoutDistantPSDPaths` takes them out.
     case omittedPaths([String])
@@ -64,6 +66,7 @@ public extension DocumentIO {
                     add(.adjustment(adjustment.kind))
                     continue // The writer leaves out the whole layer.
                 }
+                if adjustment.usesEarlierFormula, adjustment.dependsOnFormula { add(.earlierFormulas) }
             default: break
             }
             if let vector = layer.vectorMask,

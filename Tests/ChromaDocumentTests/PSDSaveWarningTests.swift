@@ -1,6 +1,7 @@
 import AppKit
 import ChromaCore
 import ChromaIO
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 @testable import ChromaTestSupport
@@ -431,6 +432,37 @@ import Testing
 
             session.perform("Add Shape") { $0.layers.append(shape) }
             #expect(await save(session, choice: .cancel).asked == [[.text, .shapes]])
+        }
+    }
+
+    /// A file without version info keeps the adjustment formula it was drawn with, which Save can't write back.
+    @Test(arguments: ["psd", "psb"]) func savingOverAFileWithAnEarlierFormulaAsksFirst(type: String) async throws {
+        try await withDirectory { directory in
+            let url = directory.appendingPathComponent("poster.\(type)")
+            var params = HueSaturationParams()
+            params.lightness = 60
+            let paint = Layer.pixels("Paint", buffer: PixelBuffer(width: 8, height: 8, fill: RGBA(r: 0.8, g: 0.3, b: 0.1)))
+            let document = Document(size: IntSize(width: 8, height: 8),
+                                    layers: [paint, Layer(name: "Light", content: .adjustment(.hueSaturation(params)))])
+            try DocumentIO.writePSD(document, flattened: PixelBuffer(width: 8, height: 8), to: url)
+            var file = try Data(contentsOf: url)
+            // Its header, id and name take 8 bytes, and its length and contents 46. The section's length is at byte 30.
+            let info = try #require(file.range(of: Data("8BIM".utf8) + [4, 33]))
+            file.removeSubrange(info.lowerBound..<(info.lowerBound + 54))
+            let length = file[30..<34].reduce(0) { $0 << 8 | UInt32($1) } - 54
+            file.replaceSubrange(30..<34, with: withUnsafeBytes(of: length.bigEndian) { Data($0) })
+            try file.write(to: url)
+
+            let opened = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            #expect(opened.canSaveInPlace)
+            let session = EditorSession(document: opened.document, name: "poster", app: AppModel(swatchDefaults: TestDefaults.make("released-psd")))
+            session.fileURL = url
+            session.newLayer()
+            let cancelled = await save(session, choice: .cancel)
+            #expect(cancelled.asked == [[.earlierFormulas]] && !cancelled.saved)
+            #expect(try Data(contentsOf: url) == file)
+            let saved = await save(session, choice: .savePSD)
+            #expect(saved.asked == [[.earlierFormulas]] && saved.saved)
         }
     }
 

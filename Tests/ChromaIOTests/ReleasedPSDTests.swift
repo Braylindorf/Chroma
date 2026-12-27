@@ -46,6 +46,16 @@ import Testing
         ]
     }
 
+    private static var formulas: [Case] {
+        var light = HueSaturationParams(), saturated = HueSaturationParams()
+        light.lightness = 60
+        saturated.saturation = 20
+        return [
+            Case(name: "Lightness", layer: adjustment(.hueSaturation(light)), color: SIMD3(243, 180, 155)),
+            Case(name: "Saturation", layer: adjustment(.hueSaturation(saturated)), color: SIMD3(222, 69, 7)),
+        ]
+    }
+
     /// The layer above its backdrop, on its own or in a group.
     private static func document(_ layer: Layer, _ format: PixelFormat, grouped: Bool = false) -> Document {
         var layer = layer
@@ -109,6 +119,10 @@ import Testing
         return SIMD3(color.x, color.y, color.z) * 255
     }
 
+    private static func usesEarlierFormula(_ layer: Layer) -> Bool {
+        if case .adjustment(let adjustment) = layer.content { adjustment.usesEarlierFormula } else { false }
+    }
+
     private static func same(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tolerance: Float = 1.1) -> Bool {
         simd_reduce_max(simd_abs(a - b)) < tolerance
     }
@@ -129,12 +143,33 @@ import Testing
     }
 
     @Test(arguments: ["psd", "psb"], formats)
+    func adjustmentsKeepTheirFormula(_ type: String, _ format: PixelFormat) throws {
+        for item in Self.formulas {
+            for grouped in [false, true] {
+                let document = Self.document(item.layer, format, grouped: grouped)
+                let opened = try Self.written(document, type, Self.released)
+                #expect(Self.usesEarlierFormula(try Self.edited(opened.document)), "\(item.name)")
+                #expect(Self.same(Self.drawn(opened.document), item.color(format)), "\(item.name): \(Self.drawn(opened.document))")
+                // Save writes over the file only after asking, because a PSD can't say which formula it means.
+                #expect(opened.canSaveInPlace)
+                #expect(DocumentIO.psdSaveLosses(in: opened.document) == [.earlierFormulas])
+                try withIOTestDirectory { directory in
+                    let url = directory.appendingPathComponent("copy.chroma")
+                    try NativeDocument.write(opened.document, to: url)
+                    #expect(Self.drawn(try DocumentIO.read(from: url)) == Self.drawn(opened.document))
+                }
+            }
+        }
+    }
+
+    @Test(arguments: ["psd", "psb"], formats)
     func otherFilesAreReadAsTheyAre(_ type: String, _ format: PixelFormat) throws {
-        for item in Self.fills {
+        for item in Self.fills + Self.formulas {
             let document = Self.document(item.layer, format)
             for (writer, change) in [("current", { $0 }), ("another", Self.foreign)] as [(String, (Data) -> Data)] {
                 let opened = try Self.written(document, type, change).document, layer = try Self.edited(opened)
                 #expect(layer.opacity == item.layer.opacity && abs(layer.fillOpacity - item.layer.fillOpacity) < 1e-6, "\(writer) \(item.name)")
+                #expect(!Self.usesEarlierFormula(layer), "\(writer) \(item.name)")
                 #expect(Self.same(Self.drawn(opened), Self.drawn(document)), "\(writer) \(item.name)")
                 #expect(!Self.same(Self.drawn(opened), item.color(format), 2), "\(writer) \(item.name)")
             }

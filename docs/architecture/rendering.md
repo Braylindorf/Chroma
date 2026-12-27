@@ -583,8 +583,14 @@ use Float32 passes or native sample gathers. Both use the same large-source plan
 
 Hue/Saturation weights each edited range by the pixel's original hue. The two outer angles define
 linear fades into and out of the inner angles, including across 0°. The CPU and Metal evaluators
-add weighted shifts to the Master shifts, skipping range weights for neutral pixels. Colorize and
-Master-only settings use a single parameter row. Other settings add two rows per active range.
+add up the weighted shifts, skipping them for neutral pixels. Lightness comes first. A range's Lightness, limited to
+±100, moves every channel toward the color's own largest channel, or its smallest when negative, so a dark color never gets
+brighter than its brightest channel. Master Lightness then mixes in white or black. The summed hue and saturation shifts
+turn and scale the result. A positive saturation shift `a` divides the saturation by `1 − a`, up to full strength, and a
+negative one multiplies it by `1 + a`. Vibrance multiplies in both directions. Colorize sets hue and saturation and applies Lightness to the L of HSL.
+Colorize and Master-only settings use a single parameter row. Other settings add two rows per active range.
+`usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
+Only layers from [files that were drawn that way](files.md#adjustment-formulas) have it, and their editor shows a switch for it.
 The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned
 with the CPU evaluator.
 

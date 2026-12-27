@@ -96,7 +96,7 @@ import Testing
     @Test func hueRangesUseLinearFadesAndWrapAroundZero() throws {
         let data = Data(#"""
             {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{
-              "reds":{"hue":0,"saturation":0,"lightness":50,"boundaries":[315,330,30,45]}
+              "reds":{"hue":0,"saturation":0,"lightness":-50,"boundaries":[315,330,30,45]}
             }}
             """#.utf8)
         let adjustment = Adjustment.hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: data))
@@ -114,11 +114,71 @@ import Testing
             (SIMD3(1, 0.875, 0), 0),
         ]
         for (sample, weight) in samples {
-            check(adjustment, sample, sample + (1 - sample) * (weight / 2))
+            check(adjustment, sample, sample - (sample - sample.min()) * (weight / 2))
         }
         for gray: Float in [0, 0.25, 0.5, 1] {
             check(adjustment, SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
         }
+    }
+
+    /// Master Lightness mixes every channel with white or black. A range moves its colors toward their own lightest or
+    /// darkest channel, so a dark color can't pass its own brightness.
+    @Test func lightnessKeepsDarkColorsDark() {
+        func edit(_ master: Float, _ change: (inout HueSaturationParams) -> Void = { _ in }) -> Adjustment {
+            var params = HueSaturationParams()
+            params.lightness = master
+            change(&params)
+            return .hueSaturation(params)
+        }
+        let maroon = SIMD3<Float>(0.4, 0, 0), pink = SIMD3<Float>(1, 0.6, 0.6)
+        check(edit(50), maroon, SIMD3(0.7, 0.5, 0.5))
+        check(edit(-50), pink, SIMD3(0.5, 0.3, 0.3))
+        check(edit(100), maroon, SIMD3(1, 1, 1))
+        check(edit(-100), pink, .zero)
+        check(edit(50), SIMD3(repeating: 0.2), SIMD3(repeating: 0.6))
+        check(edit(0) { $0[.reds].lightness = 100 }, maroon, SIMD3(repeating: 0.4))
+        check(edit(0) { $0[.reds].lightness = -100 }, pink, SIMD3(repeating: 0.6))
+        check(edit(0) { $0[.reds].lightness = 50 }, SIMD3(0.04, 0.02, 0.02), SIMD3(0.04, 0.03, 0.03))
+        check(edit(50) { $0[.reds].lightness = 50 }, maroon, SIMD3(0.7, 0.6, 0.6))
+        check(edit(0) { $0[.greens].lightness = 100 }, maroon, maroon)
+        // Lightness comes before the other two shifts.
+        check(edit(-50) { $0.saturation = -50 }, pink, SIMD3(0.45, 0.35, 0.35))
+        check(edit(50) { $0.hue = 120 }, maroon, SIMD3(0.5, 0.7, 0.5))
+        for gray: Float in [0, 0.02, 0.5, 1] {
+            check(edit(0) { $0[.reds].lightness = 100 }, SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
+        }
+    }
+
+    /// A positive amount divides the saturation, up to full strength. A negative one scales it.
+    @Test func saturationReachesFullStrength() {
+        func edit(_ master: Float, reds: Float = 0) -> Adjustment {
+            var params = HueSaturationParams()
+            params.saturation = master
+            params[.reds].saturation = reds
+            return .hueSaturation(params)
+        }
+        // Saturation 0.2 around a lightness of 0.5.
+        let dull = SIMD3<Float>(0.6, 0.4, 0.4)
+        check(edit(50), dull, SIMD3(0.7, 0.3, 0.3))
+        check(edit(-50), dull, SIMD3(0.55, 0.45, 0.45))
+        check(edit(80), dull, SIMD3(1, 0, 0))
+        check(edit(100), dull, SIMD3(1, 0, 0))
+        check(edit(0, reds: 50), dull, SIMD3(0.7, 0.3, 0.3))
+        check(edit(-50, reds: 100), dull, SIMD3(0.7, 0.3, 0.3))
+        for gray: Float in [0, 0.02, 0.5, 1] {
+            check(edit(100), SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
+        }
+    }
+
+    @Test func overlappingRangeLightnessStopsAtTheLightestChannel() throws {
+        let data = Data(#"""
+            {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{
+              "reds":{"hue":0,"saturation":0,"lightness":80,"boundaries":[315,330,30,45]},
+              "yellows":{"hue":0,"saturation":0,"lightness":80,"boundaries":[0,15,75,90]}
+            }}
+            """#.utf8)
+        let adjustment = Adjustment.hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: data))
+        check(adjustment, SIMD3(0.4, 0.2, 0.05), SIMD3(repeating: 0.4)) // 25.7 degrees, inside both ranges.
     }
 
     @Test func defaultHueRangesCoverTheCircleAndCenterOnTheirNamedHues() {
@@ -130,13 +190,11 @@ import Testing
         var master = HueSaturationParams()
         master.hue = 35
         master.saturation = -20
-        master.lightness = 30
         var all = HueSaturationParams()
         for (index, range) in ranges.enumerated() {
             var one = HueSaturationParams()
             one[range].hue = master.hue
             one[range].saturation = master.saturation
-            one[range].lightness = master.lightness
             all[range] = one[range]
             for offset in [-60, 0, 60] {
                 let degrees = Float(60 * index + offset)
@@ -154,9 +212,9 @@ import Testing
 
     @Test func overlappingHueRangesAndMasterUseTheOriginalHue() throws {
         let data = Data(#"""
-            {"colorize":false,"hue":10,"saturation":-10,"lightness":-5,"ranges":{
-              "reds":{"hue":60,"saturation":-20,"lightness":15,"boundaries":[315,330,30,45]},
-              "yellows":{"hue":40,"saturation":-20,"lightness":20,"boundaries":[15,45,75,90]}
+            {"colorize":false,"hue":10,"saturation":-10,"lightness":0,"ranges":{
+              "reds":{"hue":60,"saturation":-20,"lightness":0,"boundaries":[315,330,30,45]},
+              "yellows":{"hue":40,"saturation":-20,"lightness":0,"boundaries":[15,45,75,90]}
             }}
             """#.utf8)
         var ranged = try JSONDecoder().decode(HueSaturationParams.self, from: data)
@@ -164,7 +222,6 @@ import Testing
         // At 30 degrees the first range is full and the second is halfway through its fade-in.
         master.hue = 90
         master.saturation = -40
-        master.lightness = 20
         let pixel = SIMD4<Float>(1, 0.5, 0, 0.75)
         let expected = AdjustmentMath.apply(.hueSaturation(master), to: pixel)
         check(.hueSaturation(ranged), SIMD3(pixel.x, pixel.y, pixel.z), SIMD3(expected.x, expected.y, expected.z))

@@ -115,6 +115,22 @@ public enum AdjustmentMath {
                 hsl.y = saturate(hsl.y + vibrance * weight * hsl.y, p.saturation / 100)
                 return fromHSL(hsl)
             }
+        case .hueSaturation(let p) where !p.colorize && !p.usesEarlierFormula:
+            let ranges = p.activeRanges, master = clamp(p.lightness / 100, -1, 1)
+            return { c, _ in
+                var hsl = toHSL(c), shift = SIMD3(p.hue / 360, p.saturation / 100, 0)
+                if hsl.y > 0 {
+                    for (bounds, rangeShift) in ranges { shift += rangeShift * hueRangeWeight(hsl.x * 360, bounds: bounds) }
+                }
+                // A range lightens toward the largest channel and darkens toward the smallest. Master mixes in white or black.
+                let range = clamp(shift.z, -1, 1)
+                var out = c + ((range < 0 ? c.min() : c.max()) - c) * abs(range)
+                out += ((master < 0 ? 0 : 1) - out) * abs(master)
+                guard shift.x != 0 || shift.y != 0 else { return out }
+                let hue = hsl.x
+                hsl = toHSL(out)
+                return fromHSL(SIMD3(hue + shift.x, intensify(hsl.y, shift.y), hsl.z))
+            }
         case .hueSaturation(let p):
             let ranges = p.activeRanges
             if !ranges.isEmpty {
@@ -395,6 +411,13 @@ public enum AdjustmentMath {
 
     private static func saturate(_ value: Float, _ amount: Float) -> Float {
         clamp(value + value * amount, 0, 1)
+    }
+
+    /// The saturation of Hue/Saturation. A positive amount divides what is missing to full strength out of it, so 1 saturates
+    /// every color completely. Neutral colors stay neutral.
+    private static func intensify(_ value: Float, _ amount: Float) -> Float {
+        guard amount > 0, value > 0 else { return saturate(value, amount) }
+        return amount < 1 ? min(value / (1 - amount), 1) : 1
     }
 
     private static func hueRangeWeight(_ hue: Float, bounds: SIMD4<Float>) -> Float {

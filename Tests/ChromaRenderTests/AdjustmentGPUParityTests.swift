@@ -160,7 +160,7 @@ import Testing
         }
         let source = try context.makeTexture(pixels)
         let out = try context.makeTexture(width: pixels.width, height: pixels.height)
-        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + [try rangedHue()]
+        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + (try hueVariants())
         for adjustment in variants {
             var expected = pixels
             AdjustmentMath.apply(adjustment, to: &expected)
@@ -238,7 +238,7 @@ import Testing
         let extraIdentities: [Adjustment] = [.photoFilter(neutralPhoto), .brightnessContrast(neutralLegacy)]
         let identities = identityKinds.map(\.defaultValue) + extraIdentities
         let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + extraIdentities
-            + [try rangedHue(), .exposure(extremeExposure)]
+            + [.exposure(extremeExposure)] + (try hueVariants())
         for adjustment in variants {
             let identity = identities.contains(adjustment)
             let layer = Layer(name: "Adjustment", content: .adjustment(adjustment))
@@ -258,7 +258,9 @@ import Testing
                     for channel in 0..<3 {
                         #expect(actual[channel].isFinite && reference[channel].isFinite)
                         // Normalized hue and curve arithmetic can differ by a few ulps between CPU and Metal.
-                        let tolerance = max(abs(reference[channel]) * 3e-5, 3e-6)
+                        // Metal flushes subnormal numbers, which a channel becomes when it is divided by a peak near the Float32 limit.
+                        let flushed = max(source.x, source.y, source.z) / source.w * Float.leastNormalMagnitude
+                        let tolerance = max(abs(reference[channel]) * 3e-5, 3e-6, flushed.isFinite ? flushed : 0)
                         #expect(abs(actual[channel] - reference[channel]) <= tolerance,
                                 "\(backend) \(adjustment.kind) on \(source): CPU \(reference), GPU \(actual)")
                     }
@@ -330,6 +332,29 @@ import Testing
                             from: MTLRegionMake2D(0, 0, document.size.width, document.size.height), mipmapLevel: 0)
         }
         return result
+    }
+
+    /// Every shader path of Hue/Saturation: Master alone or with ranges, lightness alone or with other shifts, both formulas.
+    private func hueVariants() throws -> [Adjustment] {
+        guard case .hueSaturation(let ranged) = try rangedHue() else { return [] }
+        var master = HueSaturationParams()
+        master.lightness = -35
+        var lighter = master, mixed = ranged, light = HueSaturationParams()
+        (lighter.lightness, lighter.hue, lighter.saturation) = (62, -100, 40)
+        (mixed.lightness, mixed.hue, mixed.saturation) = (-28, 21, -15)
+        mixed[.blues].lightness = 100
+        light[.reds].lightness = -70
+        light[.greens].lightness = 100
+        light[.cyans].lightness = 45
+        var strong = ranged, vivid = HueSaturationParams()
+        (strong.saturation, vivid.saturation) = (45, 100)
+        strong[.yellows].saturation = 80
+        let current = [ranged, master, lighter, mixed, light, strong, vivid].map(Adjustment.hueSaturation)
+        return current + current.map { adjustment in
+            var earlier = adjustment
+            earlier.usesEarlierFormula = true
+            return earlier
+        }
     }
 
     private func rangedHue() throws -> Adjustment {

@@ -65,6 +65,31 @@ extension ShaderSources {
         return adj_rgb(hsl);
     }
 
+    // Row 0 holds the Master shifts and the number of ranges, two rows each.
+    template <bool ranged>
+    float3 adj_hue_saturation(float3 c, device const float4 *p) {
+        #pragma clang fp contract(off) reassociate(off)
+        float hue = 0;
+        float3 shift = float3(p[0].xy, 0), out = c;
+        if constexpr (ranged) {
+            float3 hsl = adj_hsl<true>(c);
+            hue = hsl.x;
+            if (hsl.y > 0) {
+                for (uint i = 0; i < uint(p[0].w); ++i) {
+                    shift += p[2 + 2 * i].rgb * adj_hue_weight(hue * 360, p[1 + 2 * i]);
+                }
+            }
+            float light = clamp(shift.z, -1.0f, 1.0f);
+            out += ((light < 0 ? adj_min(c) : adj_max(c)) - c) * abs(light);
+        }
+        out += ((p[0].z < 0 ? 0.0f : 1.0f) - out) * abs(p[0].z);
+        if (shift.x == 0 && shift.y == 0) return out;
+        float3 hsl = adj_hsl(out);
+        float saturation = shift.y <= 0 || hsl.y <= 0 ? saturate(hsl.y + hsl.y * shift.y) :
+                           shift.y < 1 ? min(precise::divide(hsl.y, 1 - shift.y), 1.0f) : 1.0f;
+        return adj_rgb(float3((ranged ? hue : hsl.x) + shift.x, saturation, hsl.z));
+    }
+
     float3 adj_set_luma(float3 c, float target) {
         if (target <= 0) return float3(0);
         if (target >= 1) return float3(1);
@@ -215,6 +240,8 @@ extension ShaderSources {
         }
         case 16: return float3((adj_min(c) + adj_max(c)) * 0.5f);
         case 18: return adj_hue_ranges(c, p);
+        case 19: return adj_hue_saturation<false>(c, p);
+        case 21: return adj_hue_saturation<true>(c, p);
         default: return c;
         }
     }
@@ -310,7 +337,7 @@ extension ShaderSources {
             float red = dot(input, p[0]);
             return adj_fit_float32(p[3].x ? float3(red) : float3(red, dot(input, p[1]), dot(input, p[2])), scale);
         }
-        case 4: case 5: case 7: case 10: case 15: case 18: {
+        case 4: case 5: case 7: case 10: case 15: case 18: case 19: case 21: {
             float peak = max(1.0f, adj_max(c));
             float3 base = precise::divide(max(c, 0.0f), float3(peak));
             float3 residual = operation == 7 ? float3(0) : min(c, 0.0f);
@@ -381,6 +408,9 @@ extension ShaderSources {
                 break;
             case 18:
                 adjusted = adj_hue_ranges(precise::divide(float3(original.rgb), float3(65535.0f)), parameters);
+                break;
+            case 21:
+                adjusted = adj_hue_saturation<true>(precise::divide(float3(original.rgb), float3(65535.0f)), parameters);
                 break;
             default:
                 adjusted = adj_apply(straight, parameters, args.x, xy + args.yz);

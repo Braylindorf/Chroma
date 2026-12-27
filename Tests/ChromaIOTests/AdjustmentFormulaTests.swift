@@ -1,0 +1,153 @@
+import ChromaCore
+import Foundation
+import simd
+import Testing
+@testable import ChromaIO
+
+/// Files that don't declare the current adjustment formulas keep the look they were saved with.
+@Suite struct AdjustmentFormulaTests {
+    private static let color = SIMD3<Float>(0.4, 0.05, 0.1)
+
+    private static func hue(master: Float = 0, reds: Float = 0) -> Adjustment {
+        var params = HueSaturationParams()
+        params.lightness = master
+        params[.reds].lightness = reds
+        return .hueSaturation(params)
+    }
+
+    private static func saturated(master: Float = 0, reds: Float = 0) -> Adjustment {
+        var params = HueSaturationParams()
+        params.saturation = master
+        params[.reds].saturation = reds
+        return .hueSaturation(params)
+    }
+
+    private static func document(_ adjustments: [Adjustment]) -> Document {
+        let paint = Layer(name: "Paint", content: .solidColor(RGBA(r: color.x, g: color.y, b: color.z)))
+        return Document(size: IntSize(width: 1, height: 1),
+                        layers: [paint] + adjustments.map { Layer(name: $0.kind.displayName, content: .adjustment($0)) })
+    }
+
+    /// The same file as a writer without the declaration stores it.
+    private static func undeclared(_ file: Data) throws -> Data {
+        let offset = Int(file.beWord(12, as: UInt64.self)), end = offset + Int(file.beWord(20, as: UInt64.self))
+        var manifest = try #require(JSONSerialization.jsonObject(with: file[offset..<end]) as? [String: Any])
+        #expect(manifest.removeValue(forKey: "features") as? [String] == ["adjustment-formulas"])
+        let base = try #require(manifest.removeValue(forKey: "baseVersion") as? Int)
+        let json = try JSONSerialization.data(withJSONObject: manifest)
+        var result = Data(file.prefix(offset))
+        result.replaceBE(10, with: UInt16(base))
+        result.replaceBE(20, with: UInt64(json.count))
+        return result + json + file.suffix(from: end)
+    }
+
+    private static func file(_ document: Document) throws -> (data: Data, features: [String]?) {
+        var data = Data(), features: [String]?
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("adjusted.chroma")
+            try NativeDocument.write(document, to: url)
+            data = try Data(contentsOf: url)
+            features = try NativeAnnotationsTests.manifest(url)["features"] as? [String]
+        }
+        return (data, features)
+    }
+
+    private static func adjustments(_ document: Document) -> [Adjustment] {
+        document.layers.compactMap { if case .adjustment(let adjustment) = $0.content { adjustment } else { nil } }
+    }
+
+    /// HSL with the lightness moved toward 1, as files without the declaration were drawn.
+    private static func earlier(_ amount: Float) -> SIMD3<Float> {
+        let light = (color.max() + color.min()) / 2, lifted = light + (1 - light) * amount
+        let saturation = (color.max() - color.min()) / (1 - abs(2 * light - 1)), chroma = (1 - abs(2 * lifted - 1)) * saturation
+        return lifted + (color - light) / (color.max() - color.min()) * chroma
+    }
+
+    @Test(arguments: [hue(master: 60), hue(reds: 60)])
+    func lightnessKeepsItsLookInAnUndeclaredFile(_ adjustment: Adjustment) throws {
+        let document = Self.document([adjustment])
+        let (data, features) = try Self.file(document)
+        #expect(features == ["adjustment-formulas"])
+        #expect(Self.adjustments(try NativeDocument.read(data)) == [adjustment])
+
+        let old = try NativeDocument.read(Self.undeclared(data))
+        let drawn = CPUComposite(old).pixel(at: .zero), expected = SIMD4(Self.earlier(0.6), 1)
+        #expect(simd_reduce_max(simd_abs(drawn - expected)) < 1e-5, "\(drawn) instead of \(expected)")
+        #expect(simd_reduce_max(simd_abs(CPUComposite(document).pixel(at: .zero) - expected)) > 0.1)
+
+        // It stays that way through a save, next to a layer with the current formula.
+        var mixed = old
+        mixed.layers.append(Layer(name: "New", content: .adjustment(adjustment)))
+        let saved = try NativeDocument.read(Self.file(mixed).data)
+        #expect(Self.adjustments(saved).map(\.usesEarlierFormula) == [true, false])
+        #expect(try Self.file(old).features == nil)
+    }
+
+    /// Every setting whose formulas differ, with the color an undeclared file showed for it over (0.4, 0.05, 0.1).
+    @Test(arguments: [
+        (saturated(master: 20), SIMD3(0.435, 0.015, 0.075)),
+        (saturated(reds: 20), SIMD3(0.435, 0.015, 0.075)),
+    ] as [(Adjustment, SIMD3<Float>)])
+    func otherSettingsKeepTheirLookInAnUndeclaredFile(_ adjustment: Adjustment, _ expected: SIMD3<Float>) throws {
+        let document = Self.document([adjustment]), (data, features) = try Self.file(document)
+        #expect(features == ["adjustment-formulas"])
+        #expect(Self.adjustments(try NativeDocument.read(data)) == [adjustment])
+        let old = try NativeDocument.read(Self.undeclared(data)), drawn = CPUComposite(old).pixel(at: .zero)
+        #expect(simd_reduce_max(simd_abs(drawn - SIMD4(expected, 1))) < 1e-5, "\(drawn) instead of \(expected)")
+        #expect(simd_reduce_max(simd_abs(CPUComposite(document).pixel(at: .zero) - drawn)) > 0.005)
+        #expect(Self.adjustments(try NativeDocument.read(Self.file(old).data)).map(\.usesEarlierFormula) == [true])
+    }
+
+    @Test func settingsThatLookTheSameNeedNoDeclaration() throws {
+        var shifted = HueSaturationParams(), colorize = HueSaturationParams()
+        (shifted.hue, shifted.saturation, shifted[.blues].hue) = (40, -20, 12)
+        (colorize.colorize, colorize.lightness) = (true, 30)
+        let plain = [Adjustment.hueSaturation(shifted), .hueSaturation(colorize), .invert]
+        let (data, features) = try Self.file(Self.document(plain))
+        #expect(features == nil)
+        #expect(Self.adjustments(try NativeDocument.read(data)) == plain)
+    }
+
+    @Test func aPSDWarnsThatItCannotKeepAnEarlierFormula() {
+        var earlier = Self.hue(master: 60)
+        #expect(DocumentIO.psdSaveLosses(in: Self.document([earlier])).isEmpty)
+        earlier.usesEarlierFormula = true
+        #expect(DocumentIO.psdSaveLosses(in: Self.document([earlier])) == [.earlierFormulas])
+    }
+
+    /// A 32-bit document with word masks needs base version 8 and a declaration of its own, next to those of its layers.
+    @Test func everyDeclarationFitsInOneDocument() throws {
+        let size = IntSize(width: 4, height: 1)
+        func paint(_ name: String, _ color: RGBA) -> Layer {
+            .pixels(name, buffer: PixelBuffer(width: 4, height: 1, fill: color), format: .rgba32f)
+        }
+        var background = paint("Background", .white), burn = paint("Burn", RGBA(r: 0.6, g: 0.3, b: 0.5))
+        background.locks = .position
+        (burn.blendMode, burn.fillOpacity, burn.knockout) = (.colorBurn, 0.5, .shallow)
+        var mask = LayerMask(size: size)
+        mask.setWordBuffer(GrayMask16(size: size, data: [0, 66, 32768, 8091]))
+        burn.mask = mask
+        var earlier = Self.hue(master: 60)
+        earlier.usesEarlierFormula = true
+        let layers = [background, paint("Red", RGBA(r: 0.8, g: 0.2, b: 0.1)),
+                      .group("Group", children: [paint("Green", RGBA(r: 0.2, g: 0.7, b: 0.3)), burn]),
+                      Layer(name: "Current", content: .adjustment(Self.hue(master: 30))), Layer(name: "Earlier", content: .adjustment(earlier))]
+        let document = Document(size: size, pixelFormat: .rgba32f, layers: layers)
+        let declared: Set = ["content-fill", "knockout", "adjustment-formulas", "deep-document-word-masks"]
+        let reopened = try NativeDamageTests().reading(from: document) { manifest in
+            #expect(Set(manifest["features"] as? [String] ?? []) == declared)
+            #expect(manifest["baseVersion"] as? Int == 8)
+        }
+        let kept = try #require(reopened.layer(burn.id))
+        #expect(kept.fillOpacity == 0.5 && kept.knockout == .shallow && kept.mask?.wordBuffer == mask.wordBuffer)
+        #expect(Self.adjustments(reopened) == Self.adjustments(document))
+        for x in 0..<4 {
+            let point = IntPoint(x: x, y: 0)
+            #expect(CPUComposite(reopened).pixel(at: point) == CPUComposite(document).pixel(at: point))
+        }
+        // The masks can't be read without their declaration, whatever else the file declares.
+        #expect(throws: IOError.self) {
+            try NativeDamageTests().reading(from: document) { $0["features"] = declared.subtracting(["deep-document-word-masks"]).sorted() }
+        }
+    }
+}

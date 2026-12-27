@@ -77,13 +77,14 @@ struct AdjustmentEditor: View {
 private struct ResetRow: View {
     var isDefault: Bool
     var help = "Restore the default settings."
+    var usesEarlierFormula = false
     var reset: () -> Void
     var body: some View {
         HStack {
             Spacer()
             Button("Reset", action: reset)
                 .buttonStyle(ChromaButtonStyle(.ghost))
-                .help(help)
+                .help(usesEarlierFormula ? "\(help) The layer then uses the current formula. Undo brings the earlier one back." : help)
                 .disabled(because: isDefault ? "Already at the default settings." : nil)
         }
     }
@@ -121,6 +122,16 @@ private struct VibranceEditor: View {
         NumericSliderRow(label: "Saturation", float: $p.saturation, range: -100...100,
                          track: [RGBA(white: 0.5).opaqueColor, RGBA(r: 1, g: 0.2, b: 0.2).opaqueColor], onCommit: onCommit)
         ResetRow(isDefault: p == VibranceParams()) { p = VibranceParams(); onCommit() }
+    }
+}
+
+/// Shown only on layers from files drawn with the earlier formula.
+private struct EarlierFormulaToggle: View {
+    @Binding var isOn: Bool
+    var body: some View {
+        Toggle("Use earlier formula", isOn: $isOn)
+            .toggleStyle(.chroma)
+            .help("This layer keeps the look it had in an earlier version of Chroma. Turn this off to use the current formula.")
     }
 }
 
@@ -175,7 +186,15 @@ private struct HueSaturationEditor: View {
         }))
         .toggleStyle(.chroma)
         .help("Tint the entire image with one hue.")
-        ResetRow(isDefault: p == HueSaturationParams(), help: "Reset Master and all hue ranges.") {
+        if p.usesEarlierFormula {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: {
+                finishSliderEdits()
+                p.usesEarlierFormula = $0
+                onCommit()
+            }))
+        }
+        ResetRow(isDefault: p == HueSaturationParams(), help: "Reset Master and all hue ranges.",
+                 usesEarlierFormula: p.usesEarlierFormula) {
             finishSliderEdits()
             p = HueSaturationParams()
             onCommit()

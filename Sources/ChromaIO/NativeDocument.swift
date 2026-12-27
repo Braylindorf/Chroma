@@ -36,6 +36,8 @@ enum NativeDocument {
     /// Declares that Fill isn't opacity on the layers where `Layer.fillIsNotOpacity` holds.
     fileprivate static let contentFillFeature = "content-fill"
     fileprivate static let knockoutFeature = "knockout"
+    /// Declares that adjustments use the current formulas except where they store `earlierFormula`.
+    fileprivate static let adjustmentFormulasFeature = "adjustment-formulas"
 
     fileprivate static func requirePathOperations(_ used: Bool, in features: Set<String>) throws {
         if used, !features.contains(pathOperationsFeature) {
@@ -56,7 +58,8 @@ enum NativeDocument {
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
                              NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
-                             NativeDocument.contentFillFeature, NativeDocument.knockoutFeature]
+                             NativeDocument.contentFillFeature, NativeDocument.knockoutFeature,
+                             NativeDocument.adjustmentFormulasFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -179,6 +182,10 @@ enum NativeDocument {
         // CMYK layers multiply Opacity by Fill.
         if document.colorMode != .cmyk, layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
         if layers.contains(where: { $0.knockout != .none }) { features.append(knockoutFeature) }
+        if layers.contains(where: {
+            if case .adjustment(let adjustment) = $0.content { return adjustment.dependsOnFormula && !adjustment.usesEarlierFormula }
+            return false
+        }) { features.append(adjustmentFormulasFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         var hasInterpolation = false
         for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
@@ -754,6 +761,7 @@ private struct StoredLayer: Codable {
         if try layer.requiresGradientInterpolation(), !features.contains(NativeDocument.gradientInterpolationFeature) {
             throw IOError.corrupt("missing gradient-interpolation feature")
         }
+        if !features.contains(NativeDocument.adjustmentFormulasFeature) { layer.keepEarlierFormula() }
         if !features.contains(NativeDocument.contentFillFeature) { layer.moveFillIntoOpacity() }
         return layer
     }

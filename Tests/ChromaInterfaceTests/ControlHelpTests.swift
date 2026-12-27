@@ -44,6 +44,42 @@ import Testing
         #expect(current() == AdjustmentKind.hueSaturation.defaultValue)
     }
 
+    @Test func onlyLayersWithAnEarlierFormulaOfferToLeaveIt() throws {
+        var hue = HueSaturationParams()
+        hue.lightness = 40
+        let current = Adjustment.hueSaturation(hue)
+        var earlier = current
+        earlier.usesEarlierFormula = true
+        for (initial, isOffered) in [(current, false), (earlier, true)] {
+            let layer = Layer(name: initial.kind.displayName, content: .adjustment(initial))
+            let session = EditorSession(document: Document(size: IntSize(width: 8, height: 8), layers: [layer]),
+                                        name: "Formula", app: AppModel())
+            let editor = Hosted(PropertiesEditors.content(for: layer).environment(session).environment(session.app),
+                                size: CGSize(width: 320, height: 390))
+            defer { editor.close() }
+            func adjustment() -> Adjustment? {
+                guard case .adjustment(let adjustment) = session.document.layer(layer.id)?.content else { return nil }
+                return adjustment
+            }
+            let control = editor.controls.first { $0.label == "Use earlier formula" }
+            #expect((control != nil) == isOffered)
+            let reset = try #require(editor.controls.first { $0.label == "Reset" })
+            #expect(reset.help.contains("Undo brings the earlier one back.") == isOffered)
+            guard isOffered else { continue }
+            #expect(control?.help.isEmpty == false)
+            let entries = session.history.entries.count
+            try #require(editor.press("Use earlier formula"))
+            #expect(adjustment() == current)
+            #expect(session.history.entries.count == entries + 1)
+            session.undo()
+            #expect(adjustment() == earlier)
+            try #require(editor.press("Reset"))
+            #expect(adjustment() == AdjustmentKind.hueSaturation.defaultValue)
+            session.undo()
+            #expect(adjustment() == earlier)
+        }
+    }
+
     @Test func hueRangeSliderCommitsOneRangeEdit() async throws {
         var p = HueSaturationParams()
         p.hue = 18

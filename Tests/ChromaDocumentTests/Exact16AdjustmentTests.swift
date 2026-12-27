@@ -284,7 +284,8 @@ import Testing
             let amount = 0.72 * (1 - 0.75 * max(0, 1 - abs(hue - 0.08) / 0.12))
             return hsl(hue, unit((saturation + amount * saturation * (1 - saturation)) * 0.77), light)
         case .hueSaturation:
-            return hsl(hue + 64.0 / 360, saturation * 0.93, light + (1 - light) * 0.21)
+            let lit = light + (1 - light) * 0.21
+            return hsl(hue + 64.0 / 360, chroma * 0.79 / (1 - abs(2 * lit - 1)) * 0.93, lit)
         case .colorBalance:
             let shadows = 1 - smooth(luma * 2), highlights = smooth(luma * 2 - 1)
             let midtones = 1 - shadows - highlights
