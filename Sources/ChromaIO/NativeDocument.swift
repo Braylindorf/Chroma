@@ -115,6 +115,7 @@ enum NativeDocument {
         let storesGrayICC = document.usesGrayProfile
         // The reader expects a working ICC in every 1.5–1.8 file without native inks.
         let storesWorkingICC = !includePreview || storesGrayICC || document.colorMode == .rgb || (exact && document.colorMode == .lab)
+            || (document.colorMode == .grayscale && document.colorProfile.intentionallyUntagged)
             || (document.colorMode != .cmyk && (wordMasks || document.colorProfile.legacyName == nil))
         if storesGrayICC { try document.colorProfile.requireGray(.openPreserving, depth: document.bitDepth) }
         else if storesWorkingICC { try document.colorProfile.requireRGB(.openPreserving, depth: document.bitDepth) }

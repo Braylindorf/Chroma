@@ -574,10 +574,12 @@ enum PSDWriter {
             if document.colorProfile.intentionallyUntagged {
                 try resource(1041, bytes: Data([1]), to: &resources)
             }
-        } else if embedProfile, layout.mode != .bitmap, layout.mode != .lab {
-            let space = layout.mode.channelColorSpace ?? document.colorSpace
-            guard let icc = space.copyICCData() else { throw IOError.writeFailed("cannot encode the PSD ICC profile") }
-            try resource(0x040F, bytes: icc as Data, to: &resources)
+        } else if layout.mode == .grayscale {
+            let profile = document.colorProfile
+            if embedProfile, !(profile.origin == .assumed && profile.intentionallyUntagged) {
+                try resource(1039, bytes: PSDFloatGray.grayICC(profile), to: &resources)
+            }
+            if profile.intentionallyUntagged { try resource(1041, bytes: Data([1]), to: &resources) }
         }
         if let path = document.workPath {
             try resource(PSDPathResources.workPathID, bytes: PSDPathResources.write(path, size: document.size), to: &resources)

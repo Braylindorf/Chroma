@@ -538,6 +538,7 @@ enum PSDReader {
         var resources = try source.section(source.u32())
         let settings = try Resources(&resources, size: header.size)
         let profile: WorkingColorProfile
+        var lostGrayProfile = false
         if header.mode == .lab {
             profile = labProfile(header.bitDepth)
             try profile.requireRGB(.openPreserving, depth: header.bitDepth)
@@ -547,6 +548,15 @@ enum PSDReader {
         } else if header.mode == .grayscale, header.bitDepth != .thirtyTwo {
             profile = try .fileGray(settings.profileData, depth: header.bitDepth,
                                     intentionallyUntagged: settings.intentionallyUntagged)
+        } else if header.mode == .grayscale {
+            if let bytes = settings.profileData,
+               let carrier = try? PSDFloatGray.carrier(bytes, untagged: settings.intentionallyUntagged) {
+                profile = carrier
+            } else {
+                lostGrayProfile = settings.profileData != nil
+                profile = .system(RasterIO.workingProfile(settings.profile), origin: .assumed,
+                                  intentionallyUntagged: settings.intentionallyUntagged)
+            }
         } else {
             profile = .system(RasterIO.workingProfile(settings.profile))
         }
@@ -557,7 +567,7 @@ enum PSDReader {
         var alternate: ByteReader?
         var unicodePathNames: [String?] = []
         var markedTransparency = false
-        var skippedRecords = settings.skippedResource
+        var skippedRecords = settings.skippedResource || lostGrayProfile
             || (header.depth == 32 && (try? PSDHDRToning.isDefault(modeData)) != true)
             || (header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty)
         var patterns = PSDPatterns.Reader()

@@ -355,7 +355,10 @@ Layer links, layer comps, notes, animation and clipping path assignments require
 timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
 at import because layer order, canvas positions and path names can change before the writer runs.
 [`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
-Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses a legacy RGB working space.
+Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses
+an RGB carrier with three copies of the Gray ICC tone curve. `PSDFloatGray` writes that curve
+back to a one-channel profile and preserves the untagged flag. A source profile that cannot
+supply a usable Gray curve retains the legacy interpretation and requires Save As.
 [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes 1039 when profile embedding is enabled,
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
 It writes 1041 whenever the flag is set, so both resources can coexist.
