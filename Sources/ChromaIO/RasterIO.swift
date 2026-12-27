@@ -429,7 +429,7 @@ enum RasterIO {
         let type = try destinationType(format)
         let source = try ScaledExportBands.source(BufferCompositeSource(buffer), scale: options.scale)
         let mode: ColorMode = profile.graySpace != nil ? .grayscale : .rgb
-        let layout = RasterExportLayout(format: format, profile: profile, options: options, documentMode: mode)
+        let layout = try RasterExportLayout(format: format, profile: profile, options: options, documentMode: mode)
         let provider = try ExportRasterProvider(source, layout: layout)
         guard let image = layout.image(size: source.size, provider: provider.makeProvider(sequential: format == .png || format == .jpeg)),
               let data = CFDataCreateMutable(nil, 0),
@@ -461,7 +461,7 @@ enum RasterIO {
                                      xmpPacket: PhotoMetadataIO.export(photoMetadata, options: options)?.xmpPacket, to: url)
         }
 
-        let layout = RasterExportLayout(format: format, profile: profile, options: options,
+        let layout = try RasterExportLayout(format: format, profile: profile, options: options,
                                         documentMode: documentMode, bitDepth: bitDepth)
         let embedded = options.embedColorProfile ? layout.exportProfile.bytes : nil
         if format == .tiff {

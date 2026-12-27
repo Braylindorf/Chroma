@@ -52,7 +52,7 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
             throw IOError.writeFailed("invalid export dimensions")
         }
         if self == .tiff {
-            let layout = RasterExportLayout(format: .tiff, profile: document.colorProfile, options: options,
+            let layout = try RasterExportLayout(format: .tiff, profile: document.colorProfile, options: options,
                                             documentMode: document.colorMode, bitDepth: document.bitDepth)
             let profile = document.colorMode == .lab ? try TIFFLab.outputProfile(options)
                 : (options.embedColorProfile ? layout.exportProfile.bytes : nil)

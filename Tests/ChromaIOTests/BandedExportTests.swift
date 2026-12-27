@@ -81,7 +81,7 @@ import UniformTypeIdentifiers
     }
 
     @Test(arguments: [false, true])
-    func floatCompositePNGQuantizesDirectlyToOutputDepth(sixteenBit: Bool) {
+    func floatCompositePNGQuantizesDirectlyToOutputDepth(sixteenBit: Bool) throws {
         let pixels: [SIMD4<Float>] = [
             SIMD4(0.000_013, 0.31, 0.129_831, 1),
             SIMD4(0.100_013, 0.375, 0.721, 0.75),
@@ -92,7 +92,7 @@ import UniformTypeIdentifiers
         ]
         var options = ExportOptions()
         options.sixteenBit = sixteenBit
-        let layout = RasterExportLayout(format: .png, profile: .system(.sRGB), options: options)
+        let layout = try RasterExportLayout(format: .png, profile: .system(.sRGB), options: options)
         let maximum: Float = sixteenBit ? 65_535 : 255
         let expected = pixels.flatMap { pixel -> [UInt16] in
             let color = RGBA(premultiplied: pixel).simd

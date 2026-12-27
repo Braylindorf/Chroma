@@ -631,8 +631,11 @@ profile is attached. `RasterIO.bitmapImage` decodes tagged BMP through an untagg
 import path reattaches the file's exact profile. With embedding off the writer removes encoder-supplied ICC
 data. HEIC and AVIF use sRGB primaries and transfer when embedding is off.
 [`RasterExportLayout`](../../Sources/ChromaIO/RasterExportLayout.swift) chooses a profile for the exported channels:
-RGB exports use the RGB working profile or carrier, and monochrome exports use the document's Gray profile
-or Generic Gray Gamma 2.2. Lab TIFF embeds Generic Lab when requested.
+RGB exports use the RGB working profile or carrier. Monochrome PNG, TIFF and JPEG use the document's
+Gray profile or a one-channel profile with the tagged Gray32 working curve. Assumed and explicitly
+untagged Gray32 documents use Generic Gray Gamma 2.2 when embedding. With embedding off, monochrome
+files keep the device codes, while tagged Gray documents exported to RGB encode the colors in sRGB.
+Lab TIFF embeds Generic Lab when requested.
 Bitmap and Lab PSD use their format-defined color encodings. Export fixes their ICC setting off and keeps
 untagged PSD round trips untagged where the working profile is only an interpretation of the file.
 

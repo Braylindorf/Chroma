@@ -16,8 +16,7 @@ struct RasterExportLayout {
     private let untaggedGrayAsRGB: Bool
 
     init(format: ExportFormat, profile: WorkingColorProfile, options: ExportOptions, documentMode: ColorMode = .rgb,
-         bitDepth: BitDepth = .eight) {
-        gray = profile.graySpace
+         bitDepth: BitDepth = .eight) throws {
         let grayOutput = documentMode == .grayscale && (format == .jpeg || format == .png)
         let mode = format == .tiff || grayOutput ? documentMode : .rgb
         self.mode = mode
@@ -25,8 +24,20 @@ struct RasterExportLayout {
         let requested = options.sixteenBit && (format == .png || format == .tiff || format == .avif) ? 16 : 8
         depth = format == .tiff ? (mode == .bitmap ? 1 : max(bitDepth.rawValue, requested)) : requested
         let monochrome = mode == .grayscale || mode == .bitmap
-        exportProfile = monochrome ? (gray == nil ? .genericGray() : profile) : profile.rgbRepresentation
-        untaggedGrayAsRGB = gray != nil && mode == .rgb && !options.embedColorProfile
+        // Float Gray holds neutral RGB codes. Derive the single-channel curve for tagged
+        // gray files and for conversion to sRGB when an RGB-only export omits its tag.
+        let needsGrayTag = monochrome && options.embedColorProfile
+        let needsSRGB = mode == .rgb && !options.embedColorProfile
+        let outputGray: WorkingColorProfile?
+        if documentMode == .grayscale, bitDepth == .thirtyTwo, profile.origin != .assumed,
+           !profile.intentionallyUntagged, needsGrayTag || needsSRGB {
+            outputGray = try WorkingColorProfile(bytes: PSDFloatGray.grayICC(profile), origin: profile.origin)
+        } else {
+            outputGray = profile.graySpace == nil ? nil : profile
+        }
+        gray = outputGray?.graySpace
+        exportProfile = monochrome ? (outputGray ?? .genericGray()) : profile.rgbRepresentation
+        untaggedGrayAsRGB = gray != nil && needsSRGB
         // These encoders can convert tagged RGB to sRGB. Pass device codes and attach
         // the profile to the resulting container without changing its pixels.
         let tagsAfterEncoding = format == .bmp || format == .gif || format == .webp
