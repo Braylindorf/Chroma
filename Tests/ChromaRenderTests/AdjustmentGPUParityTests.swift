@@ -7,7 +7,17 @@ import Testing
 @Suite struct AdjustmentGPUParityTests {
     @Test(arguments: PixelFormat.allCases)
     func hueRangesMatchCPUAcrossRasterFormats(format: PixelFormat) throws {
-        let adjustment = try rangedHue()
+        let result = try expectCPU(rangedHue(), format)
+        #expect(result.pixel(atDocument: .zero) == SIMD4(0, 1, 0, 1))
+    }
+
+    @Test(arguments: PixelFormat.allCases)
+    func changedFormulasMatchCPUAcrossRasterFormats(format: PixelFormat) throws {
+        for adjustment in try hueVariants() + toneCurves { _ = try expectCPU(adjustment, format) }
+    }
+
+    /// Applies an adjustment to two ramps and compares every pixel with the CPU.
+    private func expectCPU(_ adjustment: Adjustment, _ format: PixelFormat) throws -> RasterContent {
         var pixels = PixelBuffer(width: 256, height: 2)
         for x in 0..<pixels.width {
             let t = Float(x) / 255
@@ -17,7 +27,6 @@ import Testing
         let before = RasterContent(buffer: pixels, format: format)
         var after = before
         try FilterEngine().applyAdjustment(adjustment, to: &after, canvas: pixels.size, selection: nil)
-        #expect(after.pixel(atDocument: .zero) == SIMD4(0, 1, 0, 1))
         for y in 0..<pixels.height {
             for x in 0..<pixels.width {
                 let point = IntPoint(x: x, y: y)
@@ -38,6 +47,7 @@ import Testing
                 }
             }
         }
+        return after
     }
 
     @Test(arguments: [Float(0), 89, 147, 274, 358])
@@ -160,7 +170,7 @@ import Testing
         }
         let source = try context.makeTexture(pixels)
         let out = try context.makeTexture(width: pixels.width, height: pixels.height)
-        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + (try hueVariants())
+        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + toneCurves + (try hueVariants())
         for adjustment in variants {
             var expected = pixels
             AdjustmentMath.apply(adjustment, to: &expected)
@@ -238,7 +248,7 @@ import Testing
         let extraIdentities: [Adjustment] = [.photoFilter(neutralPhoto), .brightnessContrast(neutralLegacy)]
         let identities = identityKinds.map(\.defaultValue) + extraIdentities
         let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + extraIdentities
-            + [.exposure(extremeExposure)] + (try hueVariants())
+            + [.exposure(extremeExposure)] + toneCurves + (try hueVariants())
         for adjustment in variants {
             let identity = identities.contains(adjustment)
             let layer = Layer(name: "Adjustment", content: .adjustment(adjustment))
@@ -334,6 +344,21 @@ import Testing
         return result
     }
 
+    /// Both formulas of an adjustment.
+    private func formulas(_ adjustments: [Adjustment]) -> [Adjustment] {
+        adjustments + adjustments.map { adjustment in
+            var earlier = adjustment
+            earlier.usesEarlierFormula = true
+            return earlier
+        }
+    }
+
+    private var toneCurves: [Adjustment] {
+        formulas([(-40, -45), (-150, 100), (150, -50), (150, 100), (23, 70)].map {
+            .brightnessContrast(.init(brightness: $0.0, contrast: $0.1))
+        })
+    }
+
     /// Every shader path of Hue/Saturation: Master alone or with ranges, lightness alone or with other shifts, both formulas.
     private func hueVariants() throws -> [Adjustment] {
         guard case .hueSaturation(let ranged) = try rangedHue() else { return [] }
@@ -349,12 +374,7 @@ import Testing
         var strong = ranged, vivid = HueSaturationParams()
         (strong.saturation, vivid.saturation) = (45, 100)
         strong[.yellows].saturation = 80
-        let current = [ranged, master, lighter, mixed, light, strong, vivid].map(Adjustment.hueSaturation)
-        return current + current.map { adjustment in
-            var earlier = adjustment
-            earlier.usesEarlierFormula = true
-            return earlier
-        }
+        return formulas([ranged, master, lighter, mixed, light, strong, vivid].map(Adjustment.hueSaturation))
     }
 
     private func rangedHue() throws -> Adjustment {

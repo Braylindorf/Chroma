@@ -79,16 +79,22 @@ public enum AdjustmentMath {
     private static func prepareBounded(_ adjustment: Adjustment) -> Transform {
         switch adjustment {
         case .brightnessContrast(let p):
-            let gain = exp2(-2.5 * p.brightness / 150)
             let contrast = p.contrast / 100
-            return { c, _ in
-                if p.useLegacy {
-                    return unit((c - 0.5) * max(0, 1 + contrast) + (0.5 + p.brightness / 255))
+            if p.useLegacy {
+                return { c, _ in unit((c - 0.5) * max(0, 1 + contrast) + (0.5 + p.brightness / 255)) }
+            }
+            if p.usesEarlierFormula {
+                let gain = exp2(-2.5 * p.brightness / 150)
+                return { c, _ in
+                    let x = c / (c + (1 - c) * gain)
+                    if contrast < 0 { return x + (0.5 - x) * -contrast }
+                    return unit(x + 2 * contrast * (2 * x - 1) * x * (1 - x))
                 }
-                // A midtone exposure curve and endpoint-preserving contrast roll-off.
-                let x = c / (c + (1 - c) * gain)
-                if contrast < 0 { return x + (0.5 - x) * -contrast }
-                return unit(x + 2 * contrast * (2 * x - 1) * x * (1 - x))
+            }
+            let curve = BrightnessContrastCurve(p)
+            return { c, _ in
+                let red = Float(curve(Double(c.x))), green = c.y == c.x ? red : Float(curve(Double(c.y)))
+                return SIMD3(red, green, c.z == c.y ? green : Float(curve(Double(c.z))))
             }
         case .levels(let p):
             return { c, _ in

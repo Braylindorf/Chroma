@@ -581,6 +581,16 @@ covers the canvas and the stored rectangle. Only changed coverage extends storag
 output leaves the mask revision and storage intact. Byte masks use half-float passes. Word masks
 use Float32 passes or native sample gathers. Both use the same large-source planning for filters.
 
+Brightness/Contrast follows [`BrightnessContrastCurve`](../../Sources/ChromaCore/Adjustments/BrightnessContrastCurve.swift).
+Brightness multiplies dark tones by a factor that doubles every 110.5 steps and bends into a shoulder above an output of 58%, so black
+and white stay in place. A negative amount is the inverse curve. Contrast then subtracts `0.000975 × amount × sin(2πy)`, which
+leaves black, the middle and white alone. The constants are fitted to the tone curves of four measured layers and one
+published table, and stay within 3.1 of 255 codes of them, 1 on average. Metal reads the curve from a table of 1,025 entries, or 4,097 for
+negative Brightness, which is steep next to white, or evaluates it in the shader for 32-bit. `BrightnessContrastTables` keeps
+the last 64 tables for all passes, so a redraw builds one only for settings that changed. Use Legacy scales and offsets tones instead, so
+it can lift black or lower white. With `usesEarlierFormula` Brightness is a midtone exposure curve and a negative Contrast fades every tone
+toward middle gray.
+
 Hue/Saturation weights each edited range by the pixel's original hue. The two outer angles define
 linear fades into and out of the inner angles, including across 0°. The CPU and Metal evaluators
 add up the weighted shifts, skipping them for neutral pixels. Lightness comes first. A range's Lightness, limited to
@@ -589,7 +599,7 @@ brighter than its brightest channel. Master Lightness then mixes in white or bla
 turn and scale the result. A positive saturation shift `a` divides the saturation by `1 − a`, up to full strength, and a
 negative one multiplies it by `1 + a`. Vibrance multiplies in both directions. Colorize sets hue and saturation and applies Lightness to the L of HSL.
 Colorize and Master-only settings use a single parameter row. Other settings add two rows per active range.
-`usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
+For Hue/Saturation, `usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
 Only layers from [files that were drawn that way](files.md#adjustment-formulas) have it, and their editor shows a switch for it.
 The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned
 with the CPU evaluator.

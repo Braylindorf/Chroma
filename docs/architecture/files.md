@@ -307,8 +307,11 @@ resolution are left out, because the artwork is intact without them.
 ### Adjustment formulas
 
 A document declares `adjustment-formulas` when the look of an adjustment depends on the formula and the layer uses the current
-one, `Adjustment.dependsOnFormula`. Those are Hue/Saturation layers with a Lightness other than 0
-or a positive Saturation in Master or a range, and Colorize off.
+one, `Adjustment.dependsOnFormula`. Those are:
+
+- Hue/Saturation with a Lightness other than 0 or a positive Saturation in Master or a range, and Colorize off
+- Brightness/Contrast with either amount set and Use Legacy off
+
 In a file without the declaration the reader sets `usesEarlierFormula` on such layers, so they look as they did when the file
 was saved. The writer stores that as `earlierFormula` with the settings. PSD has no place for it, so `psdSaveLosses` lists it.
 Save therefore asks before it writes over a [PSD or PSB without Version Info](#psd-and-psb-fidelity) that has such a layer.

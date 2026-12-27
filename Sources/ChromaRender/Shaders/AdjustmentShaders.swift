@@ -234,8 +234,9 @@ extension ShaderSources {
             return adj_gradient(saturate(t), p);
         }
         case 15: {
-            float3 t = saturate(c) * 1024;
-            uint3 i = min(uint3(t), 1023u);
+            float last = p[0].y;
+            float3 t = saturate(c) * last;
+            uint3 i = min(uint3(t), uint(last) - 1);
             return mix(float3(p[i.x].x, p[i.y].x, p[i.z].x), float3(p[i.x + 1].x, p[i.y + 1].x, p[i.z + 1].x), t - float3(i));
         }
         case 16: return float3((adj_min(c) + adj_max(c)) * 0.5f);
@@ -302,6 +303,28 @@ extension ShaderSources {
         return copysign(result, light);
     }
 
+    // BrightnessContrastCurve. Row 0 holds the slope, Contrast and whether Brightness is negative (w), row 1 the shoulder.
+    float adj_brightness_contrast(float x, device const float4 *p) {
+        #pragma clang fp contract(off) reassociate(off)
+        if (x <= 0) return 0;
+        if (x >= 1) return 1;
+        float slope = p[0].x, knee = p[1].x, steepness = p[1].y, bend = p[1].z, height = p[1].w, y;
+        if (p[0].w == 0) {
+            float u = (x - knee) / (1 - knee);
+            y = x <= knee ? x * slope : 1 - (1 - height) * (1 - u) * precise::exp(-u * (steepness + bend * u));
+        } else if (x <= height) {
+            y = precise::divide(x, slope);
+        } else {
+            float target = -precise::log(precise::divide(1 - x, 1 - height)), z = target / (steepness + 1);
+            for (uint i = 0; i < 5; ++i) {
+                float rest = precise::exp(-z), u = 1 - rest;
+                z -= (z + u * (steepness + bend * u) - target) / (1 + rest * (steepness + 2 * bend * u));
+            }
+            y = 1 - (1 - knee) * precise::exp(-z);
+        }
+        return saturate(y - p[0].y * precise::sinpi(2 * y));
+    }
+
     float3 adj_apply_unbounded(float3 c, device const float4 *p, uint operation, uint2 xy) {
         float scale = max(abs(adj_min(c)), abs(adj_max(c))) > 0x1p100f ? 0x1p32f : 1.0f;
         switch (operation) {
@@ -342,6 +365,10 @@ extension ShaderSources {
             float3 base = precise::divide(max(c, 0.0f), float3(peak));
             float3 residual = operation == 7 ? float3(0) : min(c, 0.0f);
             if (operation != 15) return adj_apply(base, p, operation, xy) * peak + residual;
+            if (!p[0].z) {
+                return float3(adj_brightness_contrast(base.x, p), adj_brightness_contrast(base.y, p),
+                              adj_brightness_contrast(base.z, p)) * peak + residual;
+            }
             float3 x = base / (base + (1 - base) * p[0].x);
             float contrast = p[0].y;
             float3 adjusted = contrast < 0 ? x + (0.5f - x) * -contrast :

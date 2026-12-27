@@ -53,6 +53,8 @@ import Testing
         return [
             Case(name: "Lightness", layer: adjustment(.hueSaturation(light)), color: SIMD3(243, 180, 155)),
             Case(name: "Saturation", layer: adjustment(.hueSaturation(saturated)), color: SIMD3(222, 69, 7)),
+            Case(name: "Darker", layer: adjustment(.brightnessContrast(.init(brightness: -95, contrast: -50))), color: SIMD3(137, 80, 68)),
+            Case(name: "Brighter", layer: adjustment(.brightnessContrast(.init(brightness: 75, contrast: 20))), color: SIMD3(238, 130, 43)),
         ]
     }
 

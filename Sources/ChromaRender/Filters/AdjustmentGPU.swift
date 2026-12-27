@@ -5,7 +5,12 @@ import Metal
 /// Encodes adjustments as GPU work. The compositor mixes the result by layer opacity and mask.
 public final class AdjustmentGPU: @unchecked Sendable {
     public let context: MetalContext
-    public init(context: MetalContext = .shared) { self.context = context }
+    private let tables: BrightnessContrastTables
+    public convenience init(context: MetalContext = .shared) { self.init(context: context, tables: .shared) }
+    init(context: MetalContext, tables: BrightnessContrastTables) {
+        self.context = context
+        self.tables = tables
+    }
 
     private let cacheLock = NSLock()
     private var cache: [CachedAdjustment] = []
@@ -96,7 +101,7 @@ public final class AdjustmentGPU: @unchecked Sendable {
             cache.append(hit)
             return hit
         }
-        let (operation, rows) = Self.pack(adjustment, range: range)
+        let (operation, rows) = pack(adjustment, range: range)
         let buffer = rows.withUnsafeBytes { bytes -> (any MTLBuffer)? in
             guard let address = bytes.baseAddress else { return nil }
             return context.makeDisplayBuffer(bytes: address, length: bytes.count)
@@ -109,17 +114,21 @@ public final class AdjustmentGPU: @unchecked Sendable {
     }
 
     // Operation numbers and float4 rows are the buffer ABI in chroma_adjust.
-    private static func pack(_ adjustment: Adjustment, range: AdjustmentMath.Range) -> (UInt32, [SIMD4<Float>]) {
+    private func pack(_ adjustment: Adjustment, range: AdjustmentMath.Range) -> (UInt32, [SIMD4<Float>]) {
         let unbounded = range == .unbounded
         if unbounded && AdjustmentMath.isUnboundedIdentity(adjustment) { return (20, [.zero]) }
         switch adjustment {
         case .brightnessContrast(let p):
             if p.useLegacy { return (0, [SIMD4(p.brightness / 255, p.contrast / 100, 0, 0)]) }
-            if unbounded { return (15, [SIMD4(exp2(-2.5 * p.brightness / 150), p.contrast / 100, 0, 0)]) }
-            // The modern curve is smooth and bounded, so this table can be sampled linearly.
-            let count = 1025
-            let lut = AdjustmentMath.channelLUTs(adjustment, count: count)?.r ?? []
-            return (15, lut.map { SIMD4($0, 0, 0, 0) })
+            if unbounded, p.usesEarlierFormula {
+                return (15, [SIMD4(exp2(-2.5 * p.brightness / 150), p.contrast / 100, 1, 0), .zero])
+            }
+            if unbounded {
+                let curve = BrightnessContrastCurve(p)
+                return (15, [SIMD4(Float(curve.slope), Float(curve.contrast), 0, curve.darkens ? 1 : 0),
+                             SIMD4(Float(curve.knee), Float(curve.steepness), Float(curve.bend), Float(BrightnessContrastCurve.kneeHeight))])
+            }
+            return (15, tables.rows(for: p))
         case .levels(let p):
             let rows = [p.rgb, p.red, p.green, p.blue].flatMap { c in
                 [SIMD4(c.inputBlack, c.inputWhite, 1 / max(0.01, c.gamma), c.outputBlack),
@@ -179,6 +188,55 @@ public final class AdjustmentGPU: @unchecked Sendable {
         case .desaturate:
             return (16, [.zero])
         }
+    }
+}
+
+/// Brightness/Contrast tables by their settings. All passes share them, because each one has an `AdjustmentGPU` of its own.
+final class BrightnessContrastTables: @unchecked Sendable {
+    static let shared = BrightnessContrastTables()
+    /// The longest table has 64 KB.
+    static let limit = 64
+
+    private let lock = NSLock()
+    private var entries: [(params: BrightnessContrastParams, rows: [SIMD4<Float>])] = []
+    private var builds = 0
+
+    /// How many tables were built, and how many of them are kept.
+    var counts: (built: Int, kept: Int) { lock.withLock { (builds, entries.count) } }
+
+    func rows(for params: BrightnessContrastParams) -> [SIMD4<Float>] {
+        if let rows = lock.withLock({ kept(params) }) { return rows }
+        // Outside the lock, so that a long table doesn't hold up another encoder. Two may build the same one.
+        let rows = Self.build(params)
+        return lock.withLock {
+            builds += 1
+            if let rows = kept(params) { return rows }
+            if entries.count == Self.limit { entries.removeFirst() }
+            entries.append((params, rows))
+            return rows
+        }
+    }
+
+    /// Moves the table to the end, where it is dropped last.
+    private func kept(_ params: BrightnessContrastParams) -> [SIMD4<Float>]? {
+        guard let index = entries.lastIndex(where: { $0.params == params }) else { return nil }
+        let entry = entries.remove(at: index)
+        entries.append(entry)
+        return entry.rows
+    }
+
+    /// The curve is smooth and bounded, so the table can be sampled linearly. Only negative Brightness, which is steep next
+    /// to white, needs the longer one. The first row also holds the last index.
+    private static func build(_ params: BrightnessContrastParams) -> [SIMD4<Float>] {
+        var rows: [SIMD4<Float>]
+        if params.brightness < 0, !params.usesEarlierFormula {
+            let curve = BrightnessContrastCurve(params)
+            rows = (0...4096).map { SIMD4(Float(curve(Double($0) / 4096)), 0, 0, 0) }
+        } else {
+            rows = (AdjustmentMath.channelLUTs(.brightnessContrast(params), count: 1025)?.r ?? []).map { SIMD4($0, 0, 0, 0) }
+        }
+        rows[0].y = Float(rows.count - 1)
+        return rows
     }
 }
 

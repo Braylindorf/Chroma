@@ -19,12 +19,16 @@ enum Exact16AdjustmentTable {
             let gain = exp2(Double(p.exposure))
             let offset = Double(p.offset), tone = Double(p.toneGamma), power = 1 / (max(0.01, Double(p.gamma)) * tone)
             return table { x in SIMD3(repeating: pow(clamp(pow(x, tone) * gain + offset, 0, 1), power)) }
+        case .brightnessContrast(let p) where !p.usesEarlierFormula:
+            let curve = BrightnessContrastCurve(p)
+            return table { SIMD3(repeating: curve($0)) }
         case .brightnessContrast(let p):
             let gain = exp2(-2.5 * Double(p.brightness) / 150)
             let contrast = Double(p.contrast) / 100
             return table { c in
                 let x = c / (c + (1 - c) * gain)
-                let y = contrast < 0 ? x + (0.5 - x) * -contrast : x + 2 * contrast * (2 * x - 1) * x * (1 - x)
+                let y = contrast < 0 ? x + (0.5 - x) * -contrast
+                    : x + 2 * contrast * (2 * x - 1) * x * (1 - x)
                 return SIMD3(repeating: clamp(y, 0, 1))
             }
         default:

@@ -83,8 +83,26 @@ import Testing
         #expect(try Self.file(old).features == nil)
     }
 
+    @Test(arguments: [0, 60] as [Float], [PixelFormat.rgba16f, .rgba32f])
+    func negativeContrastKeepsItsLookInAnUndeclaredFile(_ brightness: Float, _ format: PixelFormat) throws {
+        let adjustment = Adjustment.brightnessContrast(.init(brightness: brightness, contrast: -40))
+        let dark = Layer(name: "Paint", content: .solidColor(RGBA(r: 0, g: 0.3, b: 1)))
+        let document = Document(size: IntSize(width: 1, height: 1), pixelFormat: format,
+                                layers: [dark, Layer(name: "Soft", content: .adjustment(adjustment))])
+        let (data, features) = try Self.file(document)
+        #expect(features == ["adjustment-formulas"])
+        #expect(Self.adjustments(try NativeDocument.read(data)) == [adjustment])
+        #expect(CPUComposite(document).pixel(at: .zero).x == 0)
+
+        let gain = exp2(-2.5 * brightness / 150), mid = SIMD3<Float>(0, 0.3 / (0.3 + 0.7 * gain), 1)
+        let expected = SIMD4(mid + (0.5 - mid) * 0.4, 1)
+        let drawn = CPUComposite(try NativeDocument.read(Self.undeclared(data))).pixel(at: .zero)
+        #expect(simd_reduce_max(simd_abs(drawn - expected)) < 1e-5, "\(drawn) instead of \(expected)")
+    }
+
     /// Every setting whose formulas differ, with the color an undeclared file showed for it over (0.4, 0.05, 0.1).
     @Test(arguments: [
+        (.brightnessContrast(.init(brightness: 75, contrast: 20)), SIMD3(0.634731, 0.080503, 0.170542)),
         (saturated(master: 20), SIMD3(0.435, 0.015, 0.075)),
         (saturated(reds: 20), SIMD3(0.435, 0.015, 0.075)),
     ] as [(Adjustment, SIMD3<Float>)])
@@ -102,14 +120,18 @@ import Testing
         var shifted = HueSaturationParams(), colorize = HueSaturationParams()
         (shifted.hue, shifted.saturation, shifted[.blues].hue) = (40, -20, 12)
         (colorize.colorize, colorize.lightness) = (true, 30)
-        let plain = [Adjustment.hueSaturation(shifted), .hueSaturation(colorize), .invert]
+        var legacy = BrightnessContrastParams(contrast: -40)
+        legacy.useLegacy = true
+        let plain = [Adjustment.hueSaturation(shifted), .hueSaturation(colorize), .invert, .brightnessContrast(legacy),
+                     .brightnessContrast(.init())]
         let (data, features) = try Self.file(Self.document(plain))
         #expect(features == nil)
         #expect(Self.adjustments(try NativeDocument.read(data)) == plain)
     }
 
-    @Test func aPSDWarnsThatItCannotKeepAnEarlierFormula() {
-        var earlier = Self.hue(master: 60)
+    @Test(arguments: [hue(master: 60), .brightnessContrast(.init(contrast: -40))])
+    func aPSDWarnsThatItCannotKeepAnEarlierFormula(_ adjustment: Adjustment) {
+        var earlier = adjustment
         #expect(DocumentIO.psdSaveLosses(in: Self.document([earlier])).isEmpty)
         earlier.usesEarlierFormula = true
         #expect(DocumentIO.psdSaveLosses(in: Self.document([earlier])) == [.earlierFormulas])

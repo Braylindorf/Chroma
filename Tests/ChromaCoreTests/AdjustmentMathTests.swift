@@ -25,7 +25,8 @@ import Testing
 
     @Test func tonalOperatorsAndLUTs() throws {
         var brightness = BrightnessContrastParams(brightness: 127.5)
-        check(.brightnessContrast(brightness), SIMD3(0, 0.5, 1), SIMD3(0, 0.81322, 1), tolerance: 0.001)
+        // Straight up to 58%, then the shoulder.
+        check(.brightnessContrast(brightness), SIMD3(0, 0.1, 1), SIMD3(0, 0.222506, 1))
         brightness.useLegacy = true
         check(.brightnessContrast(brightness), SIMD3(0, 0.25, 1), SIMD3(0.5, 0.75, 1))
 
@@ -52,6 +53,45 @@ import Testing
         var exposure = ExposureParams()
         exposure.exposure = 1
         check(.exposure(exposure), SIMD3(0, 0.5, 1), SIMD3(0, 0.685176, 1))
+    }
+
+    @Test(arguments: [-50, -12, -100, 40] as [Float], [-150, -95, 0, 60, 150] as [Float])
+    func contrastKeepsBlackAndWhite(_ contrast: Float, _ brightness: Float) {
+        let adjustment = Adjustment.brightnessContrast(.init(brightness: brightness, contrast: contrast))
+        check(adjustment, .zero, .zero, tolerance: 0)
+        check(adjustment, SIMD3(repeating: 1), SIMD3(repeating: 1), tolerance: 0)
+        let curve = AdjustmentMath.channelLUTs(adjustment, count: 1025)?.r ?? []
+        #expect(curve.count == 1025 && zip(curve, curve.dropFirst()).allSatisfy { $0 <= $1 }, "tones keep their order")
+    }
+
+    @Test func negativeContrastMovesTonesTowardTheMiddle() {
+        let soft = Adjustment.brightnessContrast(.init(contrast: -50))
+        check(soft, SIMD3(0.25, 0.5, 0.75), SIMD3(0.29875, 0.5, 0.70125))
+    }
+
+    /// Tones measured in the merged image of layered files, from 0 to 255.
+    @Test(arguments: [
+        (-95, -50, [0, 6, 29, 55, 67, 82, 94, 109, 124, 139, 184, 255]),
+        (-31, 47, [0, 4, 24, 54, 72, 99, 122, 152, 181, 204, 237, 255]),
+        (23, 70, [0, 5, 31, 79, 110, 157, 188, 215, 235, 245, 253, 255]),
+        (150, -21, [0, 23, 106, 188, 215, 236, 245, 251, 253, 254, 255, 255]),
+    ] as [(Float, Float, [Float])])
+    func brightnessAndContrastMatchMeasuredTones(_ brightness: Float, _ contrast: Float, _ expected: [Float]) {
+        let adjustment = Adjustment.brightnessContrast(.init(brightness: brightness, contrast: contrast))
+        guard let curve = AdjustmentMath.channelLUTs(adjustment, count: 256)?.r else { Issue.record("no curve"); return }
+        for (tone, value) in zip([0, 8, 40, 80, 100, 128, 150, 175, 200, 220, 245, 255], expected) {
+            let result: Float = curve[tone] * 255
+            #expect(abs(result - value) < 2.6, "\(tone) becomes \(result) instead of \(value)")
+        }
+    }
+
+    @Test(arguments: [1, 40, 110.5, 150] as [Float])
+    func negativeBrightnessReversesThePositiveAmount(_ brightness: Float) {
+        let up = BrightnessContrastCurve(.init(brightness: brightness)), down = BrightnessContrastCurve(.init(brightness: -brightness))
+        for step in 0...1000 {
+            let tone = Double(step) / 1000
+            #expect(abs(up(down(tone)) - tone) < 1e-9)
+        }
     }
 
     @Test func hueVibranceAndColorBalance() {

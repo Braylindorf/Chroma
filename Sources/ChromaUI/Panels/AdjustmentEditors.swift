@@ -99,7 +99,10 @@ private struct BrightnessContrastEditor: View {
         NumericSliderRow(label: "Brightness", float: $p.brightness, range: -150...150, onCommit: onCommit)
         NumericSliderRow(label: "Contrast", float: $p.contrast, range: -50...100, onCommit: onCommit)
         Toggle("Use legacy", isOn: Binding(get: { p.useLegacy }, set: { p.useLegacy = $0; onCommit() })).toggleStyle(.chroma)
-        ResetRow(isDefault: p == BrightnessContrastParams()) { p = BrightnessContrastParams(); onCommit() }
+        if p.usesEarlierFormula, !p.useLegacy {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: { p.usesEarlierFormula = $0; onCommit() }))
+        }
+        ResetRow(isDefault: p == BrightnessContrastParams(), usesEarlierFormula: p.usesEarlierFormula) { p = BrightnessContrastParams(); onCommit() }
     }
 }
 

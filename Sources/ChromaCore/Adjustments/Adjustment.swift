@@ -10,7 +10,14 @@ public struct BrightnessContrastParams: Codable, Sendable, Equatable {
     public var brightness: Float = 0   // −150…150
     public var contrast: Float = 0     // −50…100
     public var useLegacy = false
+    private var earlierFormula: Bool?
     public init(brightness: Float = 0, contrast: Float = 0) { self.brightness = brightness; self.contrast = contrast }
+
+    /// Uses other curves for Brightness and Contrast. Set on layers read from files that were drawn that way.
+    public var usesEarlierFormula: Bool {
+        get { earlierFormula == true }
+        set { earlierFormula = newValue ? true : nil }
+    }
 }
 
 public struct LevelsChannel: Codable, Sendable, Equatable {
@@ -211,6 +218,7 @@ extension Adjustment {
     /// Whether the settings look different under the earlier formula of their kind.
     package var dependsOnFormula: Bool {
         switch self {
+        case .brightnessContrast(let p): !p.useLegacy && (p.brightness != 0 || p.contrast != 0)
         case .hueSaturation(let p):
             !p.colorize && (p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 })
         default: false
@@ -220,12 +228,16 @@ extension Adjustment {
     package var usesEarlierFormula: Bool {
         get {
             switch self {
+            case .brightnessContrast(let p): p.usesEarlierFormula
             case .hueSaturation(let p): p.usesEarlierFormula
             default: false
             }
         }
         set {
             switch self {
+            case .brightnessContrast(var p):
+                p.usesEarlierFormula = newValue
+                self = .brightnessContrast(p)
             case .hueSaturation(var p):
                 p.usesEarlierFormula = newValue
                 self = .hueSaturation(p)

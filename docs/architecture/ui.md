@@ -449,8 +449,9 @@ The Hue/Saturation editor in Properties and the destructive dialog selects Maste
 range above the three sliders. The picker marks edited ranges and is disabled during Colorize,
 when the sliders edit Master. Reset restores the entire adjustment.
 
-A layer that keeps an [earlier formula](files.md#adjustment-formulas) also shows a switch that turns it off. Reset gives such
-a layer default settings with the current formula, as its help says, and Undo brings the earlier one back.
+A Hue/Saturation or Brightness/Contrast layer that keeps an [earlier formula](files.md#adjustment-formulas)
+also shows a switch that turns it off. Reset gives such a layer default settings with the current formula, as its help says,
+and Undo brings the earlier one back.
 
 A shape's X, Y, W and H in Properties (`ShapeFrameFields`) show `ShapeContent.frame`
 ([`ShapeFrame.swift`](../../Sources/ChromaTools/Vector/ShapeFrame.swift)): the box of the outline as drawn, with the

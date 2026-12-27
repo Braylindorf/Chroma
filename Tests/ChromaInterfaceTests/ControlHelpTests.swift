@@ -44,10 +44,11 @@ import Testing
         #expect(current() == AdjustmentKind.hueSaturation.defaultValue)
     }
 
-    @Test func onlyLayersWithAnEarlierFormulaOfferToLeaveIt() throws {
+    @Test(arguments: [AdjustmentKind.hueSaturation, .brightnessContrast])
+    func onlyLayersWithAnEarlierFormulaOfferToLeaveIt(_ kind: AdjustmentKind) throws {
         var hue = HueSaturationParams()
         hue.lightness = 40
-        let current = Adjustment.hueSaturation(hue)
+        let current = kind == .hueSaturation ? Adjustment.hueSaturation(hue) : .brightnessContrast(.init(contrast: -40))
         var earlier = current
         earlier.usesEarlierFormula = true
         for (initial, isOffered) in [(current, false), (earlier, true)] {
@@ -74,7 +75,7 @@ import Testing
             session.undo()
             #expect(adjustment() == earlier)
             try #require(editor.press("Reset"))
-            #expect(adjustment() == AdjustmentKind.hueSaturation.defaultValue)
+            #expect(adjustment() == kind.defaultValue)
             session.undo()
             #expect(adjustment() == earlier)
         }

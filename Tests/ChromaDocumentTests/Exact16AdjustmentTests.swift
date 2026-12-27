@@ -266,8 +266,11 @@ import Testing
         switch kind {
         case .brightnessContrast:
             return scalar {
-                let mid = $0 / ($0 + (1 - $0) * exp2(-2.5 * 141 / 150))
-                return unit(mid + 1.48 * (2 * mid - 1) * mid * (1 - mid))
+                // A line with this slope up to 0.58, then a shoulder.
+                let slope = exp2(141 / 110.5), knee = 0.58 / slope, steepness = slope * (1 - knee) / 0.42
+                let u = ($0 - knee) / (1 - knee), bend = 3.1 * (steepness - 1) / pow(steepness, 4)
+                let mid = u <= 0 ? $0 * slope : 1 - 0.42 * (1 - u) * exp((1 - steepness) * u - bend * u * u)
+                return unit(mid - 0.000975 * 74 * sin(2 * .pi * mid))
             }
         case .levels:
             let black = Double(Float(21845) / 65535)
