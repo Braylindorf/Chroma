@@ -45,7 +45,7 @@ public extension DocumentIO {
                 keepsPattern = PSDPatterns.Writer.keepsEditable(fill, mode: document.colorMode)
                 if !keepsPattern { add(.patternFills) }
             case .adjustment(let adjustment):
-                if let blocks = try? PSDAdjustments.write(adjustment), blocks.isEmpty {
+                if (try? PSDAdjustments.write(adjustment, mode: document.colorMode))?.isEmpty != false {
                     add(.adjustment(adjustment.kind))
                     continue // The writer leaves out the whole layer.
                 }

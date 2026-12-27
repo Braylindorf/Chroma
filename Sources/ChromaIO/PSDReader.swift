@@ -457,7 +457,7 @@ enum PSDReader {
                 explicitEmptyTree = try countField.i16() == 0
             }
             let decoded = try readLayers(&layerData, header: header, lab: lab,
-                                         context: .init(profile: profile, conversion: labConversion),
+                                         context: .init(mode: header.documentMode, profile: profile, conversion: labConversion),
                                          effectsVisible: settings.effectsVisible, patterns: patterns)
             layers = decoded.layers
             mergedAlpha = decoded.mergedAlpha

@@ -352,7 +352,7 @@ enum PSDWriter {
             let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
             let blocks: [(String, Data)]
             if case .adjustment(let adjustment) = layer.content {
-                blocks = try PSDAdjustments.write(adjustment)
+                blocks = try PSDAdjustments.write(adjustment, mode: layout.mode)
                 if blocks.isEmpty {
                     log.warning("Omitted unsupported PSD adjustment \(adjustment.kind.rawValue, privacy: .public); the merged composite retains its appearance")
                     continue

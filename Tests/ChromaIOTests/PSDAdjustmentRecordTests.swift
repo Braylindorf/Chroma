@@ -165,4 +165,49 @@ import Testing
         #expect(try open("phfl", gray).adjustment == .photoFilter(p))
         #expect(try !open("phfl", warm.prefix(16)).canSave)
     }
+
+    @Test func levelsChannels() throws {
+        let neutral = Data([0, 0, 0, 255, 0, 0, 0, 255, 0, 100])
+        let edit = Data([0, 0, 0, 255, 0, 0, 0, 120, 0, 100])
+        func levels(_ channels: [Data]) -> Data {
+            var body = Data([0, 2])
+            for i in 0..<29 { body.append(i < channels.count ? channels[i] : neutral) }
+            return body
+        }
+        let gray = levels([neutral, edit])
+        var p = LevelsParams()
+        p.rgb.outputWhite = 120.0 / 255
+        for bytes in [gray, levels([edit])] {
+            let input = try open("levl", bytes, mode: 1)
+            #expect(input.canSave)
+            #expect(input.adjustment == .levels(p))
+            let pixel = AdjustmentMath.apply(try #require(input.adjustment), to: SIMD4(repeating: 1))
+            #expect(pixel.x == pixel.y && pixel.y == pixel.z && abs(pixel.x - 120.0 / 255) < 0.001)
+        }
+        try checkWrite(.levels(p), "levl", gray, mode: .grayscale)
+        p.red = p.rgb
+        let both = levels([edit, edit])
+        #expect(try open("levl", both).adjustment == .levels(p))
+        try checkWrite(.levels(p), "levl", both)
+        #expect(try !open("levl", both, mode: 1).canSave)
+        #expect(try !open("levl", levels([neutral, neutral, neutral, neutral, edit])).canSave)
+        for bytes in [gray, both, levels([edit]), levels([neutral, neutral, edit])] {
+            let input = try open("levl", bytes, mode: 9)
+            #expect(input.adjustment == nil)
+            #expect(!input.canSave)
+        }
+        #expect(throws: IOError.self) { try open("levl", gray, mode: 4) }
+        try checkLoss(.levels(p), modes: [.grayscale, .lab])
+    }
+
+    private func checkLoss(_ adjustment: Adjustment, modes: [ColorMode]) throws {
+        var layer = Layer(name: "Edit", content: .adjustment(adjustment))
+        layer.locks = .pixels
+        layer.isVisible = false
+        var document = Document(size: IntSize(width: 4, height: 4), layers: [layer])
+        for mode in modes {
+            document.colorMode = mode
+            #expect(DocumentIO.psdSaveLosses(in: document) == [.adjustment(adjustment.kind)])
+        }
+    }
 }

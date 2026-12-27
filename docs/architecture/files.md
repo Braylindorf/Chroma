@@ -312,6 +312,10 @@ skipped layer descriptors require Save As so an ordinary Save cannot silently di
 An enabled Black & White tint requires a readable RGB color. Version 2 Photo Filter colors in D50 Lab
 use signed hundredths for a and b. Import converts the swatch to the working profile and requires
 Save As because the editable filter writes device RGB and cannot preserve the original Lab coordinates.
+Levels maps the Gray record to one shared transfer and writes it in channel one. A lone master is
+also readable. Conflicting Gray transfers, edited Lab channels and extra nonidentity channels require
+Save As. The RGB adjustment model cannot apply them faithfully. The writer and save warning both
+check the destination color mode.
 The same rule applies when only part of a layer style can be read, including additional instances
 of an effect or a pattern that cannot be resolved.
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer

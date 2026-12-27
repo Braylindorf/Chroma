@@ -8,6 +8,7 @@ enum PSDAdjustments {
                                     "GdFl", "PtFl", "clrL"]
 
     struct Context {
+        var mode: ColorMode = .rgb
         var profile: WorkingColorProfile = .sRGB
         var conversion = InkConversionSettings()
     }
@@ -36,11 +37,18 @@ enum PSDAdjustments {
             adjustment = .brightnessContrast(p)
         case "levl":
             guard try data.u16() == 2 else { return nil }
+            let records = try (0..<4).map { _ in try level(&data) }
+            for _ in 4..<29 where try !level(&data).isIdentity { return nil }
+            if data.remaining >= 8 {
+                guard try data.tag() == "Lvls", try data.u16() == 3 else { return nil }
+                let count = try data.u16()
+                guard count >= 29, count - 29 <= data.remaining / 10 else { return nil }
+                for _ in 29..<count where try !level(&data).isIdentity { return nil }
+            }
+            guard try readPadding(&data),
+                  let channels = modelChannels(records, mode: context.mode, identity: LevelsChannel()) else { return nil }
             var p = LevelsParams()
-            p.rgb = try level(&data)
-            p.red = try level(&data)
-            p.green = try level(&data)
-            p.blue = try level(&data)
+            (p.rgb, p.red, p.green, p.blue) = (channels[0], channels[1], channels[2], channels[3])
             adjustment = .levels(p)
         case "curv":
             // Layer data adds a reserved byte before the curves file version.
@@ -185,7 +193,7 @@ enum PSDAdjustments {
         PSDDescriptor(type: "null", entries: [("Clr ", .object(rgbDescriptor(color)))]).versionedBytes()
     }
 
-    static func write(_ adjustment: Adjustment) throws -> [(String, Data)] {
+    static func write(_ adjustment: Adjustment, mode: ColorMode = .rgb) throws -> [(String, Data)] {
         var body = Data()
         let key: String
         switch adjustment {
@@ -206,8 +214,11 @@ enum PSDAdjustments {
         case .levels(let p):
             key = "levl"
             body.appendBE(UInt16(2))
-            for c in [p.rgb, p.red, p.green, p.blue] + Array(repeating: LevelsChannel(), count: 25) {
+            guard let channels = fileChannels([p.rgb, p.red, p.green, p.blue], mode: mode, identity: LevelsChannel()) else { return [] }
+            for c in channels + Array(repeating: LevelsChannel(), count: 25) {
+                guard (0.01...9.99).contains(c.gamma) else { return [] }
                 for v in [c.inputBlack, c.inputWhite, c.outputBlack, c.outputWhite] {
+                    guard (0...1).contains(v) else { return [] }
                     body.appendBE(UInt16(PSDStructure.alphaByte(v)))
                 }
                 body.appendBE(UInt16(clamp(integer(c.gamma * 100), 1, 999)))
@@ -306,13 +317,42 @@ enum PSDAdjustments {
         return [(key, body)]
     }
 
+    /// PSD channel zero is the composite and one is the first document channel.
+    /// Gray has a single editable transfer. Lab channels have no RGB equivalent.
+    private static func modelChannels<T: Equatable>(_ records: [T], mode: ColorMode, identity: T) -> [T]? {
+        switch mode {
+        case .rgb: return records
+        case .grayscale:
+            guard records[2] == identity, records[3] == identity,
+                  records[0] == identity || records[1] == identity else { return nil }
+            return [records[0] == identity ? records[1] : records[0], identity, identity, identity]
+        case .lab: return records.allSatisfy { $0 == identity } ? records : nil
+        default: return nil
+        }
+    }
+
+    private static func fileChannels<T: Equatable>(_ channels: [T], mode: ColorMode, identity: T) -> [T]? {
+        if mode == .grayscale {
+            guard channels.dropFirst().allSatisfy({ $0 == identity }) else { return nil }
+            return [identity, channels[0], identity, identity]
+        }
+        return modelChannels(channels, mode: mode, identity: identity)
+    }
+
+    private static func readPadding(_ data: inout ByteReader) throws -> Bool {
+        guard data.remaining <= 3 else { return false }
+        return try data.bytes(data.remaining).allSatisfy { $0 == 0 }
+    }
+
     private static func level(_ data: inout ByteReader) throws -> LevelsChannel {
         var c = LevelsChannel()
-        c.inputBlack = RasterIO.unit(Float(try data.u16()) / 255)
-        c.inputWhite = RasterIO.unit(Float(try data.u16()) / 255)
-        c.outputBlack = RasterIO.unit(Float(try data.u16()) / 255)
-        c.outputWhite = RasterIO.unit(Float(try data.u16()) / 255)
-        c.gamma = clamp(Float(try data.u16()) / 100, 0.01, 9.99)
+        c.inputBlack = Float(try data.u16()) / 255
+        c.inputWhite = Float(try data.u16()) / 255
+        c.outputBlack = Float(try data.u16()) / 255
+        c.outputWhite = Float(try data.u16()) / 255
+        c.gamma = Float(try data.u16()) / 100
+        guard c.inputBlack <= 1, c.inputWhite <= 1, c.outputBlack <= 1, c.outputWhite <= 1,
+              (0.01...9.99).contains(c.gamma) else { throw IOError.corrupt("invalid PSD Levels channel") }
         return c
     }
 
