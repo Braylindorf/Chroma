@@ -172,7 +172,7 @@ public final class AdjustmentGPU: @unchecked Sendable {
             return (9, [p.red / 100, p.green / 100, p.blue / 100, SIMD4(p.monochrome ? 1 : 0, 0, 0, 0)])
         case .selectiveColor(let p):
             let rows = SelectiveColorRange.allCases.map { (p.ranges[$0] ?? .zero) / 100 }
-            return (10, [SIMD4(p.absolute ? 1 : 0, 0, 0, 0)] + rows)
+            return (10, [SIMD4(p.absolute ? 1 : 0, p.usesEarlierFormula ? 1 : 0, 0, 0)] + rows)
         case .invert:
             return (11, [.zero])
         case .posterize(let levels):

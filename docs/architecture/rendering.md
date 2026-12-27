@@ -600,9 +600,15 @@ turn and scale the result. A positive saturation shift `a` divides the saturatio
 negative one multiplies it by `1 + a`. Vibrance multiplies in both directions. Colorize sets hue and saturation and applies Lightness to the L of HSL.
 Colorize and Master-only settings use a single parameter row. Other settings add two rows per active range.
 For Hue/Saturation, `usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
-Only layers from [files that were drawn that way](files.md#adjustment-formulas) have it, and their editor shows a switch for it.
 The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned
 with the CPU evaluator.
+
+Selective Color changes a channel by `(−1 − a) × k − a`, where `a` is the amount of its ink and `k` the amount of Black.
+Relative multiplies that by `1 − c` for the channel's value `c`. The change is limited to what keeps the channel between 0 and 1
+and weighted by how much the pixel belongs to the color range. With `usesEarlierFormula` it is `(1 − a) × (1 − k) − 1`.
+
+Only layers from [files that were drawn that way](files.md#adjustment-formulas) have `usesEarlierFormula`, and their editor
+shows a switch for it.
 
 [FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
 [`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the

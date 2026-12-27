@@ -22,6 +22,12 @@ import Testing
         return .hueSaturation(params)
     }
 
+    private static let inked: Adjustment = {
+        var params = SelectiveColorParams()
+        params.ranges[.reds] = SIMD4(-40, 20, 30, 50)
+        return .selectiveColor(params)
+    }()
+
     private static func document(_ adjustments: [Adjustment]) -> Document {
         let paint = Layer(name: "Paint", content: .solidColor(RGBA(r: color.x, g: color.y, b: color.z)))
         return Document(size: IntSize(width: 1, height: 1),
@@ -105,6 +111,7 @@ import Testing
         (.brightnessContrast(.init(brightness: 75, contrast: 20)), SIMD3(0.634731, 0.080503, 0.170542)),
         (saturated(master: 20), SIMD3(0.435, 0.015, 0.075)),
         (saturated(reds: 20), SIMD3(0.435, 0.015, 0.075)),
+        (inked, SIMD3(0.346, 0.035, 0.07)),
     ] as [(Adjustment, SIMD3<Float>)])
     func otherSettingsKeepTheirLookInAnUndeclaredFile(_ adjustment: Adjustment, _ expected: SIMD3<Float>) throws {
         let document = Self.document([adjustment]), (data, features) = try Self.file(document)
@@ -122,14 +129,17 @@ import Testing
         (colorize.colorize, colorize.lightness) = (true, 30)
         var legacy = BrightnessContrastParams(contrast: -40)
         legacy.useLegacy = true
+        var inks = SelectiveColorParams(), black = SelectiveColorParams()
+        inks.ranges[.reds] = SIMD4(20, -30, 0, 0)
+        black.ranges = [.neutrals: SIMD4(0, 0, 0, 40), .whites: SIMD4(10, 0, 0, 0)]
         let plain = [Adjustment.hueSaturation(shifted), .hueSaturation(colorize), .invert, .brightnessContrast(legacy),
-                     .brightnessContrast(.init())]
+                     .brightnessContrast(.init()), .selectiveColor(inks), .selectiveColor(black)]
         let (data, features) = try Self.file(Self.document(plain))
         #expect(features == nil)
         #expect(Self.adjustments(try NativeDocument.read(data)) == plain)
     }
 
-    @Test(arguments: [hue(master: 60), .brightnessContrast(.init(contrast: -40))])
+    @Test(arguments: [hue(master: 60), .brightnessContrast(.init(contrast: -40)), inked])
     func aPSDWarnsThatItCannotKeepAnEarlierFormula(_ adjustment: Adjustment) {
         var earlier = adjustment
         #expect(DocumentIO.psdSaveLosses(in: Self.document([earlier])).isEmpty)

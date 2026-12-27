@@ -318,6 +318,13 @@ import Testing
         selective.absolute = true
         check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0.3, 0.5, 0.5))
         check(.selectiveColor(selective), SIMD3(0, 1, 0), SIMD3(0, 1, 0))
+        // Black adds to an ink. The ink's own amount strengthens or weakens what it adds.
+        selective.ranges[.neutrals] = SIMD4(20, -40, 0, 50)
+        check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0, 0.6, 0))
+        selective.absolute = false
+        check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0.1, 0.55, 0.25))
+        selective.usesEarlierFormula = true
+        check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0.2, 0.35, 0.25))
     }
 
     @Test func endpointsQuantizationAndGradientMap() {

@@ -142,7 +142,7 @@ extension ShaderSources {
         float3 change = 0;
         for (uint i = 0; i < 9; ++i) {
             float4 a = p[i + 1];
-            float3 delta = (1 - a.rgb) * (1 - a.w) - 1;
+            float3 delta = p[0].y ? (1 - a.rgb) * (1 - a.w) - 1 : (-1 - a.rgb) * a.w - a.rgb;
             if (!p[0].x) delta *= 1 - c;
             change += clamp(delta * weights[i], -c * weights[i], (1 - c) * weights[i]);
         }

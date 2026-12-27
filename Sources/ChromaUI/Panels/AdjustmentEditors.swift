@@ -352,7 +352,10 @@ private struct SelectiveColorEditor: View {
         ChromaSegmented("Method", selection: Binding(get: { p.absolute }, set: { p.absolute = $0; onCommit() }),
                         options: [(false, "Relative"), (true, "Absolute")])
             .help("Relative changes the ink that is there. Absolute adds the amount itself.")
-        ResetRow(isDefault: p == SelectiveColorParams()) { p = SelectiveColorParams(); onCommit() }
+        if p.usesEarlierFormula {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: { p.usesEarlierFormula = $0; onCommit() }))
+        }
+        ResetRow(isDefault: p == SelectiveColorParams(), usesEarlierFormula: p.usesEarlierFormula) { p = SelectiveColorParams(); onCommit() }
     }
 }
 

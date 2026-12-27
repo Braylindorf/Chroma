@@ -311,7 +311,7 @@ import Testing
                          unit(-0.15 * c.x + 0.15 * c.y + 0.8 * c.z + 0.04))
         case .selectiveColor:
             let strength = max(0, 1 - abs(high - 0.5) - abs(low - 0.5))
-            var delta = (SIMD3<Double>(1.27, 0.88, 0.65) * 0.81 - 1) * (1 - c)
+            var delta = (SIMD3<Double>(-0.73, -1.12, -1.35) * 0.19 + SIMD3(0.27, -0.12, -0.35)) * (1 - c)
             for i in 0..<3 { delta[i] = min(max(delta[i], -c[i]), 1 - c[i]) }
             return c + delta * strength
         case .invert: return 1 - c

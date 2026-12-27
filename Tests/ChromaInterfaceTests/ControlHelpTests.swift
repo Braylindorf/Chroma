@@ -44,11 +44,16 @@ import Testing
         #expect(current() == AdjustmentKind.hueSaturation.defaultValue)
     }
 
-    @Test(arguments: [AdjustmentKind.hueSaturation, .brightnessContrast])
+    @Test(arguments: [AdjustmentKind.hueSaturation, .brightnessContrast, .selectiveColor])
     func onlyLayersWithAnEarlierFormulaOfferToLeaveIt(_ kind: AdjustmentKind) throws {
-        var hue = HueSaturationParams()
+        var hue = HueSaturationParams(), ink = SelectiveColorParams()
         hue.lightness = 40
-        let current = kind == .hueSaturation ? Adjustment.hueSaturation(hue) : .brightnessContrast(.init(contrast: -40))
+        ink.ranges[.reds] = SIMD4(20, 0, 0, 30)
+        let current: Adjustment = switch kind {
+        case .hueSaturation: .hueSaturation(hue)
+        case .selectiveColor: .selectiveColor(ink)
+        default: .brightnessContrast(.init(contrast: -40))
+        }
         var earlier = current
         earlier.usesEarlierFormula = true
         for (initial, isOffered) in [(current, false), (earlier, true)] {

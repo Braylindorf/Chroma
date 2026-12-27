@@ -222,7 +222,8 @@ public enum AdjustmentMath {
                 var change = SIMD3<Float>.zero
                 for i in weights.indices where weights[i] > 0 {
                     let a = adjustments[i]
-                    var delta = (1 - a.rgb) * (1 - a.w) - 1
+                    // Black adds to the inks, and a color's own amount strengthens what it adds.
+                    var delta = p.usesEarlierFormula ? (1 - a.rgb) * (1 - a.w) - 1 : (-1 - a.rgb) * a.w - a.rgb
                     if !p.absolute { delta *= 1 - c }
                     let limit = weights[i]
                     change += simd_clamp(delta * limit, -c * limit, (1 - c) * limit)

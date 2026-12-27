@@ -311,6 +311,7 @@ one, `Adjustment.dependsOnFormula`. Those are:
 
 - Hue/Saturation with a Lightness other than 0 or a positive Saturation in Master or a range, and Colorize off
 - Brightness/Contrast with either amount set and Use Legacy off
+- Selective Color with Black and another ink set in the same color range
 
 In a file without the declaration the reader sets `usesEarlierFormula` on such layers, so they look as they did when the file
 was saved. The writer stores that as `earlierFormula` with the settings. PSD has no place for it, so `psdSaveLosses` lists it.

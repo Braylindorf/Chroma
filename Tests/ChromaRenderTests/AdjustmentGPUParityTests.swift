@@ -13,7 +13,7 @@ import Testing
 
     @Test(arguments: PixelFormat.allCases)
     func changedFormulasMatchCPUAcrossRasterFormats(format: PixelFormat) throws {
-        for adjustment in try hueVariants() + toneCurves { _ = try expectCPU(adjustment, format) }
+        for adjustment in try hueVariants() + toneCurves + inkVariants { _ = try expectCPU(adjustment, format) }
     }
 
     /// Applies an adjustment to two ramps and compares every pixel with the CPU.
@@ -170,7 +170,7 @@ import Testing
         }
         let source = try context.makeTexture(pixels)
         let out = try context.makeTexture(width: pixels.width, height: pixels.height)
-        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + toneCurves + (try hueVariants())
+        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + toneCurves + inkVariants + (try hueVariants())
         for adjustment in variants {
             var expected = pixels
             AdjustmentMath.apply(adjustment, to: &expected)
@@ -248,7 +248,7 @@ import Testing
         let extraIdentities: [Adjustment] = [.photoFilter(neutralPhoto), .brightnessContrast(neutralLegacy)]
         let identities = identityKinds.map(\.defaultValue) + extraIdentities
         let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + extraIdentities
-            + [.exposure(extremeExposure)] + toneCurves + (try hueVariants())
+            + [.exposure(extremeExposure)] + toneCurves + inkVariants + (try hueVariants())
         for adjustment in variants {
             let identity = identities.contains(adjustment)
             let layer = Layer(name: "Adjustment", content: .adjustment(adjustment))
@@ -357,6 +357,15 @@ import Testing
         formulas([(-40, -45), (-150, 100), (150, -50), (150, 100), (23, 70)].map {
             .brightnessContrast(.init(brightness: $0.0, contrast: $0.1))
         })
+    }
+
+    /// Selective Color with Black next to other inks, relative and absolute.
+    private var inkVariants: [Adjustment] {
+        var params = SelectiveColorParams()
+        params.ranges = [.reds: SIMD4(-60, 40, 100, 55), .blacks: SIMD4(30, -100, -20, -45), .neutrals: SIMD4(25, -35, 10, 70)]
+        var absolute = params
+        absolute.absolute = true
+        return formulas([.selectiveColor(params), .selectiveColor(absolute)])
     }
 
     /// Every shader path of Hue/Saturation: Master alone or with ranges, lightness alone or with other shifts, both formulas.

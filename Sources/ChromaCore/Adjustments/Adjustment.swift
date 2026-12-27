@@ -167,7 +167,14 @@ public struct SelectiveColorParams: Codable, Sendable, Equatable {
     /// For each color range: (cyan, magenta, yellow, black) adjustments −100…100.
     public var ranges: [SelectiveColorRange: SIMD4<Float>] = [:]
     public var absolute = false
+    private var earlierFormula: Bool?
     public init() {}
+
+    /// Combines Black with the other inks the opposite way. Set on layers read from files that were drawn that way.
+    public var usesEarlierFormula: Bool {
+        get { earlierFormula == true }
+        set { earlierFormula = newValue ? true : nil }
+    }
 }
 public enum SelectiveColorRange: String, Codable, Sendable, CaseIterable {
     case reds, yellows, greens, cyans, blues, magentas, whites, neutrals, blacks
@@ -221,6 +228,7 @@ extension Adjustment {
         case .brightnessContrast(let p): !p.useLegacy && (p.brightness != 0 || p.contrast != 0)
         case .hueSaturation(let p):
             !p.colorize && (p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 })
+        case .selectiveColor(let p): p.ranges.values.contains { $0.w != 0 && ($0.x != 0 || $0.y != 0 || $0.z != 0) }
         default: false
         }
     }
@@ -230,6 +238,7 @@ extension Adjustment {
             switch self {
             case .brightnessContrast(let p): p.usesEarlierFormula
             case .hueSaturation(let p): p.usesEarlierFormula
+            case .selectiveColor(let p): p.usesEarlierFormula
             default: false
             }
         }
@@ -241,6 +250,9 @@ extension Adjustment {
             case .hueSaturation(var p):
                 p.usesEarlierFormula = newValue
                 self = .hueSaturation(p)
+            case .selectiveColor(var p):
+                p.usesEarlierFormula = newValue
+                self = .selectiveColor(p)
             default: break
             }
         }
