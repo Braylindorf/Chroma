@@ -256,9 +256,10 @@ enum PSDReader {
                 || (ids.contains(-2) && mask == nil)
         }
 
-        init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool,
+        init(_ source: inout ByteReader, header: Header,
              context: PSDAdjustments.Context, patterns: PSDPatterns.Reader, resolution: Double) throws {
             let gray = context.profile.graySpace
+            let large = header.large, nativeInks = header.mode == .cmyk
             // Some empty Gradient Fill caches use (top: 0, left: 0, bottom: -1, right: 0).
             // Defer accepting this one sentinel until the descriptor and channels are known.
             var rectangle = try source.section(16)
@@ -309,10 +310,13 @@ enum PSDReader {
             var hasLayerID = false
             var explicitInitialFill = false
             var hasFillDescriptor = false
+            var hasWrappedFill = false
             var hasShapeStroke = false
+            var fillEnabled = true
             var hasGradientDescriptor = false
-            while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
+            while let (tag, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
                 var block = block
+                var key = tag
                 if nativeInks, !["luni", "iOpa", "lsct", "lsdk", "lspf", "lyid", "lclr", "fxrp", "lyvr",
                                  "clbl", "infx", "knko", "shmd", "lnsr", "lmgm", "vmgm", "vmsk", "vsms"].contains(key) {
                     throw IOError.unsupportedFormat("editable CMYK layer feature “\(key)”")
@@ -324,6 +328,13 @@ enum PSDReader {
                 defer { firstBlock = false }
                 if key == "GdFl" { hasGradientDescriptor = true }
                 if ["SoCo", "GdFl", "PtFl", "vscg"].contains(key) { hasFillDescriptor = true }
+                if key == "vscg" {
+                    // Shape content wraps a normal fill descriptor with its four-byte key.
+                    skippedFeature = true
+                    hasWrappedFill = true
+                    guard let fill = try? block.tag(), ["SoCo", "GdFl", "PtFl"].contains(fill) else { continue }
+                    key = fill
+                }
                 switch key {
                 case "luni":
                     let unicode = try block.unicode()
@@ -331,9 +342,13 @@ enum PSDReader {
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
                     if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
-                case "vscg", "vstk":
-                    hasShapeStroke = true
+                case "vstk":
+                    // The stroke itself is not editable. Keep its cache when enabled
+                    // or unreadable, and never revive a disabled fill on recovery.
                     skippedFeature = true
+                    let style = try? PSDDescriptor.readVersioned(&block)
+                    if style?.boolean("strokeEnabled") != false { hasShapeStroke = true }
+                    if style?.boolean("fillEnabled") == false { fillEnabled = false }
                 case "PtFl":
                     if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
                     else { skippedFeature = true }
@@ -396,16 +411,18 @@ enum PSDReader {
                       channels.allSatisfy({ $0.length == 2 }) else { throw IOError.corrupt("invalid PSD layer bounds") }
                 skippedFeature = true
             }
+            let hasCache = !bounds.isEmpty && channels.contains {
+                (-1..<header.mode.channels).contains($0.id) && $0.length > 2
+            }
+            if !fillEnabled {
+                content = .pixels(RasterContent(surface: TiledSurface(format: header.format)))
+            }
             if var block = vectorMaskBlock {
-                let hasCache = !bounds.isEmpty && channels.contains { $0.id >= -1 && $0.length > 2 }
-                let boundedFill = hasFillDescriptor && hasCache && bounds != IntRect(size: size)
-                    && channels.contains { $0.id == -1 && $0.length > 2 } && vectorMaskHidesEffects == nil
-                vectorMask = try? PSDPathResources.vectorMask(&block, size: size,
+                vectorMask = try? PSDPathResources.vectorMask(&block, size: header.size,
                     explicitInitialFill: explicitInitialFill && !hasLayerID) { skippedFeature = true }
-                // A shape stroke extends beyond its path. A fill cached to the shape's
-                // bounds already has its outline in alpha. Neither needs a second clip.
-                if hasCache && (hasShapeStroke || (hasFillDescriptor && content == nil)
-                    || (boundedFill && maskParameters.vector == .standard && vectorMask?.isEnabled != false)) {
+                // A bounded cache alone does not imply a baked stroke. Keep the
+                // live fill and path unless the cache holds additional appearance.
+                if hasCache && (hasShapeStroke || (hasFillDescriptor && content == nil)) {
                     if let content, var vector = vectorMask {
                         vector.adjustments = maskParameters.vector
                         uncachedFill = (content, vector)
@@ -417,11 +434,14 @@ enum PSDReader {
                     vector.adjustments = maskParameters.vector
                     vectorMask = vector
                     if vector.path.isEmpty { skippedFeature = true }
-                } else if hasFillDescriptor {
+                } else if hasFillDescriptor && fillEnabled {
                     // Never turn an unreadable outline into a canvas-wide fill.
                     usesCachedShape = hasCache
                     content = nil
                 }
+            } else if hasWrappedFill || (hasShapeStroke && hasCache) {
+                // Without an outline, a shape descriptor cannot bound its fill.
+                content = nil
             }
             if let key = ["lmfx", "lfxs", "lfx2", "lrFX"].first(where: { effectBlocks[$0] != nil }),
                var block = effectBlocks[key] {
@@ -664,8 +684,7 @@ enum PSDReader {
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
         let records = try (0..<count).map { _ in
-            try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk,
-                       context: context, patterns: patterns, resolution: resolution)
+            try Record(&source, header: header, context: context, patterns: patterns, resolution: resolution)
         }
         // PSD uses bottom-to-top records with a group terminator before its children.
         // Earlier Chroma exports used the reverse order, detectable in files with groups.

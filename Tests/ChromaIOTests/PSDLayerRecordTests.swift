@@ -9,7 +9,8 @@ import Testing
     /// Independent layer and channel lengths, including the eight-byte PSB fields.
     func open(large: Bool = false, depth: UInt16 = 8, mode: UInt16 = 3, bottom: Int32 = 0,
               mask: Data = Data(), channels: [(Int16, Data)] = [], blocks: [(String, Data)] = [],
-              resources: Data = Data(), copies: Int = 1, annotations: Bool = false) throws -> (document: Document, canSaveInPlace: Bool) {
+              resources: Data = Data(), copies: Int = 1, annotations: Bool = false,
+              patterns: Data = Data()) throws -> (document: Document, canSaveInPlace: Bool) {
         func length(_ count: Int, to data: inout Data) {
             if large { data.appendBE(UInt64(count)) } else { data.appendBE(UInt32(count)) }
         }
@@ -43,6 +44,7 @@ import Testing
         section.append(info)
         section.appendBE(UInt32(0))
         let planes: UInt16 = mode == 1 ? 1 : mode == 4 ? 4 : 3
+        section.append(patterns)
         if annotations {
             section.appendTag("8BIMAnno")
             section.appendBE(UInt32(4))
@@ -287,7 +289,7 @@ extension PSDLayerRecordTests {
         let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
         for fill in [solid, gradient] {
             let blocks = [fill, ("vmsk", path)]
-            let cached = try open(bottom: 14, channels: channels, blocks: blocks)
+            let cached = try open(bottom: 14, channels: channels, blocks: blocks + [stroke(enabled: true)])
             #expect(!cached.canSaveInPlace)
             #expect(CPUComposite(cached.document).pixel(at: IntPoint(x: 8, y: 8)).z == 1)
             let live = try open(bottom: 16, channels: channels, blocks: blocks + [("vmgm", Data(count: 4))])
@@ -357,7 +359,7 @@ extension PSDLayerRecordTests {
         let fill = ("GdFl", PSDEffects.writeGradientFill(GradientFill()))
         let path = try rectangle()
         let channels: [(Int16, Data)] = [(-1, Data([0, 0, 255])), (0, plane(0))]
-        let input = try open(bottom: 14, channels: channels, blocks: [fill, ("vmsk", path)])
+        let input = try open(bottom: 14, channels: channels, blocks: [fill, ("vmsk", path), stroke(enabled: true)])
         #expect(!input.canSaveInPlace)
         #expect(input.document.layers.first?.kind == .gradientFill)
         #expect(input.document.layers.first?.vectorMask != nil)
@@ -432,6 +434,84 @@ extension PSDLayerRecordTests {
                     #expect(CPUComposite(copy).pixel(at: point) == CPUComposite(document).pixel(at: point))
                 }
             }
+        }
+    }
+}
+
+extension PSDLayerRecordTests {
+    private func stroke(enabled: Bool, fill: Bool = true) -> (String, Data) {
+        ("vstk", PSDDescriptor(type: "strokeStyle", entries: [
+            ("strokeEnabled", .boolean(enabled)), ("fillEnabled", .boolean(fill))
+        ]).versionedBytes())
+    }
+
+    @Test func supportedBoundedFillsStayEditable() throws {
+        var patterns = PSDPatterns.Writer()
+        let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())
+        let tile = Pattern(name: "Tile", buffer: PixelBuffer(width: 2, height: 2, fill: .white))
+        let descriptor = try patterns.descriptor(PatternFill(pattern: tile), layout: layout)
+        let fills: [(String, Data, LayerKind)] = [
+            ("SoCo", PSDAdjustments.solid(.black), .solidColor),
+            ("GdFl", PSDEffects.writeGradientFill(GradientFill()), .gradientFill),
+            ("PtFl", try #require(descriptor), .patternFill)
+        ]
+        let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
+        for (key, data, kind) in fills {
+            for padding in [0, 2] {
+                let path = ("vmsk", try rectangle() + Data(count: padding))
+                for blocks in [[(key, data), path], [(key, data), path, stroke(enabled: false)],
+                               [stroke(enabled: false), ("vscg", Data(key.utf8) + data), path]] {
+                    let input = try open(bottom: 14, channels: channels, blocks: blocks, patterns: patterns.block())
+                    #expect(input.document.layers.first?.kind == kind)
+                    #expect(input.document.layers.first?.vectorMask != nil)
+                    #expect(input.canSaveInPlace == (blocks.count == 2))
+                    #expect(CPUComposite(input.document).pixel(at: .zero).w == 0)
+                    try withIOTestDirectory { directory in
+                        let url = directory.appendingPathComponent("shape.psd")
+                        try DocumentIO.writePSD(input.document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                        let copy = try DocumentIO.read(from: url)
+                        #expect(copy.layers.first?.kind == kind)
+                        #expect(copy.layers.first?.vectorMask != nil)
+                        #expect(CPUComposite(copy).pixel(at: .zero).w == 0)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func disabledShapeFillNeverReappears() throws {
+        let path = ("vmsk", try rectangle())
+        let solid = PSDAdjustments.solid(.black)
+        for fill in [("SoCo", solid), ("vscg", Data("SoCo".utf8) + solid)] {
+            for enabled in [false, true] {
+                for damaged in [false, true] {
+                    let channels: [(Int16, Data)] = [(-1, damaged ? Data([0, 0, 255]) : Data(count: 2))]
+                    let input = try open(bottom: damaged ? 14 : 0, channels: channels,
+                                         blocks: [fill, path, stroke(enabled: enabled, fill: false)])
+                    #expect(!input.canSaveInPlace)
+                    #expect(input.document.layers.first?.vectorMask != nil)
+                    let center = IntPoint(x: 8, y: 8)
+                    #expect(CPUComposite(input.document).pixel(at: center).w == 0)
+                    try withIOTestDirectory { directory in
+                        let url = directory.appendingPathComponent("hollow.psd")
+                        try DocumentIO.writePSD(input.document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                        let copy = try DocumentIO.read(from: url)
+                        #expect(CPUComposite(copy).pixel(at: center).w == 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func strokeWithoutOutlineRetainsItsRaster() throws {
+        let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
+        let wrapped = ("vscg", Data("SoCo".utf8) + PSDAdjustments.solid(.black))
+        for fill in [false, true] {
+            let input = try open(bottom: 16, channels: channels, blocks: [wrapped, stroke(enabled: true, fill: fill)])
+            #expect(!input.canSaveInPlace)
+            #expect(CPUComposite(input.document).pixel(at: .zero) == SIMD4<Float>(0, 0, 1, 1))
         }
     }
 }
