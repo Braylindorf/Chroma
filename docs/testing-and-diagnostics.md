@@ -196,6 +196,7 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
+| `scripts/build-lock.sh <command…>` | Runs a build under the machine-wide build lock (`/tmp/chroma-build.lock`), so worktrees compile `ChromaIntegrationTests` one at a time. Wrap the build only, then test with `--skip-build`. |
 | `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 3; capped to 2 while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
 | `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
 
@@ -266,6 +267,13 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_CONTENT_AWARE_TIMING=100\|400\|1000` | `ContentAwareTimingTests`: released fill latency and process peak footprint for a square hole on a 6000×4000 layer. Run one size per release process under `scripts/bench-lock.sh`. |
 | `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming` and `ToolInvariantSweepTests/mainThreadEventCostOn4000x3000`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
 | `CHROMA_BENCH_LOCK`, `CHROMA_BENCH_LOCKED` | Lock-file override, and the marker `bench-lock.sh` sets for nested calls. Do not set `CHROMA_BENCH_LOCKED` by hand: it skips the lock. |
+
+### Builds
+
+| Variable | Effect |
+| --- | --- |
+| `CHROMA_FAST_TESTS=1` | Optimizes `ChromaCore`, `ChromaIO`, `ChromaRender` and `ChromaTools` in debug builds. See [Continuous integration](#continuous-integration). |
+| `CHROMA_BUILD_LOCK`, `CHROMA_BUILD_LOCKED` | Lock-file override, and the marker `build-lock.sh` sets for nested calls. Do not set `CHROMA_BUILD_LOCKED` by hand: it skips the lock. |
 
 ### Diagnostics and snapshots
 
