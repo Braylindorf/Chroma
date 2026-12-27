@@ -39,12 +39,31 @@ extension PSDDepthTests {
         var display = Data()
         display.appendBE(UInt32(1))
         display.append(Data(count: 13))
-        for entry in [try resource(1006, Data("\u{4}Spot".utf8)), try resource(1045, name),
-                      try resource(1007, Data(count: 14)), try resource(1077, display)] {
+        let opacity = try resource(1053, Data([0, 0, 0, 0, 0, 0, 0, 5]))
+        let selection = try resource(1053, Data([0, 0, 0, 4, 0, 0, 0, 0]))
+        let reserved = try resource(1006, Data("\u{c}Transparency".utf8))
+        var localized = Data()
+        localized.appendUnicode("透明部分\0")
+        for entry in [try resource(1006, Data("\u{4}Spot".utf8)), try resource(1045, name), try resource(1045, localized)] {
             try check(entry, alpha: 1)
             try check(entry, marker: true, alpha: 0)
+            try check(entry + opacity, alpha: 0)
+            try check(opacity + entry, alpha: 0)
         }
-        try check(Data(), alpha: 0)
-        try check(resource(1006, Data("\u{c}Transparency".utf8)) + resource(1077, display), alpha: 0)
+        for entry in [Data(), reserved, try resource(1007, Data(count: 14)), try resource(1077, display)] {
+            try check(entry, alpha: 0)
+            try check(entry + selection, alpha: 1)
+            try check(selection + entry, alpha: 1)
+            try check(selection + entry, marker: true, alpha: 0)
+        }
+        for body in [Data(), Data([0, 0, 1])] {
+            let short = try resource(1053, body)
+            try check(short, alpha: 0)
+            try check(short + resource(1045, name), alpha: 1)
+            try check(short + selection + short, alpha: 1)
+        }
+        try check(selection + selection, alpha: 1)
+        try check(opacity + selection, alpha: 0)
+        try check(selection + opacity, alpha: 0)
     }
 }
