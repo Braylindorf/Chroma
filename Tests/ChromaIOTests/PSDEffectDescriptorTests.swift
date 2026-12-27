@@ -72,4 +72,28 @@ extension PSDLayerRecordTests {
             #expect(try rewritten(solid, key).object("Clr ") != nil)
         }
     }
+
+    @Test func contourGeometryDeterminesSaveEligibility() throws {
+        let points = [(0, 0), (64, 245), (240, 20), (255, 255)].map { x, y in
+            PSDDescriptor.Value.object(PSDDescriptor(type: "CrPt", entries: [
+                ("Hrzn", .number(Double(x))), ("Vrtc", .number(Double(y)))
+            ]))
+        }
+        for key in ["DrSh", "IrSh", "OrGl", "IrGl", "ebbl", "ChFX"] {
+            let field = key == "ChFX" ? "MpgS" : "TrnS"
+            for name in ["Custom", "Linear"] {
+                let curve = PSDDescriptor(type: "ShpC", entries: [("Nm  ", .text(name)), ("Crv ", .list(points))])
+                let (_, save) = try readEffect(key, [(field, .object(curve))])
+                #expect(!save)
+            }
+            for preset in EffectContour.allCases {
+                let (style, save) = try readEffect(key, [(field, preset.descriptorValue)])
+                #expect(save)
+                let original = PSDDescriptor(type: key, entries: [(field, preset.descriptorValue)])
+                let result = try rewritten(style, key)
+                let points = result.object(field)?.objects("Crv ").map { $0.versionedBytes() }
+                #expect(points == original.object(field)?.objects("Crv ").map { $0.versionedBytes() })
+            }
+        }
+    }
 }

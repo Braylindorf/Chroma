@@ -21,24 +21,29 @@ extension PSDDescriptor {
         scalar(key).map { abs($0) <= 360 ? $0 : $0.truncatingRemainder(dividingBy: 360) }
     }
 
-    func contour(_ key: String) -> EffectContour? {
-        guard let descriptor = object(key) else { return nil }
-        let name = descriptor.text("Nm  ")?.lowercased().filter(\.isLetter)
-        if let named = EffectContour.allCases.first(where: { $0.rawValue.lowercased() == name }) { return named }
-        switch name {
-        case "coveshallow", "covedeep": return .cove
-        case "rollingslopedescending": return .rollingSlope
-        default: break
+    func contour(_ key: String, onLoss: () -> Void) -> EffectContour? {
+        guard let descriptor = object(key) else {
+            if itemCounts[key] != nil { onLoss() }
+            return nil
         }
-        if descriptor.text("Nm  ")?.lowercased() == "sawtooth 1" { return .sawtooth }
-        let points = descriptor.objects("Crv ").compactMap { point -> ContourPoint? in
+        // Names can be localized or retained after a preset is edited.
+        let curve = descriptor.objects("Crv ")
+        let points = curve.compactMap { point -> ContourPoint? in
             guard let x = point.scalar("Hrzn"), let y = point.scalar("Vrtc") else { return nil }
-            return ContourPoint(x: clamp(x, 0, 255), y: clamp(y, 0, 255))
-        }.sorted { $0.x < $1.x }
-        guard points.count > 1 else { return .linear }
+            return ContourPoint(x: x, y: y)
+        }
+        if points.count == descriptor.itemCounts["Crv "],
+           !curve.dropFirst().dropLast().contains(where: { $0.itemCounts["Cnty"] != nil }),
+           let exact = EffectContour.allCases.first(where: { $0.points == points }) { return exact }
 
+        onLoss()
+        guard points.count > 1 else {
+            let name = descriptor.text("Nm  ")?.lowercased().filter(\.isLetter)
+            return EffectContour.allCases.first { $0.rawValue.lowercased() == name } ?? .linear
+        }
+        let sorted = points.sorted { $0.x < $1.x }
         let samples = (0...32).map { Double($0) * 255 / 32 }
-        let target = samples.map { ContourPoint.sample(points, at: $0) }
+        let target = samples.map { ContourPoint.sample(sorted, at: $0) }
         func error(_ contour: EffectContour) -> Double {
             zip(samples, target).reduce(0) { sum, entry in
                 let delta = ContourPoint.sample(contour.points, at: entry.0) - entry.1
@@ -167,7 +172,7 @@ extension Gradient {
     }
 }
 
-private struct ContourPoint {
+private struct ContourPoint: Equatable {
     let x: Double
     let y: Double
 

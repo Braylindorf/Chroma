@@ -58,7 +58,7 @@ enum PSDEffects {
             fx.distance = length(d, "Dstn", fallback: fx.distance)
             fx.spread = d.fraction("Ckmt") ?? fx.spread
             fx.size = length(d, "blur", fallback: fx.size)
-            fx.contour = d.contour("TrnS") ?? fx.contour
+            fx.contour = d.contour("TrnS", onLoss: onLoss) ?? fx.contour
             fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
             fx.noise = d.fraction("Nose") ?? fx.noise
             fx.layerKnocksOut = d.boolean("layerConceals") ?? fx.layerKnocksOut
@@ -73,7 +73,7 @@ enum PSDEffects {
             fx.distance = length(d, "Dstn", fallback: fx.distance)
             fx.choke = d.fraction("Ckmt") ?? fx.choke
             fx.size = length(d, "blur", fallback: fx.size)
-            fx.contour = d.contour("TrnS") ?? fx.contour
+            fx.contour = d.contour("TrnS", onLoss: onLoss) ?? fx.contour
             fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
             fx.noise = d.fraction("Nose") ?? fx.noise
             style.innerShadow = fx
@@ -106,7 +106,7 @@ enum PSDEffects {
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.altitude = d.angle("Lald") ?? fx.altitude
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
-            fx.glossContour = d.contour("TrnS") ?? fx.glossContour
+            fx.glossContour = d.contour("TrnS", onLoss: onLoss) ?? fx.glossContour
             fx.antiAliased = d.boolean("antialiasGloss") ?? d.boolean("AntA") ?? fx.antiAliased
             fx.highlightMode = blend(d.enumeration("hglM")) ?? fx.highlightMode
             fx.highlightColor = d.object("hglC").flatMap(PSDAdjustments.rgb) ?? fx.highlightColor
@@ -123,7 +123,7 @@ enum PSDEffects {
             fx.angle = d.angle("lagl") ?? d.angle("Angl") ?? fx.angle
             fx.distance = length(d, "Dstn", fallback: fx.distance)
             fx.size = length(d, "blur", fallback: fx.size)
-            fx.contour = d.contour("MpgS") ?? d.contour("TrnS") ?? fx.contour
+            fx.contour = d.contour("MpgS", onLoss: onLoss) ?? d.contour("TrnS", onLoss: onLoss) ?? fx.contour
             fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
             fx.invert = d.boolean("Invr") ?? fx.invert
             style.satin = fx
@@ -301,7 +301,7 @@ enum PSDEffects {
         readColor(d, into: &fx)
         fx.gradient = d.gradient(onLoss: onLoss)
         fx.technique = d.enumeration("GlwT") == "PrBL" ? .precise : .softer
-        fx.contour = d.contour("TrnS") ?? fx.contour
+        fx.contour = d.contour("TrnS", onLoss: onLoss) ?? fx.contour
         fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
         fx.noise = d.fraction("Nose") ?? fx.noise
         fx.range = d.fraction("Inpr") ?? fx.range
