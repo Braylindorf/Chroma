@@ -4,6 +4,7 @@ import ChromaIO
 @testable import ChromaTestSupport
 @testable import ChromaUI
 import Foundation
+import Synchronization
 import Testing
 
 /// Which file Save may write to: the one the window opened or saved last, and only while no one else has changed it.
@@ -198,25 +199,41 @@ import Testing
     }
 
     enum Command: CaseIterable { case save, saveAs, saveAsNewName, export }
+    enum Change: CaseIterable { case replaces, deletes, editsAndRestoresTheDate }
 
-    /// Another program writes or deletes the file after the save compared it, before the new version takes its place.
-    @Test(arguments: Command.allCases, [false, true])
-    func aChangeWhileTheFileIsEncodedIsNotOverwritten(_ command: Command, deletes: Bool) async throws {
-        guard command != .saveAsNewName || !deletes else { return }
+    /// Another program changes the file after the save compared it, before the new version takes its place.
+    @Test(arguments: Command.allCases, Change.allCases)
+    func aChangeWhileTheFileIsEncodedIsNotOverwritten(_ command: Command, _ change: Change) async throws {
+        guard command != .saveAsNewName || change == .replaces else { return }
         try await withSaveFolder { folder in
             let file = folder.appending(path: "A.psd"), outside = folder.appending(path: "Outside")
-            if !deletes {
+            let deletes = change == .deletes, date = Date(timeIntervalSince1970: 1_700_000_000)
+            if change == .replaces {
                 try write(layers: 3, to: folder.appending(path: "B.psd"))
                 try files.moveItem(at: folder.appending(path: "B.psd"), to: outside)
             }
-            let theirs = try? Data(contentsOf: outside)
-            if command != .saveAsNewName { try write(layers: 1, to: file) }
+            var theirs = try? Data(contentsOf: outside)
+            if command != .saveAsNewName {
+                try write(layers: 1, to: file)
+                try files.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+            }
+            if change == .editsAndRestoresTheDate {
+                var edited = try Data(contentsOf: file)
+                edited[edited.count - 1] ^= 1
+                theirs = edited
+            }
             let session = command == .save ? try AppModel().open(file) : AppModel().createDocument(.init(size: .init(width: 8, height: 8)))
             let window = DocumentWindow(session)
             defer { window.close() }
+            if command == .save { await knowsContents(session) }
             session.newLayer()
+            let edit = change == .editsAndRestoresTheDate ? theirs : nil, isEdited = Mutex(false)
             let encode: @Sendable (Document) throws -> Void = { document in
                 if deletes { unlink(file.path) } else { rename(outside.path, file.path) }
+                if let edit, isEdited.withLock({ defer { $0 = true }; return !$0 }) {
+                    try edit.write(to: file)
+                    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+                }
                 try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: file)
             }
             let reply = Reply()
@@ -239,6 +256,33 @@ import Testing
             #expect(reply.saved == true && window.question == nil)
             #expect(try layerCount(file) == session.document.layers.count)
             #expect(try files.contentsOfDirectory(atPath: folder.path) == ["A.psd"])
+        }
+    }
+
+    /// The name was free when the person accepted the panel, so they were never asked about what is there a moment later.
+    /// A batch asks once about the files that are there, and records them before it does.
+    @Test(arguments: [false, true])
+    func aFileThatAppearsAfterThePanelIsNotOverwritten(exports: Bool) async throws {
+        try await withSaveFolder { folder in
+            let file = folder.appending(path: "A.psd"), reply = Reply()
+            let session = AppModel().createDocument(.init(size: .init(width: 8, height: 8))), window = DocumentWindow(session)
+            defer { window.close() }
+            if exports {
+                let chosen = [FileRecord(file)], document = session.committedDocument
+                try write(layers: 3, to: file)
+                let export = DocumentActions.export(from: session, to: [file], replacing: chosen, format: .psd) {
+                    try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: file)
+                }
+                Task { if case .success = await export.value { reply.saved = true } else { reply.saved = false } }
+            } else {
+                DocumentActions.write(session, to: file, format: .psd, confirm: { _, _, _, _ in }) { reply.saved = $0 }
+                try write(layers: 3, to: file)
+            }
+            try #require(await eventually { window.question != nil || reply.saved != nil })
+            #expect(reply.saved == nil && window.question?.contains("“A.psd” was changed") == true)
+            window.answer(exports ? .alertSecondButtonReturn : .alertThirdButtonReturn)
+            #expect(await eventually { reply.saved == false })
+            #expect(try layerCount(file) == 3)
         }
     }
 
@@ -286,6 +330,19 @@ import Testing
             window.answer(.alertThirdButtonReturn)
             #expect(await eventually { reply.saved == false })
             #expect(try Data(contentsOf: file) == other)
+        }
+    }
+
+    @Test func aNewerRecordEndsTheReadOfTheOldFile() async throws {
+        try await withSaveFolder { folder in
+            let file = folder.appending(path: "A.psd"), session = AppModel().createDocument(.init(size: .init(width: 8, height: 8)))
+            try write(layers: 1, to: file)
+            let first = FileRecord(file).rememberingContents(at: file)
+            session.setFile(file, record: first)
+            session.setFile(file, record: first.moved(to: nil))
+            #expect(first.contents?.isCancelled == false)
+            session.setFile(file, record: FileRecord(file).rememberingContents(at: file))
+            #expect(first.contents?.isCancelled == true && session.fileRecord?.contents?.isCancelled == false)
         }
     }
 
@@ -440,6 +497,66 @@ import Testing
             #expect(app.sessions.filter(\.canSaveInPlace).map(\.id) == [owner.id])
             #expect(!owner.isDirty && owner.fileURL == file)
             try await expectDetached(replaces ? second : first, windows[replaces ? 1 : 0])
+        }
+    }
+
+    /// Two windows chose one name while neither had written there yet. The second panel said nothing about the first
+    /// window's version, which can be the only copy once that window closes.
+    @Test(arguments: [false, true], [false, true])
+    func aPanelDoesNotApproveWhatAnotherWindowSavesThereLater(exports: Bool, occupied: Bool) async throws {
+        for replaces in [false, true] {
+            try await withSaveFolder { folder in
+                let file = folder.appending(path: "Untitled.psd"), gate = WorkerGate()
+                let app = AppModel(), spec = NewDocumentSpec(size: .init(width: 8, height: 8))
+                let first = app.createDocument(spec), second = app.createDocument(spec)
+                let windows = [DocumentWindow(first), DocumentWindow(second)]
+                defer {
+                    gate.open()
+                    windows.forEach { $0.close() }
+                }
+                if occupied { try write(layers: 1, to: file) }
+                first.newLayer()
+                first.newLayer()
+                second.newLayer()
+                let earlier = Reply(), later = Reply()
+                DocumentActions.write(first, to: file, format: .psd, writer: { document, _, target in
+                    try gate.hold { try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: target) }
+                }) { earlier.saved = $0 }
+                if exports {
+                    let document = second.committedDocument
+                    let export = DocumentActions.export(from: second, to: [file], format: .psd) {
+                        try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: file)
+                    }
+                    Task { if case .success = await export.value { later.saved = true } else { later.saved = false } }
+                } else {
+                    DocumentActions.write(second, to: file, format: .psd) { later.saved = $0 }
+                }
+                if !replaces { windows[0].window.performClose(nil) }
+                gate.open()
+                try #require(await eventually { windows[1].question != nil || later.saved != nil })
+                try #require(later.saved == nil, "replaced the other window's version without asking")
+                #expect(windows[1].question?.contains("“Untitled.psd” was changed") == true)
+                #expect(earlier.saved == true && !first.isDirty)
+                #expect(try layerCount(file) == 3)
+                // Close waits for an export over the window's file, but not for another window's save.
+                if !replaces && !exports {
+                    #expect(await eventually(within: 10) { windows[0].closes == 1 })
+                    app.close(first)
+                }
+                #expect(windows[0].question == nil)
+                let replace: NSApplication.ModalResponse = exports ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                let cancel: NSApplication.ModalResponse = exports ? .alertSecondButtonReturn : .alertThirdButtonReturn
+                windows[1].answer(replaces ? replace : cancel)
+                try #require(await eventually { later.saved != nil })
+                #expect(later.saved == replaces && windows[1].question == nil)
+                #expect(try layerCount(file) == (replaces ? 2 : 3))
+                #expect(second.isDirty == (exports || !replaces))
+                guard replaces else {
+                    #expect(await eventually(within: 10) { windows[0].closes == 1 })
+                    return
+                }
+                if exports { #expect(first.isDirty && first.fileURL == file) } else { try await expectDetached(first, windows[0]) }
+            }
         }
     }
 

@@ -753,16 +753,19 @@ Export and Quick Export resolve the selected path before waiting for edits.
 last read or wrote: number, size, modification date and, on local disks that keep file numbers, change time. When all
 match, nothing changed. When only the size matches, the contents decide, because tags, permissions, renames, sync tools and
 backups change the rest too. `rememberingContents` reads a file that the window can save to once more in the background
-and keeps its digest. Without one, a new change time alone counts as a tag and anything else as a change. An edit of the
-same size isn't noticed if it keeps the date and lands during that read, or lands within the same rounded date (two
+and keeps its digest, but not from a server, and stops when a newer record takes its place. Without a digest, a new change
+time alone counts as a tag, a new number on a server as nothing, and anything else as a change. An edit of the same size isn't noticed if it keeps the date and lands during that read, or lands within the same rounded date (two
 seconds on FAT) on a disk without change times.
 - **Moved.** If nothing has the old name, Save follows the file to its new place on the same volume (`FileRecord.moved`),
   also when only the case of its name changed, but not into the Trash, to another file type or to a second hard link.
 - **Missing, replaced or changed.** `DocumentActions.approve` asks with `FileChangeWarning` before a save or an export
   replaces it. Cancel leaves the files alone and the document edited. Save also asks when another window took the file over.
 
-What a write may replace is fixed when the person asks for it (`Destination.file`). Only an earlier write in the queue
-moves it on: for Save one from the same window, for Save As and Export any. A
+What a write may replace is fixed when the person asks for it: the window's own file for Save, and for Save As and exports
+what is there when they accept the panel, recorded before anything yields the main actor. A batch records its files before
+it asks about replacing them. That approval covers exactly that file, or a free name, so even a new change time makes it
+ask. Only an earlier write of the same window in the queue moves it on. What another window writes there meanwhile can be
+the only copy of its document, so Save, Save As and Export all ask before replacing it. A
 [`WriteClaim`](../../Sources/ChromaUI/Session/WriteClaim.swift) holds it as the replacement policy. If the file changed or
 disappeared while the new one was being encoded, the write asks and encodes again.
 
@@ -810,7 +813,7 @@ then the windows that save there count as unsaved. No local write waits for a se
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
-| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, volumes without stable file numbers, and two windows saving or exporting to one file. |
+| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, what a panel approved, volumes without stable file numbers, and two windows saving or exporting to one file. |
 | [QuitReviewTests.swift](../../Tests/ChromaDocumentTests/QuitReviewTests.swift) | Documents that become edited while Quit or Close asks, and discarded ones that aren't asked about twice. Saves, exports and edits that never end, with a free, a closed and a busy window, and what counts as saved after they were stopped. A stopped save that still replaces its file, two saves of which one is stopped, and an export over the window's own file. Exports that fail during Quit. |
 | [RunningEditTests.swift](../../Tests/ChromaDocumentTests/RunningEditTests.swift) | Closing and quitting during Place, Paste, profile and mode conversion and a CMYK Cut, with a pending save, a failure, and a worker that never returns. |
 | [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, unrelated files and a stuck server that nobody waits for, and quitting during an export. |

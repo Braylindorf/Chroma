@@ -160,6 +160,8 @@ enum SliceExport {
                 return
             }
             let targets = batch.targets(document, baseName: baseName, format: format, in: folder)
+            // The answer below covers what is there now.
+            let files = targets.map(FileRecord.init)
             let item = targets.count == 1 ? batch.singular : batch.plural
             let existing = targets.filter { FileManager.default.fileExists(atPath: $0.path) }
             if !existing.isEmpty {
@@ -176,7 +178,7 @@ enum SliceExport {
             s.app.preferences.share(in: &exportOptions)
             let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
-            let export = DocumentActions.export(from: s, to: targets, format: format) {
+            let export = DocumentActions.export(from: s, to: targets, replacing: files, format: format) {
                 try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
             }
             Task {

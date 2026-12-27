@@ -19,6 +19,7 @@ nonisolated struct FileRecord: Sendable {
     private let changed: timespec
     /// Whether the volume keeps a file's number while it is open here. FAT disks don't, and some servers don't either.
     private let hasStableIdentity: Bool
+    private let isLocal: Bool
     /// The digest of the contents, for the records that `rememberingContents` made. It gives nil when the file changed
     /// before it was read to the end.
     private(set) var contents: Task<SHA256Digest?, Never>?
@@ -27,8 +28,8 @@ nonisolated struct FileRecord: Sendable {
         self.init(url, hasStableIdentity: nil)
     }
 
-    /// `hasStableIdentity` stands in for what the volume reports.
-    init(_ url: URL, hasStableIdentity: Bool?) {
+    /// `hasStableIdentity` and `isLocal` stand in for what the volume reports.
+    init(_ url: URL, hasStableIdentity: Bool?, isLocal: Bool? = nil) {
         place = SaveDestination(url)
         var info = stat(), system = statfs()
         let isFile = lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
@@ -42,8 +43,8 @@ nonisolated struct FileRecord: Sendable {
         size = isFile ? info.st_size : -1
         modified = info.st_mtimespec
         changed = info.st_ctimespec
-        self.hasStableIdentity = isIdentified
-            && (hasStableIdentity ?? (support?.volumeSupportsPersistentIDs == true && support?.volumeIsLocal == true))
+        self.isLocal = isLocal ?? (support?.volumeIsLocal == true)
+        self.hasStableIdentity = isIdentified && (hasStableIdentity ?? (support?.volumeSupportsPersistentIDs == true && self.isLocal))
     }
 
     /// The record of a file that was just written where `other` was.
@@ -51,6 +52,7 @@ nonisolated struct FileRecord: Sendable {
         place = other.place
         volume = other.volume
         hasStableIdentity = other.hasStableIdentity
+        isLocal = other.isLocal
         file = info.st_ino
         links = info.st_nlink
         size = info.st_size
@@ -100,9 +102,9 @@ nonisolated struct FileRecord: Sendable {
     }
 
     /// The same record, which also reads the contents in the background to compare them later. It is for the file that
-    /// a window saves to: reading a large one again takes a moment.
+    /// a window saves to: reading a large one again takes a moment, and too long from a server.
     func rememberingContents(at url: URL) -> FileRecord {
-        guard size >= 0, contents == nil else { return self }
+        guard isLocal, size >= 0, contents == nil else { return self }
         var record = self
         record.contents = Task.detached(priority: .utility) { digest(at: url) }
         return record
@@ -118,19 +120,20 @@ nonisolated struct FileRecord: Sendable {
         guard isRecorded() else { return nil }
         var hash = SHA256()
         do {
-            while try autoreleasepool(invoking: {
+            while try !Task.isCancelled && autoreleasepool(invoking: {
                 guard let part = try input.read(upToCount: 1 << 22), !part.isEmpty else { return false }
                 hash.update(data: part)
                 return true
             }) {}
         } catch { return nil }
-        return isRecorded() ? hash.finalize() : nil
+        return !Task.isCancelled && isRecorded() ? hash.finalize() : nil
     }
 
     enum Difference { case missing, changed }
 
-    /// How the file at `url` differs from this record, or nil when Save may replace it.
-    @concurrent func difference(at url: URL) async -> Difference? {
+    /// How the file at `url` differs from this record, or nil when it may be replaced. With `isApproval` this is what the
+    /// person agreed to replace in a panel, which covers exactly that file.
+    @concurrent func difference(at url: URL, isApproval: Bool = false) async -> Difference? {
         var info = stat()
         if lstat(url.path, &info) != 0 { return exists ? .missing : nil }
         // The writer refuses a link and a folder that points elsewhere, and says why.
@@ -140,8 +143,9 @@ nonisolated struct FileRecord: Sendable {
         if matches(info) { return nil }
         let found = FileRecord(url, hasStableIdentity: hasStableIdentity)
         guard let known = await contents?.value else {
-            // Without contents to compare, a new change time alone most likely comes from a tag.
-            return hasStableIdentity && looksAlike(info) ? nil : .changed
+            // Without contents to compare, a new change time alone most likely comes from a tag, and a new number on a
+            // server from how it makes them up.
+            return !isApproval && (hasStableIdentity || !isLocal) && looksAlike(info) ? nil : .changed
         }
         return known == found.digest(at: url) ? nil : .changed
     }

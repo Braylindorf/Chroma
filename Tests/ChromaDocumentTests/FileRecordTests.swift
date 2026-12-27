@@ -40,13 +40,29 @@ import Testing
         }
     }
 
-    /// A tag changes only the change time. The file a panel chose is replaced without a question, although nobody read it.
+    /// A tag changes only the change time. What the person agreed to replace in a panel has to be exactly that file.
     @Test func aTagIsNoChangeEvenWithoutContentsToCompare() async throws {
         try await withFile { file in
             let unread = FileRecord(file)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             #expect(!unread.isStill(at: file))
             #expect(await unread.difference(at: file) == nil)
+            #expect(await unread.difference(at: file, isApproval: true) == .changed)
+            #expect(await FileRecord(file).difference(at: file, isApproval: true) == nil)
+        }
+    }
+
+    /// Reading a large file back from a server takes long, and its file numbers can change with every save.
+    @Test func filesOnAServerAreNotReadAgain() async throws {
+        try await withFile { file in
+            try date(file, 0)
+            let record = FileRecord(file, hasStableIdentity: false, isLocal: false).rememberingContents(at: file)
+            #expect(record.contents == nil)
+            try Data([1, 2, 3]).write(to: file, options: .atomic)
+            try date(file, 0)
+            #expect(await record.difference(at: file) == nil)
+            try date(file, 5)
+            #expect(await record.difference(at: file) == .changed)
         }
     }
 

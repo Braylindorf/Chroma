@@ -237,19 +237,25 @@ public enum DocumentActions {
     // MARK: Save
 
     /// Where a save goes, and the file it may replace there: the one the window knows, or the one that was there when
-    /// the person chose the place. It is fixed when they ask, so whatever happens before its turn can't change it.
+    /// the person chose the place. It is fixed when they ask, so whatever happens after that can't change it.
     nonisolated private struct Destination: Sendable {
         let url: URL
         let file: FileRecord
         var key: SaveDestination? { file.place }
     }
 
-    /// `record` is what File ▸ Save knows about its file, which it also follows to where it was moved.
-    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false, knowing record: FileRecord? = nil) -> Task<Destination, Never> {
+    /// `inPlace` follows the window's own file to where it was moved. Otherwise a panel was accepted just now, and what
+    /// is there has to be looked at before anything else can write there.
+    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false, inPlace: Bool) -> Task<Destination, Never> {
+        guard inPlace else {
+            let file = resolved ? nil : DocumentFile(url)
+            let chosen = Destination(url: file?.url ?? url, file: file?.record ?? FileRecord(url))
+            return Task { chosen }
+        }
         if let pending = latestSave(of: s)?.value.save, pending.url == url { return pending.destination }
-        let bound = resolved || s.fileURL?.path == url.path
+        let record = s.fileRecord
         return Task.detached(priority: .userInitiated) {
-            let target = record?.moved(from: url) ?? (bound ? url : DocumentFile(url).url)
+            let target = record?.moved(from: url) ?? url
             let found = FileRecord(target)
             return Destination(url: target, file: record?.moved(to: found.place) ?? found)
         }
@@ -274,12 +280,6 @@ public enum DocumentActions {
         let destination: Task<Destination, Never>
     }
 
-    /// A file that a finished write left, and the session it wrote.
-    struct LeftFile {
-        let session: UUID
-        let record: FileRecord
-    }
-
     private struct PendingWrite {
         let order: Int
         let session: EditorSession
@@ -295,7 +295,7 @@ public enum DocumentActions {
         /// Returns when the write ended or was stopped.
         let end: () async -> Void
         /// Returns the files it left, once it can't change any of the given destinations anymore.
-        let finish: ([SaveDestination?]) async -> [LeftFile]
+        let finish: ([SaveDestination?]) async -> [FileRecord]
         var save: PendingSave?
         /// The files an export replaces, as they were when the person chose them.
         var exported: [(url: URL, file: FileRecord)] = []
@@ -361,36 +361,39 @@ public enum DocumentActions {
     }
 
     /// Runs `write` once the earlier writes to any of its destinations have ended, whether or not they succeeded, then
-    /// `settle` with what it returned. `write` gets the files that those earlier writes left, the latest last. Two windows
-    /// may name the same file, and Save As can change one window's target, so a session's save also follows its `previous`
-    /// one. The order is fixed here, before the main actor yields. `claim` stops it, and `stopped` is its value then:
-    /// nobody who waits for the write depends on the worker anymore. If that was replacing a file by then, it still can,
-    /// so a later write to that file has to wait for the worker.
+    /// `settle` with what it returned. `write` gets the files that the earlier ones of `s` left, the latest last. The person
+    /// who chose the file didn't know about a version that another window leaves there, and it can be that document's only
+    /// copy. Two windows may name the same file, and Save As can change one window's target, so a session's save also follows
+    /// its `previous` one. The order is fixed here, before the main actor yields. `claim` stops it, and `stopped` is its value
+    /// then: nobody who waits for the write depends on the worker anymore. If that was replacing a file by then, it still
+    /// can, so a later write to that file has to wait for the worker.
     ///
     /// `replaced` tells the windows about each file that took its place, so what counts as saved follows the disk and not
     /// how the write ended. `settle` returns whether the write failed.
     static func inOrder<Value: Sendable>(_ id: UUID = UUID(), for s: EditorSession, _ claim: WriteClaim, _ files: [URL], isExport: Bool,
                                          on servers: Set<String?>? = nil, to destinations: Task<[SaveDestination?], Never>,
-                                         after previous: UUID? = nil, stopped: Value, write: @escaping ([LeftFile]) async -> Value,
+                                         after previous: UUID? = nil, stopped: Value, write: @escaping ([FileRecord]) async -> Value,
                                          replaced: @escaping (WriteClaim.Change, _ isLate: Bool) -> Void,
-                                         settle: @escaping (Value, [LeftFile]) -> Bool) -> Task<Value, Never> {
+                                         settle: @escaping (Value, [FileRecord]) -> Bool) -> Task<Value, Never> {
         // A server that doesn't answer can't tell where a file is, but no file there is on another volume.
         let servers = servers ?? Set(files.map { SaveDestination.server(of: $0) })
         let predecessors = writes.filter { $0.key == previous || !servers.isDisjoint(with: $0.value.servers) }
             .sorted { $0.value.order < $1.value.order }
         let work = Task { () -> Value in
             let mine = await destinations.value
-            var left: [LeftFile] = []
+            var left: [FileRecord] = []
             for (prior, pending) in predecessors {
                 let theirs = await pending.destinations.value
-                if prior == previous || mayMeet(mine, theirs) { left += await pending.finish(mine) }
+                guard prior == previous || mayMeet(mine, theirs) else { continue }
+                let files = await pending.finish(mine)
+                if pending.session === s { left += files }
             }
             return claim.isStopped ? stopped : await write(left)
         }
         let (value, stopWork) = stoppable(work, stopped: stopped)
         // Looking up a place on a server can get stuck as well, and later writes there compare theirs with it.
         let (places, stopLookup) = stoppable(destinations, stopped: [])
-        let task = Task { () -> (value: Value, left: [LeftFile], reserved: FileRecord?) in
+        let task = Task { () -> (value: Value, left: [FileRecord], reserved: FileRecord?) in
             let value = await value.value
             let (changes, doubtful) = claim.takeChanges()
             if doubtful == nil { writes[id] = nil } else { writes[id]?.isStopped = true }
@@ -398,7 +401,7 @@ public enum DocumentActions {
             withdrawQuestion(id)
             let left = changes.map { change in
                 replaced(change, false)
-                return LeftFile(session: s.id, record: change.written)
+                return change.written
             }
             if let doubtful {
                 for window in s.app.owners(of: doubtful.url, file: doubtful.file, or: s) { window.markNeverSaved() }
@@ -407,13 +410,13 @@ public enum DocumentActions {
             return (value, left, doubtful?.file)
         }
         // What a worker still did after it was stopped. Another program can have written there since.
-        let late = Task { () -> [LeftFile] in
+        let late = Task { () -> [FileRecord] in
             guard await task.value.reserved != nil else { return [] }
             _ = await work.value
-            var left: [LeftFile] = []
+            var left: [FileRecord] = []
             for change in claim.takeChanges().done {
                 if await Task.detached(operation: { change.written.isStill(at: change.url) }).value { replaced(change, true) }
-                left.append(LeftFile(session: s.id, record: change.written))
+                left.append(change.written)
             }
             writes[id] = nil
             return left
@@ -486,7 +489,7 @@ public enum DocumentActions {
             completion?(false)
             return
         }
-        let bound = destination(for: s, url: url, resolved: true, knowing: inPlace ? s.fileRecord : nil)
+        let bound = destination(for: s, url: url, resolved: true, inPlace: inPlace)
         var snapshot = SaveSnapshot(s)
         let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
         func submit() {
@@ -543,7 +546,7 @@ public enum DocumentActions {
                       writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
                       completion: ((Bool) -> Void)?) {
         enqueueWrite(s, snapshot: SaveSnapshot(s), to: url, format: format, inPlace: inPlace,
-                     destination: destination(for: s, url: url, knowing: inPlace ? s.fileRecord : nil),
+                     destination: destination(for: s, url: url, inPlace: inPlace),
                      writer: writer, completion: completion)
     }
 
@@ -560,8 +563,7 @@ public enum DocumentActions {
         _ = inOrder(id, for: s, claim, [url], isExport: false, to: Task { [await destination.value.key] },
                            after: latestSave(of: s)?.key, stopped: SaveOutcome.cancelled, write: { left -> SaveOutcome in
             let place = await destination.value, target = place.url
-            // The window knows what its own earlier writes left. Save As replaces whatever is there by its turn.
-            claim.allow(left.last { $0.record.place == place.key && (!inPlace || $0.session == s.id) }?.record ?? place.file, at: target)
+            claim.allow(left.last { $0.place == place.key } ?? place.file, at: target)
             while !claim.isStopped {
                 switch await approve(target, for: s, claim, id, isSave: true, inPlace: inPlace) {
                 case .replace: break
@@ -629,13 +631,13 @@ public enum DocumentActions {
     }
 
     /// Lets `claim` replace what is at `url` now, and asks first when that isn't what it was meant to replace. Only File ▸
-    /// Save, `inPlace`, also asks about a file that another window took over: a panel asked before the others.
+    /// Save, `inPlace`, also asks about that same file when another window took it over: in a panel, the person chose it.
     private static func approve(_ url: URL, for s: EditorSession, _ claim: WriteClaim, _ id: UUID, isSave: Bool,
                                 inPlace: Bool = false) async -> FileChangeWarning.Choice {
         guard let expected = claim.expected(at: url) else { return .cancel }
         let current = await prepare(url, for: s)
         let isTaken = inPlace && s.app.owners(of: url, file: current).contains { $0 !== s }
-        guard let difference = isTaken ? .changed : await expected.difference(at: url) else {
+        guard let difference = isTaken ? .changed : await expected.difference(at: url, isApproval: !inPlace) else {
             claim.allow(expected.updated(to: current), at: url)
             return .replace
         }
@@ -721,15 +723,15 @@ public enum DocumentActions {
     }
 
     /// Queues an export of a snapshot of `s` behind the saves and exports already asked for at `urls`. Call it when the
-    /// person chooses the destination, before anything can yield the main actor.
-    static func export<Value: Sendable>(from s: EditorSession, to urls: [URL], format: ExportFormat,
+    /// person chooses the destination, before anything can yield the main actor. They agreed to replace `files`, or what
+    /// is there now.
+    static func export<Value: Sendable>(from s: EditorSession, to urls: [URL], replacing files: [FileRecord]? = nil, format: ExportFormat,
                                         _ write: @escaping @Sendable () throws -> Value) -> Task<Result<Value, any Error>, Never> {
-        // The person agreed to replace what is there now.
-        let files = urls.map(FileRecord.init), claim = WriteClaim(), id = UUID()
+        let files = files ?? urls.map(FileRecord.init), claim = WriteClaim(), id = UUID()
         let result = inOrder(id, for: s, claim, urls, isExport: true, to: Task { files.map(\.place) },
                        stopped: .failure(WriteCancelled()), write: { left -> Result<Value, any Error> in
             for (url, file) in zip(urls, files) {
-                claim.allow(left.last { $0.record.place == file.place }?.record ?? file, at: url)
+                claim.allow(left.last { $0.place == file.place } ?? file, at: url)
             }
             while !claim.isStopped {
                 for url in urls {

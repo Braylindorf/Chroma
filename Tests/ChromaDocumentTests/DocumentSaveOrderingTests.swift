@@ -101,6 +101,8 @@ import Testing
         try DocumentIO.writeNative(older.document, to: file)
         try files.createSymbolicLink(at: link, withDestinationURL: file)
         newer.newLayer()
+        let window = DocumentWindow(newer)
+        defer { window.close() }
 
         let release = DispatchSemaphore(value: 0)
         let started = AsyncStream<Void>.makeStream(), completed = AsyncStream<Int>.makeStream()
@@ -113,8 +115,10 @@ import Testing
         _ = await begin.next()
         DocumentActions.write(newer, to: linkFirst ? file : link, format: .chroma) { _ in completed.continuation.yield(2) }
         try await Task.sleep(for: .milliseconds(200))
-        #expect(newer.isSaving, "the newer save didn't wait")
+        #expect(newer.isSaving && window.question == nil, "the newer save didn't wait")
         release.signal()
+        #expect(await eventually(within: 10) { window.question != nil })
+        window.answer(.alertSecondButtonReturn)
         var done = completed.stream.makeAsyncIterator()
         #expect(await [done.next(), done.next()] == [1, 2])
         #expect(try DocumentIO.read(from: file).layers.count == 2, "the older save replaced the newer one")
@@ -159,7 +163,8 @@ import Testing
         let spec = NewDocumentSpec(size: .init(width: 4, height: 4), background: .white, colorMode: .cmyk)
         let app = AppModel()
         let session = app.createDocument(spec)
-        let closing = sameSession ? session : app.createDocument(spec)
+        let closing = sameSession ? session : app.createDocument(spec), window = DocumentWindow(closing)
+        defer { window.close() }
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".psd")
         defer { try? FileManager.default.removeItem(at: url) }
         let release = DispatchSemaphore(value: 0)
@@ -188,13 +193,17 @@ import Testing
             closing.fileURL = destination
             DocumentActions.save(closing, completion: finished)
         } else {
-            // Another window takes the file over with Save As.
+            // Another window takes the file over with Save As, and is asked about the version it finds there.
             DocumentActions.write(closing, to: destination, format: .psd, completion: finished)
         }
         try await Task.sleep(for: .milliseconds(80))
         #expect(session.isSaving && closing.isSaving)
-        #expect(order.withLock { $0.isEmpty })
+        #expect(order.withLock { $0.isEmpty } && window.question == nil)
         release.signal()
+        if !sameSession {
+            #expect(await eventually(within: 10) { window.question != nil })
+            window.answer(.alertSecondButtonReturn)
+        }
         var done = completed.stream.makeAsyncIterator()
         _ = await done.next()
         _ = await done.next()

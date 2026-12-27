@@ -27,7 +27,10 @@ public final class EditorSession: Identifiable, ToolContext {
     public var displayName: String
     public var fileURL: URL?
     /// The file at `fileURL` as this window last read or wrote it. Without one, Save can't tell whether it changed.
-    @ObservationIgnored var fileRecord: FileRecord?
+    @ObservationIgnored var fileRecord: FileRecord? {
+        // Nobody compares with the contents of a file that was replaced.
+        didSet { if let fileRecord, fileRecord.contents != oldValue?.contents { oldValue?.contents?.cancel() } }
+    }
     /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
     var requiresSaveAs = false
     /// Unsaved changes since the last save/open (undoing back to the saved state clears it). Stored and
