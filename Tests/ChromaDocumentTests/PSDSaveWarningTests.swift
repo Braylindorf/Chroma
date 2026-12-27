@@ -42,20 +42,64 @@ import Testing
         try await body(directory)
     }
 
-    @Test func exportAndSaveShareTheGroupWarning() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func oversizedPSDNeedsItsOwnPSBDestination(exporting: Bool, cancelled: Bool) async throws {
+        _ = NSApplication.shared
+        try await withDirectory { directory in
+            let s = session(directory, layers: [.pixels("Leaf")], file: "Source.chroma")
+            let source = s.fileURL
+            let url = directory.appending(path: "Poster.psd")
+            let other = directory.appending(path: "Other.psb")
+            let original = Data("Original".utf8)
+            try original.write(to: url)
+            try original.write(to: other)
+            var attempts = 0
+            let retry: PSBRetry.Choose = { _, failed, limit, isExport, finish in
+                attempts += 1
+                #expect(failed == url && isExport == exporting && limit == .bytes)
+                finish(cancelled ? nil : other)
+            }
+            let success: Bool = await DocumentIO.$psdByteLimit.withValue(64) {
+                await withCheckedContinuation { done in
+                    if exporting {
+                        DocumentActions.exportCopy(from: s, document: s.committedDocument, to: url,
+                                                   replacing: FileRecord(url), format: .psd, options: .init(), retry: retry) {
+                            done.resume(returning: (try? $0.get()) == other)
+                        }
+                    } else {
+                        DocumentActions.write(s, to: url, format: .psd, confirm: PSDSaveWarning.present,
+                                              retry: retry) { done.resume(returning: $0) }
+                    }
+                }
+            }
+            #expect(attempts == 1 && success != cancelled)
+            #expect(try Data(contentsOf: url) == original)
+            #expect(s.fileURL == (exporting || cancelled ? source : other))
+            #expect(s.isDirty == (exporting || cancelled))
+            if cancelled {
+                #expect(try Data(contentsOf: other) == original)
+            } else {
+                #expect(try Data(contentsOf: other)[5] == 2)
+                #expect(try DocumentIO.read(from: other).layers.count == s.document.layers.count)
+            }
+        }
+    }
+
+    @Test(arguments: [ExportFormat.psd, .psb])
+    func exportAndSaveShareTheGroupWarning(format: ExportFormat) async throws {
         _ = NSApplication.shared
         try await withDirectory { directory in
             var layer = Layer.pixels("Leaf")
             for _ in 0..<11 { layer = .group("Group", children: [layer]) }
             let session = session(directory, layers: [layer])
-            let url = directory.appending(path: "Copy.psd")
+            let url = directory.appending(path: "Copy." + format.fileExtension)
             let original = Data("Original".utf8)
             try original.write(to: url)
             var asked: [[PSDSaveLoss]] = []
             @MainActor func export(_ answer: PSDSaveWarning.Choice) async -> Result<URL, any Error> {
                 await withCheckedContinuation { done in
                     DocumentActions.exportCopy(from: session, document: session.committedDocument, to: url,
-                                               replacing: FileRecord(url), format: .psd, options: .init(),
+                                               replacing: FileRecord(url), format: format, options: .init(),
                                                confirm: { _, _, losses, decide in
                         asked.append(losses)
                         decide(answer)

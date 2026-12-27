@@ -6,6 +6,20 @@ import UniformTypeIdentifiers
 @testable import ChromaIO
 
 @Suite struct BandedExportTests {
+    @Test func oversizedMergedImageStopsBeforeReadingAnotherBand() throws {
+        let pixels = fixture(transparent: false)
+        let source = FixtureBands(pixels, failAfter: 4)
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Banded.psd")
+            DocumentIO.$psdByteLimit.withValue(8) {
+                #expect(throws: PSDSizeLimit.bytes) {
+                    try DocumentIO.writePSD(Document(size: pixels.size), composite: source, to: url)
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func mergedPSDPreservesBytes(sixteenBit: Bool, transparent: Bool) throws {
         let pixels = fixture(transparent: transparent)

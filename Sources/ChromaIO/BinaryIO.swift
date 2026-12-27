@@ -268,6 +268,8 @@ enum FileIO {
             try keepMetadata(of: destination, on: temporary)
             try replace(destination, with: temporary)
             scheduleCleanup(directory)
+        } catch let limit as PSDSizeLimit {
+            throw limit
         } catch let error as IOError {
             throw error
         } catch {

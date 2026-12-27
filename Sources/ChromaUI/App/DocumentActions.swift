@@ -97,16 +97,24 @@ final class SessionWindows {
 }
 
 public enum SaveFormat: String, CaseIterable, Sendable {
-    case chroma, psd
-    var type: UTType { self == .chroma ? DocumentIO.chromaType : (UTType(filenameExtension: "psd") ?? .data) }
-    var title: String { self == .chroma ? "Chroma Document" : "PSD Document" }
-    init?(url: URL) {
-        switch url.pathExtension.lowercased() {
-        case "chroma": self = .chroma
-        case "psd": self = .psd
-        default: return nil
+    case chroma, psd, psb
+
+    nonisolated var output: ExportFormat {
+        switch self {
+        case .chroma: .chroma
+        case .psd: .psd
+        case .psb: .psb
         }
     }
+    var type: UTType {
+        switch self {
+        case .chroma: DocumentIO.chromaType
+        case .psd: UTType(filenameExtension: "psd") ?? .data
+        case .psb: DocumentIO.psbType
+        }
+    }
+    var title: String { self == .chroma ? output.displayName : "\(output.displayName) Document" }
+    init?(url: URL) { self.init(rawValue: url.pathExtension.lowercased()) }
 }
 
 /// A file waiting to be opened.
@@ -479,11 +487,10 @@ public enum DocumentActions {
     /// Ask once per kind of conversion while the document stays open. Discarding a mask or a path
     /// outright always needs approval for the current snapshot.
     static func write(_ s: EditorSession, to url: URL, format: SaveFormat, inPlace: Bool = false, confirm: PSDSaveWarning.Confirm,
-                      completion: ((Bool) -> Void)?) {
+                      retry: @escaping PSBRetry.Choose = PSBRetry.choose, completion: ((Bool) -> Void)?) {
         // Save uses the open file or pending destination. Save As resolves the panel choice at acceptance.
         do {
-            let output: ExportFormat = format == .chroma ? .chroma : .psd
-            try output.validateDestination(url)
+            try format.output.validateDestination(url)
         } catch {
             ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
             completion?(false)
@@ -492,9 +499,9 @@ public enum DocumentActions {
         let bound = destination(for: s, url: url, resolved: true, inPlace: inPlace)
         var snapshot = SaveSnapshot(s)
         func submit() {
-            enqueueWrite(s, snapshot: snapshot, to: url, format: format, inPlace: inPlace, destination: bound, completion: completion)
+            enqueueWrite(s, snapshot: snapshot, to: url, format: format, inPlace: inPlace, destination: bound, retry: retry, completion: completion)
         }
-        guard format == .psd else { submit(); return }
+        guard format.output.isPSD else { submit(); return }
         PSDSaveWarning.approve(s, url: url, document: snapshot.document, confirm: confirm) { choice, document in
             switch choice {
             case .savePSD:
@@ -506,7 +513,7 @@ public enum DocumentActions {
         }
     }
 
-    /// File ▸ Save As: Chroma or PSD.
+    /// File ▸ Save As offers Chroma, PSD and PSB.
     public static func saveAs(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
         let initial = s.canSaveInPlace ? s.fileURL.flatMap(SaveFormat.init(url:)) : nil
         saveAs(s, format: initial ?? .chroma, completion: completion)
@@ -543,7 +550,8 @@ public enum DocumentActions {
     private static func enqueueWrite(_ s: EditorSession, snapshot: SaveSnapshot, to url: URL, format: SaveFormat,
                                      inPlace: Bool = false, destination: Task<Destination, Never>,
                                      writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
-                                     completion: ((Bool) -> Void)?) {
+                                     retry: @escaping PSBRetry.Choose = PSBRetry.choose, completion: ((Bool) -> Void)?) {
+        let byteLimit = DocumentIO.psdByteLimit
         let doc = snapshot.document, entry = snapshot.entry
         let labConversion = snapshot.conversion
         s.isSaving = true
@@ -568,7 +576,11 @@ public enum DocumentActions {
                         try DocumentIO.withFixedDestinations([target]) {
                             try DocumentIO.$replacementPolicy.withValue(claim) {
                                 if let writer { try writer(doc, format, target) }
-                                else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
+                                else {
+                                    try DocumentIO.$psdByteLimit.withValue(byteLimit) {
+                                        try writeSnapshot(doc, format, target, labConversion: labConversion)
+                                    }
+                                }
                             }
                         }
                         return .written
@@ -599,6 +611,14 @@ public enum DocumentActions {
             case .written, .cancelled:
                 s.showMessage("“\(url.lastPathComponent)” wasn't saved")
                 completion?(false)
+            case .failed(let limit as PSDSizeLimit) where format == .psd:
+                s.showMessage("“\(url.lastPathComponent)” wasn't saved")
+                retry(s, url, limit, false) { chosen in
+                    guard let chosen else { completion?(false); return }
+                    let target = DocumentActions.destination(for: s, url: chosen, resolved: true, inPlace: false)
+                    enqueueWrite(s, snapshot: snapshot, to: chosen, format: .psb, destination: target, completion: completion)
+                }
+                return true
             case .failed(let error):
                 s.showMessage("Couldn't save “\(url.lastPathComponent)”")
                 ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
@@ -655,11 +675,11 @@ public enum DocumentActions {
     nonisolated private static func writeSnapshot(_ doc: Document, _ format: SaveFormat, _ url: URL,
                                                    labConversion: InkConversionSettings) throws {
         switch format {
-        case .psd:
+        case .psd, .psb:
             var options = ExportOptions()
             options.labConversion = labConversion
             options.includeLocation = true
-            try exportDocument(doc, format: .psd, options: options, to: url)
+            try exportDocument(doc, format: format.output, options: options, to: url)
         case .chroma: try DocumentIO.writeNative(doc, workingPreview: styledNativePreview(doc), to: url)
         }
     }
@@ -685,7 +705,7 @@ public enum DocumentActions {
             return
         }
         let panel = NSSavePanel()
-        if let type = format.imageIODestinationType { panel.allowedContentTypes = [type] }
+        if let type = format.panelType { panel.allowedContentTypes = [type] }
         panel.nameFieldStringValue = s.displayName + "." + format.fileExtension
         let run: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
@@ -694,14 +714,10 @@ public enum DocumentActions {
             var sharing = ExportOptions()
             sharing.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
             s.app.preferences.share(in: &sharing)
-            let options = sharing
-            s.showMessage("Exporting “\(url.lastPathComponent)”…")
-            let export = export(from: s, to: [url], format: format) {
-                try exportDocument(doc, format: format, options: options, to: url)
-            }
-            Task {
-                switch await export.value {
-                case .success: s.showMessage("Exported “\(url.lastPathComponent)”")
+            let file = FileRecord(url)
+            exportCopy(from: s, document: doc, to: url, replacing: file, format: format, options: sharing) { result in
+                switch result {
+                case .success(let url): s.showMessage("Exported “\(url.lastPathComponent)”")
                 case .failure(is WriteCancelled): s.showMessage("“\(url.lastPathComponent)” wasn't exported")
                 case .failure(let error):
                     s.showMessage("Couldn't export “\(url.lastPathComponent)”")
@@ -715,21 +731,32 @@ public enum DocumentActions {
     /// Keep the panel's replacement approval while the person decides about the layers.
     static func exportCopy(from s: EditorSession, document: Document, to url: URL, replacing file: FileRecord,
                            format: ExportFormat, options: ExportOptions, confirm: PSDSaveWarning.Confirm = PSDSaveWarning.present,
+                           retry: @escaping PSBRetry.Choose = PSBRetry.choose,
                            completion: @escaping (Result<URL, any Error>) -> Void) {
-        func submit(_ copy: Document) {
+        func submit(_ copy: Document, to url: URL, replacing file: FileRecord, format: ExportFormat) {
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
             let task = export(from: s, to: [url], replacing: [file], format: format) {
                 try exportDocument(copy, format: format, options: options, to: url)
                 return url
             }
-            Task { completion(await task.value) }
+            Task {
+                let result = await task.value
+                guard format == .psd, case .failure(let limit as PSDSizeLimit) = result else {
+                    completion(result)
+                    return
+                }
+                retry(s, url, limit, true) { chosen in
+                    guard let chosen else { completion(.failure(WriteCancelled())); return }
+                    submit(copy, to: chosen, replacing: FileRecord(chosen), format: .psb)
+                }
+            }
         }
-        guard format == .psd else { submit(document); return }
+        guard format.isPSD else { submit(document, to: url, replacing: file, format: format); return }
         do { try format.validateDestination(url) }
         catch { completion(.failure(error)); return }
         PSDSaveWarning.approve(s, url: url, document: document, confirm: confirm) { choice, copy in
             switch choice {
-            case .savePSD: submit(copy)
+            case .savePSD: submit(copy, to: url, replacing: file, format: format)
             case .saveChroma:
                 saveAs(s, format: .chroma, completion: nil)
                 completion(.failure(WriteCancelled()))
@@ -791,7 +818,10 @@ public enum DocumentActions {
                 avifExportQueue.async { continuation.resume(returning: Result(catching: write)) }
             }
         }
-        return await Task.detached(priority: .userInitiated) { Result(catching: write) }.value
+        let byteLimit = DocumentIO.psdByteLimit
+        return await Task.detached(priority: .userInitiated) {
+            DocumentIO.$psdByteLimit.withValue(byteLimit) { Result(catching: write) }
+        }.value
     }
 
     /// Runs on the file worker with the snapshot captured by the initiating action.
@@ -806,7 +836,10 @@ public enum DocumentActions {
     nonisolated private static func encodeDocument(_ document: Document, format: ExportFormat, options: ExportOptions,
                                                    to url: URL) throws {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
-        if format == .psd { try DocumentIO.validatePSDGroupDepth(document) }
+        if format.isPSD {
+            try DocumentIO.validatePSDGroupDepth(document)
+            if format == .psd, max(document.size.width, document.size.height) > 30_000 { throw PSDSizeLimit.dimensions }
+        }
         if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
             return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
         }
@@ -816,7 +849,7 @@ public enum DocumentActions {
         switch format {
         case .chroma:
             try DocumentIO.exportNative(document, workingPreview: styledNativePreview(document), options: options, to: url)
-        case .psd:
+        case .psd, .psb:
             let composite = try Compositor.exportSource(for: document)
             try DocumentIO.writePSD(document, composite: composite, options: options, to: url)
         default:
@@ -995,7 +1028,7 @@ public enum DocumentActions {
 
 /// The format menu in the Save As panel.
 @MainActor
-private final class FormatPicker: NSObject {
+final class FormatPicker: NSObject {
     let view: NSView
     private let popup: NSPopUpButton
     private weak var panel: NSSavePanel?
@@ -1008,7 +1041,7 @@ private final class FormatPicker: NSObject {
         popup.addItems(withTitles: SaveFormat.allCases.map(\.title))
         popup.selectItem(at: SaveFormat.allCases.firstIndex(of: selected) ?? 0)
         popup.setAccessibilityLabel("Format")
-        popup.toolTip = "Choose a layered format. Use Export for JPEG or TIFF."
+        popup.toolTip = "Choose PSB for files larger than 2 GiB. Use Export for JPEG or TIFF."
         let label = NSTextField(labelWithString: "Format:")
         let stack = NSStackView(views: [label, popup])
         stack.orientation = .horizontal

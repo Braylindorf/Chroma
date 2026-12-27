@@ -31,7 +31,7 @@ import Testing
                 let bytes = try file(section: section, large: large)
                 try bytes.write(to: url)
                 let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
-                #expect(input.canSaveInPlace == (!large && block == empty))
+                #expect(input.canSaveInPlace == (block == empty))
                 #expect(input.document.layers.count == 1)
                 #expect(try Data(contentsOf: url) == bytes)
             }

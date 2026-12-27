@@ -9,6 +9,7 @@ final class PSDMergedChannels {
     private let rle: Bool
     private var planes: [FileHandle] = []
     private var tables: [Data]
+    private var planeSizes: [Int]
     private var zipPlanes: [FileHandle] = []
     private var zipWriters: [PSDZIP.Writer] = []
     private let colorCount: Int
@@ -41,12 +42,15 @@ final class PSDMergedChannels {
                         }
                     }
                 }
+                // Only color planes are certain until we see the first transparent pixel.
+                // Stop spooling once even those known bytes exceed the ceiling.
+                try PSDSizeLimit.check(UInt64(mergedSize), large: large)
                 y = band.rows.upperBound
             }
         }
     }
 
-    convenience init(labLayer bounds: IntRect, layout: PSDColorLayout, large: Bool,
+    convenience init(labLayer bounds: IntRect, layout: PSDColorLayout, large: Bool, startingAt offset: UInt64,
                      pixel: (Int, Int) -> RGBA) throws {
         guard let transform = layout.lab else { throw IOError.writeFailed("missing Lab channel conversion") }
         let width = bounds.width
@@ -74,6 +78,15 @@ final class PSDMergedChannels {
                     try zipWriters[plane].append(block, to: zipPlanes[plane])
                 }
             }
+            // A Lab layer spools all channels together. Either encoding can win per plane.
+            if !large {
+                let bytes = planes.indices.reduce(0) { total, plane in
+                    let legacy = 2 + tables[plane].count + planeSizes[plane]
+                    if zipPlanes.isEmpty { return total + legacy }
+                    return total + min(legacy, PSDZIP.Writer.overhead + zipWriters[plane].payloadCount)
+                }
+                try PSDSizeLimit.check(offset + UInt64(bytes), large: large)
+            }
         }
     }
 
@@ -89,6 +102,7 @@ final class PSDMergedChannels {
         self.large = large
         colorCount = layout.colorCount
         let channels = colorCount + (layout.storesAlpha ? 1 : 0)
+        planeSizes = Array(repeating: 0, count: channels)
         tables = [Data](repeating: Data(), count: channels)
         let rowBytes = layout.rowBytes(width)
         rle = PSDChannelWriter.usesRLE(rowBytes: rowBytes, large: large)
@@ -114,6 +128,7 @@ final class PSDMergedChannels {
                     if large { tables[plane].appendBE(UInt32(length)) }
                     else { tables[plane].appendBE(UInt16(length)) }
                 }
+                planeSizes[plane] += block.bytes.count
                 try planes[plane].write(contentsOf: block.bytes)
             }
         }
@@ -123,15 +138,17 @@ final class PSDMergedChannels {
     func writePlane(_ index: Int, to file: FileHandle) throws -> Int {
         let start = try file.offset()
         if !zipPlanes.isEmpty {
-            let legacySize = 2 + tables[index].count + Int(try planes[index].seekToEnd())
+            let legacySize = 2 + tables[index].count + planeSizes[index]
             let size = PSDZIP.Writer.overhead + zipWriters[index].payloadCount
             if size <= legacySize {
+                try PSDSizeLimit.check(start + UInt64(size), large: large)
                 try file.write(contentsOf: PSDZIP.Writer.header)
                 try copyPlane(zipPlanes[index], to: file)
                 try file.write(contentsOf: zipWriters[index].trailer)
                 return size
             }
         }
+        try PSDSizeLimit.check(start + UInt64(2 + tables[index].count + planeSizes[index]), large: large)
         try file.write(contentsOf: compressionHeader)
         try file.write(contentsOf: tables[index])
         try copyPlane(planes[index], to: file)
@@ -140,9 +157,15 @@ final class PSDMergedChannels {
 
     deinit { cleanUp() }
 
-    func write(to file: FileHandle) throws {
-        try file.write(contentsOf: compressionHeader)
+    private var mergedSize: Int {
         let count = colorCount + (hasAlpha ? 1 : 0)
+        return (0..<count).reduce(2) { $0 + tables[$1].count + planeSizes[$1] }
+    }
+
+    func write(to file: FileHandle) throws {
+        let count = colorCount + (hasAlpha ? 1 : 0)
+        try PSDSizeLimit.check(file.offset() + UInt64(mergedSize), large: large)
+        try file.write(contentsOf: compressionHeader)
         for table in tables.prefix(count) {
             try file.write(contentsOf: table)
         }

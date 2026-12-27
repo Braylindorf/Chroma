@@ -52,14 +52,15 @@ enum PSDSaveWarning {
         } else {
             alert.messageText = "“\(url.lastPathComponent)” can't keep everything editable."
         }
-        alert.informativeText = explanation(of: losses)
+        let format = url.pathExtension.lowercased() == "psb" ? "PSB" : "PSD"
+        alert.informativeText = explanation(of: losses, format: format)
         alert.addButton(withTitle: "Save as Chroma Document…")
-        alert.addButton(withTitle: "Save PSD Anyway")
+        alert.addButton(withTitle: "Save \(format) Anyway")
         alert.addButton(withTitle: "Cancel")
         return alert
     }
 
-    static func explanation(of losses: [PSDSaveLoss]) -> String {
+    static func explanation(of losses: [PSDSaveLoss], format: String = "PSD") -> String {
         var sentences: [String] = []
         if losses.contains(.layerCount) {
             sentences.append("With more than 8,000 layers and groups, other apps may open only the merged image.")
@@ -67,7 +68,7 @@ enum PSDSaveWarning {
         if losses.contains(.groupDepth) {
             sentences.append("With more than 10 nested groups, other apps may move layers out of their groups.")
         }
-        if losses.contains(.layers) { sentences.append("A Bitmap PSD holds one image, so layers, masks, and effects will be merged.") }
+        if losses.contains(.layers) { sentences.append("A Bitmap \(format) holds one image, so layers, masks, and effects will be merged.") }
         let layers = [(PSDSaveLoss.text, "text"), (.shapes, "shape"), (.patternFills, "pattern fill")]
             .filter { losses.contains($0.0) }.map(\.1)
         if !layers.isEmpty {
@@ -78,16 +79,18 @@ enum PSDSaveWarning {
         if losses.contains(.mergedMasks) { sentences.append("Vector and pixel masks on the same layer will merge into one pixel mask.") }
         if losses.contains(.replacedPixelMasks) { sentences.append("Some disabled pixel masks will be replaced by rasterized vector masks.") }
         if losses.contains(.omittedVectorMasks) { sentences.append("Some vector masks will be left out entirely.") }
-        for case .omittedPaths(let paths) in losses { sentences.append(explanation(ofOmitted: paths)) }
+        for case .omittedPaths(let paths) in losses { sentences.append(explanation(ofOmitted: paths, format: format)) }
         let adjustments = losses.compactMap { if case .adjustment(let kind) = $0 { kind.displayName } else { nil } }
         if !adjustments.isEmpty {
-            sentences.append("Adjustment layers PSD can't store will be left out: \(adjustments.formatted(.list(type: .and))).")
+            sentences.append("Adjustment layers \(format) can't store will be left out: \(adjustments.formatted(.list(type: .and))).")
         }
-        return (sentences + ["A Chroma document keeps them all."]).joined(separator: " ")
+        // Chroma's own nesting limit is lower than the reader's.
+        if !losses.contains(.groupDepth) { sentences.append("A Chroma document keeps them all.") }
+        return sentences.joined(separator: " ")
     }
 
-    private static func explanation(ofOmitted paths: [String]) -> String {
-        let limit = "PSD paths can reach up to 128 times the canvas width or height."
+    private static func explanation(ofOmitted paths: [String], format: String) -> String {
+        let limit = "\(format) paths can reach up to 128 times the canvas width or height."
         guard paths.count > 1 else {
             return "The path “\(paths.first ?? "")” is too far from the canvas and will be left out. \(limit) Move the path closer to keep it."
         }

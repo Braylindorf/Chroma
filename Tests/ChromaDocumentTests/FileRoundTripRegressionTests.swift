@@ -17,7 +17,7 @@ import Testing
         try await Task.detached {
             try self.withFolder { folder in
                 let image = PixelBuffer(width: 1, height: 2, fill: .white)
-                for format in [ExportFormat.chroma, .psd] {
+                for format in [ExportFormat.chroma, .psd, .psb] {
                     let url = folder.appending(path: "Nested." + format.fileExtension)
                     for depth in [5, 25, 125, 126, 255, 256] {
                         var layer = Layer.pixels("Ink", buffer: image)
@@ -27,12 +27,12 @@ import Testing
                         do {
                             try DocumentActions.exportDocument(doc, format: format, options: .init(), to: url)
                         } catch {
-                            guard depth > (format == .psd ? 255 : 125) else { throw error }
+                            guard depth > (format.isPSD ? 255 : 125) else { throw error }
                             #expect(try Data(contentsOf: url) == previous)
                             _ = try DocumentIO.read(from: url)
                             continue
                         }
-                        #expect(depth <= (format == .psd ? 255 : 127))
+                        #expect(depth <= (format.isPSD ? 255 : 127))
                         let reopened = try DocumentIO.read(from: url)
                         #expect(reopened.layerTree.map(\.depth) == Array(0...depth))
                         #expect(reopened.allLayers.last?.name == "Ink")

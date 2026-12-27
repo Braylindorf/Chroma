@@ -212,7 +212,7 @@ import Testing
             let document = try DocumentIO.read(from: original)
             let pixels = try #require(document.activeLayer?.raster).read(documentRect: document.bounds)
             let url = directory.appendingPathComponent("output.\(ext)")
-            let format: ExportFormat = ext == "chroma" ? .chroma : .psd
+            let format = try #require(ExportFormat(rawValue: ext))
             for (policy, location) in [(ExportMetadata.none, true), (.copyrightAndContact, true), (.all, false), (.all, true)] {
                 var options = ExportOptions()
                 options.metadata = policy

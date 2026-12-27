@@ -4,16 +4,68 @@ import Testing
 @testable import ChromaIO
 
 @Suite struct PSDContainerTests {
-    @Test(arguments: [false, true])
-    func automaticallyWritesLargeDocument(sixteenBit: Bool) throws {
+    @Test(arguments: [BitDepth.eight, .sixteen])
+    func oversizedLabLayerStopsSpooling(depth: BitDepth) throws {
+        var document = Document(size: .init(width: 16, height: 256))
+        document.colorMode = .lab
+        document.bitDepth = depth
+        let layout = try PSDColorLayout(document: document, options: .init())
+        var lastRow = 0
+        DocumentIO.$psdByteLimit.withValue(16) {
+            #expect(throws: PSDSizeLimit.bytes) {
+                _ = try PSDMergedChannels(labLayer: document.bounds, layout: layout, large: false, startingAt: 0) { _, row in
+                    lastRow = row
+                    return .white
+                }
+            }
+        }
+        #expect(lastRow < document.size.height - 1)
+    }
+
+    @Test(arguments: [BitDepth.eight, .sixteen, .thirtyTwo])
+    func byteCeilingProtectsDestination(depth: BitDepth) throws {
         try withIOTestDirectory { directory in
-            let url = directory.appendingPathComponent("wide.psd")
+            let url = directory.appending(path: "Layered.psd")
+            let format = ColorMode.rgb.pixelFormat(for: depth)
+            let pixels = PixelBuffer(width: 64, height: 64, fill: .white)
+            let layers = (0..<3).map { Layer.pixels("Layer \($0)", buffer: pixels, format: format) }
+            let document = Document(size: pixels.size, pixelFormat: format, layers: layers)
+            func write(_ target: URL) throws { try DocumentIO.writePSD(document, flattened: pixels, to: target) }
+            try write(url)
+            let length = try Data(contentsOf: url).count
+            try DocumentIO.$psdByteLimit.withValue(UInt64(length)) { try write(url) }
+            let original = Data("Original".utf8)
+            try original.write(to: url)
+            for limit in [length - 1, length / 2, 1] {
+                DocumentIO.$psdByteLimit.withValue(UInt64(limit)) {
+                    #expect(throws: PSDSizeLimit.bytes) { try write(url) }
+                }
+                #expect(try Data(contentsOf: url) == original)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [url.lastPathComponent])
+            }
+            let psb = directory.appending(path: "Layered.psb")
+            try DocumentIO.$psdByteLimit.withValue(1) { try write(psb) }
+            #expect(try Data(contentsOf: psb)[5] == 2)
+            #expect(try DocumentIO.read(from: psb).allLayers.count == layers.count)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func wideDocumentRequiresPSB(sixteenBit: Bool) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("wide.psb")
             let canvas = PixelBuffer(width: 30_001, height: 2, fill: .black)
             let fg = PixelBuffer(width: 3, height: 2, fill: .white)
             let layer = Layer.pixels("Right edge", buffer: fg, at: IntPoint(x: 29_998, y: 0))
             let doc = Document(size: canvas.size, layers: [layer])
             var options = ExportOptions()
             options.sixteenBit = sixteenBit
+            let psd = directory.appendingPathComponent("wide.psd")
+            #expect(throws: PSDSizeLimit.dimensions) {
+                try DocumentIO.writePSD(doc, flattened: canvas, options: options, to: psd)
+            }
+            #expect(!FileManager.default.fileExists(atPath: psd.path))
+            #expect(ExportFormat.allCases.map(\.rawValue).contains("psb"))
             try DocumentIO.writePSD(doc, flattened: canvas, options: options, to: url)
             var file = ByteReader(try Data(contentsOf: url))
             #expect(try file.tag() == "8BPS")

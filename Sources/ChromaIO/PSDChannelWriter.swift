@@ -9,6 +9,8 @@ enum PSDChannelWriter {
         var bytes: Data
     }
 
+    private struct TryLegacyEncoding: Error {}
+
     static func writeLayer(to file: FileHandle, rowBytes: Int, rows: Int, depth: Int, large: Bool,
                            fillRow: @escaping FillRow) throws -> Int {
         if depth >= 16, rowBytes > 0, rows > 0 {
@@ -16,16 +18,31 @@ enum PSDChannelWriter {
             let rle = usesRLE(rowBytes: rowBytes, large: large)
             var legacySize = 2 + rows * (rle ? (large ? 4 : 2) : rowBytes)
             var writer = PSDZIP.Writer()
-            try file.write(contentsOf: PSDZIP.Writer.header)
-            try zipBlocks(rows: rows, rowBytes: rowBytes, depth: depth, count: 1,
-                          measureRLE: rle, fillRow: fillRow) { _, block, packedSize in
-                try writer.append(block, to: file)
-                legacySize += packedSize
+            // ZIP is speculative. A shorter PackBits channel can still fit.
+            let limit = large ? UInt64.max : DocumentIO.psdByteLimit
+            try PSDSizeLimit.check(start + 2, large: large)
+            if start + UInt64(PSDZIP.Writer.overhead) > limit {
+                return try write(to: file, rowBytes: rowBytes, rows: rows, count: 1, large: large, fillRow: fillRow)
             }
-            let size = PSDZIP.Writer.overhead + writer.payloadCount
-            if size <= legacySize {
-                try file.write(contentsOf: writer.trailer)
-                return size
+            try file.write(contentsOf: PSDZIP.Writer.header)
+            do {
+                try zipBlocks(rows: rows, rowBytes: rowBytes, depth: depth, count: 1,
+                              measureRLE: rle, fillRow: fillRow) { _, block, packedSize in
+                    legacySize += packedSize
+                    let zipSize = PSDZIP.Writer.overhead + writer.payloadCount + block.bytes.count
+                    if start + UInt64(zipSize) > limit {
+                        guard start + UInt64(legacySize) <= limit else { throw PSDSizeLimit.bytes }
+                        throw TryLegacyEncoding()
+                    }
+                    try writer.append(block, to: file)
+                }
+                let size = PSDZIP.Writer.overhead + writer.payloadCount
+                if size <= legacySize {
+                    try file.write(contentsOf: writer.trailer)
+                    return size
+                }
+            } catch is TryLegacyEncoding {
+                // The alternate encoding may still fit. Its own block checks decide.
             }
             // Layer channels are appended to the save transaction. Remove the speculative ZIP.
             try file.truncate(atOffset: start)
@@ -79,6 +96,9 @@ enum PSDChannelWriter {
         header.appendBE(UInt16(raw ? 0 : 1))
         let rowCount = rowBytes == 0 ? 0 : count * rows
         if !raw { header.append(Data(count: rowCount * lengthBytes)) }
+        let limit = large ? UInt64.max : DocumentIO.psdByteLimit
+        let minimum = header.count + (raw ? rowBytes * rowCount : 0)
+        guard start + UInt64(minimum) <= limit else { throw PSDSizeLimit.bytes }
         try file.write(contentsOf: header)
         guard rowCount > 0 else { return header.count }
 
@@ -99,8 +119,9 @@ enum PSDChannelWriter {
                     if large { table.appendBE(UInt32(length)) }
                     else { table.appendBE(UInt16(length)) }
                 }
-                try file.write(contentsOf: block.bytes)
                 payloadSize += block.bytes.count
+                guard start + UInt64(header.count + payloadSize) <= limit else { throw PSDSizeLimit.bytes }
+                try file.write(contentsOf: block.bytes)
             }
         }
         let size = header.count + payloadSize

@@ -12,8 +12,8 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | User action | Route |
 | --- | --- |
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and sends its URLs to `DocumentActions.open`. Finder and Open Recent use the same serialized chooser. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) finds the window that already has the file, however its path is spelled. `openInBackground` reads single files on a worker, as `open(_:choice:)` does selected pages and layer stacks. Files open one at a time, in order. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
-| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG), PSB and PSDs with discarded channels, unsupported layer records or lost document data go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
-| Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
+| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Chroma, PSD and PSB save in place when the extension matches the container. New documents, flat imports (including CMYK JPEG) and layered files with discarded channels, unsupported layer records or lost document data go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
+| Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document, PSD Document and PSB Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD and PSB follow the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
 | Export Slices | [`SliceExport.run`](../../Sources/ChromaUI/App/SliceExport.swift) ends pending edits, captures `committedDocument` and writes each user slice, in number order, as `<document>-<slice name or number>` PNG, JPEG, TIFF or AVIF. A deep crop runs on `LayerTreeStack` before the worker exports the cropped copy through `DocumentActions.exportDocument`, so `ExportFormat.unavailableReason` gates it (no native CMYK). |
@@ -407,9 +407,13 @@ The reader skips short optional resolution, lighting, effect visibility and unta
 tagged blocks can omit their final padding. Each declared payload must still fit inside its enclosing section.
 
 [`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
-for a .psb destination or either side over 30,000 pixels. It checks a matching composite, dimensions up
+only for a .psb destination. It checks a matching composite, dimensions up
 to 300,000 per side and a representable signed layer-record count. PSD uses 32-bit section lengths
-and a 2 GiB file limit. PSB uses 64-bit layer and channel lengths.
+and limits of 30,000 pixels per side and 2 GiB per file. PSB uses 64-bit layer and channel lengths.
+Channel writers check the PSD ceiling as they stream, allowing for the shorter of ZIP and PackBits.
+A `PSDSizeLimit` cancels atomic replacement. Save and Export offer a new PSB panel through
+[`PSBRetry`](../../Sources/ChromaUI/App/PSBRetry.swift). Accepting it queues the same snapshot and options
+with a new destination, replacement record and claim. Tests lower `DocumentIO.psdByteLimit` per task.
 [`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB, CMYK and Lab to mode IDs 0, 1, 3, 4 and 9
 and uses the document depth, with an optional 8→16 export.
 Float RGB and Grayscale carry a neutral 74-byte `hdrt` record in the color-mode section.
@@ -453,6 +457,8 @@ a file that saves also opens. Change the limits there only.
 A save past a limit stops before it writes and names what is too large.
 
 ### What a PSD save asks about
+
+The same checks apply to PSB.
 
 [`DocumentIO.psdSaveLosses`](../../Sources/ChromaIO/PSDSaveLoss.swift) lists the kinds of content a PSD flattens or
 leaves out: text layers, shape layers, Pattern Fills and vector masks the writer renders, adjustments without a PSD

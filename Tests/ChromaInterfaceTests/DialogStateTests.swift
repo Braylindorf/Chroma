@@ -91,7 +91,7 @@ import Testing
                 }
                 #expect(width == Self.size.width / 2, "\(format) from \(mode) \(depth)")
             }
-            let fixedOff = format == .psd && (mode == .bitmap || mode == .lab)
+            let fixedOff = format.isPSD && (mode == .bitmap || mode == .lab)
             #expect((profile != nil) == (format == .chroma || format.isHDR || mode == .cmyk || fixedOff))
             #expect(scale == (format.isLayered ? "\(format.displayName) saves at full size." : mode == .cmyk ? "CMYK documents export at full size." : nil))
         }
@@ -295,8 +295,8 @@ import Testing
         #expect(exported.size == size && packet.contains("SessionCamera") && !packet.contains("GPSLatitude"))
 
         // Saving is not sharing: the file the person keeps still knows where the photo was taken.
-        for format in [SaveFormat.chroma, .psd] {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format == .psd ? "psd" : "chroma")")
+        for format in SaveFormat.allCases {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format.rawValue)")
             defer { try? FileManager.default.removeItem(at: file) }
             #expect(await withCheckedContinuation { done in DocumentActions.write(session, to: file, format: format) { done.resume(returning: $0) } })
             let saved = try #require(DocumentIO.read(from: file).photoMetadata)
@@ -598,7 +598,7 @@ import Testing
         try exported(document, format, sixteenBit: sixteenBit) { url in
             switch format {
             case .chroma: return try DocumentIO.read(from: url).bitDepth.rawValue
-            case .psd:
+            case .psd, .psb:
                 let header = try Data(contentsOf: url).prefix(26)
                 return Int(header[22]) << 8 | Int(header[23])
             case .tiff: return try #require(bitsPerSample(Data(contentsOf: url)))

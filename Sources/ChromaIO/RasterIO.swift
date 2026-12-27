@@ -566,7 +566,7 @@ extension ExportFormat {
         case .webp: .webP
         case .gif: .gif
         case .bmp: .bmp
-        case .psd, .chroma, .exr, .hdr: nil
+        case .psd, .psb, .chroma, .exr, .hdr: nil
         }
     }
 

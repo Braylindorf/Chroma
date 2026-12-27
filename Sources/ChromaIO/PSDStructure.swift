@@ -1,6 +1,27 @@
 import ChromaCore
 import Foundation
 
+/// A PSD that needs a different destination. No other write failure can offer this retry.
+package enum PSDSizeLimit: LocalizedError {
+    case bytes, dimensions
+
+    package var errorDescription: String? {
+        switch self {
+        case .bytes: "PSD files can be up to 2 GiB. Choose PSB to save a larger file."
+        case .dimensions: "PSD files can be up to 30,000 pixels wide or tall. Choose PSB to save a larger image."
+        }
+    }
+
+    static func check(_ end: UInt64, large: Bool) throws {
+        if !large, end > DocumentIO.psdByteLimit { throw Self.bytes }
+    }
+}
+
+extension DocumentIO {
+    /// Tests can lower the byte ceiling for an individual write.
+    @TaskLocal package static var psdByteLimit: UInt64 = 1 << 31
+}
+
 enum PSDStructure {
     static let maximumGroupDepth = LayerTreeStack.maximumDepth
 

@@ -537,7 +537,7 @@ enum PSDReader {
         try readForEditing(data, labTransfer: labTransfer, labProfile: labProfile, labConversion: labConversion).document
     }
 
-    static func readForEditing(_ data: Data, labTransfer: LabImageTransfer? = nil,
+    static func readForEditing(_ data: Data, largeDocument: Bool = false, labTransfer: LabImageTransfer? = nil,
                                labProfile: (BitDepth) -> WorkingColorProfile,
                                labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
         var source = ByteReader(data)
@@ -730,7 +730,7 @@ enum PSDReader {
         }
         // Unmarked opacity is a viewing fallback. Protect the original just as for a known saved channel.
         let extraPlanes = header.channels > header.mode.channels + (mergedAlpha ? 1 : 0)
-        return (document, !header.large && !extraPlanes && !skippedRecords && lab?.requiresSaveAs != true)
+        return (document, header.large == largeDocument && !extraPlanes && !skippedRecords && lab?.requiresSaveAs != true)
     }
 
     private static func validateComposite(_ source: inout ByteReader, header: Header) throws {

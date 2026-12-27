@@ -25,13 +25,13 @@ public enum IOError: LocalizedError, CustomStringConvertible {
 }
 
 public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable {
-    case png, jpeg, heic, tiff, webp, gif, bmp, psd, chroma
+    case png, jpeg, heic, tiff, webp, gif, bmp, psd, psb, chroma
     case exr, hdr, avif
     public func unavailableReason(in mode: ColorMode, exact16Reason _: String? = nil) -> String? {
         if !hasPlatformEncoder { return "\(displayName) export requires an encoder on this Mac." }
         guard mode == .cmyk else { return nil }
         switch self {
-        case .chroma, .psd, .tiff, .jpeg: return nil
+        case .chroma, .psd, .psb, .tiff, .jpeg: return nil
         default: return "\(displayName) export requires converting this CMYK document to RGB."
         }
     }
@@ -82,26 +82,26 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         if self == .chroma { return "\(displayName) always keeps the document's color profile." }
         if isHDR { return "\(displayName) stores RGB chromaticities in its header without an ICC profile." }
         if mode == .cmyk { return "CMYK files embed the working profile." }
-        if self == .psd, mode == .bitmap { return "Bitmap PSD stores black and white without a color profile." }
-        if self == .psd, mode == .lab { return "Lab PSD uses D50 Lab without an ICC profile." }
+        if isPSD, mode == .bitmap { return "Bitmap \(displayName) stores black and white without a color profile." }
+        if isPSD, mode == .lab { return "Lab \(displayName) uses D50 Lab without an ICC profile." }
         return nil
     }
 
     /// Nil when the user can choose whether to include the profile.
     package func fixedProfileSetting(in mode: ColorMode) -> Bool? {
         guard profileReason(in: mode) != nil else { return nil }
-        return self != .psd || mode == .cmyk
+        return !isPSD || mode == .cmyk
     }
 
     package func profileReason(for document: Document) -> String? {
-        if self == .psd, Self.keepsUntaggedPSD(document) {
-            return "PSD keeps this document's assumed profile unembedded."
+        if isPSD, Self.keepsUntaggedPSD(document) {
+            return "\(displayName) keeps this document's assumed profile unembedded."
         }
         return profileReason(in: document.colorMode)
     }
 
     package func fixedProfileSetting(for document: Document) -> Bool? {
-        if self == .psd, Self.keepsUntaggedPSD(document) { return false }
+        if isPSD, Self.keepsUntaggedPSD(document) { return false }
         return fixedProfileSetting(in: document.colorMode)
     }
 
@@ -115,7 +115,7 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
     public var displayName: String {
         switch self {
         case .png: "PNG"; case .jpeg: "JPEG"; case .heic: "HEIC"; case .tiff: "TIFF"; case .webp: "WebP"
-        case .gif: "GIF"; case .bmp: "BMP"; case .psd: "PSD"; case .chroma: "Chroma Document"
+        case .gif: "GIF"; case .bmp: "BMP"; case .psd: "PSD"; case .psb: "PSB"; case .chroma: "Chroma Document"
         case .exr: "OpenEXR"; case .hdr: "Radiance"; case .avif: "AVIF"
         }
     }
@@ -132,7 +132,6 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
         case "jpg", "jpe", "jfif": .jpeg
         case "tif": .tiff
         case "heif": .heic
-        case "psb": .psd
         case "rgbe": .hdr
         default: ExportFormat(rawValue: ext)
         }
@@ -143,18 +142,17 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
                 let folder = original.deletingLastPathComponent().resolvingSymlinksInPath()
                 if original.path == url.path || folder.path == url.deletingLastPathComponent().path { return }
             }
-            // PSDWriter chooses the container version from the name it receives, before following links.
-            if self == .psd, (original.pathExtension.lowercased() == "psb") != (ext == "psb") {
-                throw IOError.writeFailed("The link changes the PSD or PSB file type. Choose a different name.")
-            }
         }
         guard type == self else {
             throw IOError.writeFailed("“\(url.lastPathComponent)” doesn’t match \(displayName). Choose a name ending in .\(fileExtension).")
         }
     }
 
+    /// Both versions share the layer, channel and profile rules.
+    package var isPSD: Bool { self == .psd || self == .psb }
+
     /// Whether the format keeps layers.
-    public var isLayered: Bool { self == .psd || self == .chroma }
+    public var isLayered: Bool { isPSD || self == .chroma }
     public var supportsQuality: Bool { self == .jpeg || self == .heic || self == .webp || self == .avif }
     public var supportsTransparency: Bool { self != .jpeg && self != .bmp && self != .hdr }
     /// Whether color samples are encoded as scene-linear HDR.
@@ -193,7 +191,7 @@ public enum DocumentIO {
     static let avifType = UTType(importedAs: "public.avif", conformingTo: .image)
     static let jpegXLType = UTType(importedAs: "public.jpeg-xl", conformingTo: .image)
     static let jpeg2000Type = UTType(importedAs: "public.jpeg-2000", conformingTo: .image)
-    static let psbType = UTType(importedAs: "com.adobe.photoshop-large-image", conformingTo: .image)
+    package static let psbType = UTType(importedAs: "com.adobe.photoshop-large-image", conformingTo: .image)
 
     /// Types the Open and Place panels accept.
     public static var readableTypes: [UTType] {
@@ -203,7 +201,7 @@ public enum DocumentIO {
          UTType(importedAs: HDRRaster.radianceType, conformingTo: .image), .image]
     }
 
-    /// Opens any supported file. Layered formats (.chroma, .psd) keep layers; others become a
+    /// Opens any supported file. Layered formats (.chroma, .psd, .psb) keep layers; others become a
     /// single "Background" pixel layer. The source profile determines the document working space.
     public static func read(from url: URL) throws -> Document {
         try read(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
@@ -227,8 +225,8 @@ public enum DocumentIO {
         }
         if ext == "psd" || ext == "psb" || signature.starts(with: "8BPS".utf8) {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let input = try PSDReader.readForEditing(data, labProfile: labProfile, labConversion: labConversion)
-            return (input.document, ext == "psd" && input.canSaveInPlace)
+            let input = try PSDReader.readForEditing(data, largeDocument: ext == "psb", labProfile: labProfile, labConversion: labConversion)
+            return (input.document, (ext == "psd" || ext == "psb") && input.canSaveInPlace)
         }
         return (try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion), false)
     }
@@ -280,7 +278,7 @@ public enum DocumentIO {
     }
 
     /// Writes a layered PSD, optionally in 16-bit RGB and with an embedded ICC profile.
-    /// Writes PSB when either dimension exceeds 30,000 pixels or the destination uses .psb.
+    /// Writes PSB only for a .psb destination. Larger canvases require that container.
     public static func writePSD(_ document: Document, flattened: PixelBuffer, options: ExportOptions, to url: URL) throws {
         guard options.scale == 1 else { throw IOError.writeFailed("PSD export requires actual size") }
         try PSDWriter.write(document, flattened: flattened, options: options, to: url)
@@ -337,7 +335,9 @@ public enum DocumentIO {
         guard options.embedColorProfile else { throw IOError.writeFailed("CMYK export requires its working profile") }
         switch format {
         case .chroma: try exportNative(document, options: options, to: url)
-        case .psd: try PSDWriter.writeCMYK(document, options: options, to: url)
+        case .psd, .psb:
+            try format.validateDestination(url, directWriteTo: format == .psd ? url : nil)
+            try PSDWriter.writeCMYK(document, options: options, to: url)
         case .tiff: try CMYKTIFF.write(document, options: options, url: url)
         case .jpeg: try CMYKJPEG.write(document, options: options, to: url)
         default: throw IOError.unsupportedFormat("native CMYK in this file format")
@@ -351,7 +351,8 @@ public enum DocumentIO {
         switch format {
         case .chroma:
             try exportNative(document, flattened: flattened, options: options, to: url)
-        case .psd:
+        case .psd, .psb:
+            try format.validateDestination(url, directWriteTo: format == .psd ? url : nil)
             try writePSD(document, flattened: flattened, options: options, to: url)
         default:
             try export(document: document, composite: BufferCompositeSource(flattened), format: format, options: options, to: url)
@@ -368,7 +369,8 @@ public enum DocumentIO {
         switch format {
         case .chroma:
             try exportNative(document, options: options, to: url)
-        case .psd:
+        case .psd, .psb:
+            try format.validateDestination(url, directWriteTo: format == .psd ? url : nil)
             try writePSD(document, composite: composite, options: options, to: url)
         default:
             try RasterIO.write(composite, profile: document.colorProfile, resolution: document.resolution,

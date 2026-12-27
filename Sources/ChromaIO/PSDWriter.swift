@@ -32,7 +32,7 @@ enum PSDWriter {
             let labLayer: PSDMergedChannels?
             if layout.lab != nil, !bounds.isEmpty, raster != nil || solid != nil || gradient != nil || pattern != nil {
                 let raster = self.raster, solid = self.solid
-                labLayer = try PSDMergedChannels(labLayer: bounds, layout: layout, large: large) { x, y in
+                labLayer = try PSDMergedChannels(labLayer: bounds, layout: layout, large: large, startingAt: file.offset()) { x, y in
                     if let raster { return LabFileSamples.straightPixel(raster, x: x, y: y) }
                     let point = IntPoint(x: x, y: y)
                     if let pattern { return RGBA(premultiplied: pattern.pixel(at: point)) }
@@ -82,6 +82,7 @@ enum PSDWriter {
                     }
                 } else {
                     length = 2
+                    try PSDSizeLimit.check(file.offset() + 2, large: large)
                     try file.write(contentsOf: Data(count: length))
                 }
                 try patch(length)
@@ -205,7 +206,8 @@ enum PSDWriter {
     private static func write(_ document: Document, options: ExportOptions, to url: URL,
                               composite: (PSDColorLayout, Bool, Bool) throws -> (Bool, (FileHandle) throws -> Void)) throws {
         let size = document.size
-        let large = size.width > 30_000 || size.height > 30_000 || url.pathExtension.lowercased() == "psb"
+        let large = url.pathExtension.lowercased() == "psb"
+        if !large, max(size.width, size.height) > 30_000 { throw PSDSizeLimit.dimensions }
         let lengthBytes = large ? 8 : 4
         guard document.colorMode.supportedDepths.contains(document.bitDepth) else {
             throw IOError.writeFailed("invalid channel depth for \(document.colorMode.displayName)")
@@ -234,7 +236,7 @@ enum PSDWriter {
         let (hasAlpha, writeComposite) = try composite(layout, large, !records.isEmpty)
         let channelCount = layout.colorCount + (hasAlpha ? 1 : 0)
 
-        try FileIO.atomically(to: url, format: .psd) { file in
+        try FileIO.atomically(to: url, format: large ? .psb : .psd) { file in
             var header = Data()
             header.appendTag("8BPS")
             header.appendBE(UInt16(large ? 2 : 1))
@@ -266,6 +268,7 @@ enum PSDWriter {
             }
             try PSDStructure.appendLength(emptyTree.count, large: large, to: &header)
             header.append(emptyTree)
+            try PSDSizeLimit.check(UInt64(header.count), large: large)
             try file.write(contentsOf: header)
 
             if !records.isEmpty {
@@ -281,14 +284,16 @@ enum PSDWriter {
                 if tagged { try PSDStructure.appendLength(0, large: large, to: &prelude) }
                 let layerStart = sectionStart + UInt64(prelude.count)
                 prelude.appendBE(hasAlpha ? -count : count)
-                try file.write(contentsOf: prelude)
-                let fieldsStart = try file.offset()
+                let fieldsStart = sectionStart + UInt64(prelude.count)
                 let fieldBytes = records.reduce(0) { $0 + $1.fields.count }
+                try PSDSizeLimit.check(fieldsStart + UInt64(fieldBytes + unicodePathNames.count + patternBlock.count), large: large)
+                try file.write(contentsOf: prelude)
                 try file.seek(toOffset: fieldsStart + UInt64(fieldBytes))
                 for i in records.indices { try records[i].writeChannels(to: file, layout: layout, large: large) }
                 let length = Int(try file.offset() - layerStart)
                 let padded = length + length % 2
                 let trailer = length % 2 + (tagged ? (4 - padded % 4) % 4 : 4)
+                try PSDSizeLimit.check(layerStart + UInt64(length + trailer + unicodePathNames.count + patternBlock.count), large: large)
                 try file.write(contentsOf: Data(count: trailer))
                 if !unicodePathNames.isEmpty { try file.write(contentsOf: unicodePathNames) }
                 if !patternBlock.isEmpty { try file.write(contentsOf: patternBlock) }
@@ -309,9 +314,7 @@ enum PSDWriter {
             }
 
             try writeComposite(file)
-            if !large, try file.offset() > 1 << 31 {
-                throw IOError.writeFailed("PSD exceeds 2 GiB. Save as PSB for larger files.")
-            }
+            try PSDSizeLimit.check(file.offset(), large: large)
         }
     }
 
