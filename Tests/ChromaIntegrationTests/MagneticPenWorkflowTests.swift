@@ -1,6 +1,7 @@
 import AppKit
 import ChromaCore
 import ChromaIO
+@testable import ChromaTestSupport
 import ChromaTools
 import Foundation
 import Synchronization

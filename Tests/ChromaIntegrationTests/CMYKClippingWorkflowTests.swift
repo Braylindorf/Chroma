@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+@testable import ChromaTestSupport
 import SwiftUI
 @testable import ChromaUI
 import Testing

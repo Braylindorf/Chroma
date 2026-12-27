@@ -1,6 +1,7 @@
 import AppKit
 import ChromaCore
 import ChromaRender
+@testable import ChromaTestSupport
 @testable import ChromaUI
 import SwiftUI
 import Synchronization

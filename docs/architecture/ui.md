@@ -602,7 +602,7 @@ The app delegate gives `AppModel.shared` the stored `GeneralPreferences` and app
 `AppModel` without a delegate keeps them in memory. `CHROMA_APPEARANCE`, then the launch argument `-ChromaAppearance`,
 win over the saved appearance; the Settings control is then disabled and says why.
 
-Tests must not write the real defaults: use `TestDefaults.make(_:)` in `Tests/ChromaIntegrationTests`.
+Tests must not write the real defaults: use `TestDefaults.make(_:)` in `Tests/ChromaTestSupport`.
 
 The ruler unit does not affect pointer coordinates in the Info panel (`Panels/ViewPanels.swift`) or the
 status bar (`Workspace/StatusBar.swift`). Both use document pixels. The Ruler's options-bar readout

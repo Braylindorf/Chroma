@@ -2,6 +2,7 @@ import AppKit
 import ChromaCore
 import ChromaIO
 @testable import ChromaRender
+@testable import ChromaTestSupport
 @testable import ChromaUI
 import Foundation
 import MetalKit

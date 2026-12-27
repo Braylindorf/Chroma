@@ -1,4 +1,5 @@
 import AppKit
+@testable import ChromaTestSupport
 import Foundation
 import ChromaCore
 import ChromaRender

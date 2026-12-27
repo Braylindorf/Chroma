@@ -1,6 +1,7 @@
 import AppKit
 import ChromaCore
 import ChromaIO
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import Foundation
@@ -186,9 +187,4 @@ import Testing
         #expect(restored.workingProfile == gray)
         #expect(session(restored.workingProfile).document.colorProfile == gray)
     }
-}
-
-
-@MainActor func waitForDocumentConversion(_ session: EditorSession) async throws {
-    try #require(await eventually { !session.isConvertingMode })
 }

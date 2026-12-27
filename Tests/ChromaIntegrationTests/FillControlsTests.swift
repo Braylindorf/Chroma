@@ -1,4 +1,5 @@
 import ChromaCore
+@testable import ChromaTestSupport
 import Foundation
 @testable import ChromaUI
 import SwiftUI

@@ -1,4 +1,5 @@
 import AppKit
+@testable import ChromaTestSupport
 import Testing
 
 @MainActor

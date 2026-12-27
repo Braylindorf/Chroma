@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import Foundation
@@ -669,7 +670,7 @@ import Testing
         #expect(p.typeWithoutLeaving("20", into: "Artboard X"))
         for key in [HostedPanel.Key.upArrow, .upArrow, .upArrow, .downArrow] { p.panel.key(key) }
         if switches { p.session.selectLayer(ids[1]) }
-        #expect(await ChromaIntegrationTests.eventually(step: p.panel.settle) { !p.steps.isEmpty })
+        #expect(await ChromaTestSupport.eventually(step: p.panel.settle) { !p.steps.isEmpty })
         try await Task.sleep(for: .milliseconds(700))   // Past the moment the keys are recorded.
         p.panel.settle()
         #expect(p.steps == ["Move Artboard"] && p.board(ids[0])?.rect.x == 22 && offset(ids[3], p)?.x == 22, "\(p.steps)")

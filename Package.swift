@@ -17,6 +17,11 @@ let engine: [SwiftSetting] = strict + (Context.environment["CHROMA_FAST_TESTS"] 
     .unsafeFlags(["-O", "-assert-config", "Debug"], .when(configuration: .debug)),
 ] : [])
 
+let integration: [Target.Dependency] = [
+    "ChromaCore", "ChromaRender", "ChromaTools", "ChromaIO", "ChromaUI",
+    .product(name: "PrismColorCatalog", package: "PrismColor"),
+]
+
 let package = Package(
     name: "Chroma",
     platforms: [.macOS(.v26)],
@@ -69,11 +74,10 @@ let package = Package(
         .testTarget(name: "ChromaIOTests", dependencies: [
             "ChromaCore", "ChromaIO", .product(name: "PrismColorCatalog", package: "PrismColor"),
         ], resources: [.copy("Fixtures")]),
+        // Helpers the integration tests share. It holds no tests: they would run again in every target that links it.
+        .target(name: "ChromaTestSupport", dependencies: integration, path: "Tests/ChromaTestSupport"),
         // End-to-end: drives EditorSession with the real tools, engines and file formats.
-        .testTarget(name: "ChromaIntegrationTests",
-                    dependencies: [
-                        "ChromaCore", "ChromaRender", "ChromaTools", "ChromaIO", "ChromaUI",
-                        .product(name: "PrismColorCatalog", package: "PrismColor"),
-                    ], resources: [.copy("Fixtures")]),
+        .testTarget(name: "ChromaIntegrationTests", dependencies: integration + ["ChromaTestSupport"],
+                    resources: [.copy("Fixtures")]),
     ]
 )

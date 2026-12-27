@@ -1,6 +1,7 @@
 import AppKit
 @testable import ChromaCore
 import ChromaIO
+@testable import ChromaTestSupport
 import Foundation
 @testable import ChromaUI
 import Testing

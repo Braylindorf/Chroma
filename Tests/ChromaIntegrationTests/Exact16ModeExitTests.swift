@@ -1,4 +1,5 @@
 import ChromaCore
+@testable import ChromaTestSupport
 import PrismColorApple
 @testable import ChromaUI
 import Testing
