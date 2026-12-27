@@ -315,9 +315,14 @@ Save As because the editable filter writes device RGB and cannot preserve the or
 Levels and Curves map the Gray record to one shared transfer and write it in channel one. A lone master is
 also readable. Conflicting Gray transfers, edited Lab channels and extra nonidentity channels require
 Save As. The RGB adjustment model cannot apply them faithfully. The writer and save warning both
-check the destination color mode. Levels writes zeros for reserved sets 28 and 29 and skips them
-on import. A 292-byte Lab Levels block with identity placeholders in both reserved sets can carry
-Chroma RGB edits. Import retains those values and protects the source with Save As.
+check the destination color mode.
+
+Levels writes 62 sets in a 632-byte block with identity placeholders in reserved sets 28 and 29,
+a version 3 `Lvls` extension and two padding bytes. The reader accepts arbitrary reserved values
+and a shortened `ls` signature that counts an absent final set. A 292-byte block with identity
+placeholders can carry Chroma RGB edits in Gray or Lab. When the document's channels cannot
+represent these edits, the reader keeps all four transfers and requires Save As. An unreadable
+extension also requires Save As and leaves the first four valid transfers editable.
 
 The declared lengths of Exposure (16 bytes), Color Balance (20 bytes), Vibrance, Black & White and
 modern Brightness/Contrast include the padding to a multiple of four bytes. The reader also accepts

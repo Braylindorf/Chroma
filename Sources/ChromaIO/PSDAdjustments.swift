@@ -38,23 +38,12 @@ enum PSDAdjustments {
         case "levl":
             guard try data.u16() == 2 else { return nil }
             let records = try (0..<4).map { _ in try level(&data) }
-            for _ in 4..<27 where try !level(&data).isIdentity { return nil }
-            // Sets 28 and 29 are reserved. Their values do not have to be valid channels.
-            var reserved = try data.section(20)
-            // The short Lab layout with two identity placeholders is also used for RGB
-            // edits in Chroma files. Recover those values without allowing replacement.
-            let legacyLab = context.mode == .lab && data.remaining == 0
-                && (try? level(&reserved)) == LevelsChannel() && (try? level(&reserved)) == LevelsChannel()
-            if data.remaining >= 8 {
-                guard try data.tag() == "Lvls", try data.u16() == 3 else { return nil }
-                let count = try data.u16()
-                guard count >= 29, count - 29 <= data.remaining / 10 else { return nil }
-                for _ in 29..<count where try !level(&data).isIdentity { return nil }
-            }
-            guard try readPadding(&data),
-                  let channels = modelChannels(records, mode: legacyLab ? .rgb : context.mode,
-                                               identity: LevelsChannel()) else { return nil }
-            if legacyLab && records.contains(where: { !$0.isIdentity }) { onLoss() }
+            // A damaged or unfamiliar extension must not hide the four readable transfers.
+            let tail = (try? levelsTail(&data)) ?? .unsupported
+            let mapped = modelChannels(records, mode: context.mode, identity: LevelsChannel())
+            guard mapped != nil || tail != .standard else { return nil }
+            if tail == .unsupported || mapped == nil { onLoss() }
+            let channels = mapped ?? records
             var p = LevelsParams()
             (p.rgb, p.red, p.green, p.blue) = (channels[0], channels[1], channels[2], channels[3])
             adjustment = .levels(p)
@@ -246,7 +235,14 @@ enum PSDAdjustments {
             key = "levl"
             body.appendBE(UInt16(2))
             guard let channels = fileChannels([p.rgb, p.red, p.green, p.blue], mode: mode, identity: LevelsChannel()) else { return [] }
-            for c in channels + Array(repeating: LevelsChannel(), count: 23) {
+            // 29 base sets and 33 extended sets. Even reserved slots carry identity placeholders.
+            for index in 0..<62 {
+                if index == 29 {
+                    body.appendTag("Lvls")
+                    body.appendBE(UInt16(3))
+                    body.appendBE(UInt16(62))
+                }
+                let c = index < channels.count ? channels[index] : LevelsChannel()
                 guard (0.01...9.99).contains(c.gamma) else { return [] }
                 for v in [c.inputBlack, c.inputWhite, c.outputBlack, c.outputWhite] {
                     guard (0...1).contains(v) else { return [] }
@@ -254,7 +250,7 @@ enum PSDAdjustments {
                 }
                 body.appendBE(UInt16(clamp(integer(c.gamma * 100), 1, 999)))
             }
-            body.append(Data(count: 20)) // Reserved sets 28 and 29.
+            body.appendBE(UInt16(0)) // Align the 630-byte body within the tagged block.
         case .curves(let p):
             key = "curv"
             body.append(0)
@@ -399,6 +395,32 @@ enum PSDAdjustments {
             points.append(CurvePoint(Float(x) / 255, Float(y) / 255))
         }
         return points
+    }
+
+    private enum LevelsTail { case standard, legacy, unsupported }
+
+    private static func levelsTail(_ data: inout ByteReader) throws -> LevelsTail {
+        for _ in 4..<27 where try !level(&data).isIdentity { return .unsupported }
+        // Reserved sets 28 and 29 can hold arbitrary bytes. Two identity placeholders
+        // without an extension also identify the short layout used for Chroma RGB edits.
+        var reserved = try data.section(20)
+        if data.remaining == 0, (try? level(&reserved)) == LevelsChannel(),
+           (try? level(&reserved)) == LevelsChannel() { return .legacy }
+        if data.remaining >= 4 {
+            let count: Int
+            switch try data.tag() {
+            case "Lvls":
+                guard try data.u16() == 3 else { return .unsupported }
+                count = try data.u16()
+            case "ls\0\u{3}":
+                // The shortened signature includes the version and counts an absent final set.
+                count = try data.u16() - 1
+            default: return .unsupported
+            }
+            guard count >= 29, count - 29 <= data.remaining / 10 else { return .unsupported }
+            for _ in 29..<count where try !level(&data).isIdentity { return .unsupported }
+        }
+        return try readPadding(&data) ? .standard : .unsupported
     }
 
     private static func level(_ data: inout ByteReader) throws -> LevelsChannel {

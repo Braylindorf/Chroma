@@ -8,11 +8,18 @@ import Testing
     /// One adjustment with an independent, following lock block. No pixel channels on the layer.
     private func open(_ key: String, _ body: Data, mode: UInt16 = 3, depth: UInt16 = 8) throws
         -> (adjustment: Adjustment?, canSave: Bool) {
+        try open([(key, body)], mode: mode, depth: depth)
+    }
+
+    private func open(_ blocks: [(String, Data)], mode: UInt16, depth: UInt16) throws
+        -> (adjustment: Adjustment?, canSave: Bool) {
         var extra = Data(count: 12)
-        extra.append(contentsOf: "8BIM\(key)".utf8)
-        extra.appendBE(UInt32(body.count))
-        extra.append(body)
-        if !body.count.isMultiple(of: 2) { extra.append(0) }
+        for (key, body) in blocks {
+            extra.append(contentsOf: "8BIM\(key)".utf8)
+            extra.appendBE(UInt32(body.count))
+            extra.append(body)
+            if !body.count.isMultiple(of: 2) { extra.append(0) }
+        }
         extra.append(contentsOf: "8BIMlspf".utf8)
         extra.append(contentsOf: [0, 0, 0, 4, 0, 0, 0, 2])
         var layers = Data([0, 1]) + Data(count: 18)
@@ -65,7 +72,7 @@ import Testing
     }
 
     @Test func adjustmentPadding() throws {
-        func check(_ key: String, _ adjustment: Adjustment, _ short: Data, length: Int) throws {
+        for (key, adjustment, short, length) in shortRecords {
             let full = short + Data(count: length - short.count)
             for body in [short, full] {
                 let input = try open(key, body)
@@ -74,14 +81,15 @@ import Testing
             }
             try checkWrite(adjustment, key, full)
         }
+    }
 
+    private var shortRecords: [(String, Adjustment, Data, Int)] {
         var exposure = ExposureParams()
         exposure.exposure = 0.25
-        try check("expA", .exposure(exposure), Data([0, 1, 62, 128, 0, 0, 0, 0, 0, 0, 63, 128, 0, 0]), length: 16)
+        let exp = Data([0, 1, 62, 128, 0, 0, 0, 0, 0, 0, 63, 128, 0, 0])
         var balance = ColorBalanceParams()
         balance.midtones = SIMD3(-4, 12, -10)
         let colors = Data(count: 6) + Data([255, 252, 0, 12, 255, 246]) + Data(count: 6) + Data([1])
-        try check("blnc", .colorBalance(balance), colors, length: 20)
 
         let header = Data([0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) + Data("null".utf8)
         var vibrance = VibranceParams()
@@ -91,7 +99,6 @@ import Testing
         vivid.append(contentsOf: [0, 0, 0, 43, 0, 0, 0, 0])
         vivid.append(contentsOf: "Strtlong".utf8)
         vivid.append(contentsOf: [255, 255, 255, 239])
-        try check("vibA", .vibrance(vibrance), vivid, length: 60)
 
         var mono = BlackWhiteParams()
         mono.tint = .white
@@ -115,7 +122,8 @@ import Testing
             tinted.append(contentsOf: key.utf8)
             tinted.appendBE(Double(255).bitPattern)
         }
-        try check("blwh", .blackAndWhite(mono), tinted, length: 244)
+        return [("expA", .exposure(exposure), exp, 16), ("blnc", .colorBalance(balance), colors, 20),
+                ("vibA", .vibrance(vibrance), vivid, 60), ("blwh", .blackAndWhite(mono), tinted, 244)]
     }
 
     @Test func photoFilterLength() throws {
@@ -226,6 +234,105 @@ import Testing
         #expect(try !open("phfl", warm.prefix(16)).canSave)
     }
 
+    private let neutralSet = Data([0, 0, 0, 255, 0, 0, 0, 255, 0, 100])
+    private let editedSet = Data([0, 0, 0, 255, 0, 0, 0, 120, 0, 100])
+
+    private func levelsRecord(_ channels: [Data], extended: Bool = false) -> Data {
+        var body = Data([0, 2])
+        for i in 0..<29 { body.append(i < channels.count ? channels[i] : neutralSet) }
+        if extended {
+            body.append(contentsOf: "Lvls".utf8)
+            body.append(contentsOf: [0, 3, 0, 62])
+            for _ in 29..<62 { body.append(neutralSet) }
+            body.append(contentsOf: [0, 0])
+        }
+        return body
+    }
+
+    /// Fixed records for every kind the legacy writer could store as a layer.
+    @Test(arguments: [UInt16(1), 3, 9], [UInt16(8), 16])
+    func legacyAdjustmentLayers(mode: UInt16, depth: UInt16) throws {
+        var kinds = Set<AdjustmentKind>()
+        func check(_ expected: Adjustment, _ blocks: [(String, Data)]) throws {
+            kinds.insert(expected.kind)
+            let input = try open(blocks, mode: mode, depth: depth)
+            #expect(input.adjustment == expected, "Legacy \(expected.kind) in mode \(mode) at \(depth) bits")
+        }
+        for (key, adjustment, short, _) in shortRecords { try check(adjustment, [(key, short)]) }
+        let brightness = PSDDescriptor(type: "null", entries: [
+            ("Vrsn", .number(1)), ("Brgh", .number(20)), ("Cntr", .number(-10)), ("means", .number(127)),
+            ("Lab ", .boolean(false)), ("useLegacy", .boolean(false)), ("Auto", .boolean(false))
+        ]).versionedBytes()
+        try check(.brightnessContrast(.init(brightness: 20, contrast: -10)),
+                  [("brit", Data([0, 0, 0, 0, 0, 127, 0, 0])), ("CgEd", brightness + Data(count: (4 - brightness.count % 4) % 4))])
+        var levels = LevelsParams()
+        levels.rgb.outputWhite = 120.0 / 255
+        levels.green = levels.rgb
+        try check(.levels(levels), [("levl", levelsRecord([editedSet, neutralSet, editedSet]))])
+        var curves = Data([0, 0, 1, 0, 15])
+        for _ in 0..<4 { curves.append(contentsOf: [0, 2, 0, 0, 0, 0, 0, 255, 0, 255]) }
+        try check(.curves(.init()), [("curv", curves)])
+        var hue = Data()
+        for word: UInt16 in [2, 0, 0, 25, 0, 0, 0, 0] { hue.appendBE(word) }
+        for start: UInt16 in [315, 15, 75, 135, 195, 255] {
+            for step: UInt16 in [0, 30, 60, 90] { hue.appendBE((start + step) % 360) }
+            hue.append(Data(count: 6))
+        }
+        try check(.hueSaturation(.init()), [("hue2", hue)])
+        var filter = PhotoFilterParams()
+        filter.color = .white
+        try check(.photoFilter(filter), [("phfl", Data([0, 2, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 25, 1]))])
+        var mixer = ChannelMixerParams()
+        mixer.monochrome = true
+        try check(.channelMixer(mixer), [("mixr", Data([0, 1, 0, 1, 0, 100]) + Data(count: 18))])
+        try check(.selectiveColor(.init()), [("selc", Data([0, 1]) + Data(count: 82))])
+        try check(.invert, [("nvrt", Data())])
+        try check(.posterize(levels: 4), [("post", Data([0, 4, 0, 0]))])
+        try check(.threshold(level: 128.0 / 255), [("thrs", Data([0, 128, 0, 0]))])
+        var gradient = Data([0, 1, 0, 0])
+        gradient.appendUnicode("Black, White\0")
+        for word: UInt16 in [2, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 4096, 0, 50, 0, 65535, 65535, 65535, 0,
+                             2, 0, 0, 0, 50, 100, 0, 4096, 0, 50, 100, 2, 4096, 32] { gradient.appendBE(word) }
+        gradient.append(Data(count: 32))
+        try check(.gradientMap(.init()), [("grdm", gradient)])
+        #expect(kinds == Set(AdjustmentKind.allCases.filter(\.supportsLayer)))
+    }
+
+    @Test func levelsExtensions() throws {
+        let base = levelsRecord([editedSet])
+        let short = Data([0x6c, 0x73, 0, 3, 0, 33]) + neutralSet + neutralSet + neutralSet
+        let normal = Data("Lvls".utf8) + Data([0, 3, 0, 33]) + neutralSet + neutralSet + neutralSet + neutralSet
+        var p = LevelsParams()
+        p.rgb.outputWhite = 120.0 / 255
+        for tail in [short, normal] {
+            let input = try open("levl", base + tail)
+            #expect(input.adjustment == .levels(p))
+            #expect(input.canSave)
+        }
+        let unknown = base + Data("????".utf8) + Data(count: 4)
+        let extraEdit = base + normal.dropLast(10) + editedSet
+        for bytes in [base.prefix(42), base.prefix(43), base + short.dropLast(10), base + normal.dropLast(10),
+                      unknown, extraEdit, levelsRecord([editedSet, neutralSet, neutralSet, neutralSet, editedSet])] {
+            let input = try open("levl", bytes)
+            #expect(input.adjustment == .levels(p))
+            #expect(!input.canSave)
+        }
+        #expect(try !open("levl", base.prefix(41)).canSave)
+    }
+
+    @Test func legacyGrayLevels() throws {
+        var p = LevelsParams()
+        p.rgb.outputWhite = 120.0 / 255
+        let single = try open("levl", levelsRecord([neutralSet, editedSet]), mode: 1)
+        #expect(single.adjustment == .levels(p))
+        #expect(single.canSave)
+        p.red = p.rgb
+        let mixed = try open("levl", levelsRecord([editedSet, editedSet]), mode: 1)
+        #expect(mixed.adjustment == .levels(p))
+        #expect(!mixed.canSave)
+        try checkLoss(.levels(p), modes: [.grayscale])
+    }
+
     @Test func levelsChannels() throws {
         let neutral = Data([0, 0, 0, 255, 0, 0, 0, 255, 0, 100])
         let edit = Data([0, 0, 0, 255, 0, 0, 0, 120, 0, 100])
@@ -245,11 +352,14 @@ import Testing
             let pixel = AdjustmentMath.apply(try #require(input.adjustment), to: SIMD4(repeating: 1))
             #expect(pixel.x == pixel.y && pixel.y == pixel.z && abs(pixel.x - 120.0 / 255) < 0.001)
         }
-        try checkWrite(.levels(p), "levl", gray, mode: .grayscale)
+        let fullGray = levelsRecord([neutral, edit], extended: true)
+        #expect(fullGray.count == 632)
+        #expect(try open("levl", fullGray, mode: 1).canSave)
+        try checkWrite(.levels(p), "levl", fullGray, mode: .grayscale)
         p.red = p.rgb
         let both = levels([edit, edit])
         #expect(try open("levl", both).adjustment == .levels(p))
-        try checkWrite(.levels(p), "levl", both)
+        try checkWrite(.levels(p), "levl", levelsRecord([edit, edit], extended: true))
         #expect(try !open("levl", both, mode: 1).canSave)
         #expect(try !open("levl", levels([neutral, neutral, neutral, neutral, edit])).canSave)
         for bytes in [gray, both, levels([edit]), levels([neutral, neutral, edit])] {
@@ -279,7 +389,7 @@ import Testing
         }
         #expect(try !open("levl", prefix + Data(count: 19)).canSave)
         #expect(try !open("levl", prefix.dropLast(10) + Data(count: 30)).canSave)
-        try checkWrite(.levels(p), "levl", prefix + Data(count: 20))
+        try checkWrite(.levels(p), "levl", levelsRecord([prefix[2..<12]], extended: true))
     }
 
     @Test func legacyLabLevels() throws {
