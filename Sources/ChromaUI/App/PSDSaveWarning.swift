@@ -97,6 +97,9 @@ struct PSDSaveWarning {
         if losses.contains(.earlierFormulas) {
             sentences.append("Adjustment layers that use an earlier formula will look different, because \(format) can't store that setting.")
         }
+        if losses.contains(.translucentFills) {
+            sentences.append("Effects on translucent solid colors may look different, because \(format) stores the transparency as Opacity.")
+        }
         if canSaveNative { sentences.append("A Chroma document keeps them all.") }
         return sentences.joined(separator: " ")
     }

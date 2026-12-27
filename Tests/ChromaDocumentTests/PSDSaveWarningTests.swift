@@ -664,6 +664,9 @@ import Testing
             == "Vector and pixel masks on the same layer will merge into one pixel mask. "
              + "Some disabled pixel masks will be replaced by rasterized vector masks. "
              + "Some vector masks will be left out entirely. A Chroma document keeps them all.")
+        #expect(PSDSaveWarning.explanation(of: [.translucentFills], format: "PSB")
+            == "Effects on translucent solid colors may look different, because PSB stores the transparency as Opacity. "
+             + "A Chroma document keeps them all.")
         #expect(PSDSaveWarning.explanation(of: [.layers])
             == "A Bitmap PSD holds one image, so layers, masks, and effects will be merged. A Chroma document keeps them all.")
     }

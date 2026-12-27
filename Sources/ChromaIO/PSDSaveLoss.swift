@@ -26,6 +26,8 @@ public enum PSDSaveLoss: Hashable, Sendable {
     case adjustment(AdjustmentKind)
     /// An adjustment uses an earlier formula, which the format can't state.
     case earlierFormulas
+    /// A solid color's transparency becomes Opacity, and effects that depend on it are drawn as on an opaque shape.
+    case translucentFills
     /// Document paths too far from the canvas for the format, by name. `writePSD` refuses them until
     /// `withoutDistantPSDPaths` takes them out.
     case omittedPaths([String])
@@ -58,6 +60,7 @@ public extension DocumentIO {
             switch layer.content {
             case .text: add(.text)
             case .shape: add(.shapes)
+            case .solidColor(let color) where color.a > 0 && color.a < 1 && layer.style?.followsShapeOpacity == true: add(.translucentFills)
             case .patternFill(let fill):
                 keepsPattern = PSDPatterns.Writer.keepsEditable(fill, mode: document.colorMode)
                 if !keepsPattern { add(.patternFills) }

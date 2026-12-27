@@ -174,6 +174,65 @@ import Testing
     }
 
     /// Where the two orders give the same picture, effects take the shorter one.
+    /// PSD stores a solid color's transparency as Opacity. `followsShapeOpacity` names the effects that look different for it.
+    @Test func transparencyAndOpacityDifferForEffectsThatFollowTheShape() {
+        let compositor = Compositor(), size = IntSize(width: 32, height: 16), id = LayerID(patternSeed: 1)
+        var styles: [(String, LayerStyle)] = []
+        func add(_ name: String, _ edit: (inout LayerStyle) -> Void) {
+            var style = LayerStyle()
+            edit(&style)
+            styles.append((name, style))
+        }
+        for opacity in [Float(1), 0] {
+            add("shadow") { $0.dropShadow = DropShadowEffect(); $0.dropShadow?.opacity = opacity }
+            add("inner shadow") { $0.innerShadow = InnerShadowEffect(); $0.innerShadow?.opacity = opacity }
+            add("satin") { $0.satin = SatinEffect(); $0.satin?.opacity = opacity }
+            for technique in GlowTechnique.allCases {
+                add("glow \(technique)") { $0.outerGlow = OuterGlowEffect(); $0.outerGlow?.technique = technique; $0.outerGlow?.opacity = opacity }
+                for source in GlowSource.allCases {
+                    add("inner glow \(technique), \(source)") {
+                        var glow = InnerGlowEffect()
+                        (glow.technique, glow.source, glow.opacity) = (technique, source, opacity)
+                        $0.innerGlow = glow
+                    }
+                }
+            }
+            for position in StrokeAlignment.allCases {
+                add("stroke \(position)") { $0.stroke = StrokeEffect(); $0.stroke?.position = position; $0.stroke?.opacity = opacity }
+            }
+            for bevel in BevelStyle.allCases {
+                for technique in BevelTechnique.allCases {
+                    add("\(bevel), \(technique)") {
+                        var effect = BevelEmbossEffect()
+                        (effect.style, effect.technique, effect.highlightOpacity, effect.shadowOpacity) = (bevel, technique, opacity, opacity)
+                        $0.bevelEmboss = effect
+                    }
+                }
+            }
+            for mode in [BlendMode.normal, .multiply, .dissolve] {
+                for overlay in Overlay.allCases { styles.append(("\(overlay), \(mode)", style(overlay, mode, opacity * 0.6))) }
+            }
+        }
+        for (name, style) in styles {
+            var difference: Float = 0
+            for isMasked in [false, true] {
+                func image(_ alpha: Float, _ opacity: Float) -> PixelBuffer {
+                    var layer = Layer(name: "Color", content: .solidColor(RGBA(r: 0.7, g: 0.6, b: 0.8, a: alpha)))
+                    (layer.id, layer.opacity, layer.style) = (id, opacity, style)
+                    if isMasked {
+                        var mask = LayerMask(size: size)
+                        for y in 0..<size.height { for x in 0..<16 { mask.buffer[x, y] = 255 } }
+                        layer.mask = mask
+                    }
+                    return compositor.flatten(Document(size: size, layers: [Layer(name: "Ground", content: .solidColor(Self.ground)), layer]))
+                }
+                let color = image(0.5, 1), moved = image(1, 0.5)
+                for y in 0..<size.height { for x in 0..<size.width { difference = max(difference, simd_reduce_max(simd_abs(color.pixel(x, y) - moved.pixel(x, y)))) } }
+            }
+            #expect(style.followsShapeOpacity == (difference > 1 / 255), "\(name): \(difference * 255) codes")
+        }
+    }
+
     @Test func dissolveAndNormalKeepTheAppearanceTogether() {
         var top = layer()
         for overlay in Overlay.allCases {

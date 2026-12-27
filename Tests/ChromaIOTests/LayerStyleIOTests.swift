@@ -317,6 +317,49 @@ func configuredStyle() -> LayerStyle {
     }
 }
 
+@Test(arguments: ["psd", "psb"], [PixelFormat.rgba8, .rgba16u, .rgba32f])
+func aTranslucentSolidColorKeepsItsPictureInPSD(_ type: String, _ format: PixelFormat) throws {
+    var pattern = PatternOverlayEffect(pattern: Pattern(name: "Teal", width: 1, height: 1, rgba8: Data([51, 153, 128, 255])))
+    pattern.opacity = 0.7
+    var clip = Layer(name: "Clip", content: .solidColor(RGBA(r: 0.9, g: 0.1, b: 0.4)))
+    (clip.isClippingMask, clip.opacity) = (true, 0.6)
+    let ground = Layer(name: "Ground", content: .solidColor(RGBA(r: 0.2, g: 0.3, b: 0.1)))
+    var background = Layer.pixels("Background", buffer: PixelBuffer(width: 2, height: 2, fill: RGBA(r: 0.7, g: 0.5, b: 0.9)), format: format)
+    background.locks = .position
+    // One document holds a combination per group, so that a file covers many of them.
+    for mode in [BlendMode.normal, .multiply, .linearDodge] {
+        for effect in [nil, BlendMode.normal, .screen] {
+            for knockout in [LayerKnockout.none, .shallow, .deep] {
+                for clipped in [false, true] {
+                    for settings in [(true, false), (false, false), (true, true), (false, true)] {
+                        for fill in [Float(1), 0.4, 0] {
+                            var layer = Layer(name: "Color", content: .solidColor(RGBA(r: 0.4, g: 0.5, b: 0.6, a: 0.5)))
+                            (layer.blendMode, layer.fillOpacity, layer.opacity, layer.knockout) = (mode, fill, 0.8, knockout)
+                            (layer.blendsClippedLayersAsGroup, layer.blendsInteriorEffectsAsGroup) = settings
+                            if let effect {
+                                pattern.blendMode = effect
+                                layer.style = LayerStyle()
+                                layer.style?.patternOverlay = pattern
+                            }
+                            let document = Document(size: IntSize(width: 2, height: 2), pixelFormat: format,
+                                                    layers: [background, ground, layer] + (clipped ? [clip] : []))
+                            #expect(DocumentIO.psdSaveLosses(in: document).isEmpty)
+                            try withIOTestDirectory { directory in
+                                let url = directory.appendingPathComponent("color.\(type)")
+                                try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+                                let before = CPUComposite(document).pixel(at: .zero)
+                                let after = CPUComposite(try DocumentIO.read(from: url)).pixel(at: .zero)
+                                #expect(simd_reduce_max(simd_abs(before - after)) < 2 / 255,
+                                        "\(mode), \(String(describing: effect)), \(knockout), clipped \(clipped), \(settings), Fill \(fill): \(before), \(after)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Without its declaration, a stroke would have another shape, however the layer blends.
 @Test(arguments: [BlendMode.normal, .multiply, .screen])
 func aStrokeNeedsItsDrawingFeature(_ mode: BlendMode) throws {

@@ -268,6 +268,15 @@ public struct LayerStyle: Codable, Sendable, Equatable {
             || innerGlow?.isEnabled == true)
     }
 
+    /// Whether an effect is drawn whose look depends on how opaque the layer's shape is, and not only on where the shape is.
+    package var followsShapeOpacity: Bool {
+        func shows(_ isOn: Bool?, _ opacity: Float?) -> Bool { isOn == true && (opacity ?? 0) > 0 }
+        return isEnabled && (shows(dropShadow?.isEnabled, dropShadow?.opacity) || shows(innerShadow?.isEnabled, innerShadow?.opacity)
+            || shows(outerGlow?.isEnabled, outerGlow?.opacity) || shows(innerGlow?.isEnabled, innerGlow?.opacity)
+            || shows(satin?.isEnabled, satin?.opacity) || shows(stroke?.isEnabled, stroke?.opacity)
+            || shows(drawsBevel, bevelEmboss.map { max($0.highlightOpacity, $0.shadowOpacity) }))
+    }
+
     /// Whether an effect inside the layer's shape has a blend mode, so that it looks different on a faded content.
     package var blendsInside: Bool {
         guard isEnabled else { return false }

@@ -46,6 +46,27 @@ import Testing
         #expect(DocumentIO.psdSaveLosses(in: document(layers)).isEmpty)
     }
 
+    @Test func effectsThatFollowATranslucentColorAreListed() {
+        var styles = [LayerStyle](repeating: LayerStyle(), count: 8)
+        styles[0].colorOverlay = ColorOverlayEffect()
+        styles[1].bevelEmboss = BevelEmbossEffect()
+        styles[2].dropShadow = DropShadowEffect()
+        styles[3].innerShadow = InnerShadowEffect()
+        styles[4].outerGlow = OuterGlowEffect()
+        styles[5].innerGlow = InnerGlowEffect()
+        styles[6].satin = SatinEffect()
+        styles[7].stroke = StrokeEffect()
+        for (index, style) in styles.enumerated() {
+            for (alpha, isOn) in [(Float(0), true), (0.5, true), (1, true), (0.5, false)] {
+                var layer = Layer(name: "Color", content: .solidColor(RGBA(r: 1, g: 0, b: 0, a: alpha)))
+                layer.style = style
+                layer.style?.isEnabled = isOn
+                let loses = index > 0 && alpha == 0.5 && isOn
+                #expect(DocumentIO.psdSaveLosses(in: document([layer, layer])) == (loses ? [.translucentFills] : []), "\(index), \(alpha), \(isOn)")
+            }
+        }
+    }
+
     @Test func textShapesAndUnsupportedAdjustmentsAreListedOnce() {
         var long = CurvesParams()
         long.red = (0..<20).map { CurvePoint(Float($0) / 19, Float($0) / 19) }

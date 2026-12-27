@@ -409,7 +409,6 @@ enum PSDWriter {
                 var solid: RGBA?
                 var gradient: GradientFillSampler?
                 var pattern: PatternFillSampler?
-                var fillOpacity = layer.fillOpacity
                 let raster = layer.raster
                 if let inks = layer.inkRaster {
                     bounds = inks.losslessBounds() ?? IntRect(origin: inks.offset, size: .zero)
@@ -418,10 +417,8 @@ enum PSDWriter {
                 } else if case .solidColor(let color) = layer.content {
                     bounds = fillBounds()
                     solid = color
-                    // The descriptor has no transparency. Fill holds it unless Fill changes the color there.
-                    if layer.blendMode.fillNeutral != nil || layer.activeKnockout != .none,
-                       layer.style?.drawsEffects != true || layer.drawsEffectsOnComposite() { layer.opacity *= color.a }
-                    else { fillOpacity *= color.a }
+                    // The descriptor has no transparency. Opacity weights overlays, clipped layers and knockouts with it too.
+                    layer.opacity *= color.a
                 } else if case .gradientFill(let fill) = layer.content {
                     bounds = fillBounds()
                     gradient = fill.sampler(in: canvas, for: original)
@@ -433,7 +430,7 @@ enum PSDWriter {
                 }
                 if !bounds.isEmpty { try checkRaster(bounds.size, layout: layout, name: "“\(layer.name)”") }
                 records.append(try record(layer, number: numbers[original.id], bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
-                                          layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
+                                          layout: layout, large: large, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
         }
     }
@@ -464,7 +461,7 @@ enum PSDWriter {
     }
 
     private static func record(_ layer: Layer, number: UInt32? = nil, bounds: IntRect = .zero, raster: RasterContent? = nil,
-                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
+                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0,
                                blocks: [(String, Data)] = [], stylePattern: [PSDEffects.Entry]? = nil) throws -> Record {
         var channels = layout.layerChannels
         var maskData = Data()
@@ -501,7 +498,7 @@ enum PSDWriter {
             data.appendBE(number)
             try PSDStructure.appendTaggedBlock("lyid", data, to: &extra)
         }
-        let fill = PSDStructure.alphaByte(fillOpacity ?? layer.fillOpacity)
+        let fill = PSDStructure.alphaByte(layer.fillOpacity)
         if fill != 255 {
             try PSDStructure.appendTaggedBlock("iOpa", Data([fill, 0, 0, 0]), to: &extra)
         }
