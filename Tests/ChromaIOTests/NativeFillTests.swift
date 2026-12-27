@@ -7,10 +7,12 @@ import Testing
 /// Fill in `.chroma` for the layers where it isn't plain opacity.
 @Suite struct NativeFillTests {
     /// The same file as a writer without the `content-fill` declaration stores it.
-    private static func undeclared(_ file: Data) throws -> Data {
+    private static func undeclared(_ file: Data) throws -> Data { try undeclared(file, "content-fill") }
+
+    private static func undeclared(_ file: Data, _ feature: String) throws -> Data {
         let offset = Int(file.beWord(12, as: UInt64.self)), end = offset + Int(file.beWord(20, as: UInt64.self))
         var manifest = try #require(JSONSerialization.jsonObject(with: file[offset..<end]) as? [String: Any])
-        #expect(manifest.removeValue(forKey: "features") as? [String] == ["content-fill"])
+        #expect(manifest.removeValue(forKey: "features") as? [String] == [feature])
         let base = try #require(manifest.removeValue(forKey: "baseVersion") as? Int)
         let json = try JSONSerialization.data(withJSONObject: manifest)
         var result = Data(file.prefix(offset))
@@ -95,6 +97,17 @@ import Testing
             return file
         }
         #expect(drawn.layers.last?.fillOpacity == 0.5)
+    }
+
+    /// A file that doesn't declare how an overlay blends was drawn with the overlay in the layer's appearance.
+    @Test func anUndeclaredOverlayKeepsItsLook() throws {
+        var layer = Layer(name: "Overlay", content: .solidColor(RGBA(r: 0.5, g: 0.5, b: 0.5)))
+        (layer.blendMode, layer.fillOpacity, layer.style) = (.multiply, 0.5, LayerStyle())
+        layer.style?.colorOverlay = ColorOverlayEffect()
+        let old = try Self.rewritten(Self.document(layer)) { try Self.undeclared($0, "layer-effect-drawing") }
+        #expect(old.layers.last?.style?.usesCoverageDrawing == nil && old.layers.last?.fillOpacity == 0.5)
+        #expect(try Self.rewritten(old).layers.last?.style == old.layers.last?.style)
+        #expect(try Self.rewritten(Self.document(layer)).layers.last?.style == layer.style)
     }
 
     /// CMYK documents use Fill as opacity on every layer.

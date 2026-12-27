@@ -67,7 +67,7 @@ public enum BlendMath {
         var coverage = clamp(src.w * opacity, 0, 1)
         if mode == .dissolve { coverage = coverage >= 1 || dissolveNoise < coverage ? 1 : 0 }
         guard coverage > 0 else { return dst }
-        let cut = composite(src: src / src.w, dst: backdrop, mode: mode == .dissolve ? .normal : mode, fill: fill)
+        let cut = opaque(SIMD3(src.x, src.y, src.z) / src.w, over: backdrop, in: nil, mode: mode, fill: fill, coverage: coverage)
         return dst * (1 - coverage) + cut * coverage
     }
 
@@ -88,8 +88,15 @@ public enum BlendMath {
         let neutral = fill < 1 ? mode.fillNeutral : nil
         let source = src * clamp(neutral == nil ? opacity * fill : opacity, 0, 1)
         guard source.w > 0 else { return dst }
-        let straight = SIMD3(source.x, source.y, source.z) / source.w
-        let shown = backdrop.color.w * (backdrop.fill + source.w) / (1 + source.w) * (1 - dst.w)
+        let color = covered(dst, by: SIMD3(source.x, source.y, source.z) / source.w, coverage: source.w, over: backdrop, mode: mode,
+                            fill: fill, neutral: neutral)
+        return dst * (1 - source.w) + color * source.w
+    }
+
+    /// What a source turns the group's own pixels into where it covers them.
+    private static func covered(_ dst: SIMD4<Float>, by straight: SIMD3<Float>, coverage: Float, over backdrop: GroupBackdrop,
+                                mode: BlendMode, fill: Float, neutral: Float?) -> SIMD4<Float> {
+        let shown = backdrop.color.w * (backdrop.fill + coverage) / (1 + coverage) * (1 - dst.w)
         let below = dst.w + shown
         var blended = straight
         if below > 0 {
@@ -98,7 +105,19 @@ public enum BlendMath {
             blended = blendColor(color, neutral.map { scaleFill(straight, max(fill, 0), neutral: $0) } ?? straight, mode)
         }
         let bare = (neutral == nil ? 1 : max(fill, 0)) * (1 - below)
-        return dst * (1 - source.w) + SIMD4(straight * bare + blended * below, bare + below) * source.w
+        return SIMD4(straight * bare + blended * below, bare + below)
+    }
+
+    /// An opaque color drawn with its Fill, for effects that blend with the result. In a Pass Through group with Fill below 100%,
+    /// `coverage` decides how much of the backdrop the color blends with.
+    static func opaque(_ color: SIMD3<Float>, over dst: SIMD4<Float>, in group: GroupBackdrop?, mode: BlendMode, fill: Float,
+                       coverage: Float) -> SIMD4<Float> {
+        guard let group, mode != .normal, mode != .passThrough, mode != .dissolve else {
+            return composite(src: SIMD4(color, 1), dst: dst, mode: mode == .dissolve ? .normal : mode, fill: fill)
+        }
+        let neutral = mode.fillNeutral, amount = neutral == nil ? fill : 1
+        let covered = covered(dst, by: color, coverage: coverage * amount, over: group, mode: mode, fill: fill, neutral: fill < 1 ? neutral : nil)
+        return dst * (1 - amount) + covered * amount
     }
 
     @inline(__always)

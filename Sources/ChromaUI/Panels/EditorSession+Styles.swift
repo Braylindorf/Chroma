@@ -14,9 +14,18 @@ extension LayerStyle {
 }
 
 extension EditorSession {
-    func explainEffectDrawingChange(in style: LayerStyle, only kind: LayerEffectKind? = nil, multiple: Bool = false) {
+    /// Says so when effects from `style` look different on `layers`, whose own drawing they took over.
+    func explainEffectDrawingChange(in style: LayerStyle, on layers: Set<LayerID>, only kind: LayerEffectKind? = nil) {
         guard style.isEnabled else { return }
-        let affected = LayerEffectKind.allCases.contains { effect in
+        var moved = LayerStyle()
+        for effect in LayerEffectKind.present(in: style) where kind == nil || kind == effect { effect.copy(from: style, into: &moved) }
+        moved.usesCoverageDrawing = true
+        let blendsDifferently = layers.contains { id in
+            guard var layer = document.layer(id) else { return false }
+            layer.style = moved
+            return layer.drawsEffectsOnComposite
+        }
+        let affected = blendsDifferently || LayerEffectKind.allCases.contains { effect in
             guard (kind == nil || kind == effect), effect.isEnabled(in: style) else { return false }
             switch effect {
             case .stroke, .dropShadow, .innerShadow, .outerGlow, .innerGlow: return true
@@ -25,7 +34,7 @@ extension EditorSession {
             }
         }
         if affected {
-            showMessage(multiple ? "Effects may look different on some layers." : "Effects may look different on this layer.")
+            showMessage(layers.count > 1 ? "Effects may look different on some layers." : "Effects may look different on this layer.")
         }
     }
 }
@@ -309,7 +318,7 @@ extension EditorSession {
             d.updateLayer(target) { $0.style = replacement }
             if !copy { d.updateLayer(source) { $0.style = nil } }
         }
-        if replacement.usesCoverageDrawing != style.usesCoverageDrawing { explainEffectDrawingChange(in: replacement) }
+        if replacement.usesCoverageDrawing != style.usesCoverageDrawing { explainEffectDrawingChange(in: replacement, on: [target]) }
     }
 
     /// Drag one effect row onto another layer: moves that effect (⌥ copies it), replacing the target's own.
@@ -324,7 +333,7 @@ extension EditorSession {
             d.updateLayer(target) { $0.style = dst }
             if !copy { d.updateLayer(source) { $0.style = src.isEmpty ? nil : src } }
         }
-        if dst.usesCoverageDrawing != src.usesCoverageDrawing { explainEffectDrawingChange(in: dst, only: kind) }
+        if dst.usesCoverageDrawing != src.usesCoverageDrawing { explainEffectDrawingChange(in: dst, on: [target], only: kind) }
     }
 
     /// Live blend mode / opacity / fill change from the dialog's Blending Options (no history step;

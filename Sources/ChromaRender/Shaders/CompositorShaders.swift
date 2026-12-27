@@ -145,14 +145,19 @@ extension ShaderSources {
                       s.a + d.a * (1.0 - s.a));
     }
 
-    // Composites onto the pixels `g` of a Pass Through group with Fill below 1, which never include the backdrop `under`.
-    // A blend mode still sees part of the backdrop through them, in proportion to the group's Fill.
-    inline float4 chroma_composite_in_group(float4 s, float4 g, float4 under, float groupFill, int mode, float opacity,
-                                            float fill, float neutral) {
-        s *= opacity;
-        if (s.a <= 0.0) return g;
-        float3 straight = s.rgb / s.a, blended = straight;
-        float shown = under.a * (groupFill + s.a) / (1.0 + s.a) * (1.0 - g.a);
+    // An opaque color over `d` with its Fill, which is coverage where `neutral` is negative.
+    inline float4 chroma_opaque_pixel(float3 color, float4 d, int mode, float fill, float neutral) {
+        bool scales = neutral >= 0.0;
+        return chroma_composite_pixel(float4(color, 1.0), d, mode == 2 ? 1 : mode, scales ? 1.0 : fill, 0.0, scales ? fill : 1.0, neutral);
+    }
+
+    // What a source of coverage `a` turns the pixels `g` of a Pass Through group with Fill below 1 into where it covers them.
+    // The group's pixels never include the backdrop `under`. A blend mode still sees part of the backdrop through them, in
+    // proportion to the group's Fill.
+    inline float4 chroma_group_color(float3 straight, float a, float4 g, float4 under, float groupFill, int mode,
+                                     float fill, float neutral) {
+        float3 blended = straight;
+        float shown = under.a * (groupFill + a) / (1.0 + a) * (1.0 - g.a);
         float below = g.a + shown;
         if (below > 0.0) {
             float3 through = under.a > 0.0 ? under.rgb * (shown / under.a) : float3(0.0);
@@ -160,7 +165,14 @@ extension ShaderSources {
             blended = chroma_blend_color((g.rgb + through) / below, source, mode);
         }
         float bare = fill * (1.0 - below);
-        return g * (1.0 - s.a) + float4(straight * bare + blended * below, bare + below) * s.a;
+        return float4(straight * bare + blended * below, bare + below);
+    }
+
+    inline float4 chroma_composite_in_group(float4 s, float4 g, float4 under, float groupFill, int mode, float opacity,
+                                            float fill, float neutral) {
+        s *= opacity;
+        if (s.a <= 0.0) return g;
+        return g * (1.0 - s.a) + chroma_group_color(s.rgb / s.a, s.a, g, under, groupFill, mode, fill, neutral) * s.a;
     }
 
     // All origins are in document coordinates. The dispatch is restricted to their overlap
@@ -263,9 +275,7 @@ extension ShaderSources {
         if (reach == ChromaReach::knockout) {
             float covered = saturate(weight * s.a);
             if (u.blendMode == 2) covered = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, covered);
-            bool scales = neutral >= 0.0;
-            float4 cut = chroma_composite_pixel(float4(s.rgb / s.a, 1.0), under, u.blendMode == 2 ? 1 : u.blendMode,
-                                                scales ? 1.0 : fill, 0.0, scales ? fill : 1.0, neutral);
+            float4 cut = chroma_opaque_pixel(s.rgb / s.a, under, u.blendMode, fill, neutral);
             target.write(d * (1.0 - covered) + cut * covered, targetPixel);
             return;
         }

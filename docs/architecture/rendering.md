@@ -200,8 +200,8 @@ alone in it changes nothing. A child in another blend mode still sees the backdr
 `chroma_composite_group_backdrop`, which weights it by `(Fill + a) / (1 + a)` for a child of coverage `a`. At 100% Fill
 that is the whole backdrop, so nothing jumps for such children as Fill reaches 100%.
 
-A layer whose effects draw something, `LayerStyle.drawsEffects`, fades its content by Fill in the style shader and blends the
-finished layer once. An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its
+A layer whose effects draw something, `LayerStyle.drawsEffects`, takes Fill in the style shader, which draws the
+[effects on the content](#effects-on-the-composite). An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its
 pattern. Rendering, `Layer.fillIsNotOpacity` and `Layer.activeKnockout` all ask that property. CMYK documents multiply
 Fill into Opacity in every blend mode.
 
@@ -350,7 +350,7 @@ kernel through `CompositePass`, then apply the ordinary layer masks, opacity, bl
 
 Pattern Overlay samples the same way inside the layer-style composite, below the other
 effects there. Its alpha and opacity weight the pattern paint, and the layer's
-coverage clips the result. Fill opacity only fades the underlying content. Overlay phase is relative
+coverage clips the result. Fill leaves the overlay alone. Overlay phase is relative
 to a style tile in Metal and is derived from the document origin in Double. The overlay shares the
 fill buffer cache and doesn't allocate an overlay-sized raster or a style mask slice.
 
@@ -384,6 +384,24 @@ styled layer's opacity, Fill and blend mode apply after lookup. Inside a styled 
 properties on children affect the group's cached pixels. A group’s aligned gradient omits children
 with zero effective opacity. At zero Fill, a child with visible effects still contributes its bounds.
 A skipped clipping base also excludes its clips.
+
+#### Effects on the composite
+
+An effect blends with the layer as it looks on its backdrop, and neither the layer's blend mode nor its Fill applies to the
+effect. Inside the shape, the content meets the backdrop in the layer's mode with its [Fill](#fill), and each effect blends with
+that in its own mode. Outside it, shadows, glows and the outer parts of a bevel or stroke blend with the backdrop. A shadow
+that the layer doesn't knock out also lies under the content. The two parts are weighted by the shape's coverage, and the
+result is mixed into the backdrop by the layer's opacity and mask. A Multiply layer with a Linear Dodge overlay therefore
+multiplies first and adds afterwards.
+
+`chroma_style_finish` and the `chroma_style_…pattern_finish` kernels, one for each way of reading a pattern, draw that, with the mask and the backdrop of a
+[reduced Pass Through group](#fill) bound, and `CompositePass` puts their output in place of the backdrop. In Normal the picture
+is the same when the layer's appearance is drawn on its own and blended once, unless reduced Fill leaves backdrop in what an
+effect with a blend mode sees. Those layers use `chroma_style_composite`, which needs neither texture.
+`Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern Overlay. The
+decision is no for Dissolve, which scatters the whole appearance, and for styles without `usesCoverageDrawing`, so documents
+from earlier versions keep an appearance blended with the layer's mode. Rasterizing the effects of such a layer can change
+the picture, because its pixels only blend as a whole.
 
 Stroke, Spread and Choke measure the distance to each candidate boundary plus the uncovered
 fraction outside (or the covered fraction inside), keeping the minimum. No candidate a pixel
@@ -751,6 +769,7 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
 | [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift), [AdjustmentInputTableTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTableTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping, knockouts, effects, artboards, Fill and masks. The table reads the compositor's side off its pictures and holds `CPUComposite` to it too. `histogramReaderTellsInputsApart` catches a cached histogram for a changed input. |
+| [EffectBlendingTests.swift](../../Tests/ChromaRenderTests/EffectBlendingTests.swift) | An effect taking on its layer's blend mode or Fill, in every mode and depth, at soft edges, under masks and in groups. A document from an earlier version changing its look, `CPUComposite` differing from Metal, and an edit leaving old pixels behind |
 | [TrimKnockoutTests.swift](../../Tests/ChromaDocumentTests/TrimKnockoutTests.swift) | Trim cropping away what the canvas shows, where `CPUComposite` and Metal disagree on which groups are isolated. Also after reopening the file. |
 | [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |
 | [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) | `metal4ViewportMatchesLegacyBytes` and `queueResidencyRetainsAnEvictedTextureThroughSubmission` check backend agreement and lifetime. |

@@ -1,0 +1,263 @@
+import ChromaCore
+import Foundation
+import Metal
+import simd
+import Testing
+@testable import ChromaRender
+
+/// Effects on layers that aren't Normal or have Fill below 100%.
+@Suite struct EffectBlendingTests {
+    private static let size = IntSize(width: 24, height: 4)
+    private static let ground = RGBA(r: 0.8, g: 0.6, b: 0.4), paint = RGBA(r: 0.3, g: 0.55, b: 0.9), cover = RGBA(r: 0.6, g: 0.2, b: 0.35)
+    private static let blends: [BlendMode] = BlendMode.allCases.filter { $0 != .passThrough && $0 != .dissolve }
+
+    enum Overlay: CaseIterable { case color, gradient, pattern }
+
+    private func style(_ overlay: Overlay, _ mode: BlendMode, _ opacity: Float = 1, color: RGBA = cover) -> LayerStyle {
+        var style = LayerStyle()
+        switch overlay {
+        case .color:
+            var effect = ColorOverlayEffect()
+            (effect.color, effect.blendMode, effect.opacity) = (color, mode, opacity)
+            style.colorOverlay = effect
+        case .gradient:
+            var effect = GradientOverlayEffect()
+            effect.gradient = Gradient(stops: [.init(location: 0, color: color), .init(location: 1, color: color)])
+            (effect.blendMode, effect.opacity) = (mode, opacity)
+            style.gradientOverlay = effect
+        case .pattern:
+            let codes = [color.r, color.g, color.b, 1].map { UInt8(($0 * 255).rounded()) }
+            var effect = PatternOverlayEffect(pattern: ChromaCore.Pattern(name: "Flat", width: 1, height: 1, rgba8: Data(codes)))
+            (effect.blendMode, effect.opacity) = (mode, opacity)
+            style.patternOverlay = effect
+        }
+        return style
+    }
+
+    /// Opaque in the first eight columns, 40% in the next eight, empty after them.
+    private func layer(_ color: RGBA = paint, _ format: PixelFormat = .rgba16f) -> Layer {
+        var buffer = PixelBuffer(size: Self.size)
+        for y in 0..<Self.size.height {
+            for x in 0..<16 { buffer.setPixel(x, y, RGBA(r: color.r, g: color.g, b: color.b, a: x < 8 ? 1 : 0.4).premultiplied) }
+        }
+        return .pixels("Paint", buffer: buffer, format: format)
+    }
+
+    private func bottom(_ format: PixelFormat = .rgba16f) -> Layer {
+        var buffer = PixelBuffer(size: Self.size)
+        buffer.fill(Self.ground)
+        return .pixels("Ground", buffer: buffer, format: format)
+    }
+
+    private func rgb(_ color: RGBA) -> SIMD3<Float> { SIMD3(color.r, color.g, color.b) }
+
+    /// The layer on the backdrop with its Fill, then the effect on that, then the layer's coverage and opacity.
+    private func expected(_ mode: BlendMode, _ fill: Float, _ effect: BlendMode, _ strength: Float, coverage: Float) -> SIMD3<Float> {
+        let below = rgb(Self.ground), content = rgb(Self.paint)
+        let blended = mode.fillNeutral.map { BlendMath.blendColor(below, $0 + (content - $0) * fill, mode) }
+            ?? below + (BlendMath.blendColor(below, content, mode) - below) * fill
+        let covered = blended + (BlendMath.blendColor(blended, rgb(Self.cover), effect) - blended) * strength
+        return below + (covered - below) * coverage
+    }
+
+    private func check(_ color: SIMD4<Float>, _ expected: SIMD3<Float>, _ note: String, tolerance: Float = 1.5,
+                       sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(simd_reduce_max(simd_abs(SIMD3(color.x, color.y, color.z) - expected)) <= tolerance / 255 && color.w > 0.999,
+                "\(note): \(color), expected \(expected)", sourceLocation: sourceLocation)
+    }
+
+    @Test(arguments: Overlay.allCases)
+    func anOverlayBlendsWithTheLayerOnItsBackdrop(_ overlay: Overlay) {
+        for mode in Self.blends {
+            for effect in [BlendMode.normal, .multiply, .colorDodge, .linearDodge, .difference] {
+                for fill in [Float(1), 0.5, 0] {
+                    var top = layer()
+                    (top.blendMode, top.fillOpacity, top.opacity) = (mode, fill, 0.75)
+                    top.style = style(overlay, effect, 0.8)
+                    let document = Document(size: Self.size, layers: [bottom(), top])
+                    let metal = Compositor().flatten(document), cpu = CPUComposite(document)
+                    for (x, coverage) in [(4, Float(0.75)), (12, 0.3), (20, 0)] {
+                        let color = expected(mode, fill, effect, 0.8, coverage: coverage), note = "\(effect) \(overlay) on \(mode) at \(fill), column \(x)"
+                        check(metal.pixel(x, 2), color, note)
+                        if overlay == .pattern { check(cpu.pixel(at: IntPoint(x: x, y: 2)), color, note + " on the CPU") }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f])
+    func theLayerMaskAndEveryDepthKeepTheOrder(_ format: PixelFormat) {
+        for hidesEffects in [false, true] {
+            for mode in [BlendMode.multiply, .linearDodge, .colorBurn, .luminosity] {
+                var top = layer(Self.paint, format)
+                (top.blendMode, top.fillOpacity) = (mode, 0.6)
+                top.style = style(.gradient, .screen)
+                var mask = LayerMask(size: Self.size)
+                for y in 0..<Self.size.height { for x in 0..<Self.size.width { mask.buffer[x, y] = 102 } }
+                (top.mask, top.layerMaskHidesEffects) = (mask, hidesEffects)
+                for colors in [ColorMode.rgb, .grayscale] {
+                    var document = Document(size: Self.size, pixelFormat: format, layers: [bottom(format), top])
+                    document.colorMode = colors
+                    let image = Compositor().flatten(document)
+                    for (x, coverage) in [(4, Float(0.4)), (12, 0.16)] {
+                        var color = expected(mode, 0.6, .screen, 1, coverage: coverage)
+                        if colors == .grayscale { color = SIMD3(repeating: simd_dot(color, SIMD3(0.299, 0.587, 0.114))) }
+                        check(image.pixel(x, 2), color, "\(mode) in \(format), \(colors), column \(x), \(hidesEffects)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Codes measured in a file: a Multiply overlay on a Linear Dodge layer with 128 of 255 Fill, at two Opacities.
+    @Test func anOverlayMatchesMeasuredPixels() {
+        var top = layer(RGBA(r: 200.0 / 255, g: 120.0 / 255, b: 60.0 / 255))
+        (top.blendMode, top.fillOpacity) = (.linearDodge, 128.0 / 255)
+        top.style = style(.gradient, .multiply, color: RGBA(r: 60.0 / 255, g: 140.0 / 255, b: 220.0 / 255))
+        for (opacity, ground, stored) in [(Float(255), SIMD3<Float>(136, 113, 120), SIMD3<Float>(56, 95, 129)), (255, SIMD3(160, 146, 120), SIMD3(60, 113, 129)),
+                                          (153, SIMD3(136, 113, 120), SIMD3(88, 102, 125)), (153, SIMD3(160, 146, 120), SIMD3(100, 126, 125))] {
+            top.opacity = opacity / 255
+            let color = RGBA(r: ground.x / 255, g: ground.y / 255, b: ground.z / 255)
+            let image = Compositor().flatten(Document(size: Self.size, layers: [Layer(name: "Ground", content: .solidColor(color)), top]))
+            check(image.pixel(4, 2), stored / 255, "\(ground) at \(opacity)", tolerance: 1.6)
+        }
+    }
+
+    @Test func effectsOutsideTheShapeIgnoreTheLayersMode() {
+        var stroke = StrokeEffect()
+        (stroke.size, stroke.color) = (4, Self.cover)
+        for mode in Self.blends {
+            var top = layer()
+            top.content = .pixels(RasterContent(buffer: PixelBuffer(width: 8, height: 4, fill: Self.paint), format: .rgba16f))
+            top.blendMode = mode
+            top.style = LayerStyle()
+            top.style?.stroke = stroke
+            let image = Compositor().flatten(Document(size: Self.size, layers: [bottom(), top]))
+            check(image.pixel(9, 2), rgb(Self.cover), "stroke outside \(mode)")
+            check(image.pixel(3, 2), BlendMath.blendColor(rgb(Self.ground), rgb(Self.paint), mode), "content of \(mode)")
+            check(image.pixel(20, 2), rgb(Self.ground), "beside \(mode)")
+        }
+    }
+
+    /// A shadow shows under content that lets it through, unless the layer knocks it out.
+    @Test func contentBlendsWithAShadowThatIsNotKnockedOut() {
+        var shadow = DropShadowEffect()
+        (shadow.distance, shadow.size, shadow.opacity, shadow.color, shadow.blendMode) = (0, 0, 1, Self.cover, .normal)
+        for knocksOut in [true, false] {
+            shadow.layerKnocksOut = knocksOut
+            var top = layer()
+            top.blendMode = .screen
+            top.style = LayerStyle()
+            top.style?.dropShadow = shadow
+            let image = Compositor().flatten(Document(size: Self.size, layers: [bottom(), top]))
+            let below = knocksOut ? Self.ground : Self.cover
+            check(image.pixel(3, 2), BlendMath.blendColor(rgb(below), rgb(Self.paint), .screen), "knocks out \(knocksOut)")
+        }
+    }
+
+    @Test func anEarlierDocumentKeepsItsLook() {
+        for mode in Self.blends {
+            var top = layer()
+            (top.blendMode, top.fillOpacity, top.opacity) = (mode, 0.5, 0.75)
+            top.style = style(.pattern, .linearDodge)
+            top.style?.usesCoverageDrawing = nil
+            let document = Document(size: Self.size, layers: [bottom(), top])
+            let inside = BlendMath.composite(src: SIMD4(rgb(Self.cover), 1), dst: SIMD4(rgb(Self.paint) * 0.5, 0.5), mode: .linearDodge)
+            for (x, alpha) in [(4, Float(1)), (12, 0.4)] {
+                let color = BlendMath.composite(src: inside * alpha, dst: SIMD4(rgb(Self.ground), 1), mode: mode, opacity: 0.75)
+                let expected = SIMD3(color.x, color.y, color.z)
+                check(Compositor().flatten(document).pixel(x, 2), expected, "\(mode), column \(x)")
+                check(CPUComposite(document).pixel(at: IntPoint(x: x, y: 2)), expected, "\(mode) on the CPU, column \(x)")
+            }
+        }
+    }
+
+    /// Where the two orders give the same picture, effects take the shorter one.
+    @Test func dissolveAndNormalKeepTheAppearanceTogether() {
+        var top = layer()
+        for overlay in Overlay.allCases {
+            top.style = style(overlay, .multiply)
+            for mode in [BlendMode.normal, .dissolve] { top.blendMode = mode; #expect(!top.drawsEffectsOnComposite) }
+            (top.blendMode, top.fillOpacity) = (.normal, 0.5)
+            #expect(top.drawsEffectsOnComposite)
+            top.style = style(overlay, .normal)
+            #expect(!top.drawsEffectsOnComposite)
+            top.blendMode = .screen
+            #expect(top.drawsEffectsOnComposite)
+            top.style?.usesCoverageDrawing = nil
+            #expect(!top.drawsEffectsOnComposite)
+            top.fillOpacity = 1
+        }
+    }
+
+    @Test func renderersAgreeInGroups() {
+        for mode in Self.blends {
+            for fill in [Float(1), 0.4] {
+                var top = layer()
+                (top.blendMode, top.fillOpacity, top.opacity) = (mode, fill, 0.8)
+                top.style = style(.pattern, .linearDodge, 0.7)
+                var mask = LayerMask(size: Self.size)
+                for y in 0..<Self.size.height { for x in 0..<4 { mask.buffer[x, y] = 90 } }
+                top.mask = mask
+                var clip = layer(RGBA(r: 0.9, g: 0.1, b: 0.3))
+                (clip.isClippingMask, clip.opacity) = (true, 0.5)
+                for groupFill in [Float(1), 0.35] {
+                    for layers in [[top], [top, clip]] {
+                        var group = Layer.group("Group", children: layers)
+                        group.fillOpacity = groupFill
+                        let document = Document(size: Self.size, layers: [bottom(), group])
+                        let metal = Compositor().flatten(document), cpu = CPUComposite(document)
+                        for x in [2, 6, 12, 20] {
+                            let color = cpu.pixel(at: IntPoint(x: x, y: 1))
+                            check(metal.pixel(x, 1), SIMD3(color.x, color.y, color.z), "\(mode) at \(fill) in a group at \(groupFill), \(layers.count) layers, column \(x)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tiles, cached geometry and both display backends give the picture of a fresh compositor, also in a reduced view.
+    @Test(arguments: frameBackends, [1, 4])
+    func editsRedrawWhatTheyChange(_ backend: String, factor: Int) throws {
+        let size = IntSize(width: 300, height: 280), context = try MetalContext(frameBackend: backend)
+        var top = Layer.pixels("Paint", buffer: PixelBuffer(width: 280, height: 260, fill: Self.paint), at: IntPoint(x: 7, y: 9))
+        (top.blendMode, top.style) = (.multiply, style(.gradient, .linearDodge))
+        var shadow = DropShadowEffect()
+        (shadow.size, shadow.distance) = (8, 6)
+        top.style?.dropShadow = shadow
+        var document = Document(size: size, layers: [Layer(name: "Ground", content: .solidColor(Self.ground)), top])
+        let compositor = Compositor(context: context), target = CanvasTarget(rect: document.bounds, grid: DisplayGrid(factor: factor))
+        var seen: [SIMD4<Float>] = []
+        func compare(_ note: String) throws {
+            let edited = try read(try compositor.renderForDisplay(document, dirty: nil, target: target), context)
+            let whole = Compositor(context: context).flatten(document)
+            for (x, y) in [(100, 100), (200, 252), (256, 256), (260, 20), (296, 120)] {
+                let color = edited.pixel(x / factor, y / factor)
+                #expect(simd_reduce_max(simd_abs(color - whole.pixel(x, y))) < (factor == 1 ? 1.5 : 3) / 255, "\(note) at \(x), \(y): \(color)")
+            }
+            #expect(!seen.contains(edited.pixel(100 / factor, 100 / factor)), "\(note) changes nothing")
+            seen.append(edited.pixel(100 / factor, 100 / factor))
+        }
+        try compare("first")
+        document.updateLayer(top.id) { $0.fillOpacity = 0.4 }
+        try compare("fill")
+        document.updateLayer(top.id) { $0.blendMode = .colorBurn }
+        try compare("mode")
+        document.updateLayer(top.id) { $0.style?.gradientOverlay?.blendMode = .difference }
+        try compare("effect mode")
+        document.updateLayer(top.id) { $0.style?.usesCoverageDrawing = nil }
+        try compare("earlier drawing")
+    }
+
+    private func read(_ texture: any MTLTexture, _ context: MetalContext) throws -> PixelBuffer {
+        let copy = try context.makeTexture(width: texture.width, height: texture.height, format: .rgba16Float)
+        let command = try context.makeFrameCommand(label: "Read effects")
+        try ViewportComposite.copy(IntRect(x: 0, y: 0, width: copy.width, height: copy.height),
+                                   from: CompositePlane(texture: texture, origin: .zero),
+                                   to: CompositePlane(texture: copy, origin: .zero), command: command)
+        try command.complete()
+        return context.readback(copy)
+    }
+}

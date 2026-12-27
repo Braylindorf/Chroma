@@ -209,7 +209,7 @@ final class LayerStyleEditor {
         let source = documentDefaults(for: k)
         k.setEnabled(on, in: &style, defaults: source)
         if adding, k.isPresent(in: style), style.usesCoverageDrawing != source.usesCoverageDrawing {
-            session?.explainEffectDrawingChange(in: style, only: k)
+            session?.explainEffectDrawingChange(in: style, on: [layerID], only: k)
         }
         if on, !k.isPresent(in: style), let reason = patternProblem { session?.showMessage(reason) }
     }
@@ -232,7 +232,7 @@ final class LayerStyleEditor {
                     source.usesCoverageDrawing = self.defaults.usesCoverageDrawing(for: kind)
                     kind.copy(from: source, into: &self.style)
                     if self.style.usesCoverageDrawing != source.usesCoverageDrawing {
-                        self.session?.explainEffectDrawingChange(in: self.style, only: kind)
+                        self.session?.explainEffectDrawingChange(in: self.style, on: [self.layerID], only: kind)
                     }
                 }
             })
@@ -298,7 +298,7 @@ final class LayerStyleEditor {
         if k == .patternOverlay { start.patternOverlay = defaultPatternOverlay(keeping: style.patternOverlay?.fill) }
         defaults.resetToDefault(k, in: &style, using: start)
         if adding, style.usesCoverageDrawing != start.usesCoverageDrawing {
-            session?.explainEffectDrawingChange(in: style, only: k)
+            session?.explainEffectDrawingChange(in: style, on: [layerID], only: k)
         }
     }
 

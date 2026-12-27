@@ -558,6 +558,11 @@ private struct Manifest: Codable {
 
 private extension Layer {
     var requiresCoverageDrawing: Bool {
+        requiresCoverageGeometry || (style?.usesCoverageDrawing == true && drawsEffectsOnComposite)
+    }
+
+    /// Whether the fill or an effect has another shape with the declaration, however the layer blends.
+    var requiresCoverageGeometry: Bool {
         if case .gradientFill(let fill) = content, fill.usesPixelAxis { return true }
         if case .patternFill(let fill) = content, fill.drawsOnPixelGrid { return true }
         if style?.patternOverlay?.fill.drawsOnPixelGrid == true { return true }
@@ -770,8 +775,10 @@ private struct StoredLayer: Codable {
             guard layer.isGroup else { throw IOError.corrupt("artboard on a non-group layer") }
             layer.artboard = artboard
         }
-        if layer.requiresCoverageDrawing, !features.contains(NativeDocument.coverageFeature) {
-            throw IOError.corrupt("missing layer-effect-drawing feature")
+        if !features.contains(NativeDocument.coverageFeature) {
+            guard !layer.requiresCoverageGeometry else { throw IOError.corrupt("missing layer-effect-drawing feature") }
+            // Effects that need the declaration only for how they blend were drawn on the content alone without it.
+            if layer.requiresCoverageDrawing { layer.style?.usesCoverageDrawing = nil }
         }
         if try layer.requiresGradientInterpolation(), !features.contains(NativeDocument.gradientInterpolationFeature) {
             throw IOError.corrupt("missing gradient-interpolation feature")

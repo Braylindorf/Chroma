@@ -419,7 +419,8 @@ enum PSDWriter {
                     bounds = fillBounds()
                     solid = color
                     // The descriptor has no transparency. Fill holds it unless Fill changes the color there.
-                    if layer.blendMode.fillNeutral != nil || layer.activeKnockout != .none, layer.style?.drawsEffects != true { layer.opacity *= color.a }
+                    if layer.blendMode.fillNeutral != nil || layer.activeKnockout != .none,
+                       layer.style?.drawsEffects != true || layer.drawsEffectsOnComposite { layer.opacity *= color.a }
                     else { fillOpacity *= color.a }
                 } else if case .gradientFill(let fill) = layer.content {
                     bounds = fillBounds()

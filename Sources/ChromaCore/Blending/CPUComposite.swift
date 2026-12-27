@@ -76,17 +76,22 @@ package struct CPUComposite: Sendable {
             let fill: Float
             let seed: UInt32
 
+            /// The layer's appearance on its own.
             func paint(_ raw: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
                 guard raw.w > 0 else { return .zero }
-                let base = SIMD4((SIMD3(raw.x, raw.y, raw.z) / raw.w) * fill, fill)
+                return paint(over: SIMD4((SIMD3(raw.x, raw.y, raw.z) / raw.w) * fill, fill), at: point) * raw.w
+            }
+
+            func paint(over color: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
                 let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
-                return BlendMath.composite(src: sampler.pixel(at: point) * opacity,
-                                           dst: base, mode: mode, opacity: 1, dissolveNoise: noise) * raw.w
+                return BlendMath.composite(src: sampler.pixel(at: point) * opacity, dst: color, mode: mode, opacity: 1, dissolveNoise: noise)
             }
         }
 
         let content: Content
         let overlay: Overlay?
+        /// `Layer.drawsEffectsOnComposite`.
+        let finishes: Bool
         let opacity: Float
         let knockout: LayerKnockout
         let showsOnlyItself: Bool
@@ -120,9 +125,10 @@ package struct CPUComposite: Sendable {
             knockout = ignoresKnockout ? .none : layer.activeKnockout
             showsOnlyItself = layer.showsOnlyItself
             guard overlay != nil || layer.fillOpacity > 0 || knockout != .none || showsOnlyItself else { return nil }
-            // Effects take the content after Fill has faded it.
-            let hasEffects = layer.kind != .adjustment && layer.style?.drawsEffects == true
-            let separatesFill = !hasEffects && (layer.blendMode.fillNeutral != nil || knockout != .none)
+            finishes = layer.drawsEffectsOnComposite
+            // Other effects take the content after Fill has faded it.
+            let hasEffects = !finishes && layer.kind != .adjustment && layer.style?.drawsEffects == true
+            let separatesFill = !hasEffects && (finishes || layer.blendMode.fillNeutral != nil || knockout != .none)
             fill = separatesFill ? clamp(layer.fillOpacity, 0, 1) : 1
             let opacity = clamp(overlay == nil && !separatesFill ? layer.opacity * layer.fillOpacity : layer.opacity, 0, 1)
             guard opacity > 0 || showsOnlyItself else { return nil }
@@ -180,6 +186,7 @@ package struct CPUComposite: Sendable {
 
         func blend(_ source: SIMD4<Float>, over backdrop: SIMD4<Float>, below: Below,
                    at point: IntPoint) -> SIMD4<Float> {
+            if finishes { return finish(source, over: backdrop, below: below, at: point) }
             let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
             let source = overlay?.paint(source, at: point) ?? source
             if knockout != .none {
@@ -192,6 +199,16 @@ package struct CPUComposite: Sendable {
             }
             return BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: weight(at: point),
                                        fill: fill, dissolveNoise: noise)
+        }
+
+        /// The content on the backdrop with its Fill, then the overlay on that, then both mixed in by coverage and opacity.
+        private func finish(_ source: SIMD4<Float>, over backdrop: SIMD4<Float>, below: Below, at point: IntPoint) -> SIMD4<Float> {
+            let coverage = source.w * weight(at: point)
+            guard coverage > 0 else { return backdrop }
+            var color = BlendMath.opaque(SIMD3(source.x, source.y, source.z) / source.w, over: backdrop, in: below.passing,
+                                         mode: mode, fill: fill, coverage: coverage)
+            color = overlay?.paint(over: color, at: point) ?? color
+            return backdrop * (1 - coverage) + color * coverage
         }
 
         func composite(at point: IntPoint, over backdrop: SIMD4<Float>, below: Below) -> SIMD4<Float> {

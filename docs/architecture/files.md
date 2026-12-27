@@ -322,9 +322,14 @@ Reset replaces the settings with defaults that use the current formula. Undo bri
 
 The optional `usesCoverageDrawing` field selects fractional Stroke and Spread boundaries and triangular
 shadow and softer glow filters. It also selects pixel-aligned axes on nonlinear Gradient Fills,
-Gradient Overlays and gradient Strokes. Styles and fills using that drawing require
-`layer-effect-drawing` in the 1.9 feature list. A missing field preserves the binary silhouette,
-Gaussian blur, continuous axes and layer-sized stroke gradient.
+Gradient Overlays and gradient Strokes, and draws effects
+[on the composite](rendering.md#effects-on-the-composite). Styles and fills that look different because of it require
+`layer-effect-drawing` in the 1.9 feature list, so a Normal layer with a Color Overlay doesn't. The settings of an enabled effect
+decide, not whether it shows: an overlay at 0% opacity on a Multiply layer counts, because an earlier version would draw it the old
+way once its opacity is raised. A missing field preserves the
+binary silhouette, Gaussian blur, continuous axes, layer-sized stroke gradient and an appearance blended with the layer's
+mode. If the file doesn't declare it, the reader removes the field where only the blending needs the declaration, and refuses the
+file where a shape does.
 
 Pattern Fill and Pattern Overlay placements carry the optional `usesPixelGrid` field, which places scaled and
 turned tiles on whole pixels. A placement that draws differently for it requires the same feature. A missing

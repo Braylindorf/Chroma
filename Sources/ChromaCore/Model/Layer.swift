@@ -717,6 +717,18 @@ public struct Layer: Identifiable, Sendable {
             && (blendMode.fillNeutral != nil || (blendMode == .passThrough && isGroup && artboard == nil))
     }
 
+    /// Whether the effects blend with the layer as it looks on its backdrop. The renderers otherwise put them on the content alone
+    /// and blend the whole appearance with the layer's mode. That gives the same picture in Normal, unless reduced Fill lets
+    /// the backdrop into what an effect blends with. Dissolve and documents with earlier drawing always do it that way.
+    package var drawsEffectsOnComposite: Bool {
+        guard kind != .adjustment, let style, style.usesCoverageDrawing == true, style.drawsEffects else { return false }
+        switch blendMode {
+        case .normal, .passThrough: return fillOpacity < 1 && style.blendsInside
+        case .dissolve: return false
+        default: return true
+        }
+    }
+
     /// Moves Fill into Opacity where it isn't opacity, for a file that was drawn as if it were.
     package mutating func moveFillIntoOpacity() {
         guard fillIsNotOpacity else { return }

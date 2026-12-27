@@ -29,6 +29,17 @@ final class LayerStylePass {
         var factor: UInt32
     }
 
+    private struct BlendArguments {
+        var maskOrigin: SIMD2<Int32>
+        var groupOrigin: SIMD2<Int32>
+        var opacity: Float
+        var maskDefault: Float
+        var neutral: Float
+        var groupFill: Float
+        var mode: Int32
+        var flags: UInt32
+    }
+
     private struct GradientFillArguments {
         var bounds: SIMD4<Float>
         var canvas: SIMD4<Float>
@@ -230,10 +241,12 @@ final class LayerStylePass {
         return result
     }
 
+    /// Writes the layer's appearance to `output`, still to be blended with `target`. With `finishes`, writes `target` with
+    /// the layer on it, blended by its mode, Fill, opacity and `mask` before the effects are drawn.
     func composite(_ geometry: LayerStyleCache.Geometry, style: LayerStyleParameters, layer: Layer,
                    over target: CompositePlane, into output: CompositePlane, region: IntRect,
                    bounds: IntRect, alignment: IntRect, grid: DisplayGrid, clippedColors: CompositePlane?,
-                   cache: LayerStyleCache) throws {
+                   cache: LayerStyleCache, finishes: Bool = false, mask: LayerTextureCache.Mask? = nil) throws {
         let curves: any MTLBuffer
         if let cached = self.curves {
             curves = cached
@@ -269,16 +282,28 @@ final class LayerStylePass {
         let pattern = try style.pattern.map {
             try patternBindings($0, origin: geometry.source.origin, canvas: bounds, grid: grid, cache: cache)
         }
-        let kernel = pattern.map { "chroma_style_\($0.reading)pattern_composite" } ?? "chroma_style_composite"
-        try run(kernel, compute, size: region.size,
-                textures: [geometry.source.texture, target.texture, output.texture, masks,
-                           clippedColors?.texture ?? geometry.source.texture]) { compute in
+        let kernel = "chroma_style_" + (pattern.map { "\($0.reading)pattern_" } ?? "") + (finishes ? "finish" : "composite")
+        var textures = [geometry.source.texture, target.texture, output.texture, masks,
+                        clippedColors?.texture ?? geometry.source.texture]
+        var effects = style.alignedEffects(canvas: bounds, layer: alignment)
+        // Outside the bounds of a mask texture its default applies, as in `CompositePass.apply`.
+        let group = layer.blendMode == .normal || layer.blendMode == .passThrough ? nil : target.group
+        var blend = BlendArguments(maskOrigin: Self.vector(mask?.rect.origin ?? .zero), groupOrigin: Self.vector(group?.below.origin ?? .zero),
+                                   opacity: clamp(layer.opacity, 0, 1), maskDefault: mask?.defaultValue ?? 1,
+                                   neutral: layer.blendMode.fillNeutral ?? -1, groupFill: group?.fill ?? 1,
+                                   mode: layer.blendMode.shaderIndex, flags: (mask?.texture == nil ? 0 : 1) | (group == nil ? 0 : 2))
+        if finishes {
+            textures += [mask?.texture ?? geometry.source.texture, group?.below.texture ?? geometry.source.texture]
+            effects = effects.filter(\.isBelowContent) + effects.filter { !$0.isBelowContent }
+        }
+        try run(kernel, compute, size: region.size, textures: textures) { compute in
             try compute.setBytes(&args, length: MemoryLayout<CompositeArguments>.stride, index: 0)
-            try style.alignedEffects(canvas: bounds, layer: alignment).withUnsafeBytes { data in
+            try effects.withUnsafeBytes { data in
                 if let base = data.baseAddress { try compute.setBytes(base, length: data.count, index: 1) }
             }
             compute.setBuffer(curves, offset: 0, index: 2)
             compute.setBuffer(ramp, offset: 0, index: 3)
+            if finishes { try compute.setBytes(&blend, length: MemoryLayout<BlendArguments>.stride, index: 7) }
             if let (arguments, buffers, _) = pattern {
                 var arguments = arguments
                 try compute.setBytes(&arguments, length: MemoryLayout<PatternArguments>.stride, index: 4)

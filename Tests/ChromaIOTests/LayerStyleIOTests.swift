@@ -1,6 +1,7 @@
 import ChromaCore
 import CoreGraphics
 import Foundation
+import simd
 import Testing
 @testable import ChromaIO
 
@@ -270,6 +271,77 @@ func configuredStyle() -> LayerStyle {
         #expect(drop.color == RGBA(r: 1, g: 0, b: 0))
         #expect(drop.blendMode == .multiply)
         #expect(drop.opacity == 128.0 / 255)
+    }
+}
+
+/// An overlay needs the declaration only where it blends with the layer on its backdrop.
+@Test func overlaysDeclareHowTheyBlend() throws {
+    var layer = Layer(name: "Overlay", content: .solidColor(.white))
+    layer.style = LayerStyle()
+    layer.style?.colorOverlay = ColorOverlayEffect()
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("overlay.chroma")
+        func check(_ expected: [String], _ note: String) throws {
+            try DocumentIO.writeNative(Document(size: IntSize(width: 8, height: 8), layers: [layer]), to: url)
+            let style = try DocumentIO.read(from: url).layers.first?.style
+            #expect(style == layer.style, "\(note)")
+            let declared = try NativeAnnotationsTests.manifest(url)["features"] as? [String] ?? []
+            #expect(declared == expected, "\(note)")
+        }
+        try check([], "Normal")
+        for (mode, fill, effect) in [(BlendMode.multiply, Float(1), BlendMode.normal), (.normal, 0.5, .screen)] {
+            (layer.blendMode, layer.fillOpacity) = (mode, fill)
+            layer.style?.colorOverlay?.blendMode = effect
+            layer.style?.usesCoverageDrawing = true
+            try check(["layer-effect-drawing"], "\(mode)")
+            layer.style?.usesCoverageDrawing = nil
+            try check([], "\(mode), earlier drawing")
+        }
+    }
+}
+
+/// A PSD fill has no transparency of its own. Fill can't stand in for it where it changes the color.
+@Test func aTranslucentFillWithAnOverlayKeepsItsPictureInPSD() throws {
+    var layer = Layer(name: "Glow", content: .solidColor(RGBA(r: 0.4, g: 0.5, b: 0.6, a: 0.5)))
+    (layer.blendMode, layer.style) = (.linearDodge, LayerStyle())
+    layer.style?.patternOverlay = PatternOverlayEffect(pattern: Pattern(name: "Gray", width: 1, height: 1, rgba8: Data([128, 128, 128, 255])))
+    layer.style?.patternOverlay?.blendMode = .multiply
+    let ground = Layer(name: "Ground", content: .solidColor(RGBA(r: 0.2, g: 0.3, b: 0.1)))
+    let document = Document(size: IntSize(width: 8, height: 8), layers: [ground, layer])
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("glow.psd")
+        try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+        let reopened = try DocumentIO.read(from: url)
+        let before = CPUComposite(document).pixel(at: .zero), after = CPUComposite(reopened).pixel(at: .zero)
+        #expect(simd_reduce_max(simd_abs(before - after)) < 1.5 / 255, "\(before), \(after)")
+    }
+}
+
+/// Without its declaration, a stroke would have another shape, however the layer blends.
+@Test(arguments: [BlendMode.normal, .multiply, .screen])
+func aStrokeNeedsItsDrawingFeature(_ mode: BlendMode) throws {
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("stroke.chroma")
+        for (hasStroke, opens) in [(true, false), (false, true)] {
+            var layer = Layer(name: "Stroke", content: .solidColor(.white))
+            (layer.blendMode, layer.style) = (mode, LayerStyle())
+            layer.style?.colorOverlay = ColorOverlayEffect()
+            if hasStroke { layer.style?.stroke = StrokeEffect() }
+            try DocumentIO.writeNative(Document(size: IntSize(width: 8, height: 8), layers: [layer]), to: url)
+            let file = try Data(contentsOf: url)
+            let offset = Int(file.beWord(12, as: UInt64.self)), end = offset + Int(file.beWord(20, as: UInt64.self))
+            var manifest = try #require(JSONSerialization.jsonObject(with: file[offset..<end]) as? [String: Any])
+            var changed = Data(file.prefix(offset))
+            if let features = manifest.removeValue(forKey: "features") as? [String] {
+                #expect(features == ["layer-effect-drawing"])
+                changed.replaceBE(10, with: UInt16(try #require(manifest.removeValue(forKey: "baseVersion") as? Int)))
+            }
+            let json = try JSONSerialization.data(withJSONObject: manifest)
+            changed.replaceBE(20, with: UInt64(json.count))
+            try (changed + json + file.suffix(from: end)).write(to: url)
+            if opens { #expect(try DocumentIO.read(from: url).layers.first?.style?.colorOverlay != nil) }
+            else { #expect { try DocumentIO.read(from: url) } throws: { "\($0)".contains("missing layer-effect-drawing feature") } }
+        }
     }
 }
 

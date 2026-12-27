@@ -329,6 +329,7 @@ final class CompositePass {
         var appearance = layer
         appearance.knockout = .none
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
+        let finishes = layer.drawsEffectsOnComposite
         let region = region.intersection(styles.domain)
         guard !region.isEmpty else { return }
         let paintingShape = styles.usesPaintRegion(for: layer.id, region: region)
@@ -381,8 +382,9 @@ final class CompositePass {
                 try pass.composite(geometry, style: style, layer: layer, over: target, into: styled,
                                         region: overlap, bounds: styles.documentBounds,
                                         alignment: styles.alignments[layer.id] ?? styles.documentBounds, grid: cache.grid,
-                                        clippedColors: clippedColors, cache: styles)
-                try apply(.blend, from: styled, to: target, region: overlap, layer: appearance)
+                                        clippedColors: clippedColors, cache: styles, finishes: finishes, mask: cache.masks[layer.id])
+                if finishes { try apply(.replace, from: styled, to: target, region: overlap) }
+                else { try apply(.blend, from: styled, to: target, region: overlap, layer: appearance) }
             }
         }
     }

@@ -42,6 +42,31 @@ import Testing
     }
 }
 
+/// An overlay blends differently on a layer from an earlier version only where the layer's mode or Fill reaches it.
+@MainActor
+@Test func overlayTransfersSayWhenTheyLookDifferent() throws {
+    let defaults = TestDefaults.make("overlay-drawing")
+    let app = AppModel(swatchDefaults: defaults)
+    var source = Layer(name: "Source", content: .solidColor(.black))
+    source.style = LayerStyle()
+    source.style?.colorOverlay = ColorOverlayEffect()
+    var target = Layer(name: "Target", content: .solidColor(.white))
+    target.style = LayerStyle()
+    target.style?.usesCoverageDrawing = nil
+    target.style?.satin = SatinEffect()
+    for (mode, says) in [(BlendMode.normal, false), (.multiply, true)] {
+        target.blendMode = mode
+        let document = Document(size: .init(width: 16, height: 16), layers: [source, target])
+        let session = EditorSession(document: document, name: "Overlays", app: app, viewDefaults: defaults)
+        session.transferEffect(.colorOverlay, from: source.id, to: target.id, copy: true)
+        #expect((session.statusMessage != nil) == says, "moved to \(mode)")
+        session.statusMessage = nil
+        session.copyLayerStyle(from: source.id)
+        session.pasteLayerStyle(to: [target.id])
+        #expect((session.statusMessage != nil) == says, "pasted to \(mode)")
+    }
+}
+
 @MainActor
 @Test func effectDefaultsAndDuplicatesKeepDrawing() throws {
     let store = TestDefaults.make("effect-defaults")

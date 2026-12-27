@@ -401,6 +401,8 @@ public extension EditorSession {
                     }
                 }
                 if document.activeLayerID == id { paintTarget = .pixels }
+                // The pixels blend as a whole, and the effects blended with the layer on its backdrop.
+                if l.drawsEffectsOnComposite { showMessage("The layer may look different with its effects merged into its pixels.") }
             } catch { showMessage(error.localizedDescription) }
             return
         }
@@ -482,7 +484,7 @@ public extension EditorSession {
                 }
             }
         }
-        if changedDrawing { explainEffectDrawingChange(in: style, multiple: ids.count > 1) }
+        if changedDrawing { explainEffectDrawingChange(in: style, on: Set(ids)) }
     }
     func clearLayerStyle(from layers: Set<LayerID>? = nil) {
         endPendingToolEdits()

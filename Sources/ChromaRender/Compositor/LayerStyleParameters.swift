@@ -37,6 +37,7 @@ struct StyleEffect {
     }
 
     var effect: StyleEffectKind? { StyleEffectKind(rawValue: kind) }
+    var isBelowContent: Bool { effect == .dropShadow || effect == .outerGlow }
     var usesCoverage: Bool { flags & 256 != 0 }
     var coverageDistance: Bool { usesCoverage && technique != 1 }
     var morphology: Float {

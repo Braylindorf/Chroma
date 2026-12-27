@@ -261,6 +261,16 @@ public struct LayerStyle: Codable, Sendable, Equatable {
             || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || drawsBevel || drawsPattern
     }
 
+    /// Whether an effect inside the layer's shape has a blend mode, so that it looks different on a faded content.
+    package var blendsInside: Bool {
+        guard isEnabled else { return false }
+        func blends(_ isOn: Bool?, _ modes: BlendMode?...) -> Bool { isOn == true && modes.contains { $0 != nil && $0 != .normal } }
+        return blends(patternOverlay?.isEnabled, patternOverlay?.blendMode) || blends(gradientOverlay?.isEnabled, gradientOverlay?.blendMode)
+            || blends(colorOverlay?.isEnabled, colorOverlay?.blendMode) || blends(satin?.isEnabled, satin?.blendMode)
+            || blends(innerGlow?.isEnabled, innerGlow?.blendMode) || blends(innerShadow?.isEnabled, innerShadow?.blendMode)
+            || blends(drawsBevel, bevelEmboss?.highlightMode, bevelEmboss?.shadowMode) || blends(stroke?.isEnabled, stroke?.blendMode)
+    }
+
     package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> LayerStyle {
         var style = self
         func apply<Effect, Value>(_ effect: inout Effect?, _ field: WritableKeyPath<Effect, Value>,
