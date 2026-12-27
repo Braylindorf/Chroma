@@ -3,7 +3,9 @@ import Foundation
 extension Document {
     /// A document whose composite is the image going into the adjustment layer `id`: what the compositor holds when it
     /// reaches that layer, without the layer itself or anything above it. A clipped adjustment gets the layer it is
-    /// clipped to, and one in an isolated group gets the group's own content. Nil when `id` isn't an adjustment layer.
+    /// clipped to. One in an isolated group gets the group's own content. In a Pass Through group with Fill below 100% it
+    /// also gets the group's own pixels, blended with the part of the backdrop that the group lets through. Nil when `id`
+    /// isn't an adjustment layer.
     public func inputOfAdjustment(_ id: LayerID) -> Document? {
         guard let path = indexPath(of: id), layer(id)?.kind == .adjustment else { return nil }
         var siblings: [[Layer]] = [layers]
@@ -13,10 +15,10 @@ extension Document {
         for level in path.indices.dropLast().reversed() {
             let list = siblings[level], index = path[level]
             var group = list[index]
-            let passesThrough = group.blendMode == .passThrough && group.artboard == nil
-                && group.style?.hasVisibleEffects != true && !Self.hasClippedLayers(above: index, in: list)
+            let passesThrough = group.passesThrough && !Self.hasClippedLayers(above: index, in: list), fill = group.fillOpacity
             guard case .group(var content) = group.content else { return nil }
             content.children = below
+            content.showsOnlyItself = passesThrough && fill < 1
             group.content = .group(content)
             group = Self.plain(group)
             guard passesThrough else {
@@ -24,6 +26,11 @@ extension Document {
                 group.isClippingMask = false
                 below = [group]
                 break
+            }
+            if fill < 1 {
+                group.fillOpacity = fill
+                // On top of its clipping chain rather than in it, because a chain has the coverage of its base.
+                group.isClippingMask = false
             }
             below = Self.below(index, in: list) + [group]
         }

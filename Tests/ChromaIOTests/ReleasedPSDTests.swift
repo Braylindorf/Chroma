@@ -35,11 +35,14 @@ import Testing
     }
 
     private static var fills: [Case] {
-        [
+        var group = Layer.group("Group", children: [adjustment(.invert)])
+        group.fillOpacity = 0.4
+        return [
             Case(name: "Color Burn", layer: light(.colorBurn), color: SIMD3(122, 53, 20)),
             Case(name: "Color Dodge", layer: light(.colorDodge), color: SIMD3(224, 148, 117)),
             Case(name: "Linear Dodge", layer: light(.linearDodge), color: SIMD3(224, 148, 117)),
             Case(name: "Vivid Light", layer: light(.vividLight), color: SIMD3(173, 108, 113), deepColor: SIMD3(173, 107, 117)),
+            Case(name: "Pass Through", layer: group, color: SIMD3(143, 117, 107)),
         ]
     }
 

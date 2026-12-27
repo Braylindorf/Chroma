@@ -21,8 +21,7 @@ func expectPixel(_ actual: SIMD4<Float>, _ expected: SIMD4<Float>, tolerance: Fl
     var child = solid("Inside", fg)
     child.blendMode = .multiply
     var group = Layer.group("Group", children: [child])
-    group.opacity = 0.4
-    group.fillOpacity = 0.5
+    group.opacity = 0.2
     var mask = LayerMask(size: IntSize(width: 2, height: 1), fill: 64, origin: IntPoint(x: 1, y: 0))
     mask.buffer[0, 0] = 255
     mask.buffer[1, 0] = 0
@@ -37,7 +36,7 @@ func expectPixel(_ actual: SIMD4<Float>, _ expected: SIMD4<Float>, tolerance: Fl
         expectPixel(passed.pixel(x, 0), bg.premultiplied + (full - bg.premultiplied) * (0.2 * weight))
     }
 
-    document.updateLayer(group.id) { $0.blendMode = .normal }
+    document.updateLayer(group.id) { $0.blendMode = .normal; $0.opacity = 0.4; $0.fillOpacity = 0.5 }
     let isolated = compositor.flatten(document)
     for (x, weight) in weights.enumerated() {
         expectPixel(isolated.pixel(x, 0), BlendMath.composite(src: fg.premultiplied, dst: bg.premultiplied,

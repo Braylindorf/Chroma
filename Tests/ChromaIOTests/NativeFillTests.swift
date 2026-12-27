@@ -70,11 +70,15 @@ import Testing
         }
         var burn = Layer(name: "Burn", content: .solidColor(RGBA(r: 0.5, g: 0.5, b: 0.5)))
         (burn.blendMode, burn.fillOpacity, burn.style) = (.colorBurn, 0.5, style)
-        let document = Self.document(burn), old = try Self.rewritten(document, Self.undeclared)
-        #expect(old.layers.last?.opacity == 0.5 && old.layers.last?.fillOpacity == 1)
-        #expect(simd_reduce_max(simd_abs(CPUComposite(old).pixel(at: .zero) - SIMD4(0.85, 0.25, 0.1, 1))) < 1e-6)
-        let reopened = try Self.rewritten(document)
-        #expect(reopened.layers.last?.fillOpacity == 0.5)
+        var group = Layer.group("Grade", children: [Layer(name: "Invert", content: .adjustment(.invert))])
+        (group.fillOpacity, group.style) = (0.5, style)
+        for (layer, expected) in [(burn, SIMD4<Float>(0.85, 0.25, 0.1, 1)), (group, SIMD4(0.5, 0.5, 0.5, 1))] {
+            let document = Self.document(layer), old = try Self.rewritten(document, Self.undeclared)
+            #expect(old.layers.last?.opacity == 0.5 && old.layers.last?.fillOpacity == 1)
+            #expect(simd_reduce_max(simd_abs(CPUComposite(old).pixel(at: .zero) - expected)) < 1e-6)
+            let reopened = try Self.rewritten(document)
+            #expect(reopened.layers.last?.fillOpacity == 0.5)
+        }
         // With the stroke the effects draw, and they apply Fill to the content before it blends.
         burn.style?.stroke = StrokeEffect()
         let drawn = try Self.rewritten(Self.document(burn)) { file in
@@ -83,6 +87,20 @@ import Testing
             return file
         }
         #expect(drawn.layers.last?.fillOpacity == 0.5)
+    }
+
+    /// CMYK documents use Fill as opacity on every layer.
+    @Test func aCMYKDocumentNeedsNoDeclaration() throws {
+        var group = Layer.group("Group")
+        (group.opacity, group.fillOpacity) = (0.8, 0.5)
+        var document = Document(size: IntSize(width: 2, height: 1), inkFormat: .cmyk8, profile: try .generic())
+        document.layers.append(group)
+        let reopened = try Self.rewritten(document) { file in
+            let features = try Self.features(file)
+            #expect(features == nil)
+            return file
+        }
+        #expect(reopened.layers.last?.opacity == 0.8 && reopened.layers.last?.fillOpacity == 0.5)
     }
 
     /// PSD keeps a fill color without its transparency, so the writer moves that into the layer.
@@ -97,6 +115,20 @@ import Testing
             let difference = simd_abs(CPUComposite(try DocumentIO.read(from: url)).pixel(at: .zero) - CPUComposite(document).pixel(at: .zero))
             #expect(simd_reduce_max(difference) <= 1.5 / 255, "\(mode): \(difference)")
         }
+    }
+
+    @Test func anUndeclaredPassThroughGroupKeepsAdjustingTheImage() throws {
+        var group = Layer.group("Grade", children: [Layer(name: "Invert", content: .adjustment(.invert))])
+        (group.opacity, group.fillOpacity) = (0.5, 0.5)
+        let document = Self.document(group), backdrop = SIMD4<Float>(0.9, 0.5, 0.2, 1)
+        let reopened = try Self.rewritten(document)
+        #expect(reopened.layers.last?.opacity == 0.5 && reopened.layers.last?.fillOpacity == 0.5)
+        #expect(simd_reduce_max(simd_abs(CPUComposite(reopened).pixel(at: .zero) - backdrop)) < 1e-6)
+
+        let old = try Self.rewritten(document, Self.undeclared)
+        #expect(old.layers.last?.opacity == 0.25 && old.layers.last?.fillOpacity == 1)
+        let expected = backdrop + (SIMD4(0.1, 0.5, 0.8, 1) - backdrop) * 0.25
+        #expect(simd_reduce_max(simd_abs(CPUComposite(old).pixel(at: .zero) - expected)) < 1e-6)
     }
 
     @Test func fillThatIsOpacityNeedsNoDeclaration() throws {

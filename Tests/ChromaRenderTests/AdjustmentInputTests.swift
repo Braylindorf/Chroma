@@ -1,6 +1,7 @@
 import ChromaCore
-import ChromaRender
+import simd
 import Testing
+@testable import ChromaRender
 
 /// `Document.inputOfAdjustment`: the color it gives at a pixel, run through the adjustment, is what the compositor shows.
 @Suite struct AdjustmentInputTests {
@@ -54,9 +55,60 @@ import Testing
         isolated.blendMode = .normal
         try check([ground, isolated], invert.id, format, "in an isolated group")
 
+        var faded = Layer.group("Faded", children: [paint("Inside", orange, format), invert])
+        faded.fillOpacity = 0.5
+        let input = try color(try #require(Document(size: Self.size, pixelFormat: format, layers: [ground, faded]).inputOfAdjustment(invert.id)))
+        #expect(abs(input.r - orange.r) < 1 / 250 && abs(input.b - orange.b) < 1 / 250, "in a pass-through group with reduced Fill")
+
         let chain = [ground, paint("Base", orange, format), clipped(half(paint("Clipped", green, format))), clipped(invert)]
         try check(chain, invert.id, format, "clipped")
         try check([ground, clipped(invert)], invert.id, format, "clipped to the bottom layer")
+    }
+
+    /// A Pass Through group with reduced Fill hands an adjustment its own pixels, which blended with part of the backdrop.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+    func inputOfAReducedGroupBlendsWithPartOfTheBackdrop(format: PixelFormat) throws {
+        let ground = paint("Ground", RGBA(r: 0.8, g: 0.5, b: 0.2), format)
+        let invert = Layer(name: "Invert", content: .adjustment(.invert))
+        var child = paint("Child", RGBA(r: 0.5, g: 0.4, b: 0.9, a: 0.6), format)
+        child.blendMode = .multiply
+        func document(_ fill: Float, _ wrap: (Layer) -> [Layer]) -> Document {
+            var group = Layer.group("Faded", children: [child, invert])
+            group.fillOpacity = fill
+            return Document(size: Self.size, pixelFormat: format, layers: wrap(group))
+        }
+        let places: [(String, (Layer) -> [Layer])] = [
+            ("at the top", { [ground, $0] }),
+            ("in a full group", { [ground, .group("Outer", children: [$0])] }),
+            ("in another reduced group", { inner in
+                var outer = Layer.group("Outer", children: [inner])
+                outer.fillOpacity = 0.7
+                return [ground, outer]
+            }),
+            ("clipped", { inner in
+                var inner = inner
+                inner.isClippingMask = true
+                return [self.paint("Under", .white, format), ground, inner]
+            }),
+        ]
+        for (name, wrap) in places {
+            for fill in [Float(0.01), 0.4, 0.9] {
+                let document = document(fill, wrap)
+                let input = try #require(document.inputOfAdjustment(invert.id))
+                let own = try color(input), reference = CPUComposite(input).pixel(at: Self.point)
+                #expect(abs(own.a - 0.6) < 1 / 250, "\(name) at \(fill): \(own)")
+                #expect(simd_reduce_max(simd_abs(own.premultiplied - reference)) < 1 / 250, "\(name) at \(fill), CPU: \(reference)")
+                // The group shows its inverted pixels over what is below it.
+                let shown = name == "in another reduced group" ? 0.7 * fill : fill
+                let inverted = SIMD3(1 - own.r, 1 - own.g, 1 - own.b), below = SIMD3<Float>(0.8, 0.5, 0.2)
+                let expected = below + (inverted - below) * 0.6 * shown, result = try color(document)
+                let distance = simd_reduce_max(simd_abs(SIMD3(result.r, result.g, result.b) - expected))
+                #expect(distance < 1 / 200, "\(name) at \(fill): \(result) from \(own)")
+            }
+        }
+        // Fill 0 shows nothing, but the adjustment still has an input.
+        let hidden = try color(try #require(document(0, { [ground, $0] }).inputOfAdjustment(invert.id)))
+        #expect(abs(hidden.a - 0.6) < 1 / 250 && abs(hidden.b - 0.9 * (1 - 0.375) - 0.18 * 0.375) < 1 / 120, "\(hidden)")
     }
 
     @Test func inputLeavesOutWhatTheBaseAndTheGroupAddAfterwards() throws {
@@ -92,5 +144,44 @@ import Testing
         let histogram = try HistogramReader().read(document, maxDimension: 512)
         #expect(histogram.pixelCount == 256)
         #expect(try histogram == Compositor().panelPreview(document, maxDimension: 512).histogram)
+    }
+
+    /// One reader keeps its last histogram, so everything that changes the input has to count when it compares two.
+    @Test func histogramReaderTellsInputsApart() throws {
+        let levels = Layer(name: "Levels", content: .adjustment(.levels(LevelsParams())))
+        let base = paint("Base", RGBA(r: 0.5, g: 0.5, b: 0.5, a: 0.5), .rgba32f)
+        var multiply = paint("Multiply", .white, .rgba32f)
+        multiply.blendMode = .multiply
+        var group = Layer.group("Group", children: [multiply, levels])
+        group.fillOpacity = 0.5
+        let document = Document(size: Self.size, pixelFormat: .rgba32f, layers: [base, group])
+        let input = try #require(document.inputOfAdjustment(levels.id)), measured = try #require(input.layers.last)
+        func content(_ edit: @escaping (inout GroupContent) -> Void) -> (inout Layer) -> Void {
+            { layer in
+                guard case .group(var group) = layer.content else { return }
+                edit(&group)
+                layer.content = .group(group)
+            }
+        }
+        let edits: [(String, (inout Layer) -> Void)] = [
+            ("shows only itself", content { $0.showsOnlyItself.toggle() }),
+        ]
+        for (name, edit) in edits {
+            var other = input
+            other.updateLayer(measured.id, edit)
+            try expectOneReaderTellsApart(input, other, name)
+        }
+    }
+
+    private func expectOneReaderTellsApart(_ first: Document, _ second: Document, _ name: String) throws {
+        let reader = HistogramReader(), before = try reader.read(first, maxDimension: 512)
+        let after = try reader.read(second, maxDimension: 512)
+        #expect(try after == HistogramReader().read(second, maxDimension: 512), "\(name)")
+        #expect(after != before, "\(name)")
+        #expect(try reader.read(first, maxDimension: 512) == before, "\(name)")
+        // Picking a point reads the input with one compositor in the same way.
+        let compositor = Compositor(), pixel = IntRect(x: 1, y: 2, width: 1, height: 1)
+        _ = try compositor.samplePrecise(first, in: pixel)
+        #expect(try compositor.samplePrecise(second, in: pixel).colors == Compositor().samplePrecise(second, in: pixel).colors, "\(name)")
     }
 }

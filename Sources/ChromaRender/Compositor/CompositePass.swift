@@ -9,6 +9,16 @@ struct CompositePlane {
     /// Raw tile samples use their storage association. Derived textures are premultiplied.
     var tileFormat: PixelFormat? = nil
     var residency: Metal4Residency.Lease? = nil
+    /// Set on the plane that collects the content of a Pass Through group with Fill below 100%.
+    var group: GroupBackdrop? = nil
+
+    /// The composite below the group. Blend modes inside the group see part of it, in proportion to `fill`.
+    struct GroupBackdrop {
+        let texture: any MTLTexture
+        let origin: IntPoint
+        let residency: Metal4Residency.Lease?
+        let fill: Float
+    }
 }
 
 /// Encodes dirty regions on one command. Temporary compositing textures are returned to
@@ -136,6 +146,10 @@ final class CompositePass {
         }
 
         let opacity = layer.opacity * layer.fillOpacity
+        if layer.showsOnlyItself {
+            try drawOwnPixels(node, over: target, region: region) { try apply(.replace, from: $0, to: target, region: region) }
+            return
+        }
         guard opacity > 0 else { return }
         let mask = cache.masks[layer.id]
         switch layer.content {
@@ -150,8 +164,16 @@ final class CompositePass {
         case .group where layer.blendMode == .passThrough:
             if opacity >= 1 && mask == nil {
                 try composite(node.children, into: target, region: region)
+            } else if layer.fillOpacity < 1 {
+                try drawOwnPixels(node, over: target, region: region) { pixels in
+                    var appearance = layer
+                    appearance.blendMode = .normal
+                    try apply(.blend, from: pixels, to: target, region: region, layer: appearance)
+                }
             } else {
-                try withScratch(region) { backdrop in
+                try withScratch(region) { scratch in
+                    var backdrop = scratch
+                    backdrop.group = target.group
                     try apply(.replace, from: target, to: backdrop, region: region)
                     try composite(node.children, into: backdrop, region: region)
                     try apply(.mix, from: backdrop, to: target, region: region, layer: layer)
@@ -176,6 +198,19 @@ final class CompositePass {
             }
         default:
             try drawContent(node, into: target, region: region, styled: true)
+        }
+    }
+
+    /// Collects the pixels of a Pass Through group with Fill below 100% apart from `target`, which they blend with in part.
+    /// An adjustment in the group then can't change what is below.
+    private func drawOwnPixels(_ node: RenderLayer, over target: CompositePlane, region: IntRect,
+                               _ body: (CompositePlane) throws -> Void) throws {
+        try withScratch(region) { scratch in
+            var group = scratch
+            group.group = .init(texture: target.texture, origin: target.origin, residency: target.residency,
+                                fill: node.layer.fillOpacity)
+            try drawContent(node, into: group, region: region)
+            try body(group)
         }
     }
 
@@ -426,15 +461,22 @@ final class CompositePass {
             dissolveSeed: mode == .dissolve ? layer.map { BlendMath.dissolveSeed($0.id) } ?? 0 : 0,
             gridFactor: UInt32(cache.grid.factor),
             fill: neutral == nil ? 1 : fill, fillNeutral: neutral ?? 0)
+        let group = operation == .blend && mode != .normal && mode != .passThrough && mode != .dissolve ? target.group : nil
+        if let group {
+            uniforms.backdropOrigin = vector(group.origin)
+            uniforms.groupFill = group.fill
+        }
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
             && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix || operation == .multiplyCoverage)
-        let kernel = neutral != nil ? "chroma_composite_fill" : floatMask ? "chroma_composite_float_mask" : nil
+        let kernel = group != nil ? "chroma_composite_group_backdrop" : neutral != nil ? "chroma_composite_fill"
+            : floatMask ? "chroma_composite_float_mask" : nil
         if let kernel {
             dispatchPipeline = try context.computePipeline(kernel)
             compute.setComputePipelineState(dispatchPipeline)
         }
+        if let group { compute.setTexture(group.texture, index: 4, residency: group.residency) }
         compute.setTexture(target.texture, index: 0, residency: target.residency)
         compute.setTexture(source?.texture ?? dummy, index: 1, residency: source?.residency)
         compute.setTexture(mask?.texture ?? dummy, index: 2, residency: mask?.residency)
@@ -483,6 +525,8 @@ private struct CompositeUniforms {
     var gridFactor: UInt32
     var fill: Float
     var fillNeutral: Float
+    var backdropOrigin = SIMD2<Int32>.zero
+    var groupFill: Float = 1
 }
 
 private func vector(_ origin: IntPoint) -> SIMD2<Int32> { SIMD2(Int32(origin.x), Int32(origin.y)) }

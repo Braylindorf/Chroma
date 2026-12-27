@@ -175,7 +175,8 @@ enum NativeDocument {
         if layers.contains(where: { $0.layerMaskHidesEffects || $0.vectorMaskHidesEffects }) {
             features.append(maskEffectClippingFeature)
         }
-        if layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
+        // CMYK layers multiply Opacity by Fill.
+        if document.colorMode != .cmyk, layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         var hasInterpolation = false
         for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
@@ -447,7 +448,9 @@ private struct Manifest: Codable {
             guard colorMode != .cmyk, inkICC == nil else { throw IOError.unsupportedFormat("Patterns in native CMYK") }
             try read.loadPatterns(patterns ?? [])
         }
-        let restored = try layers.map { try $0.layer(read: read, features: features) }
+        // Fill is plain opacity throughout a CMYK document, so there is nothing to convert in a file that doesn't declare it.
+        let known = colorMode == .cmyk ? features.union([NativeDocument.contentFillFeature]) : features
+        let restored = try layers.map { try $0.layer(read: read, features: known) }
         try NativeDocument.validateLayerTree(restored)
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
             throw IOError.corrupt("missing working color profile")

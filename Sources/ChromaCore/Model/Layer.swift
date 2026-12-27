@@ -635,6 +635,9 @@ public struct GroupContent: Sendable {
     public var children: [Layer]
     public var isExpanded: Bool
     public var artboard: Artboard?
+    /// Composites to the pixels of the group alone, which still blend with what is below. Only a document made to be
+    /// measured has it (`Document.inputOfAdjustment`); files don't store it.
+    package var showsOnlyItself = false
     public init(children: [Layer] = [], isExpanded: Bool = true) { self.children = children; self.isExpanded = isExpanded }
 }
 
@@ -685,7 +688,8 @@ public struct Layer: Identifiable, Sendable {
 
     /// Whether Fill changes how the content meets the backdrop, so that the same amount of Opacity looks different.
     package var fillIsNotOpacity: Bool {
-        fillOpacity < 1 && (kind == .adjustment || style?.drawsEffects != true) && blendMode.fillNeutral != nil
+        fillOpacity < 1 && (kind == .adjustment || style?.drawsEffects != true)
+            && (blendMode.fillNeutral != nil || (blendMode == .passThrough && isGroup && artboard == nil))
     }
 
     /// Moves Fill into Opacity where it isn't opacity, for a file that was drawn as if it were.
@@ -720,6 +724,11 @@ public struct Layer: Identifiable, Sendable {
         case .gradientFill: .gradientFill
         case .patternFill: .patternFill
         }
+    }
+    package var showsOnlyItself: Bool { if case .group(let group) = content { group.showsOnlyItself } else { false } }
+    /// Whether the content of a group is composited with what is below it, if the group has no clipped layers.
+    package var passesThrough: Bool {
+        blendMode == .passThrough && isGroup && artboard == nil && style?.drawsEffects != true
     }
     public var isGroup: Bool { if case .group = content { true } else { false } }
 

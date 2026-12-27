@@ -318,6 +318,8 @@ struct LayerSignature: Equatable {
     var fillOpacity: Float
     var mode: BlendMode
     var rasterOffset: IntPoint?
+    /// Set in a document made to be measured, `Document.inputOfAdjustment`.
+    var showsOnlyItself: Bool
     var adjustment: Adjustment?
     var color: RGBA?
     var gradientFill: GradientFill?
@@ -352,6 +354,7 @@ struct LayerSignature: Equatable {
         opacity = layer.opacity
         fillOpacity = layer.fillOpacity
         mode = layer.blendMode
+        showsOnlyItself = layer.showsOnlyItself
         rasterOffset = layer.raster?.offset
         if case .adjustment(let value) = layer.content { adjustment = value }
         if case .solidColor(let value) = layer.content { color = value }

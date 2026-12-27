@@ -61,6 +61,36 @@ public enum BlendMath {
         return SIMD4(rgb, source.w + dst.w * (1 - source.w))
     }
 
+    /// What a Pass Through group with Fill below 100% lets its content blend with.
+    struct GroupBackdrop: Sendable {
+        /// The premultiplied composite below the group.
+        let color: SIMD4<Float>
+        let fill: Float
+    }
+
+    /// Composites onto the group's own premultiplied pixels, which start out empty and never include the backdrop.
+    /// A blend mode still sees part of the backdrop through them: all of it at 100% Fill, less for lower Fill.
+    static func composite(src: SIMD4<Float>, dst: SIMD4<Float>, over backdrop: GroupBackdrop, mode: BlendMode,
+                          opacity: Float, fill: Float, dissolveNoise: Float) -> SIMD4<Float> {
+        guard mode != .normal, mode != .passThrough, mode != .dissolve else {
+            return composite(src: src, dst: dst, mode: mode, opacity: opacity, fill: fill, dissolveNoise: dissolveNoise)
+        }
+        let neutral = fill < 1 ? mode.fillNeutral : nil
+        let source = src * clamp(neutral == nil ? opacity * fill : opacity, 0, 1)
+        guard source.w > 0 else { return dst }
+        let straight = SIMD3(source.x, source.y, source.z) / source.w
+        let shown = backdrop.color.w * (backdrop.fill + source.w) / (1 + source.w) * (1 - dst.w)
+        let below = dst.w + shown
+        var blended = straight
+        if below > 0 {
+            let through = backdrop.color.w > 0 ? backdrop.color * (shown / backdrop.color.w) : .zero
+            let color = SIMD3(dst.x + through.x, dst.y + through.y, dst.z + through.z) / below
+            blended = blendColor(color, neutral.map { scaleFill(straight, max(fill, 0), neutral: $0) } ?? straight, mode)
+        }
+        let bare = (neutral == nil ? 1 : max(fill, 0)) * (1 - below)
+        return dst * (1 - source.w) + SIMD4(straight * bare + blended * below, bare + below) * source.w
+    }
+
     @inline(__always)
     static func scaleFill(_ source: SIMD3<Float>, _ fill: Float, neutral: Float) -> SIMD3<Float> {
         neutral + (source - neutral) * fill

@@ -69,6 +69,9 @@ package struct CPUComposite: Sendable {
         let content: Content
         let overlay: Overlay?
         let opacity: Float
+        let showsOnlyItself: Bool
+        /// Set on a Pass Through group whose content is composited apart from the backdrop.
+        let groupFill: Float?
         /// Below 1 only in a blend mode that scales the source color with Fill. `opacity` includes Fill in the others.
         let fill: Float
         let coverage: LayerCoverage
@@ -86,13 +89,16 @@ package struct CPUComposite: Sendable {
             } else {
                 overlay = nil
             }
-            guard overlay != nil || layer.fillOpacity > 0 else { return nil }
+            showsOnlyItself = layer.showsOnlyItself
+            guard overlay != nil || layer.fillOpacity > 0 || showsOnlyItself else { return nil }
             // Effects take the content after Fill has faded it.
             let hasEffects = layer.kind != .adjustment && layer.style?.drawsEffects == true
             let scalesColor = !hasEffects && layer.blendMode.fillNeutral != nil
             fill = scalesColor ? clamp(layer.fillOpacity, 0, 1) : 1
             let opacity = clamp(overlay == nil && !scalesColor ? layer.opacity * layer.fillOpacity : layer.opacity, 0, 1)
-            guard opacity > 0 else { return nil }
+            guard opacity > 0 || showsOnlyItself else { return nil }
+            groupFill = overlay == nil && layer.isGroup && layer.artboard == nil && layer.blendMode == .passThrough
+                && layer.fillOpacity < 1 ? layer.fillOpacity : nil
             switch layer.content {
             case .pixels(let raster), .text(_, let raster), .shape(_, let raster):
                 guard let bounds = raster.surface.allocatedBounds else { return nil }
@@ -141,14 +147,20 @@ package struct CPUComposite: Sendable {
             return opacity * Float(mask.value(atDocument: point)) / 255
         }
 
-        func blend(_ source: SIMD4<Float>, over backdrop: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
+        func blend(_ source: SIMD4<Float>, over backdrop: SIMD4<Float>, through group: BlendMath.GroupBackdrop?,
+                   at point: IntPoint) -> SIMD4<Float> {
             let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
             let source = overlay?.paint(source, at: point) ?? source
+            if let group {
+                return BlendMath.composite(src: source, dst: backdrop, over: group, mode: mode, opacity: weight(at: point),
+                                           fill: fill, dissolveNoise: noise)
+            }
             return BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: weight(at: point),
                                        fill: fill, dissolveNoise: noise)
         }
 
-        func composite(at point: IntPoint, over backdrop: SIMD4<Float>) -> SIMD4<Float> {
+        func composite(at point: IntPoint, over backdrop: SIMD4<Float>,
+                       through group: BlendMath.GroupBackdrop? = nil) -> SIMD4<Float> {
             switch content {
             case .adjustment(let adjust, let identity):
                 if identity && (mode == .normal || mode == .passThrough || mode == .dissolve) { return backdrop }
@@ -164,11 +176,16 @@ package struct CPUComposite: Sendable {
                 let associated = SIMD4(blended * backdrop.w, backdrop.w)
                 if range == .unbounded { return AdjustmentMath.mixAssociated(backdrop, associated, coverage: mix) }
                 return backdrop + (associated - backdrop) * mix
+            case .group(let children) where groupFill != nil:
+                let own = CPUComposite.composite(children, at: point, over: .zero,
+                                                 through: .init(color: backdrop, fill: groupFill ?? 1))
+                if showsOnlyItself { return own }
+                return BlendMath.composite(src: own, dst: backdrop, mode: .normal, opacity: weight(at: point))
             case .group(let children) where mode == .passThrough && overlay == nil:
-                let combined = CPUComposite.composite(children, at: point, over: backdrop)
+                let combined = CPUComposite.composite(children, at: point, over: backdrop, through: group)
                 return backdrop + (combined - backdrop) * weight(at: point)
             default:
-                return blend(raw(at: point), over: backdrop, at: point)
+                return blend(raw(at: point), over: backdrop, through: group, at: point)
             }
         }
     }
@@ -189,18 +206,19 @@ package struct CPUComposite: Sendable {
         return chains
     }
 
-    private static func composite(_ stack: [Chain], at point: IntPoint, over backdrop: SIMD4<Float>) -> SIMD4<Float> {
+    private static func composite(_ stack: [Chain], at point: IntPoint, over backdrop: SIMD4<Float>,
+                                  through group: BlendMath.GroupBackdrop? = nil) -> SIMD4<Float> {
         var result = backdrop
         for chain in stack {
             if chain.clips.isEmpty {
-                result = chain.base.composite(at: point, over: result)
+                result = chain.base.composite(at: point, over: result, through: group)
                 continue
             }
             let base = chain.base.raw(at: point)
             guard base.w > 0 else { continue }
             var colors = SIMD4(SIMD3(base.x, base.y, base.z) / base.w, 1)
             for clip in chain.clips { colors = clip.composite(at: point, over: colors) }
-            result = chain.base.blend(colors * base.w, over: result, at: point)
+            result = chain.base.blend(colors * base.w, over: result, through: group, at: point)
         }
         return result
     }

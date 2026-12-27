@@ -145,6 +145,24 @@ extension ShaderSources {
                       s.a + d.a * (1.0 - s.a));
     }
 
+    // Composites onto the pixels `g` of a Pass Through group with Fill below 1, which never include the backdrop `under`.
+    // A blend mode still sees part of the backdrop through them, in proportion to the group's Fill.
+    inline float4 chroma_composite_in_group(float4 s, float4 g, float4 under, float groupFill, int mode, float opacity,
+                                            float fill, float neutral) {
+        s *= opacity;
+        if (s.a <= 0.0) return g;
+        float3 straight = s.rgb / s.a, blended = straight;
+        float shown = under.a * (groupFill + s.a) / (1.0 + s.a) * (1.0 - g.a);
+        float below = g.a + shown;
+        if (below > 0.0) {
+            float3 through = under.a > 0.0 ? under.rgb * (shown / under.a) : float3(0.0);
+            float3 source = fill < 1.0 ? neutral + (straight - neutral) * fill : straight;
+            blended = chroma_blend_color((g.rgb + through) / below, source, mode);
+        }
+        float bare = fill * (1.0 - below);
+        return g * (1.0 - s.a) + float4(straight * bare + blended * below, bare + below) * s.a;
+    }
+
     // All origins are in document coordinates. The dispatch is restricted to their overlap
     // by the encoder, except for the mask which can have a constant outside value.
     struct CompositeUniforms {
@@ -163,6 +181,8 @@ extension ShaderSources {
         uint gridFactor;
         float fill;
         float fillNeutral;
+        int2 backdropOrigin;
+        float groupFill;
     };
 
     template<typename MaskSample>
@@ -171,7 +191,7 @@ extension ShaderSources {
         texture2d<float, access::read> source,
         texture2d<MaskSample, access::read> mask,
         texture2d<float, access::read> coverage,
-        constant CompositeUniforms &u, uint2 tid, bool scalesFill = false) {
+        constant CompositeUniforms &u, uint2 tid, bool scalesFill = false, bool inGroup = false, float4 under = float4(0.0)) {
         const float fill = scalesFill ? u.fill : 1.0, neutral = u.fillNeutral;
         const int2 p = u.origin + int2(tid);
         const uint2 targetPixel = uint2(p - u.targetOrigin);
@@ -243,6 +263,11 @@ extension ShaderSources {
             target.write(float4(s.rgb / s.a, 1.0) * alpha + d * (1.0 - alpha), targetPixel);
             return;
         }
+        if (inGroup) {
+            target.write(chroma_composite_in_group(s, d, under, u.groupFill, u.blendMode, weight, fill, neutral),
+                         targetPixel);
+            return;
+        }
         float noise = u.blendMode == 2 ? chroma_dissolve_noise(uint2(p), u.dissolveSeed) : 0.0;
         target.write(chroma_composite_pixel(s, d, u.blendMode, weight, noise, fill, neutral), targetPixel);
     }
@@ -276,6 +301,19 @@ extension ShaderSources {
         constant CompositeUniforms &u [[buffer(0)]],
         uint2 tid [[thread_position_in_grid]]) {
         chroma_composite_at(target, source, mask, coverage, u, tid, true);
+    }
+
+    // Blends that see the backdrop of their Pass Through group. Kept apart so other layers don't bind or read it.
+    kernel void chroma_composite_group_backdrop(
+        texture2d<float, access::read_write> target [[texture(0)]],
+        texture2d<float, access::read> source [[texture(1)]],
+        texture2d<float, access::read> mask [[texture(2)]],
+        texture2d<float, access::read> coverage [[texture(3)]],
+        texture2d<float, access::read> backdrop [[texture(4)]],
+        constant CompositeUniforms &u [[buffer(0)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        float4 under = backdrop.read(uint2(u.origin + int2(tid) - u.backdropOrigin));
+        chroma_composite_at(target, source, mask, coverage, u, tid, true, true, under);
     }
 
     // Area-weighted box downsample, including odd texture dimensions. A destination

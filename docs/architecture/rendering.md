@@ -190,12 +190,20 @@ Fill is extra opacity in most blend modes. Color Burn, Linear Burn, Color Dodge,
 have a source color that leaves the backdrop alone, `BlendMode.fillNeutral`. There Fill moves the source toward that color
 before the blend, while opacity and masks still weight the result, so a half-filled layer burns or dodges
 less instead of fading a full-strength result. Where the backdrop is transparent there is nothing to blend with and Fill is
-coverage. Such layers use the kernel `chroma_composite_fill`, so the others don't check for it at every pixel. The rule covers layers, groups, clipping bases and adjustments in
+coverage. Such layers use the kernel `chroma_composite_fill`, so the others don't check for it at every pixel. The rule covers layers, isolated groups, clipping bases and adjustments in
 [`BlendMath.composite`](../../Sources/ChromaCore/Blending/BlendMath.swift), `CPUComposite` and `chroma_composite_at`.
+
+A Pass Through group at 100% Fill composites its children straight onto the backdrop, and its opacity and mask mix that
+result back. Below 100%, the children composite onto a plane of their own that never includes the backdrop, and the plane is
+drawn as Normal at opacity times Fill. An adjustment in the group then changes only the group's pixels, and one
+alone in it changes nothing. A child in another blend mode still sees the backdrop: `CompositePlane.group` hands it to
+`chroma_composite_group_backdrop`, which weights it by `(Fill + a) / (1 + a)` for a child of coverage `a`. At 100% Fill
+that is the whole backdrop, so nothing jumps for such children as Fill reaches 100%.
 
 A layer whose effects draw something, `LayerStyle.drawsEffects`, fades its content by Fill in the style shader and blends the
 finished layer once. An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its
-pattern. Rendering and `Layer.fillIsNotOpacity` both ask that property.
+pattern. Rendering and `Layer.fillIsNotOpacity` both ask that property. CMYK documents multiply
+Fill into Opacity in every blend mode.
 
 ### Gradient Fill layers
 

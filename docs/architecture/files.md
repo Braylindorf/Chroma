@@ -196,7 +196,8 @@ use the default settings in their normal base version and byte layout. Layer eff
 `layerMaskHidesEffects` and `vectorMaskHidesEffects` fields and requires `mask-effect-clipping` when stored.
 The writer omits false values. Missing fields decode as false. A layer whose [Fill](rendering.md#fill) isn't plain opacity
 declares `content-fill`. In a file without that declaration, Fill on such a layer means opacity, so the reader multiplies it
-into the layer's Opacity and sets Fill to 100%, which draws the layer as the file's author saw it. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+into the layer's Opacity and sets Fill to 100%, which draws the layer as the file's author saw it. CMYK documents multiply Fill
+into Opacity and never declare it. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. A fill or layer effect with a nondefault
 gradient interpolation method or nonzero smoothness requires `gradient-interpolation`. Absent fields
 select component interpolation and zero smoothness. Pattern Fill layers require `pattern-fills`
