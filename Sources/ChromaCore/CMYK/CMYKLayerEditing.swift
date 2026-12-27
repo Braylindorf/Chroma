@@ -124,9 +124,7 @@ public extension Document {
         guard let layer = layer(id) else { return }
         guard layer.inkRaster != nil else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
         guard let mask = layer.mask else { return }
-        guard !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
-            throw CMYKDocumentError.lockedMaskApplication
-        }
+        guard !layer.locks.preventsCoverageChange else { throw CMYKDocumentError.lockedMaskApplication }
         updateLayer(id) {
             $0.withInks { $0.applyPixelMask(mask) }
             $0.mask = nil

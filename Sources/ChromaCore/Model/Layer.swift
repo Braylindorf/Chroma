@@ -18,6 +18,8 @@ public struct LayerLocks: OptionSet, Codable, Sendable, Hashable {
     /// Can't be moved or transformed.
     public static let position = LayerLocks(rawValue: 1 << 2)
     public static let all: LayerLocks = [.transparency, .pixels, .position]
+
+    package var preventsCoverageChange: Bool { contains(.pixels) || contains(.transparency) }
 }
 
 /// Raster pixels placed in the document. Document pixel (x, y) = surface pixel (x − offset.x, y − offset.y).

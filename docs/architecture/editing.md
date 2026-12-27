@@ -280,6 +280,10 @@ painting are multiples of 1/255. CMYK masks use the same brush engine as RGB mas
 including blend mode, flow, pressure, tilt, smoothing and airbrush. The mask Eraser lays
 down the background swatch.
 
+Applying a layer mask or changing its Density or Feather requires unlocked pixels and
+transparency at every depth (`LayerLocks.preventsCoverageChange`). A position lock alone
+allows these edits.
+
 Density and Feather apply to coverage during compositing, selection loading and mask
 application. Apply Layer Mask prepares adjusted coverage once per operation tile and
 reads the stored plane directly at the default settings. Painting, inverting and

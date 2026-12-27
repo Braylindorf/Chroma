@@ -78,8 +78,8 @@ public extension EditorSession {
         }
 
         var clearPixelRaster: String? {
-            if let reason = exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) { return reason }
-            if activeLayer?.locks.contains(.transparency) == true { return "Transparency is locked." }
+            if let reason = exactPixelEdit { return reason }
+            if let reason = EditorSession.coverageLockReason(activeLayer, fallback: "Transparency is locked.") { return reason }
             if doc.colorMode == .cmyk, let id = doc.activeLayerID, !doc.isEffectivelyVisible(id) {
                 return "The layer is hidden."
             }
@@ -215,11 +215,11 @@ public extension EditorSession {
             if l.mask == nil { return "The layer has no mask." }
             if doc.colorMode == .cmyk {
                 guard l.inkRaster != nil else { return "Masks can be applied to pixel layers only." }
-                return l.locks.contains(.pixels) || l.locks.contains(.transparency)
-                    ? CMYKDocumentError.lockedMaskApplication.errorDescription : nil
+                return l.locks.preventsCoverageChange ? CMYKDocumentError.lockedMaskApplication.errorDescription : nil
             }
             if [.gradientFill, .patternFill].contains(l.kind) { return EditorSession.fillRasterizeReason(l, in: doc) }
-            return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
+            guard l.kind == .pixels else { return "Masks can be applied to pixel layers only." }
+            return EditorSession.coverageLockReason(l, fallback: "Unlock pixels and transparency to apply the layer mask.")
         }
 
         func addVectorMask(for id: LayerID?) -> String? {
@@ -358,10 +358,10 @@ extension EditorSession {
         return nil
     }
 
-    static func exactAlphaLockReason(_ layer: Layer?) -> String? {
-        guard let layer, layer.raster?.surface.format == .rgba16u,
-              layer.locks.contains(.transparency) || layer.locks.contains(.pixels) else { return nil }
-        return "Unlock pixels and transparency to change exact 16-bit coverage."
+    static func coverageLockReason(_ layer: Layer?, fallback: String) -> String? {
+        guard let layer, layer.locks.preventsCoverageChange else { return nil }
+        return layer.raster?.surface.format == .rgba16u
+            ? "Unlock pixels and transparency to change exact 16-bit coverage." : fallback
     }
 
     static func clippingMaskUnavailableReason(in document: Document, for id: LayerID?) -> String? {

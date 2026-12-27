@@ -21,6 +21,73 @@ import Testing
     private let color = RGBA(r: 1, g: 0, b: 0)
     private let opacity: Float = 0.625
 
+    @Test(arguments: VectorMaskFixture.Mode.all, [LayerLocks.pixels, .transparency, .position, []])
+    func applyHideAllRespectsCoverageLocks(mode: VectorMaskFixture.Mode, locks: LayerLocks) throws {
+        _ = NSApplication.shared
+        var document: Document
+        if let ink = mode.ink {
+            document = Document(size: size, inkFormat: ink, profile: try .generic(), background: .paper(ink))
+        } else {
+            document = Document(size: size)
+            document.convertColorMode(to: mode.mode, depth: mode.depth)
+        }
+        try #require(document.colorMode == mode.mode && document.bitDepth == mode.depth)
+        let id = try #require(document.activeLayerID)
+        document.updateLayer(id) { $0.locks = [] }
+        let session = makeSession(document)
+        session.addMask(id, .hideAll)
+        if !locks.isEmpty { session.setLocks(id, locks) }
+        let mask = try #require(session.document.activeLayer?.mask)
+        let before = session.history.current.id
+        let count = session.history.entries.count
+        let locked = locks == .pixels || locks == .transparency
+        let reason = mode.depth == .sixteen && mode.ink == nil
+            ? "Unlock pixels and transparency to change exact 16-bit coverage."
+            : "Unlock pixels and transparency to apply the layer mask."
+        let item = try VectorMaskFixture.item("Apply Layer Mask", session, id)
+        #expect(item.isEnabled == !locked)
+        #expect(item.toolTip == (locked ? reason : nil))
+        #expect(session.availability.applyMask == item.toolTip)
+
+        // Inspect stored alpha, since Hide All makes the composite transparent either way.
+        func alpha() throws -> Float {
+            let layer = try #require(session.document.activeLayer)
+            if let ink = layer.inkRaster { return Float(ink.sample(at: point).alpha) / Float(ink.format.maximum) }
+            return try #require(layer.raster).pixel(atDocument: point).w
+        }
+        #expect(try alpha() == 1)
+        session.applyMask(id)
+        if locked {
+            #expect(session.statusMessage == reason)
+            #expect(session.history.current.id == before)
+            #expect(session.history.entries.count == count)
+            #expect(try alpha() == 1)
+            #expect(session.document.activeLayer?.mask?.identity == mask.identity)
+            #expect(session.document.activeLayer?.mask?.revision == mask.revision)
+        } else {
+            #expect(session.history.current.name == "Apply Layer Mask")
+            #expect(session.history.entries.count == count + 1)
+            #expect(try alpha() == 0)
+            #expect(session.document.activeLayer?.mask == nil)
+        }
+        session.undo()
+        #expect(session.document.activeLayer?.locks == (locked ? [] : locks))
+        #expect(try alpha() == 1)
+        #expect(session.document.activeLayer?.mask?.identity == mask.identity)
+        #expect(session.document.activeLayer?.mask?.code(atDocument: point) == 0)
+        session.redo()
+        #expect(session.document.activeLayer?.locks == locks)
+        #expect(try alpha() == (locked ? 1 : 0))
+        #expect(session.document.activeLayer?.mask?.identity == (locked ? mask.identity : nil))
+
+        // A hidden layer still has the lock or no remaining mask to apply.
+        session.setVisibility(id, false)
+        let hidden = session.history.current.id
+        session.applyMask(id)
+        #expect(session.history.current.id == hidden)
+        #expect(try alpha() == (locked ? 1 : 0))
+    }
+
     @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], Command.allCases)
     func nativePixelsMatchThePixelOperation(format: PixelFormat, command: Command) throws {
         for selection: UInt8? in [nil, 255, 128] {
@@ -273,8 +340,10 @@ import Testing
     }
 
     private func makeSession(_ document: Document) -> EditorSession {
-        let app = AppModel()
-        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: TestDefaults.make("mask-commands")), files: [])
-        return EditorSession(document: document, name: "Mask Commands", app: app)
+        let defaults = TestDefaults.make("mask-commands")
+        let app = AppModel(swatchDefaults: defaults)
+        app.preferences = GeneralPreferences(defaults: defaults)
+        app.profileLibrary = ProfileLibrary(settings: ColorSettings(defaults: defaults), files: [])
+        return EditorSession(document: document, name: "Mask Commands", app: app, viewDefaults: defaults)
     }
 }
