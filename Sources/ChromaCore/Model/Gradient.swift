@@ -1,4 +1,5 @@
 import PrismColorCore
+import simd
 
 /// A color gradient with straight-alpha stops. Locations 0…1, sorted on use.
 public struct Gradient: Codable, Sendable, Equatable, Hashable {
@@ -40,63 +41,89 @@ public struct Gradient: Codable, Sendable, Equatable, Hashable {
         sample(at: t, sortedStops: stops.sorted { $0.location < $1.location })
     }
 
-    package static func color(at t: Float, sortedStops st: [Stop]) -> RGBA {
-        Gradient(stops: st).sample(at: t, sortedStops: st)
+    // The paint tool calls this for every pixel on exact layers. Keep the default
+    // component path independent of the gradient name and any color transforms.
+    package static func color(at t: Float, sortedStops stops: [Stop]) -> RGBA {
+        sample(at: t, stops: stops, method: .classic, smoothness: 0, converted: nil)
     }
 
-    package func sample(at t: Float, sortedStops st: [Stop], components: [SIMD3<Double>]? = nil) -> RGBA {
-        guard let first = st.first else { return .clear }
-        if t <= first.location || st.count == 1 { return first.color }
-        for i in 0..<(st.count - 1) {
-            let a = st[i], b = st[i + 1]
+    package func sample(at t: Float, sortedStops stops: [Stop]) -> RGBA {
+        Self.sample(at: t, stops: stops, method: interpolation ?? .classic, smoothness: smoothness ?? 0, converted: nil)
+    }
+
+    @inline(__always)
+    private static func sample(at t: Float, stops: [Stop], method: Interpolation, smoothness: Double,
+                               converted: [SIMD4<Double>]?) -> RGBA {
+        guard let first = stops.first else { return .clear }
+        if t <= first.location || stops.count == 1 { return first.color }
+        for i in 0..<(stops.count - 1) {
+            let a = stops[i], b = stops[i + 1]
             if t <= b.location {
                 let span = max(b.location - a.location, 1e-6)
                 var u = (t - a.location) / span
                 let m = clamp(a.midpoint, 0.01, 0.99)
-                // Remap so u == m lands at 0.5.
                 u = u < m ? 0.5 * u / m : 0.5 + 0.5 * (u - m) / (1 - m)
-                let method = interpolation ?? .classic
-                if method == .smooth {
-                    // Symmetric fit to a two-color ramp. Smooth ignores the smoothness slider.
-                    let v = u * (1 - u)
-                    u -= 0.4 * v * (1 - 2 * u) * (1 - 3 * v)
-                } else if let smoothness {
-                    // At full strength the position is halfway between linear and smoothstep.
-                    u += Float(smoothness) * u * (1 - u) * (u - 0.5)
+                if method == .classic && smoothness == 0 {
+                    return RGBA(a.color.simd + (b.color.simd - a.color.simd) * u)
                 }
-                if method == .classic { return RGBA(a.color.simd + (b.color.simd - a.color.simd) * u) }
                 if u == 0 { return a.color }
                 if u == 1 { return b.color }
-                let left = components?[i] ?? self.components(a.color)
-                let right = components?[i + 1] ?? self.components(b.color)
-                let mixed = left + (right - left) * Double(u)
-                return encodedColor(mixed, alpha: a.color.a + (b.color.a - a.color.a) * u)
+                return interpolate(stops, segment: i, position: Double(u), method: method,
+                                   smoothness: smoothness, converted: converted)
             }
         }
-        return st.last?.color ?? first.color
+        return stops.last?.color ?? first.color
     }
 
-    private func components(_ color: RGBA) -> SIMD3<Double> {
+    private static func interpolate(_ stops: [Stop], segment i: Int, position t: Double, method: Interpolation,
+                                    smoothness: Double, converted: [SIMD4<Double>]?) -> RGBA {
+        func point(_ index: Int) -> SIMD4<Double> {
+            converted?[index] ?? Self.components(stops[index].color, method: method)
+        }
+        let a = point(i), b = point(i + 1)
+        var mixed = a + (b - a) * t
+        if method == .smooth {
+            // Symmetric fit to a two-color ramp. Smooth ignores the smoothness slider.
+            let v = t * (1 - t)
+            let correction: Double = 0.4 * v * (1 - 2 * t) * (1 - 3 * v)
+            mixed -= (b - a) * correction
+        } else if smoothness > 0 {
+            // Uniform Catmull-Rom tangents use neighboring values, independent
+            // of knot spacing. Repeating the end stops halves the end tangents.
+            let start = (b - (i == 0 ? a : point(i - 1))) * 0.5
+            let end = ((i + 2 == stops.count ? b : point(i + 2)) - a) * 0.5
+            let t2 = t * t, t3 = t2 * t
+            let values = a * (2 * t3 - 3 * t2 + 1) + b * (3 * t2 - 2 * t3)
+            let hermite = values + start * (t3 - 2 * t2 + t) + end * (t3 - t2)
+            mixed += (hermite - mixed) * smoothness
+            mixed = simd_clamp(mixed, simd_min(a, b), simd_max(a, b))
+        }
+        if method == .classic { return RGBA(SIMD4<Float>(mixed)) }
+        let components = SIMD3(mixed.x, mixed.y, mixed.z)
+        let rgb = method == .linear ? components : GradingSpaceConversion(.oklab(.rec709), inverse: true).evaluate(components)
+        func encoded(_ value: Double) -> Float { Float(clamp(TransferFunction.sRGB.encode(value), 0, 1)) }
+        return RGBA(r: encoded(rgb.x), g: encoded(rgb.y), b: encoded(rgb.z), a: Float(mixed.w))
+    }
+
+    private static func components(_ color: RGBA, method: Interpolation) -> SIMD4<Double> {
+        if method == .classic { return SIMD4<Double>(color.simd) }
         let transfer = TransferFunction.sRGB
         let linear = SIMD3(transfer.decode(Double(color.r)), transfer.decode(Double(color.g)),
                            transfer.decode(Double(color.b)))
-        return interpolation == .linear ? linear : GradingSpaceConversion(.oklab(.rec709)).evaluate(linear)
-    }
-
-    private func encodedColor(_ mixed: SIMD3<Double>, alpha: Float) -> RGBA {
-        let rgb = interpolation == .linear ? mixed : GradingSpaceConversion(.oklab(.rec709), inverse: true).evaluate(mixed)
-        func encoded(_ value: Double) -> Float { Float(clamp(TransferFunction.sRGB.encode(value), 0, 1)) }
-        return RGBA(r: encoded(rgb.x), g: encoded(rgb.y), b: encoded(rgb.z), a: alpha)
+        let rgb = method == .linear ? linear : GradingSpaceConversion(.oklab(.rec709)).evaluate(linear)
+        return SIMD4(rgb, Double(color.a))
     }
 
     /// Lookup table of `count` straight-alpha colors (for shaders and fast fills).
     public func lut(count: Int = 256) -> [RGBA] {
         let sorted = stops.sorted { $0.location < $1.location }
-        // Convert each stop once when the table samples the same segment repeatedly.
-        let converted = (interpolation ?? .classic) != .classic && sorted.count < count
-            ? sorted.map { components($0.color) } : nil
+        let method = interpolation ?? .classic
+        let strength = smoothness ?? 0
+        let converted = method != .classic && sorted.count < count
+            ? sorted.map { Self.components($0.color, method: method) } : nil
         return (0..<count).map {
-            sample(at: Float($0) / Float(max(count - 1, 1)), sortedStops: sorted, components: converted)
+            Self.sample(at: Float($0) / Float(max(count - 1, 1)), stops: sorted, method: method,
+                        smoothness: strength, converted: converted)
         }
     }
 }

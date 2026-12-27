@@ -329,6 +329,16 @@ extension PSDLayerRecordTests {
             }
             return fill.gradient.color(at: 0.25).r
         }
+        // The released writer put a moved midpoint on the first stop of each track.
+        let moved = fields.map { key, value -> PSDEffects.Entry in
+            guard case .list(var track) = value, case .object(let first) = track[0] else { return (key, value) }
+            let entries = first.entries.map { $0.0 == "Mdpn" ? ("Mdpn", PSDDescriptor.Value.number(25)) : $0 }
+            track[0] = .object(PSDDescriptor(type: first.type, entries: entries))
+            return (key, .list(track))
+        }
+        let old = PSDDescriptor(type: "null", entries: [("Grad", .object(PSDDescriptor(type: "Grdn", entries: moved)))])
+        #expect(try quarter(old, prefix: resources, named: true) == 0.5)
+        #expect(try quarter(old, prefix: Data(), named: true) == 0.203125)
         #expect(try quarter(legacy, prefix: resources, named: true) == 0.25)
         #expect(try quarter(legacy, prefix: Data(), named: true) == 0.203125)
         #expect(try quarter(legacy, prefix: resources, named: false) == 0.203125)
@@ -377,7 +387,8 @@ extension PSDLayerRecordTests {
         ])
         var gradient = try #require(original.innerGlow?.gradient)
         let midpoint = gradient.color(at: 0.125).r
-        #expect(abs(midpoint * 255 - 188) < 1)
+        // The middle white stop has zero tangent, so the remapped midpoint is 9/16 in linear light.
+        #expect(abs(midpoint * 255 - 198) < 1)
         #expect(gradient.color(at: 0.875).r == midpoint)
         gradient.stops[2].color = .clear
         var style = original
@@ -480,5 +491,94 @@ extension PSDLayerRecordTests {
         #expect(try !read([(0, 0), (128, 252), (255, 0)]).1)
         #expect(try !read([(0, 1), (128, 255), (255, 0)]).1)
         #expect(try !read([(0, 0), (128, 255), (254, 0)]).1)
+    }
+
+    @Test func gradientInterpolationUsesAClampedSplineThroughAllStops() throws {
+        func ramp(_ points: [(Int, Int, RGBA)]) throws -> Gradient {
+            let colors = points.map { location, midpoint, color in
+                PSDDescriptor.Value.object(PSDDescriptor(type: "Clrt", entries: [
+                    ("Lctn", .number(Double(location))), ("Mdpn", .number(Double(midpoint))),
+                    ("Clr ", .object(PSDAdjustments.rgbDescriptor(color)))
+                ]))
+            }
+            let alphas = points.map { location, midpoint, color in
+                PSDDescriptor.Value.object(PSDDescriptor(type: "TrnS", entries: [
+                    ("Lctn", .number(Double(location))), ("Mdpn", .number(Double(midpoint))),
+                    ("Opct", .unit("#Prc", Double(color.a) * 100))
+                ]))
+            }
+            let value = PSDDescriptor(type: "Grdn", entries: [
+                ("Clrs", .list(colors)), ("Trns", .list(alphas)), ("Intr", .double(4096))
+            ])
+            let fill = PSDDescriptor(type: "null", entries: [("Grad", .object(value))])
+            return try #require(fill.gradient(onLoss: { Issue.record("Unexpected loss") }))
+        }
+        let gray = try ramp([0, 64, 128, 191, 255].enumerated().map { index, value in
+            let level = Float(value) / 255
+            return (index * 1024, 50, RGBA(white: level, a: level))
+        })
+        let expected = [0, 12, 28, 46, 64, 80, 96, 112, 128, 144, 160, 175, 191, 208, 227, 243, 255]
+        let table = gray.lut(count: 17)
+        for (i, code) in expected.enumerated() {
+            let color = gray.color(at: Float(i) / 16)
+            #expect(color == table[i])
+            #expect(abs(color.r * 255 - Float(code)) <= 0.51)
+            #expect(color.r == color.a)
+        }
+
+        // Samples from a cached five-stop ramp with a narrow interval and a 13% midpoint.
+        func rgb(_ r: Float, _ g: Float, _ b: Float) -> RGBA { RGBA(r: r / 255, g: g / 255, b: b / 255) }
+        let chrome = try ramp([(0, 50, rgb(40.8, 136.81, 204)), (2048, 50, .white), (2130, 13, rgb(144, 105.73, 0)),
+                               (2621, 50, rgb(217, 159.33, 0)), (4096, 50, .white)])
+        for (position, reference) in [(0.1, rgb(75, 157, 216)), (0.51, rgb(172, 142, 64)),
+                                      (0.53, rgb(144, 106, 0)), (0.7, rgb(226, 174, 31))] {
+            let difference = chrome.color(at: Float(position)).simd - reference.simd
+            for k in 0..<3 { #expect(abs(difference[k]) * 255 < 1) }
+        }
+    }
+
+    @Test func gradientInterpolationMidpointsBelongToEndingStops() throws {
+        func track(_ alphas: Bool, _ locations: [Int], _ midpoints: [Int]) -> PSDDescriptor.Value {
+            .list(locations.indices.map { i in
+                let white = i % 2 == 1
+                let paint: PSDEffects.Entry = alphas ? ("Opct", .unit("#Prc", white ? 100 : 0))
+                    : ("Clr ", .object(PSDAdjustments.rgbDescriptor(white ? .white : .black)))
+                return .object(PSDDescriptor(type: alphas ? "TrnS" : "Clrt", entries: [
+                    ("Lctn", .number(Double(locations[i]))), ("Mdpn", .number(Double(midpoints[i]))), paint
+                ]))
+            })
+        }
+        for (locations, mids) in [([0, 4096], [50, 25]), ([0, 2048, 2048, 4096], [50, 25, 50, 75])] {
+            let ramp = PSDDescriptor(type: "Grdn", entries: [
+                ("Clrs", track(false, locations, mids)), ("Trns", track(true, locations, mids))
+            ])
+            let descriptor = PSDDescriptor(type: "null", entries: [("Grad", .object(ramp))])
+            let fill = try #require(PSDEffects.gradientFill(descriptor, onLoss: { Issue.record("Unexpected loss") }))
+            let first = fill.gradient.color(at: locations.count == 2 ? 0.25 : 0.125)
+            #expect(first == RGBA(white: 0.5, a: 0.5))
+            if locations.count == 4 { #expect(fill.gradient.color(at: 0.875) == first) }
+            var bytes = ByteReader(PSDEffects.writeGradientFill(fill))
+            let output = try PSDDescriptor.readVersioned(&bytes)
+            for key in ["Clrs", "Trns"] {
+                let stops = try #require(output.object("Grad")).objects(key)
+                #expect(stops.compactMap { $0.scalar("Mdpn") } == mids.map(Double.init))
+            }
+            #expect(output.gradient(onLoss: { Issue.record("Lost stop") }) == fill.gradient)
+        }
+        let independent = PSDDescriptor(type: "Grdn", entries: [
+            ("Clrs", track(false, [0, 4096], [50, 25])), ("Trns", track(true, [0, 4096], [50, 75]))
+        ])
+        let fill = PSDDescriptor(type: "null", entries: [("Grad", .object(independent))])
+        let merged = try #require(fill.gradient(onLoss: { Issue.record("Lost bend") }))
+        #expect(merged.color(at: 0.25).r == 0.5)
+        #expect(merged.color(at: 0.75).a == 0.5)
+        let smooth = PSDDescriptor(type: "null", entries: [
+            ("Grad", .object(PSDDescriptor(type: "Grdn", entries: [("Clrs", track(false, [0, 4096], [50, 13]))]))),
+            ("gradientsInterpolationMethod", .enumeration("gradientInterpolationMethodType", "Smoo"))
+        ])
+        let cache = (0...2).map { (Int16($0), Data(count: 258)) }
+        let input = try open(bottom: 16, channels: cache, blocks: [("GdFl", smooth.versionedBytes())])
+        #expect(input.document.layers.first?.kind == .pixels)
+        #expect(!input.canSaveInPlace)
     }
 }

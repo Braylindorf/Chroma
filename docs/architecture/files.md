@@ -368,10 +368,13 @@ A gray solid vector shape prefers its existing cached pixels.
 Normalized float RGB reads in unit coordinates. Unreadable or clipped colors require Save As.
 
 `PSDStyleDescriptors` pairs coincident stops in order when combining color and opacity tracks.
+In both tracks the PSD descriptor stores a midpoint on the ending stop of a segment. The model
+uses the starting stop, so import shifts midpoints after sorting and export reverses the shift.
+The unused first descriptor midpoint maps to the unused final model midpoint.
 Independent tracks that split a nonlinear ramp require Save As. An omitted Gradient Fill angle
 means zero degrees. The interpolation method uses `gs99` on Gradient Overlay and
 `gradientsInterpolationMethod` on fills and strokes. `Intr` stores smoothness on a 0–4096 scale.
-A methodless 4096 ramp uses zero smoothness only with the writer's resource prefix, first terminated
+A methodless 4096 ramp uses zero smoothness and starting-stop midpoints only with the writer's resource prefix, first terminated
 Unicode layer name, empty blending ranges, terminated ramp name, ordered fields and paired RGB and opacity stops.
 The writer marks imported smooth ramps with an explicit method to distinguish them from this layout.
 

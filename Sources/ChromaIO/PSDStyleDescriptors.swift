@@ -130,25 +130,33 @@ extension PSDDescriptor {
             if ramp.interpolation == nil || methods.count > 1 { onLoss() }
             if ramp.interpolation == .classic { ramp.interpolation = nil }
         }
+        // Only a complete writer signature identifies the legacy midpoint order.
+        let legacy = nativeWriter && methods.isEmpty && descriptor.isLegacyRamp
         if descriptor.itemCounts["Intr"] != nil {
             let amount = descriptor.scalar("Intr") ?? -1
-            // A terminated first layer name and the writer's resource prefix are
-            // necessary but not sufficient. Foreign rewrites can retain both.
-            let legacy = nativeWriter && methods.isEmpty && amount == 4096 && descriptor.isLegacyRamp
             if !(0...4096).contains(amount) { onLoss() }
             else if !legacy && amount > 0 { ramp.smoothness = amount / 4096 }
         }
-        let colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
+        var colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
             guard let color = stop.styleColor("Clr ", gray: gray, onLoss: onLoss),
                   let location = stop.scalar("Lctn") else { return nil }
             return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)), color: color,
                                  midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
         }.sorted { $0.location < $1.location }
-        let alphas = descriptor.objects("Trns").compactMap { stop -> Gradient.Stop? in
+        var alphas = descriptor.objects("Trns").compactMap { stop -> Gradient.Stop? in
             guard let location = stop.scalar("Lctn"), let opacity = stop.fraction("Opct") else { return nil }
             return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)),
                                  color: RGBA(white: 0, a: Float(opacity)), midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
         }.sorted { $0.location < $1.location }
+        // PSD attaches a segment's midpoint to its ending stop. The model stores
+        // it on the starting stop. Keep the unused boundary value for export.
+        func shiftMidpoints(_ track: inout [Gradient.Stop]) {
+            guard !legacy, let first = track.first else { return }
+            for i in track.indices.dropLast() { track[i].midpoint = track[i + 1].midpoint }
+            track[track.count - 1].midpoint = first.midpoint
+        }
+        shiftMidpoints(&colors)
+        shiftMidpoints(&alphas)
         // Compare before merging the two tracks. Both non-object list items
         // and stops missing a readable value or location disappear during decoding.
         let counts = descriptor.itemCounts
@@ -287,17 +295,18 @@ extension Gradient {
 
     var descriptorValue: PSDDescriptor.Value {
         let sorted = stops.isEmpty ? Gradient.blackWhite.stops : stops.sorted { $0.location < $1.location }
-        func fields(_ stop: Stop) -> [PSDEffects.Entry] {
-            [("Lctn", .number(Double((RasterIO.unit(stop.location) * 4096).rounded()))),
-             ("Mdpn", .number(Double((RasterIO.unit(stop.midpoint) * 100).rounded())))]
+        func fields(_ index: Int) -> [PSDEffects.Entry] {
+            let previous = index == 0 ? sorted.count - 1 : index - 1
+            return [("Lctn", .number(Double((RasterIO.unit(sorted[index].location) * 4096).rounded()))),
+                    ("Mdpn", .number(Double((RasterIO.unit(sorted[previous].midpoint) * 100).rounded())))]
         }
-        let colors: [PSDDescriptor.Value] = sorted.map { stop in
-            .object(PSDDescriptor(type: "Clrt", entries: fields(stop) + [
+        let colors: [PSDDescriptor.Value] = sorted.enumerated().map { index, stop in
+            .object(PSDDescriptor(type: "Clrt", entries: fields(index) + [
                 ("Clr ", .object(PSDAdjustments.rgbDescriptor(stop.color))), ("Type", .enumeration("Clry", "UsrS"))
             ]))
         }
-        let alphas: [PSDDescriptor.Value] = sorted.map { stop in
-            .object(PSDDescriptor(type: "TrnS", entries: fields(stop) + [
+        let alphas: [PSDDescriptor.Value] = sorted.enumerated().map { index, stop in
+            .object(PSDDescriptor(type: "TrnS", entries: fields(index) + [
                 ("Opct", .unit("#Prc", Double(RasterIO.unit(stop.color.a)) * 100))
             ]))
         }
