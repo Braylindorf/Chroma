@@ -309,6 +309,9 @@ reads exact ICC bytes from resource 1039 and the intentionally untagged flag fro
 `readForEditing` also tracks source data the document cannot represent. A negative layer count or an
 explicit transparency tag identifies merged alpha. Unmarked extra planes, additional layer channels and
 skipped layer descriptors require Save As so an ordinary Save cannot silently discard them.
+An enabled Black & White tint requires a readable RGB color. Version 2 Photo Filter colors in D50 Lab
+use signed hundredths for a and b. Import converts the swatch to the working profile and requires
+Save As because the editable filter writes device RGB and cannot preserve the original Lab coordinates.
 The same rule applies when only part of a layer style can be read, including additional instances
 of an effect or a pattern that cannot be resolved.
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer

@@ -205,7 +205,9 @@ enum PSDReader {
                 || (ids.contains(-2) && mask == nil)
         }
 
-        init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool, gray: GrayWorkingSpace?, patterns: PSDPatterns.Reader) throws {
+        init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool,
+             context: PSDAdjustments.Context, patterns: PSDPatterns.Reader) throws {
+            let gray = context.profile.graySpace
             bounds = try PSDStructure.rect(&source)
             let count = try source.u16()
             guard count <= 56 else { throw IOError.corrupt("invalid PSD layer channel count") }
@@ -290,7 +292,8 @@ enum PSDReader {
                 default:
                     if PSDAdjustments.keys.contains(key) {
                         do {
-                            if let value = try PSDAdjustments.read(key, from: &block) {
+                            if let value = try PSDAdjustments.read(key, from: &block, context: context,
+                                                                   onLoss: { skippedFeature = true }) {
                                 if let gray, case .solidColor(let color) = value {
                                     content = .solidColor(gray.chromeColor(color))
                                 } else if let gray, case .gradientFill(let fill) = value {
@@ -453,7 +456,8 @@ enum PSDReader {
             if markedTransparency, countField.remaining == 2 {
                 explicitEmptyTree = try countField.i16() == 0
             }
-            let decoded = try readLayers(&layerData, header: header, lab: lab, gray: profile.graySpace,
+            let decoded = try readLayers(&layerData, header: header, lab: lab,
+                                         context: .init(profile: profile, conversion: labConversion),
                                          effectsVisible: settings.effectsVisible, patterns: patterns)
             layers = decoded.layers
             mergedAlpha = decoded.mergedAlpha
@@ -553,13 +557,14 @@ enum PSDReader {
     }
 
     private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
-                                   gray: GrayWorkingSpace?, effectsVisible: Bool, patterns: PSDPatterns.Reader)
+                                   context: PSDAdjustments.Context, effectsVisible: Bool, patterns: PSDPatterns.Reader)
         throws -> (layers: [Layer], mergedAlpha: Bool, skipped: Bool) {
         let signedCount = try source.i16()
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
         let records = try (0..<count).map { _ in
-            try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk, gray: gray, patterns: patterns)
+            try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk,
+                       context: context, patterns: patterns)
         }
         // PSD uses bottom-to-top records with a group terminator before its children.
         // Earlier Chroma exports used the reverse order, detectable in files with groups.

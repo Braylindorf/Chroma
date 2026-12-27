@@ -1,12 +1,19 @@
 import ChromaCore
 import Foundation
+import PrismColorApple
 
 enum PSDAdjustments {
     static let keys: Set<String> = ["SoCo", "brit", "CgEd", "levl", "curv", "expA", "vibA", "hue2", "hue ",
                                     "blnc", "blwh", "phfl", "mixr", "selc", "nvrt", "post", "thrs", "grdm",
                                     "GdFl", "PtFl", "clrL"]
 
-    static func read(_ key: String, from data: inout ByteReader) throws -> LayerContent? {
+    struct Context {
+        var profile: WorkingColorProfile = .sRGB
+        var conversion = InkConversionSettings()
+    }
+
+    static func read(_ key: String, from data: inout ByteReader, context: Context = .init(),
+                     onLoss: () -> Void = {}) throws -> LayerContent? {
         if key == "SoCo" {
             let descriptor = try PSDDescriptor.readVersioned(&data)
             return descriptor.object("Clr ").flatMap(rgb).map(LayerContent.solidColor)
@@ -119,11 +126,25 @@ enum PSDAdjustments {
             }
             adjustment = .blackAndWhite(p)
         case "phfl":
-            guard try data.u16() == 2, let color = try color10(&data) else { return nil }
+            guard [17, 20].contains(data.remaining), try data.u16() == 2 else { return nil }
+            let color = try color10(&data) { lab in
+                // The editable filter holds device components. Saving it replaces the Lab swatch.
+                onLoss()
+                let transform = try LabConversion(profile: context.profile.apple, direction: .labToDevice,
+                                                  options: context.conversion.options())
+                let device = try transform.convert(lab)
+                let red = RasterIO.unit(Float(device.x))
+                if transform.outputChannels == 1 { return RGBA(white: red) }
+                return RGBA(r: red, g: RasterIO.unit(Float(device.y)), b: RasterIO.unit(Float(device.z)))
+            }
+            guard let color else { return nil }
             var p = PhotoFilterParams()
             p.color = color
             p.density = Float(try data.u32())
-            p.preserveLuminosity = try data.u8() != 0
+            let preserve = try data.u8()
+            guard p.density <= 100, preserve <= 1 else { return nil }
+            p.preserveLuminosity = preserve == 1
+            try data.skip(data.remaining)
             adjustment = .photoFilter(p)
         case "mixr":
             guard try data.u16() == 1 else { return nil }
@@ -243,6 +264,7 @@ enum PSDAdjustments {
                 ("useTint", .boolean(p.tint != nil)), ("tintColor", .object(rgbDescriptor(tint)))
             ]).versionedBytes())]
         case .photoFilter(let p):
+            guard canWriteColor(p.color), (0...100).contains(p.density) else { return [] }
             key = "phfl"
             body.appendBE(UInt16(2))
             appendColor(p.color, to: &body)
@@ -335,7 +357,8 @@ enum PSDAdjustments {
         ])
     }
 
-    static func color10(_ data: inout ByteReader, gray: GrayWorkingSpace? = nil) throws -> RGBA? {
+    static func color10(_ data: inout ByteReader, gray: GrayWorkingSpace? = nil,
+                        lab: (SIMD4<Double>) throws -> RGBA? = { _ in nil }) throws -> RGBA? {
         let mode = try data.u16()
         let a = try data.u16(), b = try data.u16(), c = try data.u16()
         try data.skip(2)
@@ -343,7 +366,11 @@ enum PSDAdjustments {
         case 0:
             let rgb = RGBA(r: Float(a) / 65535, g: Float(b) / 65535, b: Float(c) / 65535)
             return gray?.chromeColor(rgb) ?? rgb
-        case 8: return RGBA(white: RasterIO.unit(Float(a) / 10000))
+        case 7:
+            let first = Int16(bitPattern: UInt16(b)), second = Int16(bitPattern: UInt16(c))
+            guard a <= 10000, (-12800...12700).contains(first), (-12800...12700).contains(second) else { return nil }
+            return try lab(SIMD4(Double(a), Double(first), Double(second), 0) / 100)
+        case 8 where a <= 10000: return RGBA(white: Float(a) / 10000)
         default: return nil
         }
     }

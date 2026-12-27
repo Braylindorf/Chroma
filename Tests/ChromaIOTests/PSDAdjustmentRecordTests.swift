@@ -1,5 +1,6 @@
 import ChromaCore
 import Foundation
+import PrismColorApple
 import Testing
 @testable import ChromaIO
 
@@ -133,5 +134,35 @@ import Testing
         let layer = Layer(name: "Tint", content: .adjustment(.blackAndWhite(p)))
         let document = Document(size: IntSize(width: 1, height: 1), layers: [layer])
         #expect(DocumentIO.psdSaveLosses(in: document) == [.adjustment(.blackAndWhite)])
+    }
+
+    @Test func labPhotoFilter() throws {
+        let warm = Data([0, 2, 0, 7, 0x1a, 0x32, 0x0c, 0x80, 0x2e, 0xe0, 0, 0, 0, 0, 0, 25, 1, 0, 0, 0])
+        let cool = Data([0, 2, 0, 7, 0x13, 0x88, 0xfc, 0x18, 0xf8, 0x30, 0, 0, 0, 0, 0, 70, 0, 0, 0, 0])
+        let transform = try LabConversion(profile: WorkingColorProfile.sRGB.apple, direction: .labToDevice,
+                                          options: InkConversionSettings().options())
+        for (bytes, lab) in [(warm, SIMD4(67.06, 32, 120, 0)), (cool, SIMD4(50, -10, -20, 0))] {
+            let input = try open("phfl", bytes)
+            #expect(!input.canSave) // The PSD copy stores a converted RGB color.
+            guard case .photoFilter(let p) = input.adjustment else {
+                Issue.record("Missing editable Lab Photo Filter")
+                continue
+            }
+            let rgb = try transform.convert(lab)
+            for i in 0..<3 { #expect(abs(Double(p.color.simd[i]) - clamp(rgb[i], 0, 1)) < 0.001) }
+            #expect(p.density == (bytes == warm ? 25 : 70))
+            #expect(p.preserveLuminosity == (bytes == warm))
+            let pixel = AdjustmentMath.apply(.photoFilter(p), to: SIMD4(0.5, 0.5, 0.5, 1))
+            #expect(bytes == warm ? pixel.x > pixel.z : pixel.z > pixel.x)
+            let saved = try #require(PSDAdjustments.write(.photoFilter(p)).first?.1)
+            #expect(saved.prefix(4) == Data([0, 2, 0, 0]))
+            #expect(saved.suffix(8) == bytes.suffix(8))
+            #expect(try open("phfl", saved).canSave)
+        }
+        let gray = Data([0, 2, 0, 8, 0x13, 0x88, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 1, 0, 0, 0])
+        var p = PhotoFilterParams()
+        p.color = RGBA(white: 0.5)
+        #expect(try open("phfl", gray).adjustment == .photoFilter(p))
+        #expect(try !open("phfl", warm.prefix(16)).canSave)
     }
 }
