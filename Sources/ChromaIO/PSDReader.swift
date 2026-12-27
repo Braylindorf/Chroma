@@ -301,6 +301,13 @@ enum PSDReader {
 
             var effectBlocks: [String: ByteReader] = [:]
             var vectorMaskBlock: ByteReader?
+            // Chroma writes a terminated Unicode name first, no layer ID and an
+            // explicit effects flag before the unpadded path. Its masks retain
+            // native initial-plane overrides, including deliberately full unions.
+            var firstBlock = true
+            var nativeName = false
+            var hasLayerID = false
+            var explicitInitialFill = false
             var hasFillDescriptor = false
             var hasShapeStroke = false
             var hasGradientDescriptor = false
@@ -313,11 +320,14 @@ enum PSDReader {
                 if nativeInks, ["knko","infx"].contains(key), block.remaining > 0, try block.u8() != 0 {
                     throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”")
                 }
+                if key == "lyid" { hasLayerID = true }
+                defer { firstBlock = false }
                 if key == "GdFl" { hasGradientDescriptor = true }
                 if ["SoCo", "GdFl", "PtFl", "vscg"].contains(key) { hasFillDescriptor = true }
                 switch key {
                 case "luni":
                     let unicode = try block.unicode()
+                    nativeName = firstBlock && unicode.last == "\0"
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
                     if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
@@ -327,7 +337,9 @@ enum PSDReader {
                 case "PtFl":
                     if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
                     else { skippedFeature = true }
-                case "vmsk", "vsms": vectorMaskBlock = block
+                case "vmsk", "vsms":
+                    vectorMaskBlock = block
+                    explicitInitialFill = key == "vmsk" && vectorMaskHidesEffects != nil && nativeName
                 case "lmgm": layerMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
                 case "vmgm": vectorMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
                 case "iOpa": fillOpacity = Float(try block.u8()) / 255
@@ -388,7 +400,8 @@ enum PSDReader {
                 let hasCache = !bounds.isEmpty && channels.contains { $0.id >= -1 && $0.length > 2 }
                 let boundedFill = hasFillDescriptor && hasCache && bounds != IntRect(size: size)
                     && channels.contains { $0.id == -1 && $0.length > 2 } && vectorMaskHidesEffects == nil
-                vectorMask = try? PSDPathResources.vectorMask(&block, size: size) { skippedFeature = true }
+                vectorMask = try? PSDPathResources.vectorMask(&block, size: size,
+                    explicitInitialFill: explicitInitialFill && !hasLayerID) { skippedFeature = true }
                 // A shape stroke extends beyond its path. A fill cached to the shape's
                 // bounds already has its outline in alpha. Neither needs a second clip.
                 if hasCache && (hasShapeStroke || (hasFillDescriptor && content == nil)
@@ -401,17 +414,6 @@ enum PSDReader {
                     vectorMask = nil
                     content = nil
                 } else if var vector = vectorMask {
-                    // A bounded shape with one additive contour can carry the empty
-                    // mask's initial-fill flag. Combining with a full plane hides the edge.
-                    if boundedFill, vector.path.startsFilled, vector.path.subpaths.count == 1,
-                       vector.path.subpaths.first?.operation == .combine {
-                        var path = vector.path
-                        path.initialFill = false
-                        if let outline = VectorMask(path: path, isEnabled: vector.isEnabled, isLinked: vector.isLinked) {
-                            vector = outline
-                        }
-                        skippedFeature = true
-                    }
                     vector.adjustments = maskParameters.vector
                     vectorMask = vector
                     if vector.path.isEmpty { skippedFeature = true }

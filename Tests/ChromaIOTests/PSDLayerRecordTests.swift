@@ -373,3 +373,65 @@ extension PSDLayerRecordTests {
         #expect(pixel.adjustments.density == 64.0 / 255)
     }
 }
+
+extension PSDLayerRecordTests {
+    @Test func firstVectorComponentDeterminesCoverage() throws {
+        let canvas = IntRect(size: size)
+        var style = LayerStyle()
+        style.dropShadow = DropShadowEffect()
+        let group = ("lsct", Data([0, 0, 0, 1]))
+        let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())
+        let board = ("artb", PSDArtboardDescriptor.write(Artboard(rect: canvas), layout: layout))
+        let cases: [[(String, Data)]] = [
+            [], [("lfx2", PSDEffects.write(style))], [("nvrt", Data())], [group], [group, board],
+            [("SoCo", PSDAdjustments.solid(.black))], [("vmgm", Data(count: 4))]
+        ]
+        for operation: UInt8 in 0...3 {
+            for initial: UInt8 in 0...1 {
+                var path = try rectangle()
+                path[8 + 26 + 3] = initial
+                path[8 + 52 + 5] = operation
+                let inverted = operation == 2
+                for extra in cases {
+                    let input = try open(bottom: 16, channels: [(-1, plane(255)), (0, plane(255))],
+                                         blocks: extra + [("vmsk", path + Data(count: 2))])
+                    let layer = try #require(input.document.layers.first)
+                    let mask = try #require(layer.vectorMask)
+                    let area = mask.path.filledPath(in: canvas.cgRect)
+                    #expect(area.contains(CGPoint(x: 1, y: 1)) == inverted)
+                    #expect(area.contains(CGPoint(x: 8, y: 8)) != inverted)
+                    if extra.first?.0 == "SoCo" {
+                        try withIOTestDirectory { directory in
+                            let url = directory.appendingPathComponent("clip.psd")
+                            try DocumentIO.writePSD(input.document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                            let cpu = CPUComposite(try DocumentIO.read(from: url))
+                            #expect(cpu.pixel(at: .zero).w == (inverted ? 1 : 0))
+                            #expect(cpu.pixel(at: IntPoint(x: 8, y: 8)).w == (inverted ? 0 : 1))
+                        }
+                    }
+                }
+            }
+        }
+
+        // A native explicit initial plane can intentionally override the first operation.
+        var reader = ByteReader(try rectangle())
+        let original = try #require(try PSDPathResources.vectorMask(&reader, size: size))
+        for operation in [PathOperation.combine, .subtract, .exclude, .intersect] {
+            var path = original.path
+            path.subpaths[0].operation = operation
+            path.initialFill = operation == .combine || operation == .exclude
+            var layer = Layer(name: "Native", content: .solidColor(.black))
+            layer.vectorMask = VectorMask(path: path)
+            let document = Document(size: size, layers: [layer])
+            try withIOTestDirectory { directory in
+                let url = directory.appendingPathComponent("native.psd")
+                try DocumentIO.writePSD(document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                let copy = try DocumentIO.read(from: url)
+                #expect(copy.layers.first?.vectorMask?.path.startsFilled == path.startsFilled)
+                for point in [IntPoint.zero, IntPoint(x: 8, y: 8)] {
+                    #expect(CPUComposite(copy).pixel(at: point) == CPUComposite(document).pixel(at: point))
+                }
+            }
+        }
+    }
+}

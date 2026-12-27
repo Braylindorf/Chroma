@@ -98,7 +98,8 @@ enum PSDPathResources {
 
     /// The editable path of a layer's vector mask. An inverted mask, or records Chroma doesn't define,
     /// leave the file's cached coverage in use.
-    static func vectorMask(_ body: inout ByteReader, size: IntSize, onLoss: () -> Void = {}) throws -> VectorMask? {
+    static func vectorMask(_ body: inout ByteReader, size: IntSize, explicitInitialFill: Bool = false,
+                           onLoss: () -> Void = {}) throws -> VectorMask? {
         guard try body.u32() == 3 else { return nil }
         let flags = try body.u32()
         guard flags & ~6 == 0 else { return nil }
@@ -132,6 +133,16 @@ enum PSDPathResources {
         var path = try read(&records, name: "Vector Mask", size: size)
         // An initially filled path with no contours reveals the entire fill layer.
         guard started || path.startsFilled else { return nil }
+        // Selector 8 describes the empty mask. Once drawn, the first component
+        // establishes coverage. A leading Subtract cuts a hole, Intersect keeps
+        // its interior, and Combine and Exclude both start on an empty plane.
+        if !(explicitInitialFill && remainder == 0), let first = path.subpaths.first?.operation {
+            let full = first == .subtract || first == .intersect
+            if path.startsFilled != full {
+                path.initialFill = full
+                onLoss() // Rewriting changes the empty mask's original fill flag.
+            }
+        }
         // A fixed-point rounding error at an integer edge can change the enclosing
         // pixel bounds and shift a layer-aligned gradient across the entire mask.
         func snap(_ point: CGPoint) -> CGPoint {

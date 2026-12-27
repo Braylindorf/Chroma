@@ -435,7 +435,9 @@ supplies even-odd (1) or nonzero winding (2). Unknown values use continuation an
 while retaining the contour. A conventional leading Combine in a single winding component is implicit.
 
 The zero-filled legacy length record uses even-odd. Selector 8 specifies the initial fill with 0 for
-empty and 1 for full coverage.
+empty and 1 for full coverage. For layer masks this flag describes an empty mask. When contours are
+present, a first Combine or Exclude starts empty and a first Subtract or Intersect starts full.
+Chroma exports can carry explicit native starting planes. Document paths retain their own initial fill.
 
 [`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) skips invalid optional path, guide, slice and sampler
 payloads inside valid resource boundaries. Invalid resource framing can prevent opening the file.
