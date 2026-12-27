@@ -77,6 +77,7 @@ enum SliceExport {
             if let reason = ImageOps.cropSizeRefusal(slice.rect.size) { throw IOError.writeFailed(reason) }
         }
         try format.validateSliceSizes(in: document, options: options)
+        let deep = try LayerTreeStack.needsWorker(document)
         let outputs = destinations(document.slices, baseName: baseName, format: format, in: folder)
         return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
             try outputs.map { slice, url in
@@ -87,7 +88,9 @@ enum SliceExport {
                     try DocumentIO.exportExact16Composite(source, document: document, format: format, options: options, to: url)
                     return url
                 }
-                var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)
+                var cropped = try LayerTreeStack.run(ifNeeded: deep) {
+                    ImageOps.crop(document, to: slice.rect, deletePixels: false)
+                }
                 cropped.colorSamplers = []
                 cropped.slices = []
                 try DocumentActions.exportDocument(cropped, format: format, options: options, to: url)

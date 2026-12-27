@@ -132,6 +132,10 @@ the same lifetime rule to the ink and coverage views. Cache eviction alone canno
 fully. A layer mask uses 255 to reveal. [`LayerMask.value(atDocument:)`](../../Sources/ChromaCore/Model/Layer.swift) subtracts its own origin and
 returns `defaultValue` outside the stored rectangle. The mask’s link flag controls movement with the layer.
 
+For worker edits, `Layer.editTree` visits a subtree in place, moving sibling arrays out and back to
+keep call stack use independent of group depth. Ink compositing keeps pending group rows on an
+explicit stack because channel encoders can request a row from any worker.
+
 ## RGB working profiles
 
 [`Document.colorProfile`](../../Sources/ChromaCore/Model/Document.swift) owns a

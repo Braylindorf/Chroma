@@ -121,11 +121,24 @@ public struct Document: Sendable {
     public func indexPath(of id: LayerID) -> [Int]? { Self.find(id, in: layers) }
 
     private static func find(_ id: LayerID, in list: [Layer]) -> [Int]? {
-        for (i, l) in list.enumerated() {
-            if l.id == id { return [i] }
-            if let kids = l.children, let sub = find(id, in: kids) { return [i] + sub }
+        var parents: [(siblings: [Layer], index: Int)] = []
+        var siblings = list
+        var index = 0
+        while true {
+            if index == siblings.count {
+                guard let parent = parents.popLast() else { return nil }
+                siblings = parent.siblings
+                index = parent.index + 1
+            } else if siblings[index].id == id {
+                return parents.map(\.index) + [index]
+            } else if let children = siblings[index].children, !children.isEmpty {
+                parents.append((siblings, index))
+                siblings = children
+                index = 0
+            } else {
+                index += 1
+            }
         }
-        return nil
     }
 
     public func layer(_ id: LayerID) -> Layer? {
@@ -230,7 +243,26 @@ public struct Document: Sendable {
     private static func update(_ list: inout [Layer], path: ArraySlice<Int>, _ body: (inout Layer) throws -> Void) rethrows {
         let i = path.first!
         if path.count == 1 { try body(&list[i]); return }
-        try list[i].withChildren { kids in try update(&kids, path: path.dropFirst(), body) }
+        if path.count <= 8 {
+            try list[i].withChildren { kids in try update(&kids, path: path.dropFirst(), body) }
+            return
+        }
+        // Move sibling arrays out and back, retaining unique storage even on a throwing edit.
+        var parents: [[Layer]] = []
+        for index in path.dropLast() {
+            var children: [Layer] = []
+            list[index].withChildren { swap(&$0, &children) }
+            parents.append(list)
+            list = children
+        }
+        defer {
+            for index in path.dropLast().reversed() {
+                var parent = parents.removeLast()
+                parent[index].withChildren { swap(&$0, &list) }
+                list = parent
+            }
+        }
+        try body(&list[path.last!])
     }
 
     /// Mutates the sibling array that contains the given index path's last element.

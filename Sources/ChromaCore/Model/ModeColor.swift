@@ -258,6 +258,17 @@ private extension Layer {
     @discardableResult
     mutating func constrain(_ projection: ModeProjection, format destination: PixelFormat, previous: [LayerID: Layer]?,
                             projectsExactSource: Bool = false) -> Bool {
+        var changed = false
+        editTree { layer in
+            if layer.constrainLayer(projection, format: destination, previous: previous, projectsExactSource: projectsExactSource) {
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private mutating func constrainLayer(_ projection: ModeProjection, format destination: PixelFormat,
+                                         previous: [LayerID: Layer]?, projectsExactSource: Bool) -> Bool {
         let baseline = previous?[id]
         var changed = false
         if let style, style != baseline?.style {
@@ -279,14 +290,7 @@ private extension Layer {
                 changed = true
             }
         }
-        if var children {
-            for i in children.indices {
-                if children[i].constrain(projection, format: destination, previous: previous,
-                                         projectsExactSource: projectsExactSource) { changed = true }
-            }
-            if changed || previous == nil { withChildren { $0 = children } }
-            return changed
-        }
+        if children != nil { return changed }
 
         let old = baseline?.raster?.surface
         withRaster { raster in

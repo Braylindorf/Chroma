@@ -64,10 +64,7 @@ public extension Document {
             if format == .rgba16u { layer.mask?.promoteTo16Bit() }
             else if format == .rgba8 { layer.mask?.narrowTo8Bit() }
             switch layer.content {
-            case .group:
-                try layer.withChildren { children in
-                    for i in children.indices { try convert(&children[i]) }
-                }
+            case .group: break
             case .inks(let inks):
                 var raster = RasterContent(format: format, at: inks.offset)
                 for (coord, source) in inks.tiles {
@@ -87,7 +84,7 @@ public extension Document {
         }
 
         var result = self
-        for i in result.layers.indices { try convert(&result.layers[i]) }
+        for i in result.layers.indices { try result.layers[i].editTree(convert) }
         result.cmykProfile = nil
         result.prefersExactInkProof = false
         result.foregroundInk = nil

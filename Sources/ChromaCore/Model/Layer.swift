@@ -767,14 +767,46 @@ extension Layer {
         mask?.is16Bit == true || (children?.contains { $0.contains16BitLayerMask } ?? false)
     }
 
-    package mutating func narrowLayerMasks() {
-        mask?.narrowTo8Bit()
-        withChildren { children in
-            for i in children.indices { children[i].narrowLayerMasks() }
+    /// Visit a subtree in place without keeping a Layer on the worker stack per group.
+    /// A throwing conversion still restores the children to their parents.
+    mutating func editTree(_ edit: (inout Layer) throws -> Void) rethrows {
+        try edit(&self)
+        try withChildren { roots in
+            var parents: [(siblings: [Layer], index: Int)] = []
+            var index = 0
+            func ascend(_ siblings: inout [Layer]) {
+                var parent = parents.removeLast()
+                parent.siblings[parent.index].withChildren { swap(&$0, &siblings) }
+                siblings = parent.siblings
+                index = parent.index + 1
+            }
+            defer { while !parents.isEmpty { ascend(&roots) } }
+            while true {
+                if index == roots.count {
+                    guard !parents.isEmpty else { break }
+                    ascend(&roots)
+                    continue
+                }
+                try edit(&roots[index])
+                var children: [Layer] = []
+                roots[index].withChildren { swap(&$0, &children) }
+                if children.isEmpty { index += 1; continue }
+                parents.append((roots, index))
+                roots = children
+                index = 0
+            }
         }
     }
 
+    package mutating func narrowLayerMasks() {
+        editTree { $0.mask?.narrowTo8Bit() }
+    }
+
     package mutating func convertRasters(to format: PixelFormat) {
+        editTree { $0.convertRaster(to: format) }
+    }
+
+    private mutating func convertRaster(to format: PixelFormat) {
         if format == .rgba16u { mask?.promoteTo16Bit() }
         else if format == .rgba8 { mask?.narrowTo8Bit() }
         if case .patternFill(let fill) = content { content = .patternFill(fill.converted(to: format)) }
@@ -782,9 +814,6 @@ extension Layer {
         withRaster { raster in
             if format != .rgba16u { raster.declaredExtent = nil }
             raster.surface = raster.surface.converted(to: format)
-        }
-        withChildren { children in
-            for i in children.indices { children[i].convertRasters(to: format) }
         }
     }
 }

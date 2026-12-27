@@ -13,6 +13,12 @@ public extension Document {
     }
 
     private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
+        try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(self)) {
+            try planAndMergeInks(only: ids, paperMatte: paperMatte, region: region)
+        }
+    }
+
+    private func planAndMergeInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
         try validateInkStack()
         guard let format = inkFormat else { throw CMYKDocumentError.mixedStorage }
         let selected: [Layer]
