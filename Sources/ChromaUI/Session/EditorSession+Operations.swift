@@ -472,7 +472,17 @@ public extension EditorSession {
             }
         }
         let ids = availability.styleTargets(layers)
-        perform("Paste Layer Style") { d in for id in ids { d.updateLayer(id) { $0.style = style } } }
+        var changedDrawing = false
+        perform("Paste Layer Style") { d in
+            for id in ids {
+                d.updateLayer(id) { layer in
+                    let replacement = style.matchingDrawing(of: layer.style)
+                    if replacement.usesCoverageDrawing != style.usesCoverageDrawing { changedDrawing = true }
+                    layer.style = replacement
+                }
+            }
+        }
+        if changedDrawing { explainEffectDrawingChange(in: style, multiple: ids.count > 1) }
     }
     func clearLayerStyle(from layers: Set<LayerID>? = nil) {
         endPendingToolEdits()

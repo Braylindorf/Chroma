@@ -3,6 +3,33 @@
 import ChromaCore
 import Foundation
 
+extension LayerStyle {
+    /// One drawing rule for the whole layer. Only the first effect can choose it.
+    func matchingDrawing(of target: LayerStyle?) -> LayerStyle {
+        guard let target, !target.isEmpty else { return self }
+        var result = self
+        result.usesCoverageDrawing = target.usesCoverageDrawing
+        return result
+    }
+}
+
+extension EditorSession {
+    func explainEffectDrawingChange(in style: LayerStyle, only kind: LayerEffectKind? = nil, multiple: Bool = false) {
+        guard style.isEnabled else { return }
+        let affected = LayerEffectKind.allCases.contains { effect in
+            guard (kind == nil || kind == effect), effect.isEnabled(in: style) else { return false }
+            switch effect {
+            case .stroke, .dropShadow, .innerShadow, .outerGlow, .innerGlow: return true
+            case .gradientOverlay: return style.gradientOverlay?.style != .linear
+            case .bevelEmboss, .satin, .colorOverlay, .patternOverlay: return false
+            }
+        }
+        if affected {
+            showMessage(multiple ? "Effects may look different on some layers." : "Effects may look different on this layer.")
+        }
+    }
+}
+
 // MARK: - Effect kinds
 
 /// The effects, in the order the Layer Style dialog and Layers panel list them.
@@ -93,6 +120,7 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
     /// Copies this effect from `src` into `dst` (replacing it). When `src` lacks it, `dst` loses it too,
     /// unless `fallbackToFactory` is set, in which case the factory settings are used. Pattern Overlay has none.
     func copy(from src: LayerStyle, into dst: inout LayerStyle, fallbackToFactory: Bool = false) {
+        if dst.isEmpty { dst.usesCoverageDrawing = src.usesCoverageDrawing }
         let f = fallbackToFactory
         switch self {
         case .bevelEmboss: dst.bevelEmboss = src.bevelEmboss ?? (f ? BevelEmbossEffect() : nil)
@@ -153,6 +181,18 @@ final class LayerStyleDefaults {
         return s
     }
 
+    // Defaults share a preferences record, but can come from different layers.
+    // Older records have a single drawing rule for every saved effect.
+    private var legacyDefaults: Set<String> {
+        if let names = store.stringArray(forKey: key + ".legacy") { return Set(names) }
+        let s = saved
+        return s.usesCoverageDrawing == true ? [] : Set(LayerEffectKind.present(in: s).map(\.rawValue))
+    }
+
+    func usesCoverageDrawing(for kind: LayerEffectKind) -> Bool? {
+        legacyDefaults.contains(kind.rawValue) ? nil : true
+    }
+
     /// Saves `kind`'s settings from `style` as its default.
     func makeDefault(_ kind: LayerEffectKind, from style: LayerStyle) {
         var s = saved
@@ -164,13 +204,21 @@ final class LayerStyleDefaults {
                                                  linkWithLayer: overlay.linkWithLayer)
         }
         kind.setEnabled(true, in: &s, defaults: s)
-        if let data = try? JSONEncoder().encode(s) { store.set(data, forKey: key) }
+        if let data = try? JSONEncoder().encode(s) {
+            var legacy = legacyDefaults
+            if style.usesCoverageDrawing == true { legacy.remove(kind.rawValue) }
+            else { legacy.insert(kind.rawValue) }
+            store.set(data, forKey: key)
+            store.set(legacy.sorted(), forKey: key + ".legacy")
+        }
     }
 
     /// Replaces `kind` in `style` with its default, keeping whether it was on.
     func resetToDefault(_ kind: LayerEffectKind, in style: inout LayerStyle, using defaults: LayerStyle? = nil) {
         let wasOn = kind.isEnabled(in: style) || !kind.isPresent(in: style)
-        kind.copy(from: defaults ?? self.style, into: &style, fallbackToFactory: true)
+        var source = defaults ?? self.style
+        if defaults == nil { source.usesCoverageDrawing = usesCoverageDrawing(for: kind) }
+        kind.copy(from: source, into: &style, fallbackToFactory: true)
         kind.setEnabled(wasOn, in: &style)
     }
 
@@ -255,10 +303,12 @@ extension EditorSession {
     func transferLayerStyle(from source: LayerID, to target: LayerID, copy: Bool) {
         endPendingToolEdits()
         guard source != target, let style = document.layer(source)?.style, styleProblem(document.layer(target)) == nil else { return }
+        let replacement = style.matchingDrawing(of: document.layer(target)?.style)
         perform(copy ? "Copy Layer Style" : "Move Layer Style") { d in
-            d.updateLayer(target) { $0.style = style }
+            d.updateLayer(target) { $0.style = replacement }
             if !copy { d.updateLayer(source) { $0.style = nil } }
         }
+        if replacement.usesCoverageDrawing != style.usesCoverageDrawing { explainEffectDrawingChange(in: replacement) }
     }
 
     /// Drag one effect row onto another layer: moves that effect (⌥ copies it), replacing the target's own.
@@ -273,6 +323,7 @@ extension EditorSession {
             d.updateLayer(target) { $0.style = dst }
             if !copy { d.updateLayer(source) { $0.style = src.isEmpty ? nil : src } }
         }
+        if dst.usesCoverageDrawing != src.usesCoverageDrawing { explainEffectDrawingChange(in: dst, only: kind) }
     }
 
     /// Live blend mode / opacity / fill change from the dialog's Blending Options (no history step;

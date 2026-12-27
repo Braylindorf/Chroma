@@ -404,7 +404,7 @@ extension PSDLayerRecordTests {
             let result = try DocumentIO.read(from: url)
             #expect(result.layer(layer.id)?.style?.innerGlow?.gradient == gradient)
             let manifest = try NativeAnnotationsTests.manifest(url)
-            #expect(manifest["features"] as? [String] == ["gradient-interpolation"])
+            #expect(manifest["features"] as? [String] == ["gradient-interpolation", "layer-effect-drawing"])
         }
     }
 
@@ -580,5 +580,40 @@ extension PSDLayerRecordTests {
         let input = try open(bottom: 16, channels: cache, blocks: [("GdFl", smooth.versionedBytes())])
         #expect(input.document.layers.first?.kind == .pixels)
         #expect(!input.canSaveInPlace)
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func effectModeNamesAndUnknownPaint() throws {
+        for mode in BlendMode.allCases {
+            let (style, save) = try readEffect("DrSh", [("Md  ", .enumeration("BlnM", mode.rawValue))])
+            #expect(style.dropShadow?.blendMode == mode)
+            #expect(save)
+        }
+        let paint: [PSDEffects.Entry] = [("Md  ", .enumeration("BlnM", "difference"))]
+        for key in ["DrSh", "IrSh", "OrGl", "IrGl", "ChFX", "SoFi", "FrFX", "GrFl"] {
+            let extra: [PSDEffects.Entry] = key == "GrFl" ? [("Grad", Gradient.blackWhite.descriptorValue)] : []
+            let (style, save) = try readEffect(key, paint + extra, large: true)
+            #expect(!save) // PSB always requires Save As.
+            #expect(try rewritten(style, key).enumeration("Md  ") == "Dfrn")
+            let (_, unknown) = try readEffect(key, [("Md  ", .enumeration("BlnM", "missing"))] + extra)
+            #expect(!unknown)
+        }
+        let (bevel, save) = try readEffect("ebbl", [("hglM", .enumeration("BlnM", "softLight")),
+                                                   ("sdwM", .enumeration("BlnM", "darken"))])
+        #expect(save)
+        #expect(bevel.bevelEmboss?.highlightMode == .softLight)
+        #expect(bevel.bevelEmboss?.shadowMode == .darken)
+        #expect(try !readEffect("ebbl", [("sdwM", .boolean(true))]).1)
+
+        let tile = Pattern(name: "Tile", buffer: PixelBuffer(width: 2, height: 2, fill: .white))
+        var patterns = PSDPatterns.Writer()
+        let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())
+        let fields = try #require(try patterns.overlay(PatternOverlayEffect(pattern: tile), layout: layout))
+        let overlay = PSDDescriptor(type: "patternFill", entries: paint + fields)
+        let root = PSDDescriptor(type: "null", entries: [("patternFill", .object(overlay))])
+        let result = try open(bottom: 16, channels: [(0, Data(count: 258))],
+                              blocks: [("lfx2", Data(count: 4) + root.versionedBytes())], patterns: patterns.block())
+        #expect(result.document.layers.first?.style?.patternOverlay?.blendMode == .difference)
     }
 }

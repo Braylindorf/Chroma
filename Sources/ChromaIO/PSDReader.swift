@@ -529,7 +529,7 @@ enum PSDReader {
                         style = try PSDLegacyEffects.read(&block, gray: gray) { skippedFeature = true }
                     } else {
                         style = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: settings.resolution,
-                                                   nativeWriter: nativeName) {
+                                                   nativeWriter: nativeName, keepsEarlierLook: keepsEarlierLook) {
                             skippedFeature = true
                         }
                     }

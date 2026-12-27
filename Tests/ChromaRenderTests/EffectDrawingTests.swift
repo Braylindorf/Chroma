@@ -1,0 +1,204 @@
+import ChromaCore
+import Testing
+@testable import ChromaRender
+
+private func sample(_ layer: Layer, width: Int = 160, height: Int = 160) -> PixelBuffer {
+    Compositor().flatten(Document(size: IntSize(width: width, height: height), layers: [layer]))
+}
+
+@Test func effectDrawingGlowRange() {
+    var layer = Layer.pixels("Square", buffer: PixelBuffer(width: 40, height: 40, fill: .white), at: .init(x: 60, y: 60))
+    layer.style = LayerStyle()
+    var glow = OuterGlowEffect()
+    glow.size = 20
+    glow.opacity = 1
+    for (range, codes) in [(0.5, [11, 41, 74, 103, 153, 214]), (0.2, [28, 102, 187, 255, 255, 255])] {
+        glow.range = range
+        layer.style?.outerGlow = glow
+        let image = sample(layer)
+        for (y, code) in zip([44, 48, 51, 53, 56, 59], codes) {
+            #expect(abs(image.pixel(70, y).w * 255 - Float(code)) < 2)
+        }
+    }
+}
+
+@Test func effectDrawingSpreadAndStrokeBoundary() {
+    for alpha: UInt8 in [1, 21, 64, 128, 255] {
+        var layer = Layer.pixels("Mask", buffer: PixelBuffer(width: 40, height: 40, fill: .white), at: .init(x: 60, y: 60))
+        layer.mask = LayerMask(size: .init(width: 40, height: 40), fill: alpha, origin: .init(x: 60, y: 60))
+        var style = LayerStyle()
+        var shadow = DropShadowEffect()
+        shadow.distance = 0
+        shadow.size = 12
+        shadow.spread = 1
+        shadow.opacity = 1
+        style.dropShadow = shadow
+        var stroke = StrokeEffect()
+        stroke.size = 3
+        style.stroke = stroke
+        layer.style = style
+        let image = sample(layer)
+        #expect(abs(image.pixel(48, 80).w * 255 - Float(alpha)) < 1)
+        #expect(image.pixel(49, 80).w == 1)
+        layer.style?.dropShadow = nil
+        let outline = sample(layer)
+        #expect(abs(outline.pixel(80, 57).w * 255 - Float(alpha)) < 1)
+        #expect(outline.pixel(80, 58).w == 1)
+    }
+}
+
+@Test func effectDrawingSpreadUsesMaskOnce() {
+    var layer = Layer.pixels("Plateau", buffer: PixelBuffer(width: 60, height: 60, fill: .black), at: .init(x: 40, y: 40))
+    layer.mask = LayerMask(size: .init(width: 60, height: 60), fill: 128, origin: .init(x: 40, y: 40))
+    layer.style = LayerStyle()
+    var shadow = DropShadowEffect()
+    shadow.blendMode = .normal
+    shadow.color = RGBA(r: 200 / 255, g: 0, b: 0)
+    shadow.distance = 4
+    shadow.size = 12
+    for spread in [0.0, 0.25, 0.5, 1] {
+        shadow.spread = spread
+        layer.style?.dropShadow = shadow
+        let image = sample(layer)
+        #expect(abs(image.pixel(70, 70).x * 255 - (spread == 0 ? 37 : 75)) < 1)
+    }
+}
+
+@Test(arguments: [ColorMode.rgb, .grayscale, .lab])
+func effectDrawingMaskAtTileBoundary(mode: ColorMode) throws {
+    let compositor = Compositor()
+    for depth in mode.supportedDepths {
+        let size = IntSize(width: 304, height: 64)
+        var doc = Document(size: size, layers: [])
+        doc.convertColorMode(to: mode, depth: depth)
+        try #require(doc.colorMode == mode && doc.pixelFormat.bitDepth == depth)
+        let origin = IntPoint(x: 260, y: 16)
+        let square = PixelBuffer(width: 32, height: 32, fill: .white)
+        var layer = Layer.pixels("Boundary", buffer: square, at: origin, format: doc.pixelFormat)
+        layer.mask = LayerMask(size: square.size, fill: 64, origin: origin)
+        layer.mask?.defaultValue = 0
+        var stroke = StrokeEffect()
+        stroke.size = 4
+        layer.style = LayerStyle()
+        layer.style?.stroke = stroke
+        doc.layers = [layer]
+        let expected = Float(64) / 255
+        for factor in [1, 2] {
+            let target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: factor))
+            let texture = try compositor.renderForDisplay(doc, dirty: nil, target: target)
+            let image = try readPrivateDrawable(texture, compositor: compositor)
+            #expect(abs(image.pixel(256 / factor, 32 / factor).w - expected) < 0.002)
+            #expect(image.pixel(256 / factor - 1, 32 / factor).w == 0)
+        }
+        try Compositor.exportSource(for: doc).withBand(containing: 32) { band in
+            #expect(abs(band.pixel(x: 256, y: 32).w - expected) < 0.002)
+        }
+    }
+}
+
+@Test func effectDrawingMirroredCorners() {
+    // Equal distances, then a fainter pixel closer by less than one pixel.
+    // Mirroring either axis must preserve the stronger edge.
+    for spread in [false, true] {
+        var samples = [Float]()
+        for (x, y, dx, dy) in [(5, 6, 5, 2), (5, 2, 5, 6), (5, 6, 3, 6), (3, 6, 5, 6),
+                               (5, 6, 6, 4), (3, 6, 2, 4), (5, 6, 4, 6), (5, 2, 4, 2)] {
+            var pixels = PixelBuffer(width: 9, height: 9)
+            pixels.setPixel(dx, dy, RGBA(white: 0, a: 0.125).premultiplied)
+            pixels.setPixel(x, y, .init(0, 0, 0, 1))
+            var layer = Layer.pixels("Corner", buffer: pixels)
+            layer.style = LayerStyle()
+            if spread {
+                var shadow = DropShadowEffect()
+                shadow.distance = 0
+                shadow.opacity = 1
+                shadow.size = 2
+                shadow.spread = 1
+                layer.style?.dropShadow = shadow
+            } else {
+                var stroke = StrokeEffect()
+                stroke.size = 2
+                layer.style?.stroke = stroke
+            }
+            samples.append(sample(layer, width: 9, height: 9).pixel(4, 4).w)
+        }
+        #expect(Set(samples).count == 1)
+        #expect(abs(samples[0] - 0.764) < 0.002)
+    }
+}
+
+@Test func effectDrawingPreciseRange() {
+    for inner in [false, true] {
+        var layer = Layer.pixels("Glow", buffer: PixelBuffer(width: 40, height: 40, fill: .black), at: .init(x: 30, y: 30))
+        layer.style = LayerStyle()
+        for current in [true, false] {
+            layer.style?.usesCoverageDrawing = current ? true : nil
+            var values = [Float]()
+            for range in [0.5, 0.2, 1] {
+                if inner {
+                    var glow = InnerGlowEffect()
+                    glow.color = .white
+                    glow.opacity = 1
+                    glow.technique = .precise
+                    glow.range = range
+                    glow.size = 20
+                    layer.style?.innerGlow = glow
+                } else {
+                    var glow = OuterGlowEffect()
+                    glow.color = .white
+                    glow.opacity = 1
+                    glow.technique = .precise
+                    glow.range = range
+                    glow.size = 20
+                    layer.style?.outerGlow = glow
+                }
+                values.append(sample(layer).pixel(inner ? 40 : 20, 50).x)
+            }
+            #expect(abs(values[0] - (inner ? 0.475 : 0.525)) < 0.002)
+            if current {
+                #expect(values[1] == 1)
+                #expect(abs(values[2] - values[0] / 2) < 0.002)
+            } else {
+                #expect(values[1] < values[0] && values[2] > values[0])
+            }
+        }
+    }
+}
+
+@Test func effectDrawingMixedDistanceSearch() {
+    var layer = Layer.pixels("Partial", buffer: PixelBuffer(width: 64, height: 64, fill: RGBA(white: 0, a: 0.25)),
+                             at: .init(x: 48, y: 48))
+    layer.style = LayerStyle()
+    var glow = OuterGlowEffect()
+    glow.technique = .precise
+    glow.size = 20
+    glow.opacity = 1
+    layer.style?.outerGlow = glow
+    layer.style?.bevelEmboss = BevelEmbossEffect()
+    let silhouette = sample(layer)
+    var stroke = StrokeEffect()
+    stroke.size = 3
+    layer.style?.stroke = stroke
+    let mixed = sample(layer)
+    for x in 28..<45 {
+        #expect(mixed.pixel(x, 80) == silhouette.pixel(x, 80))
+    }
+    layer.style?.outerGlow = nil
+    layer.style?.bevelEmboss = nil
+    let coverage = sample(layer)
+    #expect(abs(coverage.pixel(45, 80).w - 0.25) < 0.002)
+    #expect(mixed.pixel(45, 80).w < 1)
+}
+
+@Test(arguments: [StrokeAlignment.outside, .center, .inside])
+func strokeWidthCountsOnceInMaskPadding(position: StrokeAlignment) {
+    var style = LayerStyle()
+    style.stroke = StrokeEffect()
+    style.stroke?.size = 40
+    style.stroke?.position = position
+    for factor in [1, 2, 4] {
+        let parameters = LayerStyleParameters(style, light: GlobalLight(), factor: factor)
+        // Stroke widths specify the two sides of one distance search, with no translation.
+        #expect(parameters.padding == 40 / factor + 4)
+    }
+}

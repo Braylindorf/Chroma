@@ -25,49 +25,107 @@ extension ShaderSources {
         int gradientStyle;
     };
 
-    // Each row is a series of inside/outside runs. Store the signed horizontal
-    // distance to the opposite class. A vertical search of these rows gives the
-    // exact Euclidean distance to the opposite pixel center within the halo.
+    inline int style_class(float a, bool coverage) {
+        return a <= 0 ? -1 : (coverage && a < 1 ? 0 : 1);
+    }
+
+    // In mixed styles the second channel tracks nonzero runs for bevel and precise glow.
+    // Split long rows into independent strips. The halo covers every possible hit.
     kernel void chroma_style_runs(texture2d<float, access::read> source [[texture(0)]],
                                   texture2d<short, access::write> rows [[texture(1)]],
+                                  constant int4 &options [[buffer(0)]],
                                   uint2 tid [[thread_position_in_grid]]) {
         int y = int(tid.x), width = int(source.get_width());
-        int start = 0;
-        while (start < width) {
-            bool inside = source.read(uint2(start, y)).a > 0.0h;
+        int first = int(tid.y) * options.z, last = min(first + options.z, width);
+        int start = max(0, first - options.x), stop = min(width, last + options.x);
+        bool mixed = options.y == 2;
+        int leftEdge = start, rightEdge = start;
+        while (start < last) {
+            int kind = style_class(source.read(uint2(start, y)).a, options.y != 0);
             int end = start + 1;
-            while (end < width && (source.read(uint2(end, y)).a > 0.0h) == inside) ++end;
-            for (int x = start; x < end; ++x) {
+            while (end < stop && style_class(source.read(uint2(end, y)).a, options.y != 0) == kind) ++end;
+            if (mixed && kind >= 0 && start >= rightEdge) {
+                // Cache the entire nonzero run across all its fractional/solid transitions.
+                leftEdge = start;
+                rightEdge = end;
+                while (rightEdge < stop && source.read(uint2(rightEdge, y)).a > 0) ++rightEdge;
+            }
+            for (int x = max(first, start); x < min(last, end); ++x) {
                 int left = start > 0 ? x - start + 1 : 32767;
                 int right = end < width ? end - x : 32767;
-                short value = short(min(left, right));
-                rows.write(short4(inside ? value : -value), uint2(x, y));
+                int value = kind * min(left, right);
+                int binary = kind < 0 ? value : min(leftEdge > 0 ? x - leftEdge + 1 : 32767,
+                                                      rightEdge < width ? rightEdge - x : 32767);
+                rows.write(short4(short(value), short(binary), 0, 0), uint2(x, y));
             }
             start = end;
         }
     }
 
+    inline float style_boundary(texture2d<float, access::read> source, int x, int y, int dx, bool inside) {
+        float left = x >= dx ? source.read(uint2(x - dx, y)).a : float(inside);
+        float right = x + dx < int(source.get_width()) ? source.read(uint2(x + dx, y)).a : float(inside);
+        return inside ? min(left, right) : 1.0 - max(left, right);
+    }
+
     kernel void chroma_style_distance(texture2d<short, access::read> rows [[texture(0)]],
                                       texture2d<float, access::read> source [[texture(1)]],
                                       texture2d<float, access::write> field [[texture(2)]],
-                                      constant int &limit [[buffer(0)]],
+                                      constant int4 &options [[buffer(0)]],
                                       uint2 p [[thread_position_in_grid]]) {
-        int center = int(rows.read(p).r), y = int(p.y), height = int(rows.get_height());
-        bool inside = center > 0;
-        int dx = min(abs(center), limit + 1);
-        int nearest = dx * dx;
-        for (int dy = 1; dy <= limit && dy * dy < nearest; ++dy) {
-            for (int dir = -1; dir <= 1; dir += 2) {
+        int2 center = int2(rows.read(p).rg);
+        int limit = options.x, x = int(p.x), y = int(p.y), height = int(rows.get_height());
+        bool inside = center.x > 0, mixed = options.y == 2;
+        // At a fractional center coverage is already known. Only the
+        // silhouette needs a search, which can have a much smaller radius.
+        if (!options.y || center.x == 0) {
+            int channel = mixed ? 1 : 0;
+            int radius = options.w;
+            int nearest = min(abs(center[channel]), radius + 1);
+            nearest *= nearest;
+            for (int dy = 1; dy <= radius && dy * dy < nearest; ++dy) {
+                for (int dir = -1; dir <= 1; dir += 2) {
+                    int sy = y + dir * dy;
+                    if (sy < 0 || sy >= height) continue;
+                    int run = int(rows.read(uint2(x, sy))[channel]);
+                    int dx = (run > 0) == (center[channel] > 0) ? abs(run) : 0;
+                    nearest = min(nearest, dx * dx + dy * dy);
+                }
+            }
+            float edge = source.read(p).a - 0.5;
+            float d = sqrt(float(nearest)) - 0.5;
+            if (center[channel] < 0) d = -d;
+            else if (nearest == 1) d = edge;
+            field.write(float4(center.x == 0 ? edge : d, d, 0, 0), p);
+            return;
+        }
+
+        // A stronger boundary up to one pixel farther away can overtake
+        // the nearest. Test every candidate that can still improve the result.
+        float reach = float(limit + 1);
+        int binary = mixed ? options.w + 1 : 0;
+        binary *= binary;
+        for (int dy = 0; dy <= limit && (float(dy) < reach || dy * dy < binary); ++dy) {
+            for (int dir = dy == 0 ? 1 : -1; dir <= 1; dir += 2) {
                 int sy = y + dir * dy;
                 if (sy < 0 || sy >= height) continue;
-                int run = int(rows.read(uint2(p.x, sy)).r);
-                int x = (run > 0) == inside ? min(abs(run), limit + 1) : 0;
-                nearest = min(nearest, x * x + dy * dy);
+                int2 run = int2(rows.read(uint2(x, sy)).rg);
+                if (mixed) {
+                    int bx = inside == (run.y > 0) ? abs(run.y) : 0;
+                    binary = min(binary, bx * bx + dy * dy);
+                }
+                int rx = (inside ? run.x > 0 : run.x < 0) ? abs(run.x) : 0;
+                int candidate = rx * rx + dy * dy;
+                while (candidate <= limit * limit && float(candidate) < reach * reach) {
+                    float cost = style_boundary(source, x, sy, rx, inside);
+                    reach = min(reach, sqrt(float(candidate)) + cost);
+                    ++rx;
+                    candidate = rx * rx + dy * dy;
+                }
             }
         }
-        float distance = sqrt(float(nearest)) - 0.5;
-        if (inside && nearest == 1) distance = float(source.read(p).a) - 0.5;
-        field.write(float4(inside ? distance : -distance), p);
+        float distance = reach - 0.5, silhouette = sqrt(float(binary)) - 0.5;
+        field.write(float4(inside ? distance : -distance, inside ? silhouette : -silhouette, 0, 0), p);
     }
 
     kernel void chroma_style_matte(texture2d<float, access::read> source [[texture(0)]],
@@ -125,7 +183,7 @@ extension ShaderSources {
                                     texture2d<float, access::write> height [[texture(1)]],
                                     constant StyleEffect &e [[buffer(0)]],
                                     uint2 p [[thread_position_in_grid]]) {
-        height.write(float4(style_height(distance.read(p).r, e)), p);
+        height.write(float4(style_height(distance.read(p)[(e.flags & 512) ? 1 : 0], e)), p);
     }
 
     inline float style_bevel(float2 q, texture2d<float, access::sample> height, constant StyleEffect &e) {
@@ -173,14 +231,14 @@ extension ShaderSources {
                 if (e.geometry.x <= 0) {
                     strength = center ? a : 0.0;
                 } else if (e.technique == 1) {
-                    float d = distance.read(local).r * (inner ? 1.0 : -1.0);
+                    float d = distance.read(local)[(e.flags & 512) ? 1 : 0] * (inner ? 1.0 : -1.0);
                     float spread = e.geometry.x * e.geometry.y;
                     strength = saturate(1.0 - (d - spread) / max(0.5, e.geometry.x - spread));
                     if (center) strength = 1.0 - strength;
                 } else {
                     float blurred = float(matte.sample(styleLinear, q).r);
-                    strength = inner ? saturate(2.0 * (1.0 - blurred))
-                                     : saturate(2.0 * blurred);
+                    float edge = inner ? 1.0 - blurred : blurred;
+                    strength = e.flags & 256 ? saturate(edge / max(e.geometry.z, 0.01)) : saturate(2.0 * edge);
                     if (center) strength = 1.0 - strength;
                 }
                 break;
@@ -451,7 +509,9 @@ extension ShaderSources {
 
             float strength = coverage.x;
             if (e.kind == innerGlow || e.kind == outerGlow) {
-                strength = pow(saturate(strength), 0.5 / max(e.geometry.z, 0.01));
+                float gain = 0.5 / max(e.geometry.z, 0.01);
+                if (!(e.flags & 256)) strength = pow(saturate(strength), gain);
+                else if (e.technique == 1) strength = saturate(strength * gain);
                 if (e.gradientIndex >= 0) {
                     float jitter = chroma_dissolve_noise(uint2(p), u.seed ^ (uint(e.kind) * 0x85ebca6bu));
                     float t = 1.0 - style_contour(strength, e, curves) + (jitter - 0.5) * e.geometry.w;
@@ -488,7 +548,12 @@ extension ShaderSources {
             strength = style_contour(strength, e, curves);
             if (e.kind == satin && (e.flags & 8)) strength = 1.0 - strength;
             strength *= mix(1.0, noise, e.noise);
-            if (e.kind == outerGlow || (e.kind == dropShadow && (e.flags & 2))) strength *= 1.0 - a;
+            if (e.kind == outerGlow || (e.kind == dropShadow && (e.flags & 2))) {
+                // Account for the interior painted so far. Bevel and stroke can still cover it.
+                // Knock out the remaining shape coverage when Fill is reduced.
+                float visible = e.flags & 256 ? 1.0 - a * inside.a : 1.0;
+                strength *= visible > 0.0 ? (1.0 - a) / visible : 0.0;
+            }
             float4 paint = style_paint(color, e.opacity * strength);
             if (e.kind <= outerGlow) below = style_exterior(paint, below, background, e.mode, noise);
             else inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);

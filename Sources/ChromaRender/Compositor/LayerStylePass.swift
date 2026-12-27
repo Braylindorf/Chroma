@@ -64,7 +64,11 @@ final class LayerStylePass {
     private var fillRamps: [LayerID: any MTLBuffer] = [:]
     private var curves: (any MTLBuffer)?
     private var dummyMasks: (any MTLTexture)?
-    private var blurTaps: [Float: [SIMD2<Float>]] = [:]
+    private struct BlurKey: Hashable {
+        let radius: Float
+        let triangular: Bool
+    }
+    private var blurTaps: [BlurKey: [SIMD2<Float>]] = [:]
 
     init(context: MetalContext, command: FrameCommand, float32: Bool = false, capture: ViewportFrameCapture? = nil) {
         self.context = context
@@ -149,23 +153,31 @@ final class LayerStylePass {
         guard style.sliceCount > 0 else { return nil }
         let size = IntSize(width: source.texture.width, height: source.texture.height)
         let result = try makeTexture(region.size, format: maskFormat, slices: style.sliceCount)
-        let radius = style.distanceRadius
-        let field = try temporary(radius > 0 ? size : IntSize(width: 1, height: 1), format: .r32Float, slot: .distance)
-
         guard let compute = command.makeComputeCommandEncoder() else { throw RenderError.commandFailure(nil) }
         compute.label = "Chroma layer effect geometry"
         defer { compute.endEncoding() }
 
+        // Bevel and precise glow share the search but use the binary silhouette.
+        let coverage = style.effects.lazy.filter(\.coverageDistance).map(\.distanceRadius).max() ?? 0
+        let silhouette = style.effects.lazy.filter { !$0.coverageDistance }.map(\.distanceRadius).max() ?? 0
+        let mixed = coverage > 0 && silhouette > 0
+        let radius = Int(ceil(max(coverage, silhouette)))
+        var field = source.texture
         if radius > 0 {
-            let rows = try temporary(size, format: .r16Sint, slot: .runs)
-            try run("chroma_style_runs", compute, size: IntSize(width: size.height, height: 1), textures: [source.texture, rows])
-            var limit = Int32(radius)
+            field = try temporary(size, format: mixed ? .rg32Float : .r32Float, slot: .distance)
+            let rows = try temporary(size, format: mixed ? .rg16Sint : .r16Sint, slot: .runs)
+            let strip = max(64, 2 * radius)
+            var options = SIMD4<Int32>(Int32(radius), mixed ? 2 : coverage > 0 ? 1 : 0, Int32(strip), Int32(ceil(silhouette)))
+            let runs = IntSize(width: size.height, height: (size.width + strip - 1) / strip)
+            try run("chroma_style_runs", compute, size: runs, textures: [source.texture, rows]) {
+                try $0.setBytes(&options, length: MemoryLayout<SIMD4<Int32>>.stride, index: 0)
+            }
             try run("chroma_style_distance", compute, size: size, textures: [rows, source.texture, field]) {
-                try $0.setBytes(&limit, length: MemoryLayout<Int32>.stride, index: 0)
+                try $0.setBytes(&options, length: MemoryLayout<SIMD4<Int32>>.stride, index: 0)
             }
         }
-
         for var effect in style.effects where effect.slice >= 0 {
+            if mixed && !effect.coverageDistance { effect.flags |= 512 }
             var matte: any MTLTexture = source.texture
             if effect.effect == .bevel {
                 matte = try temporary(size, format: matteFormat, slot: .matte)
@@ -182,7 +194,8 @@ final class LayerStylePass {
                 let shift = Int(ceil(max(abs(effect.offset.x), abs(effect.offset.y))))
                 let footprint = region.offsetBy(dx: -source.origin.x, dy: -source.origin.y)
                     .insetBy(dx: -shift, dy: -shift)
-                try blurMatte(matte, size: size, radius: effect.blurRadius, footprint: footprint, compute: compute)
+                try blurMatte(matte, size: size, radius: effect.blurRadius, footprint: footprint,
+                              triangular: effect.usesCoverage, compute: compute)
             }
             var offset = Self.vector(region.origin - source.origin)
             let kernel = float32 ? "chroma_style_mask_float" : "chroma_style_mask"
@@ -263,9 +276,9 @@ final class LayerStylePass {
     }
 
     private func blurMatte(_ matte: any MTLTexture, size: IntSize, radius: Float, footprint: IntRect? = nil,
-                           compute: FrameComputeEncoder) throws {
+                           triangular: Bool = false, compute: FrameComputeEncoder) throws {
         guard radius > 0 else { return }
-        let taps = gaussianTaps(radius: radius)
+        let taps = filterTaps(BlurKey(radius: radius, triangular: triangular))
         let horizontal = try temporary(size, format: matteFormat, slot: .horizontal)
         var count = Int32(taps.count)
         let bounds = IntRect(size: size)
@@ -288,14 +301,16 @@ final class LayerStylePass {
         }
     }
 
-    private func gaussianTaps(radius: Float) -> [SIMD2<Float>] {
-        if let cached = blurTaps[radius] { return cached }
-        // Pair neighboring Gaussian taps for linear sampling. For unusually large
+    private func filterTaps(_ key: BlurKey) -> [SIMD2<Float>] {
+        if let cached = blurTaps[key] { return cached }
+        let radius = key.radius
+        // Pair neighboring taps for linear sampling. For unusually large
         // radii, sample a coarser grid with the same finite support.
         let extent = Int(ceil(radius))
         let step = max(1, (extent + 127) / 128)
         let sigma = max(0.25, radius / 3)
         func weight(_ distance: Int) -> Float {
+            if key.triangular { return max(0, 1 - Float(distance) / radius) }
             let x = Float(distance) / sigma
             return exp(-0.5 * x * x)
         }
@@ -309,7 +324,7 @@ final class LayerStylePass {
         }
         let normalization = 2 * taps.dropFirst().reduce(Float(0)) { $0 + $1.y } + 1
         taps = taps.map { SIMD2($0.x, $0.y / normalization) }
-        blurTaps[radius] = taps
+        blurTaps[key] = taps
         return taps
     }
 

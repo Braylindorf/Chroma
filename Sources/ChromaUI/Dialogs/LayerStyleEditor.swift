@@ -110,6 +110,7 @@ final class LayerStyleEditor {
     /// What an absent effect starts from, in the document's colors.
     private func documentDefaults(for k: LayerEffectKind) -> LayerStyle {
         var style = documentDefaults
+        style.usesCoverageDrawing = defaults.usesCoverageDrawing(for: k)
         if k == .patternOverlay { style.patternOverlay = defaultPatternOverlay() }
         return style
     }
@@ -204,7 +205,12 @@ final class LayerStyleEditor {
 
     func setEnabled(_ k: LayerEffectKind, _ on: Bool) {
         guard effectsProblem == nil else { return }
-        k.setEnabled(on, in: &style, defaults: documentDefaults(for: k))
+        let adding = on && !k.isPresent(in: style)
+        let source = documentDefaults(for: k)
+        k.setEnabled(on, in: &style, defaults: source)
+        if adding, k.isPresent(in: style), style.usesCoverageDrawing != source.usesCoverageDrawing {
+            session?.explainEffectDrawingChange(in: style, only: k)
+        }
         if on, !k.isPresent(in: style), let reason = patternProblem { session?.showMessage(reason) }
     }
 
@@ -217,7 +223,18 @@ final class LayerStyleEditor {
                 guard new != current else { return }
                 var v = new
                 v.isEnabled = true
-                self.style[keyPath: kp] = v
+                if self.style[keyPath: kp] != nil {
+                    self.style[keyPath: kp] = v
+                } else {
+                    var source = LayerStyle()
+                    source[keyPath: kp] = v
+                    guard let kind = LayerEffectKind.present(in: source).first else { return }
+                    source.usesCoverageDrawing = self.defaults.usesCoverageDrawing(for: kind)
+                    kind.copy(from: source, into: &self.style)
+                    if self.style.usesCoverageDrawing != source.usesCoverageDrawing {
+                        self.session?.explainEffectDrawingChange(in: self.style, only: kind)
+                    }
+                }
             })
     }
 
@@ -264,7 +281,11 @@ final class LayerStyleEditor {
 
     func makeDefault(_ k: LayerEffectKind) {
         var s = style
-        if !k.isPresent(in: s) { k.copy(from: documentDefaults(for: k), into: &s, fallbackToFactory: true) }
+        if !k.isPresent(in: s) {
+            // The page shows defaults, not an effect drawn by this layer.
+            s = documentDefaults(for: k)
+            s.usesCoverageDrawing = true
+        }
         if let session, session.document.usesGrayProfile {
             s = s.mappingColors { session.document.previewInterfaceColor(session.document.constrainColor($0)) }
         }
@@ -272,9 +293,13 @@ final class LayerStyleEditor {
     }
 
     func resetToDefault(_ k: LayerEffectKind) {
-        var start = documentDefaults
+        let adding = !k.isPresent(in: style)
+        var start = documentDefaults(for: k)
         if k == .patternOverlay { start.patternOverlay = defaultPatternOverlay(keeping: style.patternOverlay?.fill) }
         defaults.resetToDefault(k, in: &style, using: start)
+        if adding, style.usesCoverageDrawing != start.usesCoverageDrawing {
+            session?.explainEffectDrawingChange(in: style, only: k)
+        }
     }
 
     // MARK: List navigation

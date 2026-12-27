@@ -37,6 +37,8 @@ struct StyleEffect {
     }
 
     var effect: StyleEffectKind? { StyleEffectKind(rawValue: kind) }
+    var usesCoverage: Bool { flags & 256 != 0 }
+    var coverageDistance: Bool { usesCoverage && technique != 1 }
     var morphology: Float {
         switch effect {
         case .dropShadow, .outerGlow: geometry.x * geometry.y
@@ -63,7 +65,9 @@ struct StyleEffect {
     /// Maximum distance from an output pixel to any alpha sample it can depend on.
     var padding: Int {
         guard slice >= 0 else { return 0 }
-        let shift = max(abs(offset.x), abs(offset.y))
+        // Stroke stores its inside/outside widths in offset. The distance radius
+        // already covers both, and the stroke samples the field without translating it.
+        let shift = effect == .stroke && usesCoverage ? 0 : max(abs(offset.x), abs(offset.y))
         let filter = (technique == 1 && (effect == .innerGlow || effect == .outerGlow)) ? 0 : blurRadius
         return Int(ceil(distanceRadius + shift + ceil(filter))) + 3
     }
@@ -78,7 +82,6 @@ struct LayerStyleParameters {
     private(set) var sliceCount = 0
     private(set) var pattern: PatternFill?
 
-    var distanceRadius: Int { Int(ceil(effects.map(\.distanceRadius).max() ?? 0)) }
     var padding: Int { max((Self.extent(style) + factor - 1) / factor, effects.map(\.padding).max() ?? 0) }
     var needsAlignedBounds: Bool { effects.contains { $0.gradientIndex >= 0 && $0.flags & 32 != 0 } }
 
@@ -88,19 +91,6 @@ struct LayerStyleParameters {
         self.factor = factor
         guard style.isEnabled else { return }
 
-        if let d = style.dropShadow, d.isEnabled {
-            var fx = StyleEffect(.dropShadow, d.color, d.blendMode, d.opacity)
-            fx.offset = -Self.direction(d.useGlobalLight ? light.angle : d.angle) * Self.pixels(d.distance)
-            fx.geometry = SIMD4(Self.pixels(d.size), Self.fraction(d.spread), 0, 0)
-            fx.flags = d.layerKnocksOut ? 2 : 0
-            add(fx, contour: d.contour, antialias: d.antiAliased, noise: d.noise)
-        }
-        if let g = style.outerGlow, g.isEnabled {
-            var fx = StyleEffect(.outerGlow, g.color, g.blendMode, g.opacity)
-            fx.technique = g.technique == .precise ? 1 : 0
-            fx.geometry = SIMD4(Self.pixels(g.size), Self.fraction(g.spread), Self.fraction(g.range), Self.fraction(g.jitter))
-            add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
-        }
         // Inside the layer, from the bottom of the Layer Style dialog's list to its top.
         if style.drawsPattern, let overlay = style.patternOverlay {
             pattern = overlay.fill
@@ -136,6 +126,21 @@ struct LayerStyleParameters {
             fx.offset = -Self.direction(d.useGlobalLight ? light.angle : d.angle) * Self.pixels(d.distance)
             fx.geometry = SIMD4(Self.pixels(d.size), Self.fraction(d.choke), 0, 0)
             add(fx, contour: d.contour, antialias: d.antiAliased, noise: d.noise)
+        }
+        // Resolve the interior opacity before knocking the shape out of
+        // shadows and glows. An opaque overlay can cover a faded fill.
+        if let d = style.dropShadow, d.isEnabled {
+            var fx = StyleEffect(.dropShadow, d.color, d.blendMode, d.opacity)
+            fx.offset = -Self.direction(d.useGlobalLight ? light.angle : d.angle) * Self.pixels(d.distance)
+            fx.geometry = SIMD4(Self.pixels(d.size), Self.fraction(d.spread), 0, 0)
+            fx.flags = d.layerKnocksOut ? 2 : 0
+            add(fx, contour: d.contour, antialias: d.antiAliased, noise: d.noise)
+        }
+        if let g = style.outerGlow, g.isEnabled {
+            var fx = StyleEffect(.outerGlow, g.color, g.blendMode, g.opacity)
+            fx.technique = g.technique == .precise ? 1 : 0
+            fx.geometry = SIMD4(Self.pixels(g.size), Self.fraction(g.spread), Self.fraction(g.range), Self.fraction(g.jitter))
+            add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
         }
         if style.drawsBevel, let b = style.bevelEmboss {
             var fx = StyleEffect(.bevel, b.highlightColor, b.highlightMode, b.highlightOpacity)
@@ -175,7 +180,17 @@ struct LayerStyleParameters {
     private mutating func add(_ effect: StyleEffect, contour: EffectContour = .linear,
                               antialias: Bool = false, noise: Double = 0, gradient: Gradient? = nil) {
         var effect = effect
+        if style.usesCoverageDrawing == true {
+            switch effect.effect {
+            case .stroke, .dropShadow, .innerShadow, .outerGlow, .innerGlow:
+                effect.flags |= 256
+            default: break
+            }
+        }
         let scale = Float(factor)
+        if effect.usesCoverage, effect.geometry.x > 0, effect.effect == .dropShadow || effect.effect == .innerShadow {
+            effect.offset = effect.offset.rounded(.toNearestOrAwayFromZero)
+        }
         effect.offset /= scale
         effect.geometry.x /= scale
         if effect.effect == .bevel { effect.geometry.y /= scale }

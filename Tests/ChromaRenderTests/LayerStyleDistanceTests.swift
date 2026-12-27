@@ -103,3 +103,28 @@ func layerStyleShadowKeepsStrokeAtEllipseEdge(configuration: (ColorMode, PixelFo
         }
     }
 }
+
+@Test func layerStyleInsetBoundaryAndChokeFollowPartialMask() {
+    for alpha: UInt8 in [64, 128, 191] {
+        var layer = Layer.pixels("Inset", buffer: PixelBuffer(width: 16, height: 16, fill: .white))
+        var mask = LayerMask(size: IntSize(width: 16, height: 16))
+        for y in 0..<16 { mask.buffer.data[y * 16] = alpha }
+        layer.mask = mask
+        var stroke = StrokeEffect()
+        stroke.position = .inside
+        stroke.size = 3
+        var shadow = InnerShadowEffect()
+        shadow.size = 3
+        shadow.distance = 0
+        shadow.choke = 1
+        shadow.opacity = 1
+        for inset in [false, true] {
+            layer.style = LayerStyle()
+            if inset { layer.style?.stroke = stroke } else { layer.style?.innerShadow = shadow }
+            let doc = Document(size: IntSize(width: 16, height: 16), layers: [layer])
+            let image = Compositor().flatten(doc)
+            #expect(abs(image.pixel(3, 8).x * 255 - Float(alpha)) < 1)
+            #expect(image.pixel(4, 8).x == 1)
+        }
+    }
+}

@@ -272,3 +272,29 @@ func configuredStyle() -> LayerStyle {
         #expect(drop.opacity == 128.0 / 255)
     }
 }
+
+@Test func layerEffectDrawingCompatibility() throws {
+    var style = LayerStyle()
+    style.stroke = StrokeEffect()
+    var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(style)) as? [String: Any])
+    old.removeValue(forKey: "usesCoverageDrawing")
+    let legacy = try JSONDecoder().decode(LayerStyle.self, from: JSONSerialization.data(withJSONObject: old))
+    #expect(legacy.usesCoverageDrawing == nil)
+    let block = PSDEffects.write(style)
+    var released = ByteReader(block), foreign = ByteReader(block)
+    #expect(try PSDEffects.read(&released, nativeWriter: true, keepsEarlierLook: true) == legacy)
+    #expect(try PSDEffects.read(&foreign) == style)
+    for source in [legacy, style] {
+        var encoded = ByteReader(PSDEffects.write(source))
+        #expect(try PSDEffects.read(&encoded, nativeWriter: true) == source)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("drawing.chroma")
+            var layer = Layer(name: "Style", content: .solidColor(.white))
+            layer.style = source
+            try DocumentIO.writeNative(Document(size: IntSize(width: 8, height: 8), layers: [layer]), to: url)
+            let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String] ?? []
+            #expect(features == (source == legacy ? [] : ["layer-effect-drawing"]))
+            #expect(try DocumentIO.read(from: url).layers.first?.style == source)
+        }
+    }
+}

@@ -20,11 +20,27 @@ enum PSDEffects {
     ]
     private static let strokePositions: [StrokeAlignment: String] = [.inside: "InsF", .center: "CtrF", .outside: "OutF"]
 
+    // A current writer can copy a style or fill from an earlier document.
+    // Only that exception needs a field, and only our own records use it.
+    private enum Drawing {
+        static let key = "chromaEarlierDrawing"
+
+        static func current(_ descriptor: PSDDescriptor, nativeWriter: Bool, keepsEarlierLook: Bool) -> Bool? {
+            keepsEarlierLook || (nativeWriter && descriptor.boolean(key) == true) ? nil : true
+        }
+
+        static func fields(_ current: Bool?) -> [Entry] {
+            current == true ? [] : [(key, .boolean(true))]
+        }
+    }
+
     static func read(_ source: inout ByteReader, patterns: PSDPatterns.Reader = .init(), gray: GrayWorkingSpace? = nil,
-                     resolution: Double = 72, nativeWriter: Bool = false, onLoss: () -> Void = {}) throws -> LayerStyle {
+                     resolution: Double = 72, nativeWriter: Bool = false, keepsEarlierLook: Bool = false,
+                     onLoss: () -> Void = {}) throws -> LayerStyle {
         guard try source.u32() == 0 else { throw IOError.corrupt("unsupported PSD effects version") }
         let root = try PSDDescriptor.readVersioned(&source)
         var style = LayerStyle()
+        style.usesCoverageDrawing = Drawing.current(root, nativeWriter: nativeWriter, keepsEarlierLook: keepsEarlierLook)
         style.isEnabled = root.boolean("masterFXSwitch") ?? true
         // The master percentage includes the document's print scale. Legacy exports
         // use 100% for pixel geometry at every resolution. Apply only a residual scale.
@@ -39,7 +55,7 @@ enum PSDEffects {
         // LayerStyle has one slot per effect. Keep the first editable instance, but protect
         // the source when rewriting it would drop other instances or unsupported effects.
         var remaining = root.itemCounts
-        for key in ["Scl ", "masterFXSwitch", "numModifyingFX"] { remaining[key] = nil }
+        for key in ["Scl ", "masterFXSwitch", "numModifyingFX", Drawing.key] { remaining[key] = nil }
         func effect(_ key: String, multi: String? = nil) -> PSDDescriptor? {
             let single = remaining.removeValue(forKey: key) ?? 0
             let multiple = multi.flatMap { remaining.removeValue(forKey: $0) } ?? 0
@@ -55,7 +71,7 @@ enum PSDEffects {
 
         if let d = effect("DrSh", multi: "dropShadowMulti") {
             var fx = DropShadowEffect()
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             fx.color = color(d, "Clr ", fallback: fx.color)
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
@@ -70,7 +86,7 @@ enum PSDEffects {
         }
         if let d = effect("IrSh", multi: "innerShadowMulti") {
             var fx = InnerShadowEffect()
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             fx.color = color(d, "Clr ", fallback: fx.color)
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
@@ -114,17 +130,17 @@ enum PSDEffects {
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
             fx.glossContour = d.contour("TrnS", onLoss: onLoss) ?? fx.glossContour
             fx.antiAliased = d.boolean("antialiasGloss") ?? d.boolean("AntA") ?? fx.antiAliased
-            fx.highlightMode = blend(d.enumeration("hglM")) ?? fx.highlightMode
+            fx.highlightMode = blend(d, "hglM", onLoss: onLoss) ?? fx.highlightMode
             fx.highlightColor = color(d, "hglC", fallback: fx.highlightColor)
             fx.highlightOpacity = d.fraction("hglO").map(Float.init) ?? fx.highlightOpacity
-            fx.shadowMode = blend(d.enumeration("sdwM")) ?? fx.shadowMode
+            fx.shadowMode = blend(d, "sdwM", onLoss: onLoss) ?? fx.shadowMode
             fx.shadowColor = color(d, "sdwC", fallback: fx.shadowColor)
             fx.shadowOpacity = d.fraction("sdwO").map(Float.init) ?? fx.shadowOpacity
             style.bevelEmboss = fx
         }
         if let d = effect("ChFX") {
             var fx = SatinEffect()
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             fx.color = color(d, "Clr ", fallback: fx.color)
             fx.angle = d.angle("lagl") ?? d.angle("Angl") ?? fx.angle
             fx.distance = length(d, "Dstn", fallback: fx.distance)
@@ -136,14 +152,14 @@ enum PSDEffects {
         }
         if let d = effect("SoFi", multi: "solidFillMulti") {
             var fx = ColorOverlayEffect()
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             fx.color = color(d, "Clr ", fallback: fx.color)
             style.colorOverlay = fx
         }
         let gradientEffect = effect("GrFl", multi: "gradientFillMulti")
         if let d = gradientEffect, let gradient = d.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss) {
             var fx = GradientOverlayEffect()
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             fx.gradient = gradient
             if !d.hasCenteredGradient { onLoss() }
             fx.reverse = d.boolean("Rvrs") ?? fx.reverse
@@ -157,13 +173,13 @@ enum PSDEffects {
         let patternEffect = effect("patternFill", multi: "patternFillMulti")
         if let d = patternEffect, let fill = patterns.fill(d, gray: gray) {
             var fx = PatternOverlayEffect(fill: fill)
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             if fx.isValid { style.patternOverlay = fx }
         }
         let strokeEffect = effect("FrFX", multi: "frameFXMulti")
         if let d = strokeEffect, d.enumeration("PntT") != "Ptrn" {
             var fx = StrokeEffect()
-            readPaint(d, into: &fx)
+            readPaint(d, into: &fx, onLoss: onLoss)
             fx.color = color(d, "Clr ", fallback: fx.color)
             fx.size = length(d, "Sz  ", fallback: fx.size)
             fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
@@ -182,6 +198,7 @@ enum PSDEffects {
 
     static func write(_ style: LayerStyle, patternFields: [Entry]? = nil, resolution: Double = 72) -> Data {
         var entries: [Entry] = [percent("Scl ", resolution / 72), ("masterFXSwitch", .boolean(style.isEnabled))]
+        entries += Drawing.fields(style.usesCoverageDrawing)
         func append(_ key: String, _ fields: [Entry]) {
             entries.append((key, .object(PSDDescriptor(type: key, entries: fields))))
         }
@@ -259,11 +276,14 @@ enum PSDEffects {
         ids.first { $0.value == id }?.key
     }
 
-    private static func blend(_ id: String?) -> BlendMode? {
-        guard let id else { return nil }
+    private static func blend(_ descriptor: PSDDescriptor, _ key: String, onLoss: () -> Void) -> BlendMode? {
+        guard descriptor.itemCounts[key] != nil else { return nil }
+        guard let id = descriptor.enumeration(key) else { onLoss(); return nil }
         if let index = blendIDs.firstIndex(of: id) { return PSDStructure.blendModes[PSDStructure.keys[index]] }
         if id == "Sbtr" { return .subtract }
-        return PSDStructure.blendModes[id]
+        if let mode = PSDStructure.blendModes[id] ?? BlendMode(rawValue: id) { return mode }
+        onLoss()
+        return nil
     }
 
     private static func mode(_ key: String, _ mode: BlendMode) -> Entry {
@@ -279,9 +299,9 @@ enum PSDEffects {
     private static func pixels(_ key: String, _ value: Double) -> Entry { (key, .unit("#Pxl", value)) }
     private static func color(_ key: String, _ value: RGBA) -> Entry { (key, .object(PSDAdjustments.rgbDescriptor(value))) }
 
-    private static func readPaint<T: EffectPaint>(_ d: PSDDescriptor, into fx: inout T) {
+    private static func readPaint<T: EffectPaint>(_ d: PSDDescriptor, into fx: inout T, onLoss: () -> Void) {
         fx.isEnabled = d.boolean("enab") ?? fx.isEnabled
-        fx.blendMode = blend(d.enumeration("Md  ")) ?? fx.blendMode
+        fx.blendMode = blend(d, "Md  ", onLoss: onLoss) ?? fx.blendMode
         fx.opacity = d.fraction("Opct").map(Float.init) ?? fx.opacity
     }
 
@@ -300,7 +320,7 @@ enum PSDEffects {
 
     private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T, nativeWriter: Bool,
                                                 gray: GrayWorkingSpace?, onLoss: () -> Void) {
-        readPaint(d, into: &fx)
+        readPaint(d, into: &fx, onLoss: onLoss)
         fx.gradient = d.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss)
         fx.technique = d.enumeration("GlwT") == "PrBL" ? .precise : .softer
         fx.contour = d.contour("TrnS", onLoss: onLoss) ?? fx.contour

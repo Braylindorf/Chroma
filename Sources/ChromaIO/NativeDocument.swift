@@ -29,6 +29,7 @@ enum NativeDocument {
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let patternOverlaysFeature = "pattern-overlays"
+    fileprivate static let coverageFeature = "layer-effect-drawing"
     fileprivate static let gradientInterpolationFeature = "gradient-interpolation"
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
@@ -59,7 +60,7 @@ enum NativeDocument {
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
                              NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
                              NativeDocument.contentFillFeature, NativeDocument.knockoutFeature,
-                             NativeDocument.adjustmentFormulasFeature]
+                             NativeDocument.adjustmentFormulasFeature, NativeDocument.coverageFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -190,6 +191,7 @@ enum NativeDocument {
         var hasInterpolation = false
         for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
         if hasInterpolation { features.append(gradientInterpolationFeature) }
+        if layers.contains(where: \.requiresCoverageDrawing) { features.append(coverageFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
         if layers.contains(where: { $0.style?.patternOverlay != nil }) { features.append(patternOverlaysFeature) }
         let booleanPaths = ((document.workPath.map { [$0] } ?? []) + document.paths).filter(\.usesBooleanGeometry)
@@ -555,6 +557,12 @@ private struct Manifest: Codable {
 }
 
 private extension Layer {
+    var requiresCoverageDrawing: Bool {
+        guard let style, style.usesCoverageDrawing == true else { return false }
+        return style.stroke != nil || style.dropShadow?.size ?? 0 > 0 || style.innerShadow?.size ?? 0 > 0
+            || style.outerGlow != nil || style.innerGlow != nil
+    }
+
     func requiresGradientInterpolation() throws -> Bool {
         var required = false
         func check(_ gradient: Gradient?) throws {
@@ -757,6 +765,9 @@ private struct StoredLayer: Codable {
         if let artboard {
             guard layer.isGroup else { throw IOError.corrupt("artboard on a non-group layer") }
             layer.artboard = artboard
+        }
+        if layer.requiresCoverageDrawing, !features.contains(NativeDocument.coverageFeature) {
+            throw IOError.corrupt("missing layer-effect-drawing feature")
         }
         if try layer.requiresGradientInterpolation(), !features.contains(NativeDocument.gradientInterpolationFeature) {
             throw IOError.corrupt("missing gradient-interpolation feature")

@@ -309,6 +309,17 @@ properties on children affect the group's cached pixels. A group’s aligned gra
 with zero effective opacity. At zero Fill, a child with visible effects still contributes its bounds.
 A skipped clipping base also excludes its clips.
 
+Stroke, Spread and Choke measure the distance to each candidate boundary plus the uncovered
+fraction outside (or the covered fraction inside), keeping the minimum. No candidate a pixel
+or more beyond the nearest center can win. A fractional center already gives its own coverage.
+Bevel and precise glow share the search and use the binary silhouette in a second channel.
+Shadows and softer glows use separable triangular weights
+proportional to max(0, 1 − distance / radius) over the residual radius. Softer glow divides
+the edge response by Range before applying the contour. Precise glow scales the distance response
+by 0.5 / Range and clamps it to one. The final over counts toward the
+coverage that knocks out a shadow. Styles without the coverage drawing flag retain the
+binary silhouette, Gaussian weights and power curve.
+
 During a mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
 without a backdrop checkpoint, it also shares that halo across viewport chunks. The separable blur
 dispatches only the area its next pass reads. Mask uploads read the crop directly from the live paint snapshot.

@@ -215,6 +215,9 @@ public struct StrokeEffect: Codable, Sendable, Equatable {
 
 /// All effects on one layer. A nil effect is absent; a present one can be toggled with `isEnabled`.
 public struct LayerStyle: Codable, Sendable, Equatable {
+    /// Missing in documents that use binary silhouettes and Gaussian effect masks.
+    package var usesCoverageDrawing: Bool? = true
+
     /// Master switch (eye next to "Effects" in the Layers panel).
     public var isEnabled = true
     public var dropShadow: DropShadowEffect?

@@ -74,6 +74,16 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
     for (index, alpha) in expected.enumerated() {
         expectPixel(result.pixel(index + 4, 11), red.premultiplied * alpha)
     }
+    // A fractional first column moves the outer and inner limits in opposite directions.
+    var mask = LayerMask(size: .init(width: 8, height: 8), origin: .init(x: 8, y: 8))
+    for y in 0..<8 { mask.buffer.data[y * 8] = 64 }
+    layer.mask = mask
+    let partial = Compositor().flatten(document(layer))
+    switch position {
+    case .outside: expectPixel(partial.pixel(5, 11), red.premultiplied * (64.0 / 255))
+    case .inside: expectPixel(partial.pixel(11, 11), red.premultiplied * (191.0 / 255))
+    case .center: expectPixel(partial.pixel(7, 11), red.premultiplied * (0.5 + 64.0 / 255))
+    }
 }
 
 @Test func layerStyleOverlaysKeepAlphaAndFollowBounds() {
@@ -323,7 +333,7 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
     var shadow = InnerShadowEffect()
     (shadow.color, shadow.blendMode, shadow.opacity, shadow.distance, shadow.size) = (red, .normal, 1, 40, 0)
     var glow = InnerGlowEffect()
-    (glow.color, glow.blendMode, glow.opacity, glow.size, glow.choke, glow.range) = (green, .normal, 1, 12, 1, 1)
+    (glow.color, glow.blendMode, glow.opacity, glow.size, glow.choke, glow.range) = (green, .normal, 1, 12, 1, 0.5)
     glow.technique = .precise
     var satin = SatinEffect()
     (satin.color, satin.blendMode, satin.opacity, satin.distance, satin.size, satin.invert) = (RGBA(r: 0, g: 0, b: 1), .normal, 1, 40, 0, true)
