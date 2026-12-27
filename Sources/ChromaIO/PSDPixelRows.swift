@@ -9,37 +9,40 @@ enum PSDPixelRows {
         let bounds = ParallelIO.collect(count: tiles.count) { i -> IntRect? in
             let (coordinate, tile) = tiles[i]
             let rect = TiledSurface.tileRect(coordinate)
-            if tile.uniformPixelBits != nil { return tile.isFullyTransparent ? nil : rect }
+            if tile.uniformPixelBits != nil {
+                if tile.format == .rgba8 { return tile.hasZeroUniformColor ? nil : rect }
+                return tile.isFullyTransparent ? nil : rect
+            }
             return tile.withUnsafeBytes { bytes in
                 let side = Tile.size
                 let alpha = bytes.baseAddress! + tile.format.bytesPerPixel * 3 / 4
-                @inline(__always) func hasAlpha(_ x: Int, _ y: Int) -> Bool {
+                @inline(__always) func hasSample(_ x: Int, _ y: Int) -> Bool {
                     let i = y * side + x
                     switch tile.format {
-                    case .rgba8: return alpha.load(fromByteOffset: i * 4, as: UInt8.self) != 0
+                    case .rgba8: return bytes.load(fromByteOffset: i * 4, as: UInt32.self) != 0
                     case .rgba16u: return alpha.load(fromByteOffset: i * 8, as: UInt16.self) != 0
                     case .rgba16f: return alpha.load(fromByteOffset: i * 8, as: UInt16.self) & 0x7fff != 0
                     case .rgba32f: return alpha.load(fromByteOffset: i * 16, as: Float.self) != 0
                     }
                 }
-                if hasAlpha(0, 0), hasAlpha(side - 1, side - 1) { return rect }
+                if hasSample(0, 0), hasSample(side - 1, side - 1) { return rect }
                 var left = side, right = -1, top = side, bottom = -1
                 for y in 0..<side {
                     var x = 0
-                    while x < side, !hasAlpha(x, y) { x += 1 }
+                    while x < side, !hasSample(x, y) { x += 1 }
                     if x == side { continue }
                     left = min(left, x)
                     top = min(top, y)
                     bottom = y
                     var end = side - 1
-                    while end > right, !hasAlpha(end, y) { end -= 1 }
+                    while end > right, !hasSample(end, y) { end -= 1 }
                     right = max(right, end)
                 }
                 guard right >= left, bottom >= top else { return nil }
                 return IntRect(x: rect.x + left, y: rect.y + top, width: right - left + 1, height: bottom - top + 1)
             }
         }
-        return bounds.compactMap { $0 }.reduce(nil as IntRect?) { $0.union($1) }?.offset(by: raster.offset)
+        return bounds.compactMap { $0 }.reduce(raster.declaredExtent) { $0.union($1) }?.offset(by: raster.offset)
     }
 
     static func raster(_ raster: RasterContent, bounds: IntRect, row: Int, component: Int, layout: PSDColorLayout,

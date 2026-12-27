@@ -54,9 +54,9 @@ enum PSDWriter {
                 } else if let raster, !bounds.isEmpty {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, row, output in
-                        if raster.surface.format == .rgba16u {
-                            let word = component == layout.colorCount ? 3 : component
-                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: word, layout: layout, into: output)
+                        if raster.surface.format == .rgba16u || (raster.surface.format == .rgba8 && depth < 32) {
+                            let channel = component == layout.colorCount ? 3 : component
+                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: channel, layout: layout, into: output)
                         } else if (layout.mode == .rgb && depth < 32 && raster.surface.format != .rgba32f)
                                     || (depth == 32 && raster.surface.format == .rgba32f) {
                             PSDPixelRows.raster(raster, bounds: bounds, row: row, component: component, layout: layout, into: output)

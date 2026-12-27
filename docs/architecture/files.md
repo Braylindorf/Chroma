@@ -470,7 +470,12 @@ merged compression framing through `validateComposite`. With an empty layer list
 including the marked empty-tree case. For PSD descriptors with multiple drop shadows,
 [`PSDEffects.read`](../../Sources/ChromaIO/PSDEffects.swift) reads the first into Chroma's single drop-shadow field.
 
-### 16-bit PSD layer planes
+### Integer PSD layer planes
+
+Byte and word rasters retain the imported rectangle in surface coordinates. `PSDPixelRows.bounds`
+expands it to include all nonzero straight samples, including hidden colors. Empty tiles stay sparse.
+Only word rasters persist the rectangle in Chroma. Byte tiles retain hidden samples through a native
+save, but an all-zero outer border can shrink on a subsequent PSD export.
 
 `PSDReader.makeExactSurface` interleaves the decompressed RGB or Grayscale layer words. `PSDPixelRows.raster`
 writes those words directly using the declared layer rectangle and any retained samples outside it.

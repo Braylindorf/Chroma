@@ -727,7 +727,8 @@ private struct StoredRaster: Codable {
         offset = raster.offset
         try Self.validate(offset: offset)
         format = raster.surface.format
-        declaredExtent = raster.declaredExtent
+        // Only the UInt16 layout declares a plane rectangle. Byte tiles carry their own hidden color.
+        declaredExtent = raster.surface.format == .rgba8 ? nil : raster.declaredExtent
         try Self.validate(extent: declaredExtent, format: raster.surface.format, offset: offset)
         tiles = try raster.surface.tiles.sorted {
             ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x)

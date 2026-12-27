@@ -28,6 +28,7 @@ enum PSDReader {
         let bitDepth: BitDepth
         let exact16: Bool
         var format: PixelFormat { documentMode.pixelFormat(for: bitDepth) }
+        var retainsExtent: Bool { format == .rgba8 || format == .rgba16u }
         var documentMode: ChromaCore.ColorMode { Self.documentMode(for: mode) }
         private static func documentMode(for mode: ColorMode) -> ChromaCore.ColorMode {
             switch mode {
@@ -859,7 +860,7 @@ enum PSDReader {
         } else if let adjustment = record.content {
             content = adjustment
         } else if colorChannels.isEmpty, header.mode != .cmyk {
-            let declared = header.format == .rgba16u ? IntRect(size: record.bounds.size) : nil
+            let declared = header.retainsExtent ? IntRect(size: record.bounds.size) : nil
             content = .pixels(RasterContent(surface: TiledSurface(format: header.format), offset: record.bounds.origin,
                                             declaredExtent: declared))
         } else {
@@ -942,7 +943,7 @@ enum PSDReader {
             }
         }
         if header.mode == .cmyk { return .inks(inks) }
-        let declared = declareExtent && header.format == .rgba16u ? IntRect(size: bounds.size) : nil
+        let declared = declareExtent && header.retainsExtent ? IntRect(size: bounds.size) : nil
         return .pixels(RasterContent(surface: surface, offset: bounds.origin, declaredExtent: declared))
     }
 
@@ -1054,7 +1055,7 @@ enum PSDReader {
         }
         let r = planes[0], g = planes[1], b = planes[2], a = planes[-1]
         let needsUnmatte = unmatte && (header.mode == .rgb || header.mode == .grayscale) && a != nil
-        return ImageTiles.makeSurface(size: size, format: format, keepHiddenColor: header.mode == .rgb && format == .rgba8) { rect, output in
+        return ImageTiles.makeSurface(size: size, format: format, keepHiddenColor: true) { rect, output in
             withPlane(r) { red in withPlane(g) { green in withPlane(b) { blue in
                 withPlane(a) { transparency in
                     let dst = output.bindMemory(to: UInt8.self).baseAddress!

@@ -17,7 +17,7 @@ enum LabFileSamples {
             return try tile(in: rect, format: format, samples: samples, convert: convert)
         }
         var output = TiledSurface(format: format)
-        for (coord, tile) in zip(coordinates, tiles) where tile.uniformPixelBits != 0 {
+        for (coord, tile) in zip(coordinates, tiles) where !tile.hasZeroUniformColor {
             output.setTile(tile, at: coord)
         }
         return output

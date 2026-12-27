@@ -18,7 +18,7 @@ enum ImageTiles {
                 fill(rect, raw)
                 let tile = Tile(format: format, bytes: UnsafeRawBufferPointer(raw))
                 if keepHiddenColor {
-                    guard tile.uniformPixelBits == 0 else { return tile }
+                    guard tile.hasZeroUniformColor else { return tile }
                     // Float32's uniform tag covers only the last two channels.
                     if format == .rgba32f, raw.load(as: UInt64.self) != 0 { return tile }
                     return nil
@@ -268,5 +268,14 @@ enum ImageTiles {
                 vImageUnpremultiplyData_RGBA8888(&buffer, &output, vImage_Flags(kvImageDoNotTile))
             }
         }
+    }
+}
+
+extension Tile {
+    /// RGBA8 uniform keys include a format bit above the four sample bytes.
+    /// For Float32 this checks only the two components held in the key.
+    var hasZeroUniformColor: Bool {
+        guard let bits = uniformPixelBits else { return false }
+        return format == .rgba8 ? UInt32(truncatingIfNeeded: bits) == 0 : bits == 0
     }
 }
