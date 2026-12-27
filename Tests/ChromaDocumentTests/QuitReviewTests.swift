@@ -10,8 +10,8 @@ import Testing
 @MainActor @Suite(.serialized) struct QuitReviewTests {
     private func document(_ app: AppModel) -> EditorSession { app.createDocument(.init(size: .init(width: 8, height: 8))) }
 
-    private func place(in session: EditorSession, after gate: WorkerGate) {
-        session.runImageTransfer("Place") { document in
+    private func place(_ title: String = "Place", in session: EditorSession, after gate: WorkerGate) {
+        session.runImageTransfer(title) { document in
             gate.hold {
                 var result = document
                 result.insert(Layer.pixels("Placed", buffer: PixelBuffer(width: 2, height: 2, fill: .black), format: .rgba8), above: nil)
@@ -102,7 +102,8 @@ import Testing
 
     enum Window: CaseIterable { case free, closed, showsAnotherSheet }
 
-    /// The question about a write, as a sheet on its window or, without one, in a window of its own.
+    /// The question about a write, as a sheet on its window or, without one, in a window of its own. Without a window it looks
+    /// through those of every test that runs at the same time, so the name has to be one that no other test uses.
     private func question(_ window: DocumentWindow?, about name: String) -> NSWindow? { question(window, saying: "“\(name)” is still being") }
 
     private func question(_ window: DocumentWindow?, saying text: String) -> NSWindow? {
@@ -120,7 +121,7 @@ import Testing
     @Test(arguments: Window.allCases)
     func aStuckExportCanBeStopped(_ state: Window) async throws {
         try await withSaveFolder { folder in
-            let app = AppModel(), session = document(app), file = folder.appending(path: "Copy.psd")
+            let name = "Stuck Export.psd", app = AppModel(), session = document(app), file = folder.appending(path: name)
             let owner = state == .closed ? nil : DocumentWindow(session), gate = WorkerGate()
             defer { gate.open(); owner?.close() }
             // The Export dialog stays on its window until the export ends.
@@ -136,16 +137,16 @@ import Testing
             session.markSavedAtCurrentState()
             let quit = QuitRequest()
             #expect(quit.ask(app) == .terminateLater)
-            try #require(await eventually(within: 10) { question(window, about: "Copy.psd") != nil }, "waits without a way out")
-            press("Cancel", in: question(window, about: "Copy.psd"))
+            try #require(await eventually(within: 10) { question(window, about: name) != nil }, "waits without a way out")
+            press("Cancel", in: question(window, about: name))
             #expect(await eventually { quit.replies == [false] })
-            #expect(question(window, about: "Copy.psd") == nil && DocumentActions.hasPendingWrites(in: app))
+            #expect(question(window, about: name) == nil && DocumentActions.hasPendingWrites(in: app))
 
             #expect(quit.ask(app) == .terminateLater)
-            try #require(await eventually { question(window, about: "Copy.psd") != nil })
-            press("Stop", in: question(window, about: "Copy.psd"))
+            try #require(await eventually { question(window, about: name) != nil })
+            press("Stop", in: question(window, about: name))
             #expect(await eventually { quit.replies == [false, true] })
-            #expect(!DocumentActions.hasPendingWrites(in: app) && question(window, about: "Copy.psd") == nil)
+            #expect(!DocumentActions.hasPendingWrites(in: app) && question(window, about: name) == nil)
             #expect(try Data(contentsOf: file) == old)
 
             // Another export doesn't wait for it, and what it still writes arrives nowhere.
@@ -156,7 +157,7 @@ import Testing
             gate.open()
             #expect(await eventually { gate.hasEnded })
             #expect(try layerCount(file) == 3)
-            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Copy.psd"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [name])
         }
     }
 
@@ -437,12 +438,12 @@ import Testing
             dialog.isReleasedWhenClosed = false
             defer { edit.open(); write.open(); window.close() }
             window.window.beginSheet(dialog, completionHandler: { _ in })
-            place(in: session, after: edit)
-            export(session, to: folder.appending(path: "Copy.psd"), after: write)
+            place("Place Behind Dialog", in: session, after: edit)
+            export(session, to: folder.appending(path: "Behind Dialog.psd"), after: write)
             session.markSavedAtCurrentState()
             let quit = QuitRequest()
             #expect(quit.ask(app) == .terminateLater)
-            for (title, text) in [("Place", "“Place” is still running"), ("Export", "“Copy.psd” is still being")] {
+            for (title, text) in [("Place", "“Place Behind Dialog” is still running"), ("Export", "“Behind Dialog.psd” is still being")] {
                 try #require(await eventually(within: 10) { question(nil, saying: text) != nil }, "\(title) waits without a way out")
                 press("Stop", in: question(nil, saying: text))
             }

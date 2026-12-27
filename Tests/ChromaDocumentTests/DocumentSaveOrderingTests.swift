@@ -310,7 +310,8 @@ import Testing
             gate.signal()
         }
         gate.signal()
-        #expect(await eventually { closes > 0 || window.attachedSheet != nil })
+        // A slow save first shows that it is still running, in a sheet that goes away by itself.
+        #expect(await eventually { closes > 0 || asksToSave(window) })
         await DocumentActions.waitForWrites()
         #expect(closes == 1 && window.attachedSheet == nil && !session.isDirty)
         #expect(try DocumentIO.read(from: url).layers.count == (savesAgain ? 3 : 2))

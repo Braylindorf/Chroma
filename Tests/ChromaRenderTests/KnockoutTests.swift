@@ -117,7 +117,7 @@ import Testing
 
     @Test func dissolveCutsWhereItsPatternFalls() {
         var speckled = cutter(.shallow)
-        (speckled.blendMode, speckled.opacity) = (.dissolve, 0.5)
+        (speckled.id, speckled.blendMode, speckled.opacity) = (LayerID(patternSeed: 1), .dissolve, 0.5)
         let colors = row(Document(size: Self.size, layers: [background(), paint("Red", Self.red), outer(.passThrough, speckled)]), "dissolve")
         for color in colors {
             let distance = min(simd_reduce_max(simd_abs(color - SIMD4(0, 1, 0, 1))), simd_reduce_max(simd_abs(color - SIMD4(0.5, 0, 0.5, 1))))
@@ -258,6 +258,8 @@ import Testing
         let stored = raster([250, 10, 160]), clear = raster([0, 0, 0])
         func soft(_ mode: BlendMode, _ knockout: LayerKnockout = .none) -> Layer {
             var layer = Layer(name: "Soft", content: stored)
+            // Fixed Dissolve speckles. One right at its threshold falls differently with Metal's half floats than on the CPU.
+            layer.id = LayerID(patternSeed: 1)
             (layer.blendMode, layer.fillOpacity, layer.knockout) = (mode, 0.5, knockout)
             return layer
         }

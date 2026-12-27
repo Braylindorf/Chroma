@@ -155,10 +155,10 @@ func patternOverlayBlendsAlikeOnTheCPU(mode: BlendMode, grouped: Bool) throws {
     let top: Layer
     if grouped {
         var group = Layer.group("Group", children: [pixels])
-        (group.style, group.opacity, group.blendMode) = (style, 0.8, .passThrough)
+        (group.id, group.style, group.opacity, group.blendMode) = (LayerID(patternSeed: 1), style, 0.8, .passThrough)
         top = group
     } else {
-        (pixels.style, pixels.opacity, pixels.fillOpacity) = (style, 0.8, 0.6)
+        (pixels.id, pixels.style, pixels.opacity, pixels.fillOpacity) = (LayerID(patternSeed: 1), style, 0.8, 0.6)
         top = pixels
     }
     let paper = Layer(name: "Paper", content: .solidColor(RGBA(r: 0.3, g: 0.9, b: 0.6)))
