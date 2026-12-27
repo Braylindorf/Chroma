@@ -51,6 +51,7 @@ import Testing
                 var bytes = ByteReader(file[tag.upperBound...])
                 #expect(try bytes.u32() == expected.count)
                 #expect(try bytes.bytes(expected.count) == expected)
+                try bytes.skip(expected.count % 2)
                 #expect(try bytes.bytes(8) == Data("8BIMvmsk".utf8))
             }
         }
@@ -87,5 +88,50 @@ import Testing
         #expect(try open("mixr", color).adjustment == .channelMixer(p))
         try checkWrite(.channelMixer(p), "mixr", color)
         #expect(try !open("mixr", mono.prefix(22)).canSave)
+    }
+
+    @Test func blackWhiteTint() throws {
+        func tint(_ enabled: Bool, _ type: String?) -> Data {
+            var body = Data([0, 0, 0, 16]) + Data(count: 8) + Data("null".utf8)
+            body.appendBE(UInt32(type == nil ? 1 : 2))
+            body.appendBE(UInt32(7))
+            body.append(contentsOf: "useTintbool".utf8)
+            body.append(enabled ? 1 : 0)
+            guard let type else { return body }
+            body.appendBE(UInt32(9))
+            body.append(contentsOf: "tintColorObjc".utf8)
+            body.append(Data(count: 8))
+            body.append(contentsOf: type.utf8)
+            let keys = type == "RGBC" ? ["Rd  ", "Grn ", "Bl  "] : ["Gry "]
+            body.appendBE(UInt32(keys.count))
+            for key in keys {
+                body.appendBE(UInt32(0))
+                body.append(contentsOf: "\(key)long".utf8)
+                body.appendBE(UInt32(type == "RGBC" ? 255 : 50))
+            }
+            return body
+        }
+        for type in [nil, "Grsc"] {
+            #expect(try !open("blwh", tint(true, type), depth: 16).canSave)
+        }
+        for enabled in [true, false] {
+            let input = try open("blwh", tint(enabled, enabled ? "RGBC" : "Grsc"), depth: 16)
+            #expect(input.canSave)
+            var p = BlackWhiteParams()
+            if enabled { p.tint = .white }
+            #expect(input.adjustment == .blackAndWhite(p))
+            let body = try #require(PSDAdjustments.write(.blackAndWhite(p)).first?.1)
+            let flag = try #require(body.range(of: Data("useTintbool".utf8)))
+            #expect(body[flag.upperBound] == (enabled ? 1 : 0))
+            try checkWrite(.blackAndWhite(p), "blwh", body)
+        }
+    }
+
+    @Test func translucentTintRequiresConsent() {
+        var p = BlackWhiteParams()
+        p.tint = RGBA(white: 1, a: 0.5)
+        let layer = Layer(name: "Tint", content: .adjustment(.blackAndWhite(p)))
+        let document = Document(size: IntSize(width: 1, height: 1), layers: [layer])
+        #expect(DocumentIO.psdSaveLosses(in: document) == [.adjustment(.blackAndWhite)])
     }
 }

@@ -107,7 +107,16 @@ enum PSDAdjustments {
             p.cyans = d.number("Cyn ") ?? p.cyans
             p.blues = d.number("Bl  ") ?? p.blues
             p.magentas = d.number("Mgnt") ?? p.magentas
-            if d.boolean("useTint") == true { p.tint = d.object("tintColor").flatMap(rgb) }
+            if d.itemCounts["useTint"] != nil {
+                guard d.itemCounts["useTint"] == 1, let enabled = d.boolean("useTint") else { return nil }
+                if enabled {
+                    guard d.itemCounts["tintColor"] == 1, let color = d.object("tintColor"),
+                          ["Rd  ", "Grn ", "Bl  "].allSatisfy({ key in
+                              color.itemCounts[key] == 1 && (0...255).contains(color.scalar(key) ?? -1)
+                          }), let tint = rgb(color) else { return nil }
+                    p.tint = tint
+                }
+            }
             adjustment = .blackAndWhite(p)
         case "phfl":
             guard try data.u16() == 2, let color = try color10(&data) else { return nil }
@@ -225,6 +234,7 @@ enum PSDAdjustments {
             }
             body.append(p.preserveLuminosity ? 1 : 0)
         case .blackAndWhite(let p):
+            if let tint = p.tint, !canWriteColor(tint) { return [] }
             let tint = p.tint ?? RGBA(r: 0.89, g: 0.82, b: 0.68)
             let values = zip(["Rd  ", "Yllw", "Grn ", "Cyn ", "Bl  ", "Mgnt"],
                              [p.reds, p.yellows, p.greens, p.cyans, p.blues, p.magentas])
@@ -304,6 +314,10 @@ enum PSDAdjustments {
     private static func integer(_ value: Float) -> Int16 {
         guard value.isFinite else { return 0 }
         return Int16(clamp(value.rounded(), Float(Int16.min), Float(Int16.max)))
+    }
+
+    private static func canWriteColor(_ color: RGBA) -> Bool {
+        color.a == 1 && [color.r, color.g, color.b].allSatisfy { (0...1).contains($0) }
     }
 
     static func rgb(_ d: PSDDescriptor) -> RGBA? {
