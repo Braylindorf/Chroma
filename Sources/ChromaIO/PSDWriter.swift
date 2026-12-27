@@ -244,7 +244,7 @@ enum PSDWriter {
             header.appendBE(UInt32(size.width))
             header.appendBE(UInt16(depth))
             header.appendBE(layout.modeID)
-            try header.appendSized(depth == 32 ? PSDHDRToning.neutral : Data())
+            try header.appendSized(depth == 32 ? PSDHDRToning.neutral(large: large) : Data())
             try header.appendSized(resources)
             let sectionLengthField = UInt64(header.count)
             var emptyTree = Data()

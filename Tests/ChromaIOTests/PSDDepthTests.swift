@@ -51,7 +51,7 @@ import Testing
                     #expect(modeData.remaining == 0)
                     continue
                 }
-                try #require(modeData.remaining == 74)
+                try #require(modeData.remaining == (ext == "psb" ? 112 : 74))
                 #expect(try modeData.tag() == "hdrt")
                 #expect(try modeData.u32() == 3)
                 #expect(try modeData.number(UInt32.self) == Float(0.5).bitPattern)
@@ -61,6 +61,15 @@ import Testing
                 for value: UInt32 in [0, 0, Float(16).bitPattern, 1, 0, Float(1).bitPattern] {
                     #expect(try modeData.number(UInt32.self) == value)
                 }
+                if ext == "psb" {
+                    #expect(try modeData.tag() == "hdra")
+                    #expect(try modeData.u32() == 6)
+                    for value: Float in [0, 0, 0, 0, 0, 1, 0] {
+                        #expect(try modeData.number(UInt32.self) == value.bitPattern)
+                    }
+                    #expect(try modeData.u16() == 0)
+                }
+                #expect(modeData.remaining == 0)
                 #expect(try read(bytes.data).canSaveInPlace == (ext == "psd"))
             }
         }

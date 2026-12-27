@@ -3,15 +3,23 @@ import Foundation
 /// Float documents carry version 3 tone settings in the color-mode section, before image resources.
 /// The published format defines the section framing. The two default presets are observed layouts.
 enum PSDHDRToning {
-    static let neutral: Data = {
+    private static let neutralAdjustment: [Float] = [0, 0, 0, 0, 0, 1, 0]
+
+    static func neutral(large: Bool) -> Data {
         var data = Data("hdrt".utf8)
         data.appendBE(UInt32(3))
         data.appendBE(Float(0.5).bitPattern)
         data.appendBE(UInt32(2))
         data.appendUnicode("Default\0")
         data.append(identity)
+        if large {
+            data.appendTag("hdra")
+            data.appendBE(UInt32(6))
+            for value in neutralAdjustment { data.appendBE(value.bitPattern) }
+            data.appendBE(UInt16(0))
+        }
         return data
-    }()
+    }
 
     private static let identity: Data = {
         var data = Data()
@@ -40,7 +48,7 @@ enum PSDHDRToning {
         guard try bytes.tag() == "hdra", try bytes.u32() == 6 else { return false }
         let settings: [Float]
         switch strength {
-        case 0.5: settings = [0, 0, 0, 0, 0, 1, 0]
+        case 0.5: settings = neutralAdjustment
         case 0.23: settings = [0, 20, 30, 0, 0, 1, 0]
         default: return false
         }

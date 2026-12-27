@@ -376,7 +376,8 @@ to 300,000 per side and a representable signed layer-record count. PSD uses 32-b
 and a 2 GiB file limit. PSB uses 64-bit layer and channel lengths.
 [`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB, CMYK and Lab to mode IDs 0, 1, 3, 4 and 9
 and uses the document depth, with an optional 8→16 export.
-Float RGB and Grayscale carry a neutral `hdrt` record in the color-mode section.
+Float RGB and Grayscale carry a neutral 74-byte `hdrt` record in the color-mode section.
+PSB appends the neutral version 6 `hdra` adjustment for a total of 112 bytes.
 `PSDHDRToning` accepts an empty section and either known default preset, with or without
 the corresponding adjustment data. Unrecognized settings require Save As.
 
