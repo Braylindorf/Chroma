@@ -414,7 +414,10 @@ Channel writers check the PSD ceiling as they stream, allowing for the shorter o
 A `PSDSizeLimit` cancels atomic replacement. Save and Export offer a new PSB panel through
 [`PSBRetry`](../../Sources/ChromaUI/App/PSBRetry.swift). Accepting it queues the same snapshot and options
 with a new destination, replacement record and claim. The panel records the file in its acceptance
-callback. Close and Quit follow the result of the retry. Tests lower `DocumentIO.psdByteLimit` per task.
+callback. While the PSB question is open, `AppModel.psbQuestions` prevents a Close or Quit waiting on
+the original write from closing the window or asking about the same edits. A Save chosen in Close
+or Quit completes only when the person cancels or the retry ends. Once accepted, the PSB write
+participates in ordinary Close and Quit waits. Tests lower `DocumentIO.psdByteLimit` per task.
 [`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB, CMYK and Lab to mode IDs 0, 1, 3, 4 and 9
 and uses the document depth, with an optional 8→16 export.
 Float RGB and Grayscale carry a neutral 74-byte `hdrt` record in the color-mode section.

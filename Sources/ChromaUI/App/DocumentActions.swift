@@ -613,13 +613,15 @@ public enum DocumentActions {
                 completion?(false)
             case .failed(let limit as PSDSizeLimit) where format == .psd:
                 s.showMessage("“\(url.lastPathComponent)” wasn't saved")
+                // Publish the question before a waiting Close or Quit can resume. Accepting a
+                // destination replaces the question with a queued write in the same actor turn.
+                s.app.psbQuestions[id] = s.id
                 retry(s, url, limit, false) { chosen in
+                    s.app.psbQuestions[id] = nil
                     guard let chosen else { completion?(false); return }
                     let target = Task { Destination(url: chosen.url, file: chosen.record) }
                     enqueueWrite(s, snapshot: snapshot, to: chosen.url, format: .psb, destination: target, completion: completion)
                 }
-                // The retry owns the completion and any failure. Counting this attempt would
-                // cancel Quit even after the replacement succeeded.
                 return false
             case .failed(let error):
                 s.showMessage("Couldn't save “\(url.lastPathComponent)”")
@@ -956,18 +958,21 @@ public enum DocumentActions {
     /// Everyone waiting to hear whether a session may close. Close and Quit can both ask while a save runs.
     private struct CloseRequest {
         let attempt = UUID()
+        let save: (EditorSession, @escaping (Bool) -> Void) -> Void
         var replies: [(Bool) -> Void]
     }
     private static var closeRequests: [UUID: CloseRequest] = [:]
 
     /// Asks to save `s` if it has unsaved changes. `proceed(true)` means the window may close.
     /// A request made before an earlier one is settled shares its answer.
-    static func confirmClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
+    static func confirmClose(_ s: EditorSession, in window: NSWindow,
+                             save: @escaping (EditorSession, @escaping (Bool) -> Void) -> Void = { DocumentActions.save($0, completion: $1) },
+                             proceed: @escaping (Bool) -> Void) {
         if closeRequests[s.id] != nil {
             closeRequests[s.id]?.replies.append(proceed)
             return
         }
-        let request = CloseRequest(replies: [proceed])
+        let request = CloseRequest(save: save, replies: [proceed])
         closeRequests[s.id] = request
         reviewClose(s, in: window, request.attempt)
     }
@@ -979,8 +984,9 @@ public enum DocumentActions {
     }
 
     private static func reviewClose(_ s: EditorSession, in window: NSWindow, _ attempt: UUID) {
-        guard closeRequests[s.id]?.attempt == attempt else { return }
+        guard let request = closeRequests[s.id], request.attempt == attempt else { return }
         func proceed(_ ok: Bool) { settleClose(s, attempt, ok) }
+        guard !s.app.psbQuestions.values.contains(s.id) else { proceed(false); return }
         s.endPendingToolEdits()
         if s.runningEdit != nil {
             Task {
@@ -1011,7 +1017,7 @@ public enum DocumentActions {
         alert.beginSheetModal(for: window) { response in
             switch response {
             case .alertFirstButtonReturn:
-                save(s) { ok in
+                request.save(s) { ok in
                     if ok { reviewClose(s, in: window, attempt) } else { proceed(false) }
                 }
             // The answer covers the document as it was when the question came up.

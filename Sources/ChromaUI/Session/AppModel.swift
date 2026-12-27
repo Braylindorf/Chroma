@@ -95,6 +95,8 @@ public final class AppModel {
     @ObservationIgnored var isOpeningFile = false
     /// How many saves and exports failed. Quit compares it, because a failure has to be seen before the app goes away.
     @ObservationIgnored var failedWrites = 0
+    /// Save attempts waiting for a PSB destination, keyed by write ID, with their session IDs.
+    @ObservationIgnored var psbQuestions: [UUID: UUID] = [:]
     /// Visible in Start or the active document for the duration of a slow read.
     var openingMessage: String?
 

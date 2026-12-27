@@ -43,10 +43,44 @@ import Testing
         try await body(directory)
     }
 
+    /// The unanswered PSB question must survive the Quit or Close that was waiting for Save As.
+    @Test(arguments: [false, true], [true, false])
+    func waitingForOversizedSaveAs(dirty: Bool, quits: Bool) async throws {
+        _ = NSApplication.shared
+        try await withSaveFolder { folder in
+            let app = AppModel(swatchDefaults: TestDefaults.make(#function))
+            let session = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            let window = DocumentWindow(session)
+            defer { window.close() }
+            if dirty { session.newLayer() }
+            #expect(session.isDirty == dirty)
+            let psd = folder.appending(path: "Copy.psd")
+            let quit = QuitRequest()
+            var closing: [Bool] = []
+            var choose: ((DocumentFile?) -> Void)?
+            var saved: [Bool] = []
+            DocumentIO.$psdByteLimit.withValue(64) {
+                DocumentActions.write(session, to: psd, format: .psd, confirm: PSDSaveWarning.present,
+                                      retry: { _, _, _, _, answer in choose = answer }) { saved.append($0) }
+            }
+            #expect(session.isSaving)
+            if quits { #expect(quit.ask(app) == .terminateLater) }
+            else { DocumentActions.confirmClose(session, in: window.window) { closing.append($0) } }
+            try #require(await eventually { choose != nil && (!quit.replies.isEmpty || !closing.isEmpty || window.asksToSave) })
+            #expect((quits ? quit.replies : closing) == [false])
+            #expect(quit.reviewed.isEmpty && !window.asksToSave)
+            #expect(saved.isEmpty)
+            if window.asksToSave { window.answer(.alertSecondButtonReturn) }
+            choose?(nil)
+            #expect(saved == [false])
+            #expect(!FileManager.default.fileExists(atPath: psd.path))
+        }
+    }
+
     enum RetryOutcome: CaseIterable { case saved, cancelled, failed }
 
-    @Test(arguments: RetryOutcome.allCases)
-    func quitFollowsThePSBRetry(_ outcome: RetryOutcome) async throws {
+    @Test(arguments: RetryOutcome.allCases, [false, true])
+    func quitFollowsThePSBRetry(_ outcome: RetryOutcome, quits: Bool) async throws {
         _ = NSApplication.shared
         try await withSaveFolder { folder in
             let app = AppModel(swatchDefaults: TestDefaults.make(#function))
@@ -58,24 +92,66 @@ import Testing
             let psb = folder.appending(path: outcome == .failed ? "Missing/B.psb" : "B.psb")
             let quit = QuitRequest()
             var saved: [Bool] = []
-            quit.steps = [{ _, finish in
-                DocumentActions.write(session, to: psd, format: .psd, confirm: PSDSaveWarning.present,
-                                      retry: { _, _, _, _, choose in
-                    choose(outcome == .cancelled ? nil : DocumentFile(psb))
-                }) { ok in
-                    saved.append(ok)
-                    finish(ok)
-                }
-            }]
-            DocumentIO.$psdByteLimit.withValue(64) {
-                #expect(quit.ask(app) == .terminateLater)
+            var closed: [Bool] = []
+            // Stand in only for the two system file panels. The window asks to save and
+            // the quit delegate waits for that window's answer.
+            @MainActor func close(_ reply: @escaping (Bool) -> Void) {
+                DocumentActions.confirmClose(session, in: window.window, save: { s, finish in
+                    DocumentIO.$psdByteLimit.withValue(64) {
+                        DocumentActions.write(s, to: psd, format: .psd, confirm: PSDSaveWarning.present,
+                                              retry: { _, _, _, _, choose in
+                            choose(outcome == .cancelled ? nil : DocumentFile(psb))
+                        }) { ok in
+                            saved.append(ok)
+                            finish(ok)
+                        }
+                    }
+                }, proceed: reply)
             }
-            try #require(await eventually { !quit.replies.isEmpty })
+            if quits {
+                quit.steps = [{ _, reply in close(reply) }]
+                #expect(quit.ask(app) == .terminateLater)
+            } else { close { closed.append($0) } }
+            try #require(await eventually { window.asksToSave })
+            window.answer(.alertFirstButtonReturn)
+            try #require(await eventually { !quit.replies.isEmpty || !closed.isEmpty })
             #expect(saved == [outcome == .saved])
-            #expect(quit.replies == saved)
+            #expect((quits ? quit.replies : closed) == saved)
             #expect(session.isDirty == (outcome != .saved))
             #expect(!FileManager.default.fileExists(atPath: psd.path))
             #expect(FileManager.default.fileExists(atPath: psb.path) == (outcome == .saved))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func waitingForAcceptedPSBRetry(quits: Bool) async throws {
+        _ = NSApplication.shared
+        try await withSaveFolder { folder in
+            let app = AppModel(swatchDefaults: TestDefaults.make(#function))
+            let session = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            let window = DocumentWindow(session)
+            defer { window.close() }
+            session.newLayer()
+            let psd = folder.appending(path: "Copy.psd")
+            let psb = folder.appending(path: "Large.psb")
+            let quit = QuitRequest()
+            var closed: [Bool] = []
+            var saved: [Bool] = []
+            var choose: ((DocumentFile?) -> Void)?
+            DocumentIO.$psdByteLimit.withValue(64) {
+                DocumentActions.write(session, to: psd, format: .psd, confirm: PSDSaveWarning.present,
+                                      retry: { _, _, _, _, answer in choose = answer }) { saved.append($0) }
+            }
+            try #require(await eventually { choose != nil })
+            choose?(DocumentFile(psb))
+            try #require(session.isSaving)
+            if quits { #expect(quit.ask(app) == .terminateLater) }
+            else { DocumentActions.confirmClose(session, in: window.window) { closed.append($0) } }
+            try #require(await eventually { !quit.replies.isEmpty || !closed.isEmpty })
+            #expect((quits ? quit.replies : closed) == [true])
+            #expect(saved == [true] && !session.isDirty && session.fileURL == psb)
+            #expect(quit.reviewed.isEmpty && !window.asksToSave)
+            #expect(try Data(contentsOf: psb)[5] == 2)
         }
     }
 

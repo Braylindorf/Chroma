@@ -60,7 +60,9 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
                              reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         if isWaiting { return .terminateLater }
         let failures = failures ?? app.failedWrites
-        guard failures == app.failedWrites else { return .terminateCancel }
+        // A PSD can end without writing while its owner chooses a PSB destination.
+        // A Quit waiting on that PSD must leave the question on screen, even for a clean document.
+        guard failures == app.failedWrites, app.psbQuestions.isEmpty else { return .terminateCancel }
         func goOn(discarding more: [UUID: EditorSession.EditState] = [:]) -> NSApplication.TerminateReply {
             terminationDecision(for: app, review: review, discarded: discarded.merging(more) { $1 }, failures: failures, reply: reply)
         }
