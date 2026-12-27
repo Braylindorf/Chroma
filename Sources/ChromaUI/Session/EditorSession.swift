@@ -948,6 +948,13 @@ public final class EditorSession: Identifiable, ToolContext {
     public func markSavedAtCurrentState() {
         setSavedEntry(history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
+    /// Which edit the document stands at. Two equal values mean that nothing changed in between.
+    struct EditState: Equatable {
+        fileprivate let entry: UUID
+        fileprivate let pixelAspectRatio: PixelAspectRatio
+    }
+    var editState: EditState { EditState(entry: history.current.id, pixelAspectRatio: document.pixelAspectRatio) }
+
     /// Marks a document that exists in no file, so closing it asks to save even before its first edit.
     func markNeverSaved() { savedHistoryEntryID = nil }
     /// Marks a specific history entry as the saved state (saves that started before later edits).

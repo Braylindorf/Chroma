@@ -50,20 +50,28 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
 
     private var isWaiting = false
 
+    /// Goes over every document until none is left to ask about. A save, an edit that was still running or a window that
+    /// lost its file can each bring up another one while the person answers. `discarded` holds the documents they chose
+    /// not to save, as they were then. Such a document comes up again only when it changed.
     func terminationDecision(sessions: @escaping () -> [EditorSession],
                              review: @escaping ([EditorSession], @escaping (Bool) -> Void) -> NSApplication.TerminateReply,
+                             discarded: [UUID: EditorSession.EditState] = [:],
                              reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         if isWaiting { return .terminateLater }
+        func goOn(discarding more: [UUID: EditorSession.EditState] = [:]) -> NSApplication.TerminateReply {
+            terminationDecision(sessions: sessions, review: review, discarded: discarded.merging(more) { $1 }, reply: reply)
+        }
+        func finish(_ decision: NSApplication.TerminateReply) {
+            if decision != .terminateLater { reply(decision == .terminateNow) }
+        }
         /// Finishes `work` without holding the main thread, then looks at the sessions again. False from `work` calls the quit off.
         func wait(for work: @escaping () async -> Bool) -> NSApplication.TerminateReply {
             isWaiting = true
             Task {
                 let goesOn = await work()
                 isWaiting = false
-                guard goesOn else { reply(false); return }
                 // Finishing a saved snapshot can make a session dirty again after Undo, and a finished edit always does.
-                let decision = terminationDecision(sessions: sessions, review: review, reply: reply)
-                if decision != .terminateLater { reply(decision == .terminateNow) }
+                finish(goesOn ? goOn() : .terminateCancel)
             }
             return .terminateLater
         }
@@ -85,18 +93,15 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
                 return true
             }
         }
-        let dirty = sessions().filter(\.isDirty)
+        let dirty = sessions().filter { $0.isDirty && discarded[$0.id] != $0.editState }
         guard !dirty.isEmpty else { return .terminateNow }
-        let finish: (Bool) -> Void = { allow in
-            guard allow, DocumentActions.hasPendingWrites else { reply(allow); return }
-            Task { await DocumentActions.waitForWrites(); reply(true) }
+        /// What the person leaves unsaved. A document they saved isn't among them.
+        func unsaved() -> [UUID: EditorSession.EditState] {
+            Dictionary(uniqueKeysWithValues: dirty.filter(\.isDirty).map { ($0.id, $0.editState) })
         }
-        let decision = review(dirty, finish)
-        if decision == .terminateNow, DocumentActions.hasPendingWrites {
-            finish(true)
-            return .terminateLater
-        }
-        return decision
+        let asked = unsaved()
+        let decision = review(dirty) { allow in finish(allow ? goOn(discarding: unsaved()) : .terminateCancel) }
+        return decision == .terminateNow ? goOn(discarding: asked) : decision
     }
 
     private static func reviewChanges(_ dirty: [EditorSession], reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {

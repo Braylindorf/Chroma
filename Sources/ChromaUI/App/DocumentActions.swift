@@ -681,6 +681,7 @@ public enum DocumentActions {
         let dontSave = alert.addButton(withTitle: "Don't Save")
         dontSave.keyEquivalent = "d"
         dontSave.keyEquivalentModifierMask = .command
+        let asked = s.editState
         alert.beginSheetModal(for: window) { response in
             switch response {
             case .alertFirstButtonReturn:
@@ -688,7 +689,8 @@ public enum DocumentActions {
                     guard ok else { proceed(false); return }
                     reviewClose(s, in: window, proceed: proceed)
                 }
-            case .alertThirdButtonReturn: proceed(true)
+            // The answer covers the document as it was when the question came up.
+            case .alertThirdButtonReturn: if s.editState == asked { proceed(true) } else { reviewClose(s, in: window, proceed: proceed) }
             default: proceed(false)
             }
         }
