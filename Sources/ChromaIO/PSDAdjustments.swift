@@ -119,14 +119,15 @@ enum PSDAdjustments {
         case "mixr":
             guard try data.u16() == 1 else { return nil }
             var p = ChannelMixerParams()
-            p.monochrome = try data.u16() != 0
-            if p.monochrome {
-                p.red = try mixerRow(&data)
-            } else {
-                p.red = try mixerRow(&data)
+            let mono = try data.u16()
+            guard mono <= 1, data.remaining == 40 || (mono == 1 && data.remaining == 20) else { return nil }
+            p.monochrome = mono == 1
+            p.red = try mixerRow(&data)
+            if !p.monochrome {
                 p.green = try mixerRow(&data)
                 p.blue = try mixerRow(&data)
             }
+            try data.skip(data.remaining) // Inactive output rows.
             adjustment = .channelMixer(p)
         case "selc":
             guard try data.u16() == 1 else { return nil }
@@ -242,7 +243,7 @@ enum PSDAdjustments {
             key = "mixr"
             body.appendBE(UInt16(1))
             body.appendBE(UInt16(p.monochrome ? 1 : 0))
-            for v in p.monochrome ? [p.red, .zero] : [p.red, p.green, p.blue, .zero] {
+            for v in p.monochrome ? [p.red, .zero, .zero, .zero] : [p.red, p.green, p.blue, .zero] {
                 for value in [v.x, v.y, v.z, 0, v.w] { body.appendBE(integer(value)) }
             }
         case .selectiveColor(let p):

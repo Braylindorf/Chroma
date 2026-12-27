@@ -68,4 +68,24 @@ import Testing
         }
         try checkWrite(.photoFilter(p), "phfl", full)
     }
+
+    @Test func mixerRows() throws {
+        let row = Data([0, 41, 0, 42, 0, 43, 0, 0, 255, 212])
+        let mono = Data([0, 1, 0, 1]) + row + Data(count: 30)
+        var p = ChannelMixerParams()
+        p.monochrome = true
+        p.red = SIMD4(41, 42, 43, -44)
+        for bytes in [mono, mono.prefix(24)] {
+            let input = try open("mixr", bytes)
+            #expect(input.adjustment == .channelMixer(p))
+            #expect(input.canSave)
+        }
+        try checkWrite(.channelMixer(p), "mixr", mono)
+        p.monochrome = false
+        let color = Data([0, 1, 0, 0]) + row
+            + Data([0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0]) + Data(count: 10)
+        #expect(try open("mixr", color).adjustment == .channelMixer(p))
+        try checkWrite(.channelMixer(p), "mixr", color)
+        #expect(try !open("mixr", mono.prefix(22)).canSave)
+    }
 }
