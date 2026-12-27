@@ -176,13 +176,20 @@ import Testing
         }
         var begin = started.stream.makeAsyncIterator()
         _ = await begin.next()
-        closing.fileURL = differentSpelling ? url.deletingLastPathComponent().appending(path: url.lastPathComponent.lowercased()) : url
+        let destination = differentSpelling ? url.deletingLastPathComponent().appending(path: url.lastPathComponent.lowercased()) : url
         closing.newLayer()
-        // The same save entry point called by the window's Save response.
-        DocumentActions.save(closing) { ok in
+        let finished: (Bool) -> Void = { ok in
             #expect(ok)
             order.withLock { $0.append(2) }
             completed.continuation.yield(2)
+        }
+        if sameSession {
+            // The same save entry point called by the window's Save response.
+            closing.fileURL = destination
+            DocumentActions.save(closing, completion: finished)
+        } else {
+            // Another window takes the file over with Save As.
+            DocumentActions.write(closing, to: destination, format: .psd, completion: finished)
         }
         try await Task.sleep(for: .milliseconds(80))
         #expect(session.isSaving && closing.isSaving)
@@ -194,6 +201,7 @@ import Testing
         #expect(order.withLock { $0 } == [1, 2])
         #expect(try DocumentIO.read(from: url).layers.count == 2)
         #expect(!closing.isDirty && !closing.isSaving && !session.isSaving)
+        #expect(app.sessions.filter(\.canSaveInPlace).map(\.id) == [closing.id], "a file belongs to one window")
     }
 
     @Test(arguments: [true, false])

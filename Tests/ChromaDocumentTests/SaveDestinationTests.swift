@@ -38,6 +38,13 @@ import Testing
         return reply
     }
 
+    /// Save As, after the panel accepted `url`.
+    private func saveAs(_ session: EditorSession, _ url: URL) async -> Bool {
+        await withCheckedContinuation { reply in
+            DocumentActions.write(session, to: url, format: SaveFormat(url: url)!, completion: { reply.resume(returning: $0) })
+        }
+    }
+
     /// Saves, and requires that it finishes without asking.
     private func saveQuietly(_ session: EditorSession, _ window: DocumentWindow, _ comment: Comment? = nil) async throws {
         let reply = save(session)
@@ -226,6 +233,116 @@ import Testing
             #expect(try app.open(new) === session)
             #expect(try await app.openInBackground(new) === session)
             #expect(app.sessions.count == 1 && session.fileURL == new && session.displayName == "B")
+        }
+    }
+
+    // MARK: One owner
+
+    /// The window whose file another one replaced keeps its document, unsaved and without a file.
+    private func expectDetached(_ session: EditorSession, _ window: DocumentWindow) async throws {
+        #expect(session.isDirty && !session.canSaveInPlace && session.fileURL == nil)
+        window.window.performClose(nil)
+        #expect(await eventually { window.asksToSave || window.closes > 0 })
+        #expect(window.asksToSave, "closed without asking")
+        window.answer(.alertSecondButtonReturn)
+    }
+
+    @Test(arguments: ["chroma", "psd"], [false, true])
+    func saveAsOverAnOpenFileDetachesTheOtherWindow(ext: String, throughALink: Bool) async throws {
+        try await withFolder { folder in
+            let file = folder.appending(path: "Picture." + ext), link = folder.appending(path: "Link." + ext)
+            let app = AppModel(), spec = NewDocumentSpec(size: .init(width: 8, height: 8))
+            let first = app.createDocument(spec), second = app.createDocument(spec)
+            let windows = [DocumentWindow(first), DocumentWindow(second)]
+            defer { windows.forEach { $0.close() } }
+            #expect(await saveAs(first, file))
+            try files.createSymbolicLink(at: link, withDestinationURL: file)
+            second.newLayer()
+            #expect(await saveAs(second, throughALink ? link : file))
+            #expect(second.fileURL == file && !second.isDirty)
+            #expect(first.document.layers.count == 1)
+            try await expectDetached(first, windows[0])
+            #expect(try app.open(file) === second)
+            second.newLayer()
+            try await saveQuietly(second, windows[1])
+            #expect(try layers(file) == 3)
+        }
+    }
+
+    /// The first window's Save was asked for before it lost the file, so it asks instead of overwriting.
+    @Test(arguments: [false, true])
+    func aQueuedSaveAsksAfterAnotherWindowTookItsFile(replaces: Bool) async throws {
+        try await withFolder { folder in
+            let file = folder.appending(path: "Picture.chroma")
+            try write(layers: 1, to: file)
+            let app = AppModel(), first = try app.open(file)
+            let second = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            let windows = [DocumentWindow(first), DocumentWindow(second)]
+            defer { windows.forEach { $0.close() } }
+            second.newLayer()
+            let gate = DispatchSemaphore(value: 0)
+            defer { gate.signal() }
+            DocumentActions.write(second, to: file, format: .chroma, writer: { document, _, target in
+                gate.wait()
+                try DocumentIO.writeNative(document, to: target)
+            }, completion: nil)
+            first.newLayer()
+            first.newLayer()
+            let reply = save(first)
+            gate.signal()
+            try #require(await eventually { windows[0].question != nil || reply.saved != nil })
+            try #require(reply.saved == nil, "overwrote the other window's file without asking")
+            #expect(try layers(file) == 2)
+            windows[0].answer(replaces ? .alertSecondButtonReturn : .alertThirdButtonReturn)
+            try #require(await eventually { reply.saved != nil })
+            #expect(reply.saved == replaces)
+            #expect(try layers(file) == (replaces ? 3 : 2))
+            let owner = replaces ? first : second
+            #expect(app.sessions.filter(\.canSaveInPlace).map(\.id) == [owner.id])
+            #expect(!owner.isDirty && owner.fileURL == file)
+            try await expectDetached(replaces ? second : first, windows[replaces ? 1 : 0])
+        }
+    }
+
+    /// An export doesn't own its file, so the window that saves there keeps it and asks.
+    @Test func exportingOverAnotherWindowsFileLeavesThatWindowUnsaved() async throws {
+        try await withFolder { folder in
+            let file = folder.appending(path: "Picture.psd")
+            try write(layers: 1, to: file)
+            let app = AppModel(), first = try app.open(file), window = DocumentWindow(first)
+            defer { window.close() }
+            let second = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            second.newLayer()
+            let document = second.committedDocument
+            try await DocumentActions.export(from: second, to: [file], format: .psd) {
+                try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: file)
+            }.value.get()
+            #expect(first.isDirty && first.fileURL == file && second.fileURL == nil)
+            let reply = save(first)
+            try #require(await eventually { window.question != nil || reply.saved != nil })
+            #expect(reply.saved == nil)
+            #expect(try layers(file) == 2)
+            window.answer(.alertSecondButtonReturn)
+            try #require(await eventually { reply.saved != nil })
+            #expect(try layers(file) == 1 && !first.isDirty)
+        }
+    }
+
+    @Test func hardLinksAndImportsKeepTheirWindows() async throws {
+        try await withFolder { folder in
+            let file = folder.appending(path: "Picture.psd"), other = folder.appending(path: "Other.psd")
+            try write(layers: 1, to: file)
+            try files.linkItem(at: file, to: other)
+            let app = AppModel(), linked = try app.open(other)
+            // Two pages of one file, as the page chooser opens them. Neither can save over it.
+            let pages = (0..<2).map { _ in app.presentOpened(Document(size: .init(width: 8, height: 8)), from: file, canSaveInPlace: false) }
+            let writer = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            writer.newLayer()
+            #expect(await saveAs(writer, file))
+            #expect(pages.allSatisfy { $0.fileURL == file && !$0.isDirty && !$0.canSaveInPlace })
+            #expect(linked.fileURL == other && !linked.isDirty && linked.canSaveInPlace)
+            #expect(try layers(other) == 1 && layers(file) == 2)
+            #expect(try app.open(file) === writer, "a page opened from the file is not the document saved there")
         }
     }
 }

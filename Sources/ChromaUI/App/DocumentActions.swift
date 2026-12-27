@@ -385,9 +385,7 @@ public enum DocumentActions {
         let task = inOrder(id, to: Task { [await destination.value.key] }, after: sessionWrites[s.id]?.id, write: { () async -> SaveOutcome in
             let (target, key) = await destination.value
             // Ask in this save's turn, when what the earlier writes left is there to compare.
-            // A name that a Save As panel gave, and that never became this window's file, was approved there.
-            if inPlace, let record = s.fileRecord, let file = s.fileURL?.path, file == url.path || file == target.path,
-               let difference = await Task.detached(priority: .userInitiated, operation: { record.difference(at: target) }).value {
+            if inPlace, let difference = await difference(for: s, at: target, key, requested: url) {
                 switch await FileChangeWarning.ask(s, about: target, difference) {
                 case .replace: break
                 case .saveAs: return .elsewhere
@@ -411,6 +409,8 @@ public enum DocumentActions {
             s.isSaving = sessionWrites[s.id] != nil
             switch outcome {
             case .saved(let target, let record):
+                // A file belongs to one window. The person chose to replace it here, and nothing in the others is lost.
+                for other in s.app.otherOwners(of: target, at: record.place, than: s) { other.loseFile() }
                 s.markSaved(to: target, record: record, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
                 RecentDocuments.shared.add(target)
                 s.showMessage("Saved “\(url.lastPathComponent)”")
@@ -434,6 +434,16 @@ public enum DocumentActions {
         case saved(URL, FileRecord), failed(any Error)
         /// The person chose Save As or Cancel when asked about the file.
         case elsewhere, cancelled
+    }
+
+    /// What Save has to ask about before it writes to `target`, if anything.
+    private static func difference(for s: EditorSession, at target: URL, _ place: SaveDestination?,
+                                   requested url: URL) async -> FileRecord.Difference? {
+        // Another window can take the file while this save waits for its turn.
+        guard s.app.otherOwners(of: target, at: place, than: s).isEmpty else { return .changed }
+        // A name that a Save As panel gave, and that never became this window's file, was approved there.
+        guard let record = s.fileRecord, let file = s.fileURL?.path, file == url.path || file == target.path else { return nil }
+        return await Task.detached(priority: .userInitiated) { record.difference(at: target) }.value
     }
 
     nonisolated private static func writeSnapshot(_ doc: Document, _ format: SaveFormat, _ url: URL,
@@ -506,7 +516,14 @@ public enum DocumentActions {
             guard format.isLayered, case .success = result else { return (result, []) }
             return (result, await Task.detached(priority: .userInitiated) { urls.map(FileRecord.init) }.value)
         }, settle: { export in
-            for (url, record) in zip(urls, export.records) where s.fileURL?.path == url.path { s.fileRecord = record }
+            for (url, record) in zip(urls, export.records) {
+                if s.fileURL?.path == url.path { s.fileRecord = record }
+                // An export takes no file over, but what another window saved there is gone. Its next Save asks first.
+                for other in s.app.otherOwners(of: url, at: record.place, than: s) {
+                    other.markNeverSaved()
+                    other.showMessage("An export from another window replaced “\(url.lastPathComponent)”. Save this version to keep it.")
+                }
+            }
         })
         return Task { await export.value.result }
     }

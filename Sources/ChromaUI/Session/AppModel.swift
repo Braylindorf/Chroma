@@ -262,10 +262,20 @@ public final class AppModel {
     }
 
     /// The sessions already hold their resolved paths and records, so this lookup never consults the filesystem.
+    /// The window that saves to a file comes before pages and other imports that were only read from it.
     /// A file that was moved since its window opened it still belongs to that window.
     func session(for file: DocumentFile) -> EditorSession? {
-        sessions.first { $0.fileURL?.path == file.url.path }
+        let readers = sessions.filter { $0.fileURL?.path == file.url.path }
+        return readers.first(where: \.canSaveInPlace) ?? readers.first
             ?? sessions.first { $0.canSaveInPlace && $0.fileRecord?.isSameFile(as: file.record) == true }
+    }
+
+    /// The windows besides `session` whose Save writes to `url`. Imports that were only read from it aren't among them.
+    func otherOwners(of url: URL, at place: SaveDestination?, than session: EditorSession) -> [EditorSession] {
+        sessions.filter {
+            $0 !== session && $0.canSaveInPlace
+                && ($0.fileURL?.path == url.path || place != nil && $0.fileRecord?.place == place)
+        }
     }
 
     /// Shows the window that already has `file`.

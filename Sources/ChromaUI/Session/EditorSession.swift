@@ -921,6 +921,16 @@ public final class EditorSession: Identifiable, ToolContext {
 
     // MARK: Saving
 
+    /// Another window saved over this one's file. The document here is in no file anymore, so it is unsaved and Save
+    /// asks for a new place.
+    func loseFile() {
+        guard let lost = fileURL else { return }
+        fileURL = nil
+        fileRecord = nil
+        markNeverSaved()
+        showMessage("Another window saved over “\(lost.lastPathComponent)”. Save this version under a new name to keep it.")
+    }
+
     /// Names the file this window shows, and what this window knows about it.
     func setFile(_ url: URL, record: FileRecord?) {
         fileURL = url

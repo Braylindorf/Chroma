@@ -754,10 +754,19 @@ rounded to two seconds.
   A new name that differs only in case is followed too, although the old one still finds the file on most disks.
   It doesn't follow into the Trash, to another file type or to a second hard link.
 - **Missing, replaced or changed.** In its turn, before writing, Save asks with `FileChangeWarning`: Save As, write there
-  anyway, or Cancel, which leaves the files alone and the document edited.
+  anyway, or Cancel, which leaves the files alone and the document edited. It asks the same when another window took
+  the file over while the save waited.
 - Save As and Export don't compare. Their panel already asked about replacing the file.
 
 A change made while the save is being encoded isn't noticed.
+
+One window owns a file. Save As over a file that another window saves to (`AppModel.otherOwners`) gives it to the window
+that saved last. The other window keeps its document, marked as never saved and without a file
+(`EditorSession.loseFile`), so Save asks for a new place and closing asks to save. The person already confirmed the
+replacement and nothing is lost, so the save isn't refused. This happens when the write succeeds, which also covers a
+window that opened the file during the write. An export takes no file over: the owner is marked unsaved and its next Save
+asks. Imports that were only read from a file, such as pages of one multipage picture, need Save As anyway and stay as
+they are.
 
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
@@ -781,5 +790,5 @@ saves or exports are outstanding, then reevaluates dirty sessions before review.
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
-| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, and volumes without stable file numbers. |
+| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, volumes without stable file numbers, and two windows saving or exporting to one file. |
 | [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, an unrelated file that doesn't wait, and quitting during an export. |
