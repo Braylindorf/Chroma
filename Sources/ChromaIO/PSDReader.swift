@@ -550,7 +550,7 @@ enum PSDReader {
             profile = .system(RasterIO.workingProfile(settings.profile))
         }
         let lab = try header.mode == .lab
-            ? LabConversion(profile: profile.apple, direction: .labToDevice, options: labConversion.options()) : nil
+            ? PSDLabImport(profile: profile, settings: labConversion) : nil
         var section = try source.section(header.length(&source))
         var mainLayers: ByteReader?
         var alternate: ByteReader?
@@ -711,7 +711,7 @@ enum PSDReader {
         }
         // Unmarked opacity is a viewing fallback. Protect the original just as for a known saved channel.
         let extraPlanes = header.channels > header.mode.channels + (mergedAlpha ? 1 : 0)
-        return (document, !header.large && !extraPlanes && !skippedRecords)
+        return (document, !header.large && !extraPlanes && !skippedRecords && lab?.requiresSaveAs != true)
     }
 
     private static func validateComposite(_ source: inout ByteReader, header: Header) throws {
@@ -733,7 +733,7 @@ enum PSDReader {
         }
     }
 
-    private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
+    private static func readLayers(_ source: inout ByteReader, header: Header, lab: PSDLabImport?,
                                    context: PSDAdjustments.Context, patterns: PSDPatterns.Reader, settings: Resources)
         throws -> (layers: [Layer], mergedAlpha: Bool, skipped: Bool) {
         let signedCount = try source.i16()
@@ -799,7 +799,7 @@ enum PSDReader {
     }
 
     private static func readLayer(_ record: Record, from source: inout ByteReader, header: Header,
-                                  lab: LabConversion?,
+                                  lab: PSDLabImport?,
                                   legacyMaskCoordinates: Bool) throws -> Layer {
         if header.mode == .cmyk {
             let ids = record.channels.map(\.id)
@@ -889,7 +889,7 @@ enum PSDReader {
     }
 
     private static func readLayerBands(_ channels: [(id: Int, section: ByteReader)], bounds: IntRect,
-                                       header: Header, lab: LabConversion?) throws -> LayerContent {
+                                       header: Header, lab: PSDLabImport?) throws -> LayerContent {
         let rowBytes = PSDChannels.rowBytes(width: bounds.width, depth: header.depth)
         let inputs = try channels.map { channel in
             var source = channel.section
@@ -914,7 +914,7 @@ enum PSDReader {
         max(1, bandBytes / max(1, rowBytes * Tile.size)) * Tile.size
     }
 
-    private static func readRasterBands(bounds: IntRect, header: Header, lab: LabConversion?, unmatte: Bool = false,
+    private static func readRasterBands(bounds: IntRect, header: Header, lab: PSDLabImport?, unmatte: Bool = false,
                                         declareExtent: Bool = true, read: (Range<Int>) throws -> [Int: Data]) throws -> LayerContent {
         if !bounds.isEmpty { try PSDStructure.checkLayerRaster(bounds.size, format: header.format) }
         var surface = TiledSurface(format: header.format)
@@ -1038,7 +1038,7 @@ enum PSDReader {
     }
 
     private static func makeSurface(_ planes: [Int: Data], size: IntSize, header: Header,
-                                    lab: LabConversion?,
+                                    lab: PSDLabImport?,
                                     unmatte: Bool = false) throws -> TiledSurface {
         guard header.mode != .cmyk else { throw IOError.unsupportedFormat("CMYK plates require a native ink raster") }
         let format = header.format
@@ -1116,7 +1116,7 @@ enum PSDReader {
     }
 
     private static func makeLabSurface(_ planes: [Int: Data], size: IntSize, format: PixelFormat,
-                                       transform: LabConversion) throws -> TiledSurface {
+                                       transform: PSDLabImport) throws -> TiledSurface {
         let l = planes[0], a = planes[1], b = planes[2], alpha = planes[-1]
         if format == .rgba8 {
             return try LabFileSamples.surface(size: size, format: format, samples: { x, y in
@@ -1125,7 +1125,7 @@ enum PSDReader {
                     plane.map { $0[$0.startIndex + i] } ?? fallback
                 }
                 return SIMD4(byte(l, 0), byte(a, 128), byte(b, 128), byte(alpha, .max))
-            }, convert: { codes, _ in try transform.convert8(codes, encoding: .psd) })
+            }, convert: { codes, _ in try transform.decode(codes) })
         }
         return try LabFileSamples.surface(size: size, format: format, samples: { x, y in
             let i = (y * size.width + x) * 2
@@ -1135,7 +1135,7 @@ enum PSDReader {
                 return UInt16(plane[j]) << 8 | UInt16(plane[j + 1])
             }
             return SIMD4(word(l, 0), word(a, 32768), word(b, 32768), word(alpha, .max))
-        }, convert: { codes, _ in try transform.convert16(codes, encoding: .psd) })
+        }, convert: { codes, _ in try transform.decode(codes) })
     }
 
     private static func makeModeSurface(_ planes: [Int: Data], size: IntSize, header: Header,

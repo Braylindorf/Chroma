@@ -562,7 +562,11 @@ is enabled. It stores unassociated alpha when the composite has coverage below o
 
 `AppModel.open` uses the compatible Color Settings RGB default as the Lab carrier, with system sRGB as fallback.
 Open and export use the selected intent and black point compensation. Integer carriers clip and quantize RGB,
-which can change Lab codes on export.
+which can change Lab codes on export. During PSD import, `PSDLabImport` checks the reverse conversion
+of raster tiles until any channel differs by more than one code at the original depth.
+With the three built-in RGB matrix profiles and the default owned conversion, only tiles
+containing a channel at zero or full scale need the reverse check. Other routes check every tile.
+This allows integer rounding. Larger differences or an unavailable reverse transform require Save As.
 
 ## Flat formats and memory use
 

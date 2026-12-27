@@ -278,6 +278,10 @@ import Testing
                 bytes.appendBE(UInt16(channels))
                 bytes.append(words(4, 4, UInt32(depth << 16 | mode), 0, 0, 0))
                 bytes.append(Data(count: 2 + 16 * channels * (depth / 8)))
+                if mode == 9 {
+                    // Keep the control in gamut. Neutral Lab has a and b centered at 128.
+                    for i in 1...32 { bytes[bytes.count - i * (depth / 8)] = 128 }
+                }
                 #expect(try read(resource(1026, words(0)), in: bytes).canSaveInPlace)
                 #expect(try !read(resource(4000, Data("data".utf8)), in: bytes).canSaveInPlace)
             }

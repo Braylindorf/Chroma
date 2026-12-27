@@ -18,6 +18,10 @@ extension PSDDepthTests {
         if mode == 9 && depth == 32 { return }
         let sample = Data(count: depth / 8)
         var planes = Array(repeating: sample, count: mode == 1 ? 1 : 3)
+        if mode == 9 {
+            planes[1][0] = 128
+            planes[2][0] = 128
+        }
         planes.append(sample)
         func check(_ resources: Data, marker: Bool = false, alpha: Float) throws {
             var section = Data()
