@@ -149,7 +149,10 @@ enum PSDReader {
                 case PSDPathResources.selectionID where signature == "8BIM":
                     pathSelection = (try? PSDPathResources.Selection.read(&body)) ?? pathSelection
                 case PSDAnnotationResources.slicesID where signature == "8BIM":
-                    if let group = try? PSDAnnotationResources.readSlices(&body) { slices.append(contentsOf: group) }
+                    do {
+                        let group = try PSDAnnotationResources.readSlices(&body) { skippedResource = true }
+                        slices.append(contentsOf: group)
+                    } catch { skippedResource = true }
                 case PSDAnnotationResources.samplersID where signature == "8BIM":
                     samplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: false, canvas: IntRect(size: size).cgRect)) ?? samplers
                 case PSDAnnotationResources.legacySamplersID where signature == "8BIM":
@@ -678,6 +681,7 @@ enum PSDReader {
         document.colorSamplers = settings.samplers ?? settings.legacySamplers ?? []
         document.slices = settings.slices
         if !document.colorSamplers.isEmpty || !document.slices.isEmpty { document.validateAnnotations() }
+        if document.slices != settings.slices { skippedRecords = true }
         if header.mode == .cmyk {
             document.cmykProfile = try settings.profileData.map { try CMYKProfile(bytes: $0, origin: .embedded) } ?? .generic()
             try document.validateInkStack()

@@ -10,6 +10,7 @@ enum PSDResourceLoss {
         case 1072:
             // A valid enabled flag alone cannot link a layer with ID zero.
             return body.data[body.offset..<body.end].contains { $0 > 1 }
+        case 1054: return body.remaining != 4 || (try? body.u32()) != 0 // URL list.
         case 1065: return (try? PSDDescriptor.listsLayerComps(&body)) != false
         default: return false
         }
