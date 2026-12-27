@@ -223,7 +223,8 @@ import Testing
         let finished = AsyncStream<Bool>.makeStream()
         var reviewed = false
         // A write can also outlive its window. Quit waits even with no open sessions.
-        let decision = ChromaAppDelegate().terminationDecision(sessions: { undoDuringSave ? [session] : [] }, review: { dirty, _ in
+        if !undoDuringSave { app.close(session) }
+        let decision = ChromaAppDelegate().terminationDecision(for: app, review: { dirty, _ in
             reviewed = dirty.map(\.id) == [session.id] && !session.isSaving
             return .terminateCancel
         }, reply: { finished.continuation.yield($0) })
@@ -385,9 +386,12 @@ import Testing
             for sheet in window.sheets { window.endSheet(sheet) }
             window.close()
         }
-        // Another document's held write to the same file keeps this one's save waiting behind it.
-        let app = AppModel(), other = app.createDocument(.init(size: .init(width: 4, height: 4)))
-        save(other, to: url, after: gate)
+        // The document's own held export to the same file keeps its save waiting behind it.
+        let document = session.committedDocument
+        _ = DocumentActions.export(from: session, to: [url], format: .psd) {
+            gate.wait()
+            try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: url)
+        }
         var answers: [Bool] = []
         DocumentActions.confirmClose(session, in: window) { answers.append($0) }
         try #require(asksToSave(window))

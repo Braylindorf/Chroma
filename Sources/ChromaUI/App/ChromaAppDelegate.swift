@@ -44,7 +44,7 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        terminationDecision(sessions: { AppModel.shared.sessions }, review: Self.reviewChanges,
+        terminationDecision(for: .shared, review: Self.reviewChanges,
                             reply: { sender.reply(toApplicationShouldTerminate: $0) })
     }
 
@@ -53,13 +53,13 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
     /// Goes over every document until none is left to ask about. A save, an edit that was still running or a window that
     /// lost its file can each bring up another one while the person answers. `discarded` holds the documents they chose
     /// not to save, as they were then. Such a document comes up again only when it changed.
-    func terminationDecision(sessions: @escaping () -> [EditorSession],
+    func terminationDecision(for app: AppModel,
                              review: @escaping ([EditorSession], @escaping (Bool) -> Void) -> NSApplication.TerminateReply,
                              discarded: [UUID: EditorSession.EditState] = [:],
                              reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         if isWaiting { return .terminateLater }
         func goOn(discarding more: [UUID: EditorSession.EditState] = [:]) -> NSApplication.TerminateReply {
-            terminationDecision(sessions: sessions, review: review, discarded: discarded.merging(more) { $1 }, reply: reply)
+            terminationDecision(for: app, review: review, discarded: discarded.merging(more) { $1 }, reply: reply)
         }
         func finish(_ decision: NSApplication.TerminateReply) {
             if decision != .terminateLater { reply(decision == .terminateNow) }
@@ -75,10 +75,10 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateLater
         }
-        for session in sessions() {
+        for session in app.sessions {
             session.endPendingToolEdits()
         }
-        let busy = sessions().filter { $0.runningEdit != nil }
+        let busy = app.sessions.filter { $0.runningEdit != nil }
         if !busy.isEmpty {
             return wait {
                 for session in busy {
@@ -87,13 +87,10 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
                 return true
             }
         }
-        if DocumentActions.hasPendingWrites {
-            return wait {
-                await DocumentActions.waitForWrites()
-                return true
-            }
+        if DocumentActions.hasPendingWrites(in: app) {
+            return wait { await DocumentActions.finishWrites(in: app) }
         }
-        let dirty = sessions().filter { $0.isDirty && discarded[$0.id] != $0.editState }
+        let dirty = app.sessions.filter { $0.isDirty && discarded[$0.id] != $0.editState }
         guard !dirty.isEmpty else { return .terminateNow }
         /// What the person leaves unsaved. A document they saved isn't among them.
         func unsaved() -> [UUID: EditorSession.EditState] {

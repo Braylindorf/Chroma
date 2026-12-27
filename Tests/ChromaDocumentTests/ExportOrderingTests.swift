@@ -11,15 +11,6 @@ import Testing
     private struct Failure: Error {}
     @MainActor private final class Log { var finished: [String] = [] }
 
-    private func withFolder(_ body: (URL) async throws -> Void) async throws {
-        let made = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: made) }
-        try await body(DocumentFile(made).url)
-    }
-
-    private func layers(_ url: URL) throws -> Int { try DocumentIO.read(from: url).layers.count }
-
     /// A Save whose writer waits for `gate` with the snapshot it took.
     private func save(_ session: EditorSession, to url: URL, after gate: DispatchSemaphore? = nil, fails: Bool = false, log: Log) {
         DocumentActions.write(session, to: url, format: .psd, writer: { document, _, target in
@@ -45,7 +36,7 @@ import Testing
     /// The first write is held until the second had every chance to overtake it.
     @Test(arguments: [false, true], [false, true])
     func theLaterRequestDecidesWhatTheFileHolds(saveFirst: Bool, firstFails: Bool) async throws {
-        try await withFolder { folder in
+        try await withSaveFolder { folder in
             let file = folder.appending(path: "A.psd"), link = folder.appending(path: "Link.psd")
             let elsewhere = folder.appending(path: "Elsewhere.psd")
             let session = AppModel().createDocument(.init(size: .init(width: 8, height: 8)))
@@ -69,7 +60,7 @@ import Testing
             // A failed save explains itself on the window. That must not hold up the export either.
             #expect(await eventually { log.finished.count == 2 })
             #expect(log.finished == (saveFirst ? ["save", "export"] : ["export", "save"]))
-            #expect(try layers(file) == 3)
+            #expect(try layerCount(file) == 3)
             // Export is a copy: only Save marks the document saved.
             #expect(session.isDirty == saveFirst)
         }
@@ -77,7 +68,7 @@ import Testing
 
     @Test(arguments: [SliceExport.Batch.slices, .artboards])
     func aBatchWaitsForAnExportToOneOfItsFiles(_ batch: SliceExport.Batch) async throws {
-        try await withFolder { folder in
+        try await withSaveFolder { folder in
             var document = Document(size: .init(width: 16, height: 16), background: .white)
             document.slices = [Slice(rect: .init(x: 0, y: 0, width: 4, height: 4)), Slice(rect: .init(x: 4, y: 0, width: 5, height: 5))]
             for index in 0..<2 {
@@ -109,20 +100,36 @@ import Testing
     }
 
     @Test func quitWaitsForAnExport() async throws {
-        try await withFolder { folder in
+        try await withSaveFolder { folder in
             let session = AppModel().createDocument(.init(size: .init(width: 8, height: 8)))
             let gate = DispatchSemaphore(value: 0), log = Log(), file = folder.appending(path: "Copy.psd")
             defer { gate.signal() }
             export(session, to: file, after: gate, log: log)
             var replies: [Bool] = []
-            let decision = ChromaAppDelegate().terminationDecision(sessions: { [session] }, review: { _, _ in .terminateCancel },
+            let decision = ChromaAppDelegate().terminationDecision(for: session.app, review: { _, _ in .terminateCancel },
                                                                    reply: { replies.append($0) })
             #expect(decision == .terminateLater && replies.isEmpty)
             gate.signal()
             #expect(await eventually { !replies.isEmpty })
             #expect(replies == [true])
-            let written = try layers(file)
+            let written = try layerCount(file)
             #expect(written == 1)
+        }
+    }
+
+    /// A server that stopped responding can't even tell where the first file is.
+    @Test func aLocalExportDoesNotWaitForALookupOnAServer() async throws {
+        try await withSaveFolder { folder in
+            let session = AppModel().createDocument(.init(size: .init(width: 8, height: 8))), log = Log(), gate = WorkerGate()
+            let lookup = Task.detached { () -> [SaveDestination?] in gate.hold { [nil] } }
+            let stuck = DocumentActions.inOrder(for: session, WriteClaim(), [folder.appending(path: "Server.psd")], isExport: true,
+                                                on: ["/Volumes/Server"], to: lookup, stopped: false, write: { _ in true },
+                                                replaced: { _, _ in }, settle: { _, _ in })
+            export(session, to: folder.appending(path: "Local.psd"), log: log)
+            let isDone = await eventually(within: 10) { log.finished == ["export"] }
+            #expect(isDone, "waits for the server")
+            gate.open()
+            #expect(await stuck.value)
         }
     }
 }

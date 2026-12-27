@@ -264,6 +264,10 @@ A file without a list stays without one, even in a folder that passes its own li
 macOS lets few accounts assign another owner or a group they don't belong to. The save then keeps
 whichever of the two it can. When the group changes, the group and everyone else keep only the permissions they
 both had, and a list with an entry for the owning group stops the save.
+`DocumentIO.replacementPolicy` is asked once, right before the new file takes its place. It names what may be there: the
+approved file, replaced by an atomic `rename`, or nothing, and then `RENAME_EXCL` keeps the name from being taken meanwhile
+where the volume supports it. Anything else throws `IOError.destinationChanged`. What another program writes between
+that check and the rename is lost.
 If any other part of the transfer fails, the original stays in place and the save reports an error. An explicitly chosen
 symbolic link resolves to its target. A hard link to the old file keeps the old contents.
 
@@ -746,27 +750,28 @@ even if an earlier Save As finishes while it is open. Any subsequent edits stay 
 Export and Quick Export resolve the selected path before waiting for edits.
 
 `EditorSession.fileRecord` holds the [`FileRecord`](../../Sources/ChromaUI/Session/FileRecord.swift) of what the window
-last read or wrote: the file's number, size and modification date. Open takes it before reading, and every save, and an
-export over the window's own file, takes it again right after writing. Tags, permissions and other metadata don't
-touch those values. Volumes without stable file numbers, such as FAT disks, and servers are compared by size and a date
-rounded to two seconds.
-- **Moved.** If nothing has the old name, Save follows the file to its new place on the same volume (`FileRecord.moved`).
-  A new name that differs only in case is followed too, although the old one still finds the file on most disks.
-  It doesn't follow into the Trash, to another file type or to a second hard link.
-- **Missing, replaced or changed.** In its turn, before writing, Save asks with `FileChangeWarning`: Save As, write there
-  anyway, or Cancel, which leaves the files alone and the document edited. It asks the same when another window took
-  the file over while the save waited.
-- Save As and Export don't compare. Their panel already asked about replacing the file.
+last read or wrote: number, size, modification date and, on local disks that keep file numbers, change time. When all
+match, nothing changed. When only the size matches, the contents decide, because tags, permissions, renames, sync tools and
+backups change the rest too. `rememberingContents` reads a file that the window can save to once more in the background
+and keeps its digest. Without one, a new change time alone counts as a tag and anything else as a change. An edit of the
+same size isn't noticed if it keeps the date and lands during that read, or lands within the same rounded date (two
+seconds on FAT) on a disk without change times.
+- **Moved.** If nothing has the old name, Save follows the file to its new place on the same volume (`FileRecord.moved`),
+  also when only the case of its name changed, but not into the Trash, to another file type or to a second hard link.
+- **Missing, replaced or changed.** `DocumentActions.approve` asks with `FileChangeWarning` before a save or an export
+  replaces it. Cancel leaves the files alone and the document edited. Save also asks when another window took the file over.
 
-A change made while the save is being encoded isn't noticed.
+What a write may replace is fixed when the person asks for it (`Destination.file`). Only an earlier write in the queue
+moves it on: for Save one from the same window, for Save As and Export any. A
+[`WriteClaim`](../../Sources/ChromaUI/Session/WriteClaim.swift) holds it as the replacement policy. If the file changed or
+disappeared while the new one was being encoded, the write asks and encodes again.
 
-One window owns a file. Save As over a file that another window saves to (`AppModel.otherOwners`) gives it to the window
-that saved last. The other window keeps its document, marked as never saved and without a file
-(`EditorSession.loseFile`), so Save asks for a new place and closing asks to save. The person already confirmed the
-replacement and nothing is lost, so the save isn't refused. This happens when the write succeeds, which also covers a
-window that opened the file during the write. An export takes no file over: the owner is marked unsaved and its next Save
-asks. Imports that were only read from a file, such as pages of one multipage picture, need Save As anyway and stay as
-they are.
+One window owns a file (`AppModel.owners`), by the file as well as by its name. Before a write, a window whose file was
+moved away from that name gets the new name instead. Save As over another window's file gives it to the window that saved
+last. The other one keeps its document, never saved and without a file (`EditorSession.loseFile`). An export takes no file
+over: the window that saves there is marked unsaved and asks at its next Save. So is the exporting window when it came from
+that file, a flat picture too, because no state in its history is the one on disk until the next Save. Imports that were
+only read from a file, such as pages of one multipage picture, stay as they are.
 
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
@@ -775,12 +780,16 @@ window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/Docume
 only about what they left unsaved. Requests to close the same session share one question and its answer.
 [`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
 edits are on a worker and while saves or exports are outstanding, then reevaluates dirty sessions before review.
-After each answer it starts over, because a document can become edited while Quit asks about another one: a Place
-finishes, or a save takes the file of a clean window. A document that the person chose not to save comes up again only
-when its `EditorSession.editState` changed since. Quit goes on once a whole pass finds nothing to wait for or to ask about.
-Both wait with `DocumentActions.finishRunningEdit`. After half a second it asks whether to stop the edit, so a worker
-that never returns can't keep a window or the app open. The question is always a sheet: a modal alert would hold the
-main thread and couldn't go away when the edit ends.
+After each answer it starts over, because a document can become edited while Quit asks about another one. A document that
+the person chose not to save comes up again only when its `EditorSession.editState` changed since.
+
+While Close or Quit waits for an edit (`finishRunningEdit`) or a write (`finishWrite`), it asks after half a second whether
+to cancel or to stop the work, so a worker that never returns can't keep a window or the app open. The question never holds
+the main thread and goes away when the work ends or has a question of its own. It is a sheet, or a window of its own when
+the document's window is closed or shows another sheet, as the Export dialog does until its export ends.
+Stopping a write releases the queue at once and closes its `WriteClaim`, so nothing more is replaced. Windows follow each
+replacement that took place (`inOrder`'s `replaced`), also when it is reported after the stop. Until then the windows that
+save there count as unsaved. No local write waits for a server to say where an earlier write goes (`SaveDestination.server`).
 
 ## Tests that guard this
 
@@ -797,6 +806,6 @@ main thread and couldn't go away when the edit ends.
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
 | [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, volumes without stable file numbers, and two windows saving or exporting to one file. |
-| [QuitReviewTests.swift](../../Tests/ChromaDocumentTests/QuitReviewTests.swift) | Documents that become edited while Quit or Close asks, and discarded ones that aren't asked about twice. |
+| [QuitReviewTests.swift](../../Tests/ChromaDocumentTests/QuitReviewTests.swift) | Documents that become edited while Quit or Close asks, and discarded ones that aren't asked about twice. Saves, exports and edits that never end, with a free, a closed and a busy window, and what counts as saved after they were stopped. |
 | [RunningEditTests.swift](../../Tests/ChromaDocumentTests/RunningEditTests.swift) | Closing and quitting during Place, Paste, profile and mode conversion and a CMYK Cut, with a pending save, a failure, and a worker that never returns. |
-| [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, an unrelated file that doesn't wait, and quitting during an export. |
+| [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, unrelated files and a stuck server that nobody waits for, and quitting during an export. |

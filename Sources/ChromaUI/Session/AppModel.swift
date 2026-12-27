@@ -270,11 +270,12 @@ public final class AppModel {
             ?? sessions.first { $0.canSaveInPlace && $0.fileRecord?.isSameFile(as: file.record) == true }
     }
 
-    /// The windows besides `session` whose Save writes to `url`. Imports that were only read from it aren't among them.
-    func otherOwners(of url: URL, at place: SaveDestination?, than session: EditorSession) -> [EditorSession] {
+    /// The windows whose Save writes to `url`, where `file` is. One of them can still know that file under an older name.
+    /// Imports that were only read from it aren't among them, except `reader`.
+    func owners(of url: URL, file: FileRecord, or reader: EditorSession? = nil) -> [EditorSession] {
         sessions.filter {
-            $0 !== session && $0.canSaveInPlace
-                && ($0.fileURL?.path == url.path || place != nil && $0.fileRecord?.place == place)
+            ($0.canSaveInPlace || $0 === reader) && ($0.fileURL?.path == url.path || file.place != nil && $0.fileRecord?.place == file.place
+                || $0.fileRecord?.isSameFile(as: file) == true)
         }
     }
 
@@ -282,7 +283,7 @@ public final class AppModel {
     private func reopen(_ file: DocumentFile) -> EditorSession? {
         guard let existing = session(for: file) else { return nil }
         if let old = existing.fileURL, old.path != file.url.path, SaveFormat(url: old) == SaveFormat(url: file.url) {
-            existing.setFile(file.url, record: existing.fileRecord)
+            existing.setFile(file.url, record: existing.fileRecord?.moved(to: file.record.place))
         }
         showWindow(existing.id)
         return existing
@@ -319,7 +320,7 @@ public final class AppModel {
     /// Opens a window for a document that was read from `url`.
     func presentOpened(_ document: Document, from url: URL, record: FileRecord? = nil, canSaveInPlace: Bool) -> EditorSession {
         let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
-        session.setFile(url, record: record)
+        session.setFile(url, record: canSaveInPlace ? record?.rememberingContents(at: url) : record)
         session.requiresSaveAs = !canSaveInPlace
         return present(session)
     }

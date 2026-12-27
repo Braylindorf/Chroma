@@ -26,6 +26,31 @@ enum ShellAlerts {
     }
 }
 
+/// An alert in a window of its own that leaves the main thread free, for a question without a window to be a sheet on.
+@MainActor
+private final class StandaloneQuestion: NSObject {
+    private let alert: NSAlert
+    private let reply: (NSApplication.ModalResponse) -> Void
+
+    init(_ alert: NSAlert, reply: @escaping (NSApplication.ModalResponse) -> Void) {
+        self.alert = alert
+        self.reply = reply
+        super.init()
+        for button in alert.buttons {
+            button.target = self
+            button.action = #selector(answer)
+        }
+        alert.layout()
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+    }
+
+    /// An alert numbers its buttons with the responses they stand for.
+    @objc private func answer(_ button: NSButton) { reply(NSApplication.ModalResponse(button.tag)) }
+
+    func close() { alert.window.orderOut(nil) }
+}
+
 /// Windows showing each session (the close guard and save sheets need them).
 @MainActor
 final class SessionWindows {
@@ -211,15 +236,22 @@ public enum DocumentActions {
 
     // MARK: Save
 
-    private typealias Destination = Task<(url: URL, key: SaveDestination?), Never>
+    /// Where a save goes, and the file it may replace there: the one the window knows, or the one that was there when
+    /// the person chose the place. It is fixed when they ask, so whatever happens before its turn can't change it.
+    nonisolated private struct Destination: Sendable {
+        let url: URL
+        let file: FileRecord
+        var key: SaveDestination? { file.place }
+    }
 
-    /// `following` is the record of a file that Save may follow to where it was moved.
-    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false, following record: FileRecord? = nil) -> Destination {
+    /// `record` is what File ▸ Save knows about its file, which it also follows to where it was moved.
+    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false, knowing record: FileRecord? = nil) -> Task<Destination, Never> {
         if let pending = sessionWrites[s.id], pending.url == url { return pending.destination }
         let bound = resolved || s.fileURL?.path == url.path
         return Task.detached(priority: .userInitiated) {
             let target = record?.moved(from: url) ?? (bound ? url : DocumentFile(url).url)
-            return (target, SaveDestination(target))
+            let found = FileRecord(target)
+            return Destination(url: target, file: record?.moved(to: found.place) ?? found)
         }
     }
 
@@ -240,47 +272,156 @@ public enum DocumentActions {
         let id: UUID
         let url: URL
         let format: SaveFormat
-        let destination: Destination
-        let finish: () async -> Void
+        let destination: Task<Destination, Never>
     }
     /// The last save each session asked for.
     private static var sessionWrites: [UUID: PendingSave] = [:]
 
+    /// A file that a finished write left, and the session it wrote.
+    struct LeftFile {
+        let session: UUID
+        let record: FileRecord
+    }
+
     private struct PendingWrite {
+        let order: Int
+        let session: EditorSession
+        /// What the question about it says.
+        let message: String, detail: String
+        /// The servers its files are on. Nil stands for the local disks.
+        let servers: Set<String?>
+        /// It waits for an answer of its own, so another question would only be in the way.
+        let isAsking: () -> Bool
+        /// Lets go of the write at once. The file stays as it was, or is the complete new one.
+        let stop: () -> Void
         let destinations: Task<[SaveDestination?], Never>
-        let finish: () async -> Void
+        let finish: () async -> [LeftFile]
     }
     /// Every save and export that hasn't finished, whichever window or command asked for it.
     private static var writes: [UUID: PendingWrite] = [:]
-    static var hasPendingWrites: Bool { !writes.isEmpty }
+    private static var writeCount = 0
+    /// The writes that show a question about their own file.
+    private static var asking: Set<UUID> = []
+
+    /// Marks that a write asks about its own file, and makes room for that on its window.
+    private static func beginAsking(_ id: UUID) {
+        asking.insert(id)
+        withdrawQuestion(id)
+    }
+    /// Whether documents of `app` still write, also ones whose window is closed.
+    static func hasPendingWrites(in app: AppModel) -> Bool { writes.values.contains { $0.session.app === app } }
 
     static func waitForWrites() async {
-        while let pending = writes.values.first { await pending.finish() }
+        while let pending = writes.values.first { _ = await pending.finish() }
+    }
+
+    /// Waits for every write of `app` in turn. After half a second it asks, because a server that stopped responding can hold
+    /// one for good. False means the person cancelled what waits for it.
+    static func finishWrites(in app: AppModel) async -> Bool {
+        while let next = writes.filter({ $0.value.session.app === app }).min(by: { $0.value.order < $1.value.order }) {
+            guard await finishWrite(next.key) else { return false }
+        }
+        return true
+    }
+
+    private static func finishWrite(_ id: UUID) async -> Bool {
+        await sharedWait(id) {
+            while let write = writes[id] {
+                switch await offerToStop(id, write.message, write.detail, in: write.session, waits: write.isAsking, end: { _ = await write.finish() }) {
+                case .alertFirstButtonReturn: return false
+                case .alertSecondButtonReturn:
+                    write.stop()
+                    _ = await write.finish()
+                // It ended, or it has a question of its own and gets this one again after that.
+                default: break
+                }
+            }
+            return true
+        }
     }
 
     /// Runs `write` once the earlier writes to any of its destinations have ended, whether or not they succeeded, then
-    /// `settle` with what it returned. Two windows may name the same file, and Save As can change one window's target,
-    /// so a session's save also follows its `previous` one. The order is fixed here, before the main actor yields.
-    private static func inOrder<Value: Sendable>(_ id: UUID = UUID(), to destinations: Task<[SaveDestination?], Never>,
-                                                 after previous: UUID? = nil, write: @escaping () async -> Value,
-                                                 settle: @escaping (Value) -> Void) -> Task<Value, Never> {
-        let predecessors = writes
-        let task = Task {
+    /// `settle` with what it returned. `write` gets the files that those earlier writes left, the latest last. Two windows
+    /// may name the same file, and Save As can change one window's target, so a session's save also follows its `previous`
+    /// one. The order is fixed here, before the main actor yields. `claim` stops it, and `stopped` is its value then:
+    /// neither the queue nor anyone who waits depends on the worker.
+    ///
+    /// `replaced` tells the windows about each file that took its place, so what counts as saved follows the disk and not
+    /// how the write ended.
+    static func inOrder<Value: Sendable>(_ id: UUID = UUID(), for s: EditorSession, _ claim: WriteClaim, _ files: [URL], isExport: Bool,
+                                         on servers: Set<String?>? = nil, to destinations: Task<[SaveDestination?], Never>,
+                                         after previous: UUID? = nil, stopped: Value, write: @escaping ([LeftFile]) async -> Value,
+                                         replaced: @escaping (WriteClaim.Change, _ isLate: Bool) -> Void,
+                                         settle: @escaping (Value, [LeftFile]) -> Void) -> Task<Value, Never> {
+        // A server that doesn't answer can't tell where a file is, but no file there is on another volume.
+        let servers = servers ?? Set(files.map { SaveDestination.server(of: $0) })
+        let predecessors = writes.filter { $0.key == previous || !servers.isDisjoint(with: $0.value.servers) }
+            .sorted { $0.value.order < $1.value.order }
+        let work = Task { () -> Value in
             let mine = await destinations.value
+            var left: [LeftFile] = []
             for (prior, pending) in predecessors {
                 let theirs = await pending.destinations.value
                 // If a provider cannot identify its volume, conservatively preserve submission order.
                 if prior == previous || mine.contains(nil) || theirs.contains(nil) || !Set(mine).isDisjoint(with: theirs) {
-                    await pending.finish()
+                    left += await pending.finish()
                 }
             }
-            let value = await write()
-            writes[id] = nil
-            settle(value)
-            return value
+            return claim.isStopped ? stopped : await write(left)
         }
-        writes[id] = PendingWrite(destinations: destinations, finish: { _ = await task.value })
-        return task
+        let (value, stopWork) = stoppable(work, stopped: stopped)
+        // Looking up a place on a server can get stuck as well, and later writes there compare theirs with it.
+        let (places, stopLookup) = stoppable(destinations, stopped: [])
+        let task = Task { () -> (value: Value, left: [LeftFile]) in
+            let value = await value.value
+            writes[id] = nil
+            // `settle` can have an error to show on the same window.
+            withdrawQuestion(id)
+            let left = claim.takeChanges().map { change in
+                replaced(change, false)
+                return LeftFile(session: s.id, record: change.written)
+            }
+            if let doubtful = claim.doubtful {
+                for window in s.app.owners(of: doubtful.url, file: doubtful.file, or: s) { window.markNeverSaved() }
+            }
+            settle(value, left)
+            return (value, left)
+        }
+        // A worker that was stopped in the middle of a replacement can still complete it. Others can have written there since.
+        Task {
+            _ = await work.value
+            _ = await task.value
+            for change in claim.takeChanges() {
+                if await Task.detached(operation: { change.written.isStill(at: change.url) }).value { replaced(change, true) }
+            }
+        }
+        writeCount += 1
+        writes[id] = PendingWrite(
+            order: writeCount, session: s,
+            message: (files.count == 1 ? "“\(files[0].lastPathComponent)” is" : "\(files.count) files are")
+                + " still being \(isExport ? "exported" : "saved").",
+            detail: "You can wait until it finishes. If you stop it, "
+                + (files.count > 1 ? "files that aren't finished stay as they were."
+                    : isExport ? "the file stays as it was." : "the file stays as it was and your changes stay unsaved."),
+            servers: servers, isAsking: { asking.contains(id) },
+            stop: {
+                claim.stop()
+                stopWork()
+                stopLookup()
+            },
+            destinations: places, finish: { await task.value.left })
+        return Task { await task.value.value }
+    }
+
+    /// `work`, or `stopped` as soon as `stop` is called.
+    private static func stoppable<Value: Sendable>(_ work: Task<Value, Never>, stopped: Value) -> (value: Task<Value, Never>, stop: () -> Void) {
+        let (values, value) = AsyncStream<Value>.makeStream()
+        Task { value.yield(await work.value) }
+        let first = Task {
+            var values = values.makeAsyncIterator()
+            return await values.next() ?? stopped
+        }
+        return (first, { value.yield(stopped) })
     }
 
     /// File ▸ Save. Documents from flat formats (or never saved) go through Save As.
@@ -313,7 +454,7 @@ public enum DocumentActions {
             completion?(false)
             return
         }
-        let bound = destination(for: s, url: url, resolved: true, following: inPlace ? s.fileRecord : nil)
+        let bound = destination(for: s, url: url, resolved: true, knowing: inPlace ? s.fileRecord : nil)
         var snapshot = SaveSnapshot(s)
         let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
         func submit() {
@@ -366,15 +507,16 @@ public enum DocumentActions {
     }
 
     /// Writes the committed document in the background, then marks the session saved.
-    static func write(_ s: EditorSession, to url: URL, format: SaveFormat,
+    static func write(_ s: EditorSession, to url: URL, format: SaveFormat, inPlace: Bool = false,
                       writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
                       completion: ((Bool) -> Void)?) {
-        enqueueWrite(s, snapshot: SaveSnapshot(s), to: url, format: format, destination: destination(for: s, url: url),
+        enqueueWrite(s, snapshot: SaveSnapshot(s), to: url, format: format, inPlace: inPlace,
+                     destination: destination(for: s, url: url, knowing: inPlace ? s.fileRecord : nil),
                      writer: writer, completion: completion)
     }
 
     private static func enqueueWrite(_ s: EditorSession, snapshot: SaveSnapshot, to url: URL, format: SaveFormat,
-                                     inPlace: Bool = false, destination: Destination,
+                                     inPlace: Bool = false, destination: Task<Destination, Never>,
                                      writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
                                      completion: ((Bool) -> Void)?) {
         let doc = snapshot.document, entry = snapshot.entry
@@ -382,43 +524,56 @@ public enum DocumentActions {
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let task = inOrder(id, to: Task { [await destination.value.key] }, after: sessionWrites[s.id]?.id, write: { () async -> SaveOutcome in
-            let (target, key) = await destination.value
-            // Ask in this save's turn, when what the earlier writes left is there to compare.
-            if inPlace, let difference = await difference(for: s, at: target, key, requested: url) {
-                switch await FileChangeWarning.ask(s, about: target, difference) {
+        let claim = WriteClaim()
+        _ = inOrder(id, for: s, claim, [url], isExport: false, to: Task { [await destination.value.key] },
+                           after: sessionWrites[s.id]?.id, stopped: SaveOutcome.cancelled, write: { left -> SaveOutcome in
+            let place = await destination.value, target = place.url
+            // The window knows what its own earlier writes left. Save As replaces whatever is there by its turn.
+            claim.allow(left.last { $0.record.place == place.key && (!inPlace || $0.session == s.id) }?.record ?? place.file, at: target)
+            while !claim.isStopped {
+                switch await approve(target, for: s, claim, id, isSave: true, inPlace: inPlace) {
                 case .replace: break
                 case .saveAs: return .elsewhere
                 case .cancel: return .cancelled
                 }
+                let outcome = await Task.detached(priority: .userInitiated) { () -> SaveOutcome in
+                    do {
+                        if let key = place.key, SaveDestination(target) != key {
+                            throw IOError.writeFailed("the destination folder changed. Choose a new location with Save As.")
+                        }
+                        try DocumentIO.withFixedDestinations([target]) {
+                            try DocumentIO.$replacementPolicy.withValue(claim) {
+                                if let writer { try writer(doc, format, target) }
+                                else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
+                            }
+                        }
+                        return .written
+                    } catch { return .failed(error) }
+                }.value
+                if case .failed(IOError.destinationChanged) = outcome { continue }
+                return outcome
             }
-            return await Task.detached(priority: .userInitiated) { () -> SaveOutcome in
-                do {
-                    if let key, SaveDestination(target) != key {
-                        throw IOError.writeFailed("the destination folder changed. Choose a new location with Save As.")
-                    }
-                    try DocumentIO.withFixedDestinations([target]) {
-                        if let writer { try writer(doc, format, target) }
-                        else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
-                    }
-                    return .saved(target, FileRecord(target))
-                } catch { return .failed(error) }
-            }.value
-        }, settle: { outcome in
+            return .cancelled
+        }, replaced: { change, isLate in
+            // A file belongs to one window. The person chose to replace it here, and nothing in the others is lost.
+            for other in s.app.owners(of: change.url, file: change.replaced) where other !== s { other.loseFile() }
+            // By then the window can have a file somewhere else.
+            guard !isLate || s.fileURL == nil || s.app.owners(of: change.url, file: change.replaced).contains(where: { $0 === s }) else { return }
+            s.markSaved(to: change.url, record: change.written.rememberingContents(at: change.url), at: entry, pixelAspectRatio: doc.pixelAspectRatio)
+            RecentDocuments.shared.add(change.url)
+        }, settle: { outcome, left in
             if sessionWrites[s.id]?.id == id { sessionWrites[s.id] = nil }
             s.isSaving = sessionWrites[s.id] != nil
-            switch outcome {
-            case .saved(let target, let record):
-                // A file belongs to one window. The person chose to replace it here, and nothing in the others is lost.
-                for other in s.app.otherOwners(of: target, at: record.place, than: s) { other.loseFile() }
-                s.markSaved(to: target, record: record, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
-                RecentDocuments.shared.add(target)
+            guard left.isEmpty else {
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
+                return
+            }
+            switch outcome {
             case .elsewhere:
                 s.showMessage("“\(url.lastPathComponent)” wasn't saved")
                 saveAs(s, format: format, completion: completion)
-            case .cancelled:
+            case .written, .cancelled:
                 s.showMessage("“\(url.lastPathComponent)” wasn't saved")
                 completion?(false)
             case .failed(let error):
@@ -427,23 +582,49 @@ public enum DocumentActions {
                 completion?(false)
             }
         })
-        sessionWrites[s.id] = PendingSave(id: id, url: url, format: format, destination: destination, finish: { _ = await task.value })
+        sessionWrites[s.id] = PendingSave(id: id, url: url, format: format, destination: destination)
+        // Save, chosen when closing, needs the same way out as a save that was already running.
+        if let attempt = closeRequests[s.id]?.attempt {
+            Task { if await !finishWrite(id) { settleClose(s, attempt, false) } }
+        }
     }
 
     private enum SaveOutcome: Sendable {
-        case saved(URL, FileRecord), failed(any Error)
+        case written, failed(any Error)
         /// The person chose Save As or Cancel when asked about the file.
         case elsewhere, cancelled
     }
 
-    /// What Save has to ask about before it writes to `target`, if anything.
-    private static func difference(for s: EditorSession, at target: URL, _ place: SaveDestination?,
-                                   requested url: URL) async -> FileRecord.Difference? {
-        // Another window can take the file while this save waits for its turn.
-        guard s.app.otherOwners(of: target, at: place, than: s).isEmpty else { return .changed }
-        // A name that a Save As panel gave, and that never became this window's file, was approved there.
-        guard let record = s.fileRecord, let file = s.fileURL?.path, file == url.path || file == target.path else { return nil }
-        return await Task.detached(priority: .userInitiated) { record.difference(at: target) }.value
+    /// Lets `claim` replace what is at `url` now, and asks first when that isn't what it was meant to replace. Only File ▸
+    /// Save, `inPlace`, also asks about a file that another window took over: a panel asked before the others.
+    private static func approve(_ url: URL, for s: EditorSession, _ claim: WriteClaim, _ id: UUID, isSave: Bool,
+                                inPlace: Bool = false) async -> FileChangeWarning.Choice {
+        guard let expected = claim.expected(at: url) else { return .cancel }
+        let current = await prepare(url, for: s)
+        let isTaken = inPlace && s.app.owners(of: url, file: current).contains { $0 !== s }
+        guard let difference = isTaken ? .changed : await expected.difference(at: url) else {
+            claim.allow(expected.updated(to: current), at: url)
+            return .replace
+        }
+        guard !claim.isStopped else { return .cancel }
+        beginAsking(id)
+        defer { asking.remove(id) }
+        let choice = await FileChangeWarning.ask(s, about: url, difference, isSave: isSave)
+        if choice == .replace { claim.allow(current, at: url) }
+        return choice
+    }
+
+    /// Records what is at `url` before `s` replaces it. A window whose file was moved away from there gets the new name
+    /// first, because what is written under the old one is another file.
+    private static func prepare(_ url: URL, for s: EditorSession) async -> FileRecord {
+        let file = await Task.detached(priority: .userInitiated) { FileRecord(url) }.value
+        for owner in s.app.owners(of: url, file: file) {
+            guard let record = owner.fileRecord, let old = owner.fileURL else { continue }
+            let isOther = owner !== s
+            let found = await Task.detached(priority: .userInitiated) { record.moved(from: old, evenIfReplaced: isOther).map { ($0, SaveDestination($0)) } }.value
+            if let (new, place) = found, owner.fileURL == old { owner.setFile(new, record: owner.fileRecord?.moved(to: place)) }
+        }
+        return file
     }
 
     nonisolated private static func writeSnapshot(_ doc: Document, _ format: SaveFormat, _ url: URL,
@@ -496,6 +677,7 @@ public enum DocumentActions {
             Task {
                 switch await export.value {
                 case .success: s.showMessage("Exported “\(url.lastPathComponent)”")
+                case .failure(is WriteCancelled): s.showMessage("“\(url.lastPathComponent)” wasn't exported")
                 case .failure(let error):
                     s.showMessage("Couldn't export “\(url.lastPathComponent)”")
                     ShellAlerts.show(error, title: "Couldn't export “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
@@ -509,24 +691,39 @@ public enum DocumentActions {
     /// person chooses the destination, before anything can yield the main actor.
     static func export<Value: Sendable>(from s: EditorSession, to urls: [URL], format: ExportFormat,
                                         _ write: @escaping @Sendable () throws -> Value) -> Task<Result<Value, any Error>, Never> {
-        let destinations = Task.detached(priority: .userInitiated) { urls.map(SaveDestination.init) }
-        let export = inOrder(to: destinations, write: { () async -> (result: Result<Value, any Error>, records: [FileRecord]) in
-            let result = await runExport(format: format, write)
-            // Only a layered file can be one that a window saves to.
-            guard format.isLayered, case .success = result else { return (result, []) }
-            return (result, await Task.detached(priority: .userInitiated) { urls.map(FileRecord.init) }.value)
-        }, settle: { export in
-            for (url, record) in zip(urls, export.records) {
-                if s.fileURL?.path == url.path { s.fileRecord = record }
-                // An export takes no file over, but what another window saved there is gone. Its next Save asks first.
-                for other in s.app.otherOwners(of: url, at: record.place, than: s) {
-                    other.markNeverSaved()
-                    other.showMessage("An export from another window replaced “\(url.lastPathComponent)”. Save this version to keep it.")
+        // The person agreed to replace what is there now.
+        let destinations = Task.detached(priority: .userInitiated) { urls.map(FileRecord.init) }
+        let claim = WriteClaim(), id = UUID()
+        return inOrder(id, for: s, claim, urls, isExport: true, to: Task { await destinations.value.map(\.place) },
+                       stopped: .failure(WriteCancelled()), write: { left -> Result<Value, any Error> in
+            for (url, file) in zip(urls, await destinations.value) {
+                claim.allow(left.last { $0.record.place == file.place }?.record ?? file, at: url)
+            }
+            while !claim.isStopped {
+                for url in urls {
+                    guard await approve(url, for: s, claim, id, isSave: false) == .replace else { return .failure(WriteCancelled()) }
+                }
+                let result = await runExport(format: format) { try DocumentIO.$replacementPolicy.withValue(claim, operation: write) }
+                if case .failure(IOError.destinationChanged) = result { continue }
+                return result
+            }
+            return .failure(WriteCancelled())
+        }, replaced: { change, _ in
+            // The file is a copy with choices of its own, so no state in the history is the one on disk until the next Save.
+            // An export takes no file over, but what another window saved there is gone. Its next Save asks first.
+            for owner in s.app.owners(of: change.url, file: change.replaced, or: s) {
+                owner.markNeverSaved()
+                if owner === s {
+                    s.fileRecord = s.canSaveInPlace ? change.written.rememberingContents(at: change.url) : change.written
+                } else {
+                    owner.showMessage("An export from another window replaced “\(change.url.lastPathComponent)”. Save this version to keep it.")
                 }
             }
-        })
-        return Task { await export.value.result }
+        }, settle: { _, _ in })
     }
+
+    /// The person stopped it, or was asked about a file that changed and kept that one.
+    struct WriteCancelled: Error {}
 
     // The software AV1 encoder waits on dispatch work. Keep its synchronous calls
     // off Swift's cooperative executor and limit AVIF writes to one at a time.
@@ -586,15 +783,24 @@ public enum DocumentActions {
 
     // MARK: Close
 
-    /// Sessions whose running edit Close or Quit is waiting for, so both share one question.
-    private static var editWaits: [UUID: Task<Bool, Never>] = [:]
+    /// What Close and Quit are waiting for, by the session of an edit or by the write, so both share one question.
+    private static var waits: [UUID: Task<Bool, Never>] = [:]
+
+    private static func sharedWait(_ id: UUID, _ body: @escaping () async -> Bool) async -> Bool {
+        if let wait = waits[id] { return await wait.value }
+        let wait = Task { await body() }
+        waits[id] = wait
+        defer { waits[id] = nil }
+        return await wait.value
+    }
 
     /// Waits for an edit that is still on a worker, so what follows sees its result. False means the person cancelled.
     static func finishRunningEdit(of s: EditorSession) async -> Bool {
-        if let wait = editWaits[s.id] { return await wait.value }
-        let wait = Task {
+        await sharedWait(s.id) {
             while let edit = s.runningEdit {
-                switch await answer(for: edit, in: s) {
+                switch await offerToStop(edit.id, "“\(edit.name)” is still running in “\(s.displayName)”.",
+                                         "The document closes or asks to save when it finishes. If you stop it, its result is left out.",
+                                         in: s, end: { await edit.task.value }) {
                 case .alertFirstButtonReturn: return false
                 case .alertSecondButtonReturn: if s.runningEdit?.id == edit.id { s.stopRunningEdit() }
                 default: break
@@ -602,71 +808,101 @@ public enum DocumentActions {
             }
             return true
         }
-        editWaits[s.id] = wait
-        defer { editWaits[s.id] = nil }
-        return await wait.value
     }
 
-    /// Returns when the edit ends. After half a second it asks, because a slow or unreachable file can hold the worker
-    /// for good, and the question goes away if the edit ends first.
-    private static func answer(for edit: RunningEdit, in s: EditorSession) async -> NSApplication.ModalResponse {
+    /// Takes back each question that is on screen, or about to be, as if the work had ended.
+    private static var withdrawals: [UUID: () -> Void] = [:]
+    private static func withdrawQuestion(_ id: UUID) { withdrawals.removeValue(forKey: id)?() }
+
+    /// Returns when the work ends. After half a second it asks whether to stop it, because a slow or unreachable file can
+    /// hold a worker for good, and the question goes away if the work ends first. It never holds the main thread, which the
+    /// work needs to report back. It is a sheet on the session's window, or gets a window of its own when that one is
+    /// closed or shows another sheet: the Export dialog stays there until its export ends. `waits` tells while the other
+    /// sheet belongs to the same work and has to be answered first.
+    private static func offerToStop(_ id: UUID, _ message: String, _ detail: String, in s: EditorSession, waits: @escaping () -> Bool = { false },
+                                    end: @escaping () async -> Void) async -> NSApplication.ModalResponse {
         let alert = NSAlert()
-        alert.messageText = "“\(edit.name)” is still running in “\(s.displayName)”."
-        alert.informativeText = "The document closes or asks to save when it finishes. If you stop it, its result is left out."
+        alert.messageText = message
+        alert.informativeText = detail
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Stop").hasDestructiveAction = true
         return await withCheckedContinuation { continuation in
             var isAnswered = false
-            func reply(_ response: NSApplication.ModalResponse) {
+            var standalone: StandaloneQuestion?
+            @MainActor func reply(_ response: NSApplication.ModalResponse) {
                 guard !isAnswered else { return }
                 isAnswered = true
+                withdrawals[id] = nil
+                standalone?.close()
+                standalone = nil
                 continuation.resume(returning: response)
             }
             let question = Task {
                 try await Task.sleep(for: .milliseconds(500))
-                // Only a sheet can go away by itself: an alert of its own would hold the main thread. Let another sheet go first.
-                while SessionWindows.shared.window(for: s).map({ $0.attachedSheet != nil }) ?? true {
+                while waits() {
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 try Task.checkCancellation()
-                guard s.runningEdit?.id == edit.id else { return reply(.OK) }
-                reply(await ShellAlerts.ask(alert, in: SessionWindows.shared.window(for: s)))
+                if let window = SessionWindows.shared.window(for: s), window.attachedSheet == nil {
+                    reply(await ShellAlerts.ask(alert, in: window))
+                } else {
+                    standalone = StandaloneQuestion(alert, reply: reply)
+                }
+            }
+            withdrawals[id] = {
+                question.cancel()
+                if let parent = alert.window.sheetParent {
+                    parent.endSheet(alert.window, returnCode: .OK)
+                    alert.window.orderOut(nil)
+                }
+                reply(.OK)
             }
             Task {
-                await edit.task.value
-                question.cancel()
-                if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .OK) }
-                reply(.OK)
+                await end()
+                if !isAnswered { withdrawQuestion(id) }
             }
         }
     }
 
     /// Everyone waiting to hear whether a session may close. Close and Quit can both ask while a save runs.
-    private static var closeReplies: [UUID: [(Bool) -> Void]] = [:]
+    private struct CloseRequest {
+        let attempt = UUID()
+        var replies: [(Bool) -> Void]
+    }
+    private static var closeRequests: [UUID: CloseRequest] = [:]
 
     /// Asks to save `s` if it has unsaved changes. `proceed(true)` means the window may close.
     /// A request made before an earlier one is settled shares its answer.
     static func confirmClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
-        closeReplies[s.id, default: []].append(proceed)
-        guard closeReplies[s.id]?.count == 1 else { return }
-        reviewClose(s, in: window) { ok in
-            closeReplies.removeValue(forKey: s.id)?.forEach { $0(ok) }
+        if closeRequests[s.id] != nil {
+            closeRequests[s.id]?.replies.append(proceed)
+            return
         }
+        let request = CloseRequest(replies: [proceed])
+        closeRequests[s.id] = request
+        reviewClose(s, in: window, request.attempt)
     }
 
-    private static func reviewClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
+    /// Answers the request, unless it was answered before. A save it started can end later than that.
+    private static func settleClose(_ s: EditorSession, _ attempt: UUID, _ ok: Bool) {
+        guard closeRequests[s.id]?.attempt == attempt else { return }
+        closeRequests.removeValue(forKey: s.id)?.replies.forEach { $0(ok) }
+    }
+
+    private static func reviewClose(_ s: EditorSession, in window: NSWindow, _ attempt: UUID) {
+        guard closeRequests[s.id]?.attempt == attempt else { return }
+        func proceed(_ ok: Bool) { settleClose(s, attempt, ok) }
         s.endPendingToolEdits()
         if s.runningEdit != nil {
             Task {
-                if await finishRunningEdit(of: s) { reviewClose(s, in: window, proceed: proceed) } else { proceed(false) }
+                if await finishRunningEdit(of: s) { reviewClose(s, in: window, attempt) } else { proceed(false) }
             }
             return
         }
         // A running save decides what is left to ask about: it can cover every edit, or fail.
         if let pending = sessionWrites[s.id] {
             Task {
-                await pending.finish()
-                reviewClose(s, in: window, proceed: proceed)
+                if await finishWrite(pending.id) { reviewClose(s, in: window, attempt) } else { proceed(false) }
             }
             return
         }
@@ -686,11 +922,10 @@ public enum DocumentActions {
             switch response {
             case .alertFirstButtonReturn:
                 save(s) { ok in
-                    guard ok else { proceed(false); return }
-                    reviewClose(s, in: window, proceed: proceed)
+                    if ok { reviewClose(s, in: window, attempt) } else { proceed(false) }
                 }
             // The answer covers the document as it was when the question came up.
-            case .alertThirdButtonReturn: if s.editState == asked { proceed(true) } else { reviewClose(s, in: window, proceed: proceed) }
+            case .alertThirdButtonReturn: if s.editState == asked { proceed(true) } else { reviewClose(s, in: window, attempt) }
             default: proceed(false)
             }
         }

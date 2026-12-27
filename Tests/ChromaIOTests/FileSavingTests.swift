@@ -286,6 +286,66 @@ import Testing
         }
     }
 
+    /// Allows only a file with the contents `expected`, or a free name.
+    private final class Policy: ReplacementPolicy {
+        let expected: Data?
+        let afterCheck: @Sendable () -> Void
+        let replaced = Mutex([ino_t]())
+
+        init(expecting expected: String?, afterCheck: @escaping @Sendable () -> Void = {}) {
+            self.expected = expected.map { Data($0.utf8) }
+            self.afterCheck = afterCheck
+        }
+
+        func replacement(at destination: URL) -> Replacement? {
+            defer { afterCheck() }
+            guard (try? Data(contentsOf: destination)) == expected else { return nil }
+            return expected == nil ? .takesFreeName : .replacesFile
+        }
+
+        func didReplace(_ destination: URL, with file: stat) { replaced.withLock { $0.append(file.st_ino) } }
+    }
+
+    /// Whether "new" was saved at `url`. Whatever happens, the folder has nothing else in it afterwards.
+    private func isSaved(to url: URL, _ policy: Policy) throws -> Bool {
+        defer { #expect((try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path))?.allSatisfy { $0 == "art.chroma" } == true) }
+        do {
+            try DocumentIO.$replacementPolicy.withValue(policy) {
+                try DocumentIO.withFixedDestinations([url]) {
+                    try FileIO.atomically(to: url) { try $0.write(contentsOf: Data("new".utf8)) }
+                }
+            }
+            var info = stat()
+            #expect(lstat(url.path, &info) == 0 && policy.replaced.withLock { $0 } == [info.st_ino])
+            #expect(try Data(contentsOf: url) == Data("new".utf8))
+            return true
+        } catch IOError.destinationChanged(let changed) {
+            #expect(changed == url && policy.replaced.withLock { $0.isEmpty })
+            return false
+        }
+    }
+
+    @Test(arguments: [nil, "old"], [nil, "old", "theirs"])
+    func onlyTheExpectedFileIsReplaced(expected: String?, found: String?) throws {
+        try withIOTestDirectory { dir in
+            let url = dir.resolvingSymlinksInPath().appending(path: "art.chroma")
+            try found.map { try Data($0.utf8).write(to: url) }
+            #expect(try isSaved(to: url, Policy(expecting: expected)) == (found == expected))
+            #expect((try? Data(contentsOf: url)) == (found == expected ? "new" : found).map { Data($0.utf8) })
+        }
+    }
+
+    /// The volume itself refuses a name that was still free a moment before.
+    @Test func aFileThatAppearsAfterTheCheckSurvives() throws {
+        try withIOTestDirectory { dir in
+            let url = dir.resolvingSymlinksInPath().appending(path: "art.chroma"), theirs = Data("theirs".utf8)
+            let policy = Policy(expecting: nil, afterCheck: { try? theirs.write(to: url) })
+            let isReplaced = try isSaved(to: url, policy)
+            #expect(!isReplaced)
+            #expect(try Data(contentsOf: url) == theirs)
+        }
+    }
+
     @Test func aTIFFBatchSchedulesOneCleanupPerOutputFolder() throws {
         try withIOTestDirectory { dir in
             let first = dir.resolvingSymlinksInPath(), second = first.appending(path: "Other")

@@ -18,26 +18,14 @@ import Testing
     }
 
     /// A Place whose worker waits for `gate`, as one that reads a slow disk does.
-    private func place(in session: EditorSession, after gate: DispatchSemaphore, fails: Bool = false) {
+    @discardableResult
+    private func place(in session: EditorSession, after gate: DispatchSemaphore, fails: Bool = false) -> Task<Void, Never>? {
         session.runImageTransfer("Place") { document in
             gate.wait()
             if fails { throw IOError.corrupt("the picture is damaged") }
             var result = document
             result.insert(Layer.pixels("Placed", buffer: PixelBuffer(width: 2, height: 2, fill: .black), format: .rgba8), above: nil)
             return (result, nil)
-        }
-    }
-
-    @MainActor private final class Quit {
-        var replies: [Bool] = []
-        var reviewed: [[UUID]] = []
-
-        /// Asks to quit, and answers a review with Cancel.
-        func ask(_ sessions: [EditorSession], _ delegate: ChromaAppDelegate = ChromaAppDelegate()) -> NSApplication.TerminateReply {
-            delegate.terminationDecision(sessions: { sessions }, review: { dirty, _ in
-                self.reviewed.append(dirty.map(\.id))
-                return .terminateCancel
-            }, reply: { self.replies.append($0) })
         }
     }
 
@@ -59,8 +47,8 @@ import Testing
         case .convertMode: session.convertMode(to: .rgb, depth: .thirtyTwo)
         }
         try #require(session.isConvertingMode && !session.isDirty)
-        let quit = Quit()
-        #expect(quit.ask([session]) == .terminateLater)
+        let quit = QuitRequest()
+        #expect(quit.ask(session.app) == .terminateLater)
         #expect(await eventually { !quit.replies.isEmpty })
         #expect(quit.reviewed == [[session.id]] && quit.replies == [false])
         #expect(session.isDirty && session.history.currentIndex == 1)
@@ -73,8 +61,8 @@ import Testing
         defer { board.releaseGlobally() }
         session.copyInks(merged: false, cut: true, to: board)
         try #require(session.isConvertingMode)
-        let quit = Quit()
-        #expect(quit.ask([session]) == .terminateLater)
+        let quit = QuitRequest()
+        #expect(quit.ask(session.app) == .terminateLater)
         #expect(await eventually { !quit.replies.isEmpty })
         #expect(quit.reviewed == [[session.id]] && quit.replies == [false])
         #expect(board.data(forType: EditorSession.inkClipboardType) != nil)
@@ -127,10 +115,10 @@ import Testing
     func aStuckEditCanBeStopped(quits: Bool) async throws {
         let session = session(), window = DocumentWindow(session), gate = DispatchSemaphore(value: 0)
         defer { gate.signal(); window.close() }
-        place(in: session, after: gate)
-        let quit = Quit(), delegate = ChromaAppDelegate()
+        let stopped = place(in: session, after: gate)
+        let quit = QuitRequest()
         func ask() {
-            if quits { #expect(quit.ask([session], delegate) == .terminateLater) } else { window.window.performClose(nil) }
+            if quits { #expect(quit.ask(session.app) == .terminateLater) } else { window.window.performClose(nil) }
         }
         ask()
         try #require(await eventually { window.question != nil })
@@ -154,56 +142,25 @@ import Testing
         defer { next.signal() }
         place(in: session, after: next)
         gate.signal()
-        try await Task.sleep(for: .milliseconds(200))
+        await stopped?.value
         #expect(session.isConvertingMode && session.history.currentIndex == 0)
         next.signal()
         #expect(await eventually { session.history.currentIndex == 1 })
         #expect(session.document.layers.count == 2)
     }
 
-    /// Without a window there is nowhere to ask, and the main thread stays free for the edit to arrive.
-    @Test func quitWaitsForAnEditWithoutAWindow() async throws {
-        let session = session(), gate = DispatchSemaphore(value: 0)
-        defer { gate.signal() }
-        place(in: session, after: gate)
-        let quit = Quit()
-        #expect(quit.ask([session]) == .terminateLater)
-        try await Task.sleep(for: .milliseconds(900))
-        #expect(NSApp?.modalWindow == nil && quit.replies.isEmpty)
-        gate.signal()
-        #expect(await eventually { !quit.replies.isEmpty })
-        #expect(quit.reviewed == [[session.id]] && quit.replies == [false])
-    }
-
-    @Test func theQuestionWaitsForAnotherSheet() async throws {
-        let session = session(), window = DocumentWindow(session), gate = DispatchSemaphore(value: 0)
-        defer { gate.signal(); window.close() }
-        let other = NSWindow(contentRect: .init(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
-        other.isReleasedWhenClosed = false
-        window.window.beginSheet(other, completionHandler: { _ in })
-        place(in: session, after: gate)
-        let quit = Quit()
-        #expect(quit.ask([session]) == .terminateLater)
-        try await Task.sleep(for: .milliseconds(900))
-        #expect(window.window.sheets == [other])
-        window.window.endSheet(other)
-        #expect(await eventually { window.question?.contains("Place") == true })
-        window.answer(.alertSecondButtonReturn)
-        #expect(await eventually { quit.replies == [true] })
-    }
-
     @Test func closeAndQuitShareOneQuestion() async throws {
         let session = session(), window = DocumentWindow(session), gate = DispatchSemaphore(value: 0)
         defer { gate.signal(); window.close() }
         place(in: session, after: gate)
-        let quit = Quit()
-        window.window.performClose(nil)
-        #expect(quit.ask([session]) == .terminateLater)
+        let quit = QuitRequest()
+        var closing: [Bool] = []
+        DocumentActions.confirmClose(session, in: window.window) { closing.append($0) }
+        #expect(quit.ask(session.app) == .terminateLater)
         try #require(await eventually { window.question != nil })
         window.answer(.alertFirstButtonReturn)
-        #expect(await eventually { quit.replies == [false] })
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(window.question == nil && window.closes == 0 && session.isConvertingMode)
+        #expect(await eventually { quit.replies == [false] && closing == [false] })
+        #expect(window.question == nil && session.isConvertingMode)
     }
 
     @Test func theQuestionGoesAwayWhenTheEditFinishes() async throws {

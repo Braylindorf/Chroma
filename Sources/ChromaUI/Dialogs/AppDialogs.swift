@@ -195,6 +195,8 @@ struct ExportDialog: View {
                 case .success:
                     session.showMessage("Exported “\(url.lastPathComponent)”")
                     close()
+                case .failure(is DocumentActions.WriteCancelled):
+                    session.showMessage("“\(url.lastPathComponent)” wasn't exported")
                 case .failure(let failure):
                     session.showMessage("Couldn't export “\(url.lastPathComponent)”")
                     error = failure.localizedDescription

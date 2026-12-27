@@ -183,6 +183,7 @@ enum SliceExport {
                 switch await export.value {
                 case .success(let urls):
                     s.showMessage("Exported \(urls.count) \(item) to “\(folder.lastPathComponent)”")
+                case .failure(is DocumentActions.WriteCancelled): s.showMessage("Not every \(batch.singular) was exported")
                 case .failure(let error):
                     let title = "Couldn't export the \(batch.plural)"
                     s.showMessage(title)

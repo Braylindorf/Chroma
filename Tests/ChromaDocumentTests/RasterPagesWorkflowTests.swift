@@ -151,7 +151,8 @@ import UniformTypeIdentifiers
 
     @Test func standalonePresentWithoutKeyWindowStaysAliveAndUnblocksQueue() async throws {
         _ = NSApplication.shared
-        NSApp.windows.forEach { $0.orderOut(nil) }
+        // Hiding the windows would also hide the questions that tests in other suites wait for.
+        try #require(await eventually { NSApp.keyWindow == nil })
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = try writeTIFF(in: folder, name: "standalone-first")

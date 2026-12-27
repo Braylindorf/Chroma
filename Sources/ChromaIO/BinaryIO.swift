@@ -114,6 +114,22 @@ extension DocumentIO {
     }
 }
 
+/// Decides whether a finished file may take its place. Called on the writing thread.
+package protocol ReplacementPolicy: Sendable {
+    /// What the new file may do at `destination`, asked once, right before it is put there. Nil refuses.
+    func replacement(at destination: URL) -> Replacement?
+    /// `file` describes the new file in its place.
+    func didReplace(_ destination: URL, with file: stat)
+}
+
+package enum Replacement: Sendable { case replacesFile, takesFreeName }
+
+extension DocumentIO {
+    /// Holds each file that a write finishes to what the policy allows. A refusal throws `IOError.destinationChanged`
+    /// and leaves what is at the destination as it is.
+    @TaskLocal package static var replacementPolicy: (any ReplacementPolicy)?
+}
+
 enum FileIO {
     @TaskLocal fileprivate static var fixedDestinations = false
 
@@ -250,16 +266,36 @@ enum FileIO {
             try file.synchronize()
             try file.close()
             try keepMetadata(of: destination, on: temporary)
-            // Both paths are on the same volume. rename replaces an existing file atomically.
-            guard rename(temporary.path, destination.path) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
+            try replace(destination, with: temporary)
             scheduleCleanup(directory)
         } catch let error as IOError {
             throw error
         } catch {
             throw IOError.writeFailed(error.localizedDescription)
         }
+    }
+
+    /// Moves `temporary` to `destination`, on the same volume. rename replaces an existing file atomically. What another
+    /// program writes there between the check and the rename is lost.
+    private static func replace(_ destination: URL, with temporary: URL) throws {
+        func systemError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var file = stat(), placed = stat()
+        guard lstat(temporary.path, &file) == 0 else { throw systemError() }
+        let policy = DocumentIO.replacementPolicy
+        switch policy.map({ $0.replacement(at: destination) }) ?? .replacesFile {
+        case nil: throw IOError.destinationChanged(destination)
+        case .takesFreeName:
+            if renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) == 0 { break }
+            if errno == EEXIST { throw IOError.destinationChanged(destination) }
+            // Some volumes can't refuse a taken name.
+            guard errno == ENOTSUP || errno == EINVAL else { throw systemError() }
+            fallthrough
+        case .replacesFile:
+            guard rename(temporary.path, destination.path) == 0 else { throw systemError() }
+        }
+        // The rename changed only the file's change time.
+        if lstat(destination.path, &placed) == 0, placed.st_ino == file.st_ino { file.st_ctimespec = placed.st_ctimespec }
+        policy?.didReplace(destination, with: file)
     }
 
     /// Private, seekable scratch storage with deterministic cleanup on cancellation or failure.

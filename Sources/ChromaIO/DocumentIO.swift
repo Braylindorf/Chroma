@@ -9,6 +9,8 @@ public enum IOError: LocalizedError, CustomStringConvertible {
     case writeFailed(String)
     /// A valid picture needs more than the largest raster Chroma handles.
     case tooLarge
+    /// What was to be replaced here isn't what the person agreed to replace anymore.
+    case destinationChanged(URL)
     public var errorDescription: String? { description }
 
     public var description: String {
@@ -17,6 +19,7 @@ public enum IOError: LocalizedError, CustomStringConvertible {
         case .corrupt(let why): "The file is damaged: \(why)"
         case .writeFailed(let why): "Couldn't save: \(why)"
         case .tooLarge: "The image is too large. Chroma can use up to 1 GB of memory for each image or layer it reads or writes."
+        case .destinationChanged(let url): "Couldn't save: “\(url.lastPathComponent)” changed while it was being saved."
         }
     }
 }
