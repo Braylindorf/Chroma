@@ -328,6 +328,18 @@ import Testing
         #expect(try !open("curv", full + Data([0, 0, 0, 1])).canSave)
     }
 
+    @Test func legacyLabIdentityCurves() throws {
+        let straight = Data([0, 2, 0, 0, 0, 0, 0, 255, 0, 255])
+        let body = Data([0, 0, 1, 0, 15]) + straight + straight + straight + straight
+        for depth: UInt16 in [8, 16] {
+            let input = try open("curv", body, mode: 9, depth: depth)
+            #expect(input.adjustment == .curves(CurvesParams()))
+            #expect(input.canSave)
+        }
+        let full = Data([0, 0, 1, 0, 0, 0, 2]) + straight + Data(count: 3)
+        try checkWrite(.curves(.init()), "curv", full, mode: .lab)
+    }
+
     @Test func legacyGrayCurves() throws {
         let header = Data([0, 0, 1, 0, 15])
         let straight = Data([0, 2, 0, 0, 0, 0, 0, 255, 0, 255])

@@ -73,8 +73,7 @@ enum PSDAdjustments {
             }
             if legacy {
                 guard data.remaining == 0 else { return nil }
-                let sharedGray = context.mode == .grayscale && records.dropFirst().allSatisfy { $0 == CurvePoint.identity }
-                if context.mode != .rgb && !sharedGray { onLoss() }
+                if fileChannels(records, mode: context.mode, identity: CurvePoint.identity) == nil { onLoss() }
             } else {
                 if data.remaining >= 10 {
                     // The optional indexed copy must agree with the bitmap and point lists.
