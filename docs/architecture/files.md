@@ -319,6 +319,10 @@ check the destination color mode. Levels writes zeros for reserved sets 28 and 2
 on import. A 292-byte Lab Levels block with identity placeholders in both reserved sets can carry
 Chroma RGB edits. Import retains those values and protects the source with Save As.
 
+The declared lengths of Exposure (16 bytes), Color Balance (20 bytes), Vibrance, Black & White and
+modern Brightness/Contrast include the padding to a multiple of four bytes. The reader also accepts
+the unpadded forms.
+
 Version 1 Curves uses a 32-bit bitmap and four-byte payload
 alignment. An empty bitmap represents identity, with or without an empty indexed copy. The short
 16-bit mask is accepted only with all four complete RGB point lists. A shared curve in this layout

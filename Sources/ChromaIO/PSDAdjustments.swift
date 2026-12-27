@@ -220,6 +220,13 @@ enum PSDAdjustments {
         PSDDescriptor(type: "null", entries: [("Clr ", .object(rgbDescriptor(color)))]).versionedBytes()
     }
 
+    /// Adjustment descriptors include their four-byte alignment in the declared payload.
+    private static func descriptorBlock(_ key: String, _ descriptor: PSDDescriptor) -> (String, Data) {
+        var body = descriptor.versionedBytes()
+        body.append(Data(count: (4 - body.count % 4) % 4))
+        return (key, body)
+    }
+
     static func write(_ adjustment: Adjustment, mode: ColorMode = .rgb) throws -> [(String, Data)] {
         var body = Data()
         let key: String
@@ -235,9 +242,7 @@ enum PSDAdjustments {
                 ("Cntr", .number(Double(integer(p.contrast)))), ("means", .number(127)),
                 ("Lab ", .boolean(false)), ("useLegacy", .boolean(false)), ("Auto", .boolean(false))
             ])
-            var modern = descriptor.versionedBytes()
-            modern.append(Data(count: (4 - modern.count % 4) % 4))
-            return [("brit", body), ("CgEd", modern)]
+            return [("brit", body), descriptorBlock("CgEd", descriptor)]
         case .levels(let p):
             key = "levl"
             body.appendBE(UInt16(2))
@@ -278,10 +283,11 @@ enum PSDAdjustments {
             key = "expA"
             body.appendBE(UInt16(1))
             for v in [p.exposure, p.offset, p.gamma] { body.appendBE(v.bitPattern) }
+            body.appendBE(UInt16(0))
         case .vibrance(let p):
-            return [("vibA", PSDDescriptor(type: "null", entries: [
+            return [descriptorBlock("vibA", PSDDescriptor(type: "null", entries: [
                 ("vibrance", .number(Double(integer(p.vibrance)))), ("Strt", .number(Double(integer(p.saturation))))
-            ]).versionedBytes())]
+            ]))]
         case .hueSaturation(let p):
             key = "hue2"
             body.appendBE(UInt16(2))
@@ -302,15 +308,16 @@ enum PSDAdjustments {
                 for i in 0..<3 { body.appendBE(integer(v[i])) }
             }
             body.append(p.preserveLuminosity ? 1 : 0)
+            body.append(0)
         case .blackAndWhite(let p):
             if let tint = p.tint, !canWriteColor(tint) { return [] }
             let tint = p.tint ?? RGBA(r: 0.89, g: 0.82, b: 0.68)
             let values = zip(["Rd  ", "Yllw", "Grn ", "Cyn ", "Bl  ", "Mgnt"],
                              [p.reds, p.yellows, p.greens, p.cyans, p.blues, p.magentas])
             let entries: [(String, PSDDescriptor.Value)] = values.map { ($0, .number(Double(integer($1)))) }
-            return [("blwh", PSDDescriptor(type: "null", entries: entries + [
+            return [descriptorBlock("blwh", PSDDescriptor(type: "null", entries: entries + [
                 ("useTint", .boolean(p.tint != nil)), ("tintColor", .object(rgbDescriptor(tint)))
-            ]).versionedBytes())]
+            ]))]
         case .photoFilter(let p):
             guard canWriteColor(p.color), (0...100).contains(p.density) else { return [] }
             key = "phfl"

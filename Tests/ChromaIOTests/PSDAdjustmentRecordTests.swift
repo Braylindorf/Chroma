@@ -64,6 +64,60 @@ import Testing
         }
     }
 
+    @Test func adjustmentPadding() throws {
+        func check(_ key: String, _ adjustment: Adjustment, _ short: Data, length: Int) throws {
+            let full = short + Data(count: length - short.count)
+            for body in [short, full] {
+                let input = try open(key, body)
+                #expect(input.canSave)
+                #expect(input.adjustment == adjustment)
+            }
+            try checkWrite(adjustment, key, full)
+        }
+
+        var exposure = ExposureParams()
+        exposure.exposure = 0.25
+        try check("expA", .exposure(exposure), Data([0, 1, 62, 128, 0, 0, 0, 0, 0, 0, 63, 128, 0, 0]), length: 16)
+        var balance = ColorBalanceParams()
+        balance.midtones = SIMD3(-4, 12, -10)
+        let colors = Data(count: 6) + Data([255, 252, 0, 12, 255, 246]) + Data(count: 6) + Data([1])
+        try check("blnc", .colorBalance(balance), colors, length: 20)
+
+        let header = Data([0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) + Data("null".utf8)
+        var vibrance = VibranceParams()
+        vibrance.vibrance = 43
+        vibrance.saturation = -17
+        var vivid = header + Data([0, 0, 0, 2, 0, 0, 0, 8]) + Data("vibrancelong".utf8)
+        vivid.append(contentsOf: [0, 0, 0, 43, 0, 0, 0, 0])
+        vivid.append(contentsOf: "Strtlong".utf8)
+        vivid.append(contentsOf: [255, 255, 255, 239])
+        try check("vibA", .vibrance(vibrance), vivid, length: 60)
+
+        var mono = BlackWhiteParams()
+        mono.tint = .white
+        var tinted = header + Data([0, 0, 0, 8])
+        for (key, value) in [("Rd  doub", 40), ("Yllwlong", 60), ("Grn doub", 40),
+                             ("Cyn long", 60), ("Bl  doub", 20), ("Mgntlong", 80)] {
+            tinted.appendBE(UInt32(0))
+            tinted.append(contentsOf: key.utf8)
+            if key.hasSuffix("doub") { tinted.appendBE(Double(value).bitPattern) }
+            else { tinted.appendBE(Int32(value)) }
+        }
+        tinted.appendBE(UInt32(7))
+        tinted.append(contentsOf: "useTintbool".utf8)
+        tinted.append(contentsOf: [1, 0, 0, 0, 9])
+        tinted.append(contentsOf: "tintColorObjc".utf8)
+        tinted.append(contentsOf: [0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+        tinted.append(contentsOf: "RGBC".utf8)
+        tinted.appendBE(UInt32(3))
+        for key in ["Rd  doub", "Grn doub", "Bl  doub"] {
+            tinted.appendBE(UInt32(0))
+            tinted.append(contentsOf: key.utf8)
+            tinted.appendBE(Double(255).bitPattern)
+        }
+        try check("blwh", .blackAndWhite(mono), tinted, length: 244)
+    }
+
     @Test func photoFilterLength() throws {
         let short = Data([0, 2, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 1])
         let full = short + Data(count: 3)
