@@ -586,6 +586,61 @@ public enum DocumentActions {
 
     // MARK: Close
 
+    /// Sessions whose running edit Close or Quit is waiting for, so both share one question.
+    private static var editWaits: [UUID: Task<Bool, Never>] = [:]
+
+    /// Waits for an edit that is still on a worker, so what follows sees its result. False means the person cancelled.
+    static func finishRunningEdit(of s: EditorSession) async -> Bool {
+        if let wait = editWaits[s.id] { return await wait.value }
+        let wait = Task {
+            while let edit = s.runningEdit {
+                switch await answer(for: edit, in: s) {
+                case .alertFirstButtonReturn: return false
+                case .alertSecondButtonReturn: if s.runningEdit?.id == edit.id { s.stopRunningEdit() }
+                default: break
+                }
+            }
+            return true
+        }
+        editWaits[s.id] = wait
+        defer { editWaits[s.id] = nil }
+        return await wait.value
+    }
+
+    /// Returns when the edit ends. After half a second it asks, because a slow or unreachable file can hold the worker
+    /// for good, and the question goes away if the edit ends first.
+    private static func answer(for edit: RunningEdit, in s: EditorSession) async -> NSApplication.ModalResponse {
+        let alert = NSAlert()
+        alert.messageText = "“\(edit.name)” is still running in “\(s.displayName)”."
+        alert.informativeText = "The document closes or asks to save when it finishes. If you stop it, its result is left out."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Stop").hasDestructiveAction = true
+        return await withCheckedContinuation { continuation in
+            var isAnswered = false
+            func reply(_ response: NSApplication.ModalResponse) {
+                guard !isAnswered else { return }
+                isAnswered = true
+                continuation.resume(returning: response)
+            }
+            let question = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                // Only a sheet can go away by itself: an alert of its own would hold the main thread. Let another sheet go first.
+                while SessionWindows.shared.window(for: s).map({ $0.attachedSheet != nil }) ?? true {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                try Task.checkCancellation()
+                guard s.runningEdit?.id == edit.id else { return reply(.OK) }
+                reply(await ShellAlerts.ask(alert, in: SessionWindows.shared.window(for: s)))
+            }
+            Task {
+                await edit.task.value
+                question.cancel()
+                if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .OK) }
+                reply(.OK)
+            }
+        }
+    }
+
     /// Everyone waiting to hear whether a session may close. Close and Quit can both ask while a save runs.
     private static var closeReplies: [UUID: [(Bool) -> Void]] = [:]
 
@@ -601,6 +656,12 @@ public enum DocumentActions {
 
     private static func reviewClose(_ s: EditorSession, in window: NSWindow, proceed: @escaping (Bool) -> Void) {
         s.endPendingToolEdits()
+        if s.runningEdit != nil {
+            Task {
+                if await finishRunningEdit(of: s) { reviewClose(s, in: window, proceed: proceed) } else { proceed(false) }
+            }
+            return
+        }
         // A running save decides what is left to ask about: it can cover every edit, or fail.
         if let pending = sessionWrites[s.id] {
             Task {
@@ -700,7 +761,7 @@ final class WindowCloseGuard: NSObject, NSWindowDelegate {
         if confirmed { return original?.windowShouldClose?(sender) ?? true }
         // A pending transform commits first, so closing asks to save it instead of dropping it silently.
         session?.endPendingToolEdits()
-        guard let s = session, s.isDirty || s.isSaving else { return original?.windowShouldClose?(sender) ?? true }
+        guard let s = session, s.isDirty || s.isSaving || s.runningEdit != nil else { return original?.windowShouldClose?(sender) ?? true }
         DocumentActions.confirmClose(s, in: sender) { [weak self, weak sender] ok in
             guard ok, let self, let sender else { return }
             confirmed = true

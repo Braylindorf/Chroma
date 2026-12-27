@@ -80,10 +80,11 @@ extension EditorSession {
             converted.convertColorMode(to: mode, depth: depth)
             return converted
         }
-        Task { @MainActor [weak self] in
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
             var converted = await conversion.value
-            guard let self else { return }
-            isConvertingMode = false
+            guard let self, runningEdit?.id == id else { return }
+            endRunningEdit()
             endPendingToolEdits()
             guard documentRevision == revision, !isPreviewing else {
                 showMessage("The document changed during mode conversion. Try Image ▸ Mode again.")
@@ -92,6 +93,7 @@ extension EditorSession {
             converted.pixelAspectRatio = document.pixelAspectRatio
             perform("Convert Mode") { $0 = converted }
         }
+        runningEdit = RunningEdit(id: id, name: "Convert Mode", task: task)
     }
 
     /// Sets the horizontal display correction and marks the file as edited without adding undo history.

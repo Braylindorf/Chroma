@@ -464,6 +464,11 @@ document through `AppModel.adopt`.
 Paste and file placement share the worker through `runImageTransfer`. A drop publishes all its layers in
 one step. `cancelPendingToolEditsForHistory` cancels pending transfers and consumes Undo while a transfer is pending.
 
+`EditorSession.runningEdit` names the edit on a worker, including the CMYK clipboard commands and a plain mode change,
+and holds the task that ends once its result is published or refused. Set it for any new work of this kind: Close and
+Quit [wait for it](files.md#save-ordering-identity-and-quit). `stopRunningEdit` lets go of it at once, and the task then
+drops whatever the worker returns. Closing a session does the same, so nothing is published into a closed document.
+
 ## Annotations
 
 Color samplers and user slices are document data (`Document.colorSamplers`, `Document.slices`, in

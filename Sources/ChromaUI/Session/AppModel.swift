@@ -325,6 +325,7 @@ public final class AppModel {
     }
 
     public func close(_ session: EditorSession) {
+        session.stopRunningEdit()
         sessions.removeAll { $0 === session }
         if activeSession === session { activeSession = nil }
         if sessions.isEmpty { openStartWindow?() }

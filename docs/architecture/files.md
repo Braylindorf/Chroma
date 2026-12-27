@@ -771,10 +771,13 @@ they are.
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
 window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/DocumentActions.swift) waits for the session's
-outstanding saves before it decides, then asks only about what they left unsaved. Requests to close the same session
-share one question and its answer.
+[running edit](editing.md#pending-state-and-the-command-boundary) and outstanding saves before it decides, then asks
+only about what they left unsaved. Requests to close the same session share one question and its answer.
 [`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
-saves or exports are outstanding, then reevaluates dirty sessions before review.
+edits are on a worker and while saves or exports are outstanding, then reevaluates dirty sessions before review.
+Both wait with `DocumentActions.finishRunningEdit`. After half a second it asks whether to stop the edit, so a worker
+that never returns can't keep a window or the app open. The question is always a sheet: a modal alert would hold the
+main thread and couldn't go away when the edit ends.
 
 ## Tests that guard this
 
@@ -791,4 +794,5 @@ saves or exports are outstanding, then reevaluates dirty sessions before review.
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
 | [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, volumes without stable file numbers, and two windows saving or exporting to one file. |
+| [RunningEditTests.swift](../../Tests/ChromaDocumentTests/RunningEditTests.swift) | Closing and quitting during Place, Paste, profile and mode conversion and a CMYK Cut, with a pending save, a failure, and a worker that never returns. |
 | [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, an unrelated file that doesn't wait, and quitting during an export. |

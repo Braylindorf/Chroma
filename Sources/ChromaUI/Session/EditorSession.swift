@@ -49,6 +49,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored var inkConversion: (() -> Void)?
     var isConvertingMode = false
     @ObservationIgnored var isTransferringImage = false
+    /// The edit `isConvertingMode` stands for. Close and Quit wait for it, because it isn't in the history yet.
+    @ObservationIgnored var runningEdit: RunningEdit?
     @ObservationIgnored private var savedPixelAspectRatio: PixelAspectRatio = .square
 
     // MARK: Document & history

@@ -48,25 +48,42 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
                             reply: { sender.reply(toApplicationShouldTerminate: $0) })
     }
 
-    private var waitingForWrites = false
+    private var isWaiting = false
 
     func terminationDecision(sessions: @escaping () -> [EditorSession],
                              review: @escaping ([EditorSession], @escaping (Bool) -> Void) -> NSApplication.TerminateReply,
                              reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
-        if waitingForWrites { return .terminateLater }
-        for session in sessions() {
-            session.endPendingToolEdits()
-        }
-        if DocumentActions.hasPendingWrites {
-            waitingForWrites = true
+        if isWaiting { return .terminateLater }
+        /// Finishes `work` without holding the main thread, then looks at the sessions again. False from `work` calls the quit off.
+        func wait(for work: @escaping () async -> Bool) -> NSApplication.TerminateReply {
+            isWaiting = true
             Task {
-                await DocumentActions.waitForWrites()
-                waitingForWrites = false
-                // Finishing a saved snapshot can make a session dirty again after Undo.
+                let goesOn = await work()
+                isWaiting = false
+                guard goesOn else { reply(false); return }
+                // Finishing a saved snapshot can make a session dirty again after Undo, and a finished edit always does.
                 let decision = terminationDecision(sessions: sessions, review: review, reply: reply)
                 if decision != .terminateLater { reply(decision == .terminateNow) }
             }
             return .terminateLater
+        }
+        for session in sessions() {
+            session.endPendingToolEdits()
+        }
+        let busy = sessions().filter { $0.runningEdit != nil }
+        if !busy.isEmpty {
+            return wait {
+                for session in busy {
+                    guard await DocumentActions.finishRunningEdit(of: session) else { return false }
+                }
+                return true
+            }
+        }
+        if DocumentActions.hasPendingWrites {
+            return wait {
+                await DocumentActions.waitForWrites()
+                return true
+            }
         }
         let dirty = sessions().filter(\.isDirty)
         guard !dirty.isEmpty else { return .terminateNow }
