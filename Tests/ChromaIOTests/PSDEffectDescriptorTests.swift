@@ -118,4 +118,51 @@ extension PSDLayerRecordTests {
             if type == "RGBC" { #expect(save) }
         }
     }
+
+    @Test func effectColorSpacesAndIncompleteColors() throws {
+        for ink in [0.0, 20, 50, 100] {
+            let gray = PSDDescriptor(type: "Grsc", entries: [("Gry ", .number(ink))])
+            let (overlay, save) = try readEffect("SoFi", [("Clr ", .object(gray))])
+            #expect(overlay.colorOverlay?.color == RGBA(white: Float(1 - ink / 100)))
+            #expect(!save)
+        }
+        let white = PSDDescriptor(type: "RGBC", entries: [
+            ("redFloat", .double(1.00000286)), ("greenFloat", .double(0.99999887)), ("blueFloat", .double(1.00000346))
+        ])
+        let invalid = PSDDescriptor(type: "RGBC", entries: [("Rd  ", .number(20))])
+        for key in ["SoFi", "DrSh", "IrSh", "OrGl", "IrGl", "FrFX", "ChFX", "ebbl"] {
+            for field in key == "ebbl" ? ["hglC", "sdwC"] : ["Clr "] {
+                let (_, save) = try readEffect(key, [(field, .object(invalid))])
+                #expect(!save)
+                let (style, _) = try readEffect(key, [(field, .object(white))])
+                let color = try #require(try rewritten(style, key).object(field))
+                for component in ["Rd  ", "Grn ", "Bl  "] {
+                    #expect((color.scalar(component) ?? 0) > 254.99)
+                }
+                let (_, valid) = try readEffect(key, [(field, .object(PSDAdjustments.rgbDescriptor(.white)))])
+                #expect(valid)
+            }
+        }
+    }
+
+    @Test func legacyEffectColorsRequireReadableComponents() throws {
+        for version in [0, 2] {
+            for mode: UInt16 in [0, 8, 99] {
+                var body = Data()
+                body.appendBE(UInt32(version))
+                body.appendTag("8BIMnorm")
+                body.appendBE(mode)
+                body.appendBE(UInt16(5000))
+                body.append(Data(count: 6))
+                body.append(contentsOf: [255, 1])
+                if version == 2 { body.append(body[12..<22]) }
+                var block = Data([0, 0, 0, 1])
+                block.appendTag("8BIMsofi")
+                try block.appendSized(body)
+                let input = try open(bottom: 16, channels: [(0, Data(count: 258))], blocks: [("lrFX", block)])
+                #expect(input.canSaveInPlace == (mode != 99))
+                if mode == 8 { #expect(input.document.layers.first?.style?.colorOverlay?.color == RGBA(white: 0.5)) }
+            }
+        }
+    }
 }

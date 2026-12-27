@@ -2,7 +2,8 @@ import ChromaCore
 
 /// Legacy binary PSD layer effects, superseded by descriptors.
 enum PSDLegacyEffects {
-    static func read(_ source: inout ByteReader, gray: GrayWorkingSpace? = nil) throws -> LayerStyle {
+    static func read(_ source: inout ByteReader, gray: GrayWorkingSpace? = nil,
+                     onLoss: () -> Void = {}) throws -> LayerStyle {
         guard try source.u16() == 0 else { throw IOError.corrupt("unsupported PSD legacy effects version") }
         let count = try source.u16()
         var style = LayerStyle()
@@ -13,6 +14,21 @@ enum PSDLegacyEffects {
             let version = try effect.u32()
             guard version == 0 || version == 2 else { continue }
 
+            // Version 2 appends native colors after the effect settings. Use the
+            // compatibility color for display if the native space is unsupported.
+            func readColor(_ source: inout ByteReader, nativeOffset: Int) throws -> RGBA? {
+                let fallback = try PSDAdjustments.color10(&source, gray: gray)
+                if version == 2 {
+                    guard source.remaining >= nativeOffset + 10 else { onLoss(); return fallback }
+                    var native = source
+                    try native.skip(nativeOffset)
+                    if let value = try PSDAdjustments.color10(&native, gray: gray) { return value }
+                    onLoss()
+                }
+                if fallback == nil { onLoss() }
+                return fallback
+            }
+
             switch key {
             case "cmnS":
                 style.isEnabled = try effect.u8() != 0
@@ -21,7 +37,7 @@ enum PSDLegacyEffects {
                 try effect.skip(4) // Legacy intensity does not map to modern spread or choke.
                 let angle = try fixed(&effect)
                 let distance = try fixed(&effect)
-                let color = try PSDAdjustments.color10(&effect, gray: gray) ?? .black
+                let color = try readColor(&effect, nativeOffset: 11) ?? .black
                 let blend = try mode(&effect) ?? .multiply
                 let enabled = try effect.u8() != 0
                 let global = try effect.u8() != 0
@@ -40,7 +56,7 @@ enum PSDLegacyEffects {
             case "oglw", "iglw":
                 let size = try fixed(&effect)
                 try effect.skip(4)
-                let color = try PSDAdjustments.color10(&effect, gray: gray)
+                let color = try readColor(&effect, nativeOffset: key == "iglw" ? 11 : 10)
                 let blend = try mode(&effect)
                 let enabled = try effect.u8() != 0
                 let opacity = try percent(&effect)
@@ -66,8 +82,8 @@ enum PSDLegacyEffects {
                 fx.size = try fixed(&effect)
                 fx.highlightMode = try mode(&effect) ?? fx.highlightMode
                 fx.shadowMode = try mode(&effect) ?? fx.shadowMode
-                fx.highlightColor = try PSDAdjustments.color10(&effect, gray: gray) ?? gray?.chromeColor(fx.highlightColor) ?? fx.highlightColor
-                fx.shadowColor = try PSDAdjustments.color10(&effect, gray: gray) ?? gray?.chromeColor(fx.shadowColor) ?? fx.shadowColor
+                fx.highlightColor = try readColor(&effect, nativeOffset: 16) ?? gray?.chromeColor(fx.highlightColor) ?? fx.highlightColor
+                fx.shadowColor = try readColor(&effect, nativeOffset: 16) ?? gray?.chromeColor(fx.shadowColor) ?? fx.shadowColor
                 let styles: [BevelStyle] = [.outerBevel, .innerBevel, .emboss, .pillowEmboss, .strokeEmboss]
                 let index = Int(try effect.u8()) - 1
                 if styles.indices.contains(index) { fx.style = styles[index] }
@@ -81,7 +97,7 @@ enum PSDLegacyEffects {
                 guard style.colorOverlay == nil else { continue }
                 var fx = ColorOverlayEffect()
                 fx.blendMode = try mode(&effect) ?? fx.blendMode
-                fx.color = try PSDAdjustments.color10(&effect, gray: gray) ?? fx.color
+                fx.color = try readColor(&effect, nativeOffset: 2) ?? fx.color
                 fx.opacity = try percent(&effect)
                 fx.isEnabled = try effect.u8() != 0
                 style.colorOverlay = fx

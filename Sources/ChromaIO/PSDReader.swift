@@ -503,7 +503,7 @@ enum PSDReader {
                var block = effectBlocks[key] {
                 do {
                     if key == "lrFX" {
-                        style = try PSDLegacyEffects.read(&block, gray: gray)
+                        style = try PSDLegacyEffects.read(&block, gray: gray) { skippedFeature = true }
                     } else {
                         let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: settings.resolution) {
                             skippedFeature = true

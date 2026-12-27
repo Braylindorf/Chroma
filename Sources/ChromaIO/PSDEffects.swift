@@ -52,7 +52,7 @@ enum PSDEffects {
         if let d = effect("DrSh", multi: "dropShadowMulti") {
             var fx = DropShadowEffect()
             readPaint(d, into: &fx)
-            readColor(d, into: &fx)
+            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
             fx.distance = length(d, "Dstn", fallback: fx.distance)
@@ -67,7 +67,7 @@ enum PSDEffects {
         if let d = effect("IrSh", multi: "innerShadowMulti") {
             var fx = InnerShadowEffect()
             readPaint(d, into: &fx)
-            readColor(d, into: &fx)
+            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
             fx.distance = length(d, "Dstn", fallback: fx.distance)
@@ -109,17 +109,17 @@ enum PSDEffects {
             fx.glossContour = d.contour("TrnS", onLoss: onLoss) ?? fx.glossContour
             fx.antiAliased = d.boolean("antialiasGloss") ?? d.boolean("AntA") ?? fx.antiAliased
             fx.highlightMode = blend(d.enumeration("hglM")) ?? fx.highlightMode
-            fx.highlightColor = d.object("hglC").flatMap(PSDAdjustments.rgb) ?? fx.highlightColor
+            fx.highlightColor = d.styleColor("hglC", onLoss: onLoss) ?? fx.highlightColor
             fx.highlightOpacity = d.fraction("hglO").map(Float.init) ?? fx.highlightOpacity
             fx.shadowMode = blend(d.enumeration("sdwM")) ?? fx.shadowMode
-            fx.shadowColor = d.object("sdwC").flatMap(PSDAdjustments.rgb) ?? fx.shadowColor
+            fx.shadowColor = d.styleColor("sdwC", onLoss: onLoss) ?? fx.shadowColor
             fx.shadowOpacity = d.fraction("sdwO").map(Float.init) ?? fx.shadowOpacity
             style.bevelEmboss = fx
         }
         if let d = effect("ChFX") {
             var fx = SatinEffect()
             readPaint(d, into: &fx)
-            readColor(d, into: &fx)
+            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
             fx.angle = d.angle("lagl") ?? d.angle("Angl") ?? fx.angle
             fx.distance = length(d, "Dstn", fallback: fx.distance)
             fx.size = length(d, "blur", fallback: fx.size)
@@ -131,7 +131,7 @@ enum PSDEffects {
         if let d = effect("SoFi", multi: "solidFillMulti") {
             var fx = ColorOverlayEffect()
             readPaint(d, into: &fx)
-            readColor(d, into: &fx)
+            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
             style.colorOverlay = fx
         }
         let gradientEffect = effect("GrFl", multi: "gradientFillMulti")
@@ -158,7 +158,7 @@ enum PSDEffects {
         if let d = strokeEffect, d.enumeration("PntT") != "Ptrn" {
             var fx = StrokeEffect()
             readPaint(d, into: &fx)
-            readColor(d, into: &fx)
+            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
             fx.size = length(d, "Sz  ", fallback: fx.size)
             fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
             if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient(onLoss: onLoss) }
@@ -279,10 +279,6 @@ enum PSDEffects {
         fx.opacity = d.fraction("Opct").map(Float.init) ?? fx.opacity
     }
 
-    private static func readColor<T: EffectColor>(_ d: PSDDescriptor, into fx: inout T) {
-        fx.color = d.object("Clr ").flatMap(PSDAdjustments.rgb) ?? fx.color
-    }
-
     private static func paintFields(_ fx: some EffectPaint) -> [Entry] {
         flags(fx.isEnabled) + [mode("Md  ", fx.blendMode), percent("Opct", Double(fx.opacity))]
     }
@@ -298,7 +294,7 @@ enum PSDEffects {
 
     private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T, onLoss: () -> Void) {
         readPaint(d, into: &fx)
-        readColor(d, into: &fx)
+        fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
         fx.gradient = d.gradient(onLoss: onLoss)
         fx.technique = d.enumeration("GlwT") == "PrBL" ? .precise : .softer
         fx.contour = d.contour("TrnS", onLoss: onLoss) ?? fx.contour

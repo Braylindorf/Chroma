@@ -21,6 +21,38 @@ extension PSDDescriptor {
         scalar(key).map { abs($0) <= 360 ? $0 : $0.truncatingRemainder(dividingBy: 360) }
     }
 
+    // The descriptor stores black ink as a percentage of the file's gray codes.
+    // Binary color records instead count up from black in ten-thousandths.
+    var grayColor: RGBA? {
+        guard type == "Grsc" || type == "GRYC", let ink = scalar("Gry ") else { return nil }
+        return RGBA(white: Float(clamp(1 - ink / 100, 0, 1)))
+    }
+
+    /// Optional paint may be absent. An explicit color must survive conversion to the writer's RGB.
+    func styleColor(_ key: String, onLoss: () -> Void) -> RGBA? {
+        guard let d = object(key) else {
+            if itemCounts[key] != nil { onLoss() }
+            return nil
+        }
+        if let color = d.grayColor {
+            // The source gray space cannot be retained in an RGB descriptor.
+            onLoss()
+            return color
+        }
+        if d.type == "RGBC" {
+            let normalized = d.entries.contains { ["redFloat", "greenFloat", "blueFloat"].contains($0.0) }
+            let keys = normalized ? ("redFloat", "greenFloat", "blueFloat") : ("Rd  ", "Grn ", "Bl  ")
+            if let r = d.scalar(keys.0), let g = d.scalar(keys.1), let b = d.scalar(keys.2) {
+                let scale = normalized ? 1.0 : 255.0
+                if min(r, g, b) < 0 || max(r, g, b) > scale { onLoss() }
+                return RGBA(r: Float(clamp(r / scale, 0, 1)), g: Float(clamp(g / scale, 0, 1)),
+                            b: Float(clamp(b / scale, 0, 1)))
+            }
+        }
+        onLoss()
+        return nil
+    }
+
     func contour(_ key: String, onLoss: () -> Void) -> EffectContour? {
         guard let descriptor = object(key) else {
             if itemCounts[key] != nil { onLoss() }
@@ -85,7 +117,7 @@ extension PSDDescriptor {
             return nil
         }
         let colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
-            guard let color = stop.object("Clr ").flatMap(PSDAdjustments.rgb),
+            guard let color = stop.styleColor("Clr ", onLoss: onLoss),
                   let location = stop.scalar("Lctn") else { return nil }
             return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)), color: color,
                                  midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
