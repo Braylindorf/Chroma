@@ -33,4 +33,27 @@ extension PSDLayerRecordTests {
             }
         }
     }
+
+    @Test func gradientStrokePlacement() throws {
+        let paint: [PSDEffects.Entry] = [("PntT", .enumeration("FrFl", "GrFl")), ("Grad", Gradient.blackWhite.descriptorValue)]
+        let options: [PSDEffects.Entry] = [("Algn", .boolean(false)), ("Rvrs", .boolean(true)),
+                                          ("Scl ", .unit("#Prc", 150)), ("Dthr", .boolean(true))]
+        for changes in options.map({ [$0] }) + [options] {
+            let (style, save) = try readEffect("FrFX", paint + changes, block: "lmfx")
+            #expect(!save)
+            #expect(style.stroke?.gradient != nil)
+        }
+        let (style, save) = try readEffect("FrFX", paint + [("Scl ", .unit("#Prc", 100)), ("Angl", .unit("#Ang", -36))])
+        #expect(save)
+        let stroke = try rewritten(style, "FrFX")
+        #expect(stroke.scalar("Angl") == -36)
+        #expect(stroke.boolean("Rvrs") == false)
+        #expect(stroke.boolean("Algn") == true)
+        #expect(stroke.scalar("Scl ") == 100)
+        let (overlay, editable) = try readEffect("GrFl", [("Grad", Gradient.blackWhite.descriptorValue)] + options)
+        #expect(editable)
+        #expect(overlay.gradientOverlay?.scale == 1.5)
+        #expect(overlay.gradientOverlay?.reverse == true)
+        #expect(overlay.gradientOverlay?.alignWithLayer == false)
+    }
 }

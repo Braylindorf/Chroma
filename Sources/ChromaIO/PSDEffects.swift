@@ -162,7 +162,7 @@ enum PSDEffects {
             fx.size = length(d, "Sz  ", fallback: fx.size)
             fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
             if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient(onLoss: onLoss) }
-            if fx.gradient != nil, !d.hasCenteredGradient { onLoss() }
+            if fx.gradient != nil, !d.hasDefaultStrokePlacement { onLoss() }
             fx.gradientStyle = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.gradientStyle
             fx.gradientAngle = d.angle("Angl") ?? fx.gradientAngle
             if d.enumeration("PntT") != "GrFl" || fx.gradient != nil { style.stroke = fx }
@@ -359,6 +359,18 @@ enum PSDEffects {
 }
 
 private extension PSDDescriptor {
+    var hasDefaultStrokePlacement: Bool {
+        guard hasCenteredGradient else { return false }
+        return entries.allSatisfy { key, value in
+            switch (key, value) {
+            case ("Scl ", .unit("#Prc", 100)), ("Scl ", .number(100)),
+                 ("Algn", .boolean(true)), ("Rvrs", .boolean(false)), ("Dthr", .boolean(false)): true
+            case ("Scl ", _), ("Algn", _), ("Rvrs", _), ("Dthr", _): false
+            default: true
+            }
+        }
+    }
+
     // Fill layers carry a displacement. Effect gradients always draw centered.
     var hasCenteredGradient: Bool {
         guard let offset = object("Ofst") else { return itemCounts["Ofst"] == nil }
