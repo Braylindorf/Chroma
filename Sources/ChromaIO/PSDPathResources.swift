@@ -118,8 +118,9 @@ enum PSDPathResources {
             default: return nil
             }
         }
-        guard started else { return nil }
         var path = try read(&body, name: "Vector Mask", size: size)
+        // An initially filled path with no contours reveals the entire fill layer.
+        guard started || path.startsFilled else { return nil }
         // A fixed-point rounding error at an integer edge can change the enclosing
         // pixel bounds and shift a layer-aligned gradient across the entire mask.
         func snap(_ point: CGPoint) -> CGPoint {

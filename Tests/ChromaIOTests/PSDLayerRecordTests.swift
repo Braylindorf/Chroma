@@ -127,3 +127,26 @@ extension PSDLayerRecordTests {
         #expect(settings.encoded == expected)
     }
 }
+
+extension PSDLayerRecordTests {
+    @Test(arguments: [false, true])
+    func emptyGradientCache(large: Bool) throws {
+        let fill = PSDEffects.writeGradientFill(GradientFill(gradient: .twoColor(.black, .white)))
+        let channels = [Int16(-1), 0, 1, 2].map { ($0, Data(count: 2)) }
+        var full = Data([0, 0, 0, 3, 0, 0, 0, 0, 0, 6]) + Data(count: 24)
+        full.append(contentsOf: [0, 8, 0, 1])
+        full.append(Data(count: 22))
+        let blocks = [("GdFl", fill), ("vmsk", full)]
+        for bottom: Int32 in [-1, 0] {
+            let input = try open(large: large, bottom: bottom, channels: channels, blocks: blocks, copies: 10)
+            #expect(!input.canSaveInPlace)
+            #expect(input.document.layers.count == 10)
+            #expect(input.document.layers.first?.kind == .gradientFill)
+            #expect(CPUComposite(input.document).pixel(at: .zero).w == 1)
+        }
+        #expect(throws: IOError.self) { try open(large: large, bottom: -1, channels: channels) }
+        #expect(throws: IOError.self) { try open(large: large, bottom: -2, channels: channels, blocks: blocks) }
+        #expect(throws: IOError.self) { try open(large: large, bottom: -1, channels: [(0, Data(count: 3))], blocks: blocks) }
+        #expect(throws: IOError.self) { try open(large: large, bottom: -1, channels: [(0, Data([0, 9]))], blocks: blocks) }
+    }
+}

@@ -211,6 +211,7 @@ enum PSDReader {
 
     private struct Record: Sendable {
         let bounds: IntRect
+        let emptyGradientCache: Bool
         let channels: [(id: Int, length: Int)]
         var blend: BlendMode
         let opacity: Float
@@ -243,7 +244,12 @@ enum PSDReader {
         init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool,
              context: PSDAdjustments.Context, patterns: PSDPatterns.Reader) throws {
             let gray = context.profile.graySpace
-            bounds = try PSDStructure.rect(&source)
+            // Some empty Gradient Fill caches use (top: 0, left: 0, bottom: -1, right: 0).
+            // Defer accepting this one sentinel until the descriptor and channels are known.
+            var rectangle = try source.section(16)
+            var edges = rectangle
+            emptyGradientCache = try edges.i32() == 0 && edges.i32() == 0 && edges.i32() == -1 && edges.i32() == 0
+            bounds = try emptyGradientCache ? .zero : PSDStructure.rect(&rectangle)
             let count = try source.u16()
             guard count <= 56 else { throw IOError.corrupt("invalid PSD layer channel count") }
             channels = try (0..<count).map { _ in
@@ -283,6 +289,7 @@ enum PSDReader {
             var effectBlocks: [String: ByteReader] = [:]
             var vectorMaskBlock: ByteReader?
             var hasPatternDescriptor = false
+            var hasGradientDescriptor = false
             while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
                 var block = block
                 if nativeInks, !["luni", "iOpa", "lsct", "lsdk", "lspf", "lyid", "lclr", "fxrp", "lyvr",
@@ -292,6 +299,7 @@ enum PSDReader {
                 if nativeInks, ["knko","infx"].contains(key), block.remaining > 0, try block.u8() != 0 {
                     throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”")
                 }
+                if key == "GdFl" { hasGradientDescriptor = true }
                 switch key {
                 case "luni":
                     let unicode = try block.unicode()
@@ -354,12 +362,18 @@ enum PSDReader {
                     }
                 }
             }
+            if emptyGradientCache {
+                guard hasGradientDescriptor, divider == 0, !channels.isEmpty,
+                      channels.allSatisfy({ $0.length == 2 }) else { throw IOError.corrupt("invalid PSD layer bounds") }
+                skippedFeature = true
+            }
             // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
             if var block = vectorMaskBlock {
                 if hasPatternDescriptor || content.isGradientFill || maskParameters.hasParameters || nativeInks
                     || layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil || !effectBlocks.isEmpty {
                     vectorMask = try? PSDPathResources.vectorMask(&block, size: size)
                     vectorMask?.adjustments = maskParameters.vector
+                    if vectorMask?.path.isEmpty == true { skippedFeature = true }
                     if vectorMask == nil { usesCachedShape = true; content = nil }
                 } else if case .solidColor = content {
                     usesCachedShape = true
@@ -678,7 +692,11 @@ enum PSDReader {
         var userMask: LayerMask?
         var realMask: LayerMask?
         for channel in record.channels {
-            let contents = try source.section(channel.length)
+            var contents = try source.section(channel.length)
+            if record.emptyGradientCache {
+                guard try contents.u16() <= 3 else { throw IOError.corrupt("invalid empty PSD channel") }
+                continue
+            }
             switch channel.id {
             case -2:
                 if !generatedShapeMask, let mask = primary { userMask = try readMask(mask, from: contents, header: header) }
