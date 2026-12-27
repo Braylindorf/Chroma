@@ -325,7 +325,7 @@ enum PSDEffects {
         let offset = descriptor.object("Ofst")
         let reflected = descriptor.boolean("chromaReflectedAngle") ?? false
         var fill = GradientFill(gradient: gradient, style: choice(styleID, from: gradientStyles) ?? .linear,
-                                angle: descriptor.angle("Angl") ?? 90,
+                                angle: descriptor.angle("Angl") ?? 0,
                                 scale: (descriptor.scalar("Scl ") ?? 100) / 100,
                                 reverse: (descriptor.boolean("Rvrs") ?? false) != reflected,
                                 dither: descriptor.boolean("Dthr") ?? false,

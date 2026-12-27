@@ -165,4 +165,25 @@ extension PSDLayerRecordTests {
             }
         }
     }
+
+    @Test func omittedGradientAngleIsHorizontal() throws {
+        for angle in [nil, 0.0, 90, -31] {
+            for reverse in [false, true] {
+                var fields: [PSDEffects.Entry] = [("Grad", Gradient.blackWhite.descriptorValue), ("Rvrs", .boolean(reverse))]
+                if let angle { fields.append(("Angl", .unit("#Ang", angle))) }
+                let input = try open(blocks: [("GdFl", PSDDescriptor(type: "null", entries: fields).versionedBytes())])
+                let layer = try #require(input.document.layers.first)
+                guard case .gradientFill(let fill) = layer.content else { Issue.record("Missing fill"); return }
+                #expect(fill.angle == (angle ?? 0))
+                var bytes = ByteReader(PSDEffects.writeGradientFill(fill))
+                #expect(try PSDDescriptor.readVersioned(&bytes).scalar("Angl") == (angle ?? 0))
+                if angle == nil || angle == 0 {
+                    let sampler = fill.sampler(in: input.document.bounds, for: layer)
+                    let left = sampler.color(at: IntPoint(x: 2, y: 8)).r
+                    let right = sampler.color(at: IntPoint(x: 13, y: 8)).r
+                    #expect(reverse ? left - right > 0.5 : right - left > 0.5)
+                }
+            }
+        }
+    }
 }
