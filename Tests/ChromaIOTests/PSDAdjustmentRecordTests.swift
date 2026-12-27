@@ -217,6 +217,40 @@ import Testing
         }
     }
 
+    @Test func emptyCurvesBitmap() throws {
+        let short = Data([0, 0, 1, 0, 0, 0, 0])
+        let full = short + Data("Crv ".utf8) + Data([0, 4, 0, 0, 0, 0])
+        for mode: UInt16 in [3, 1, 9] {
+            for body in [short, short + Data([0]), full, full + Data(count: 3)] {
+                let input = try open("curv", body, mode: mode)
+                #expect(input.adjustment == .curves(CurvesParams()))
+                #expect(input.canSave)
+            }
+        }
+        #expect(try !open("curv", short + Data([1])).canSave)
+        #expect(try !open("curv", full + Data([0, 0, 0, 1])).canSave)
+    }
+
+    @Test func legacyGrayCurves() throws {
+        let header = Data([0, 0, 1, 0, 15])
+        let straight = Data([0, 2, 0, 0, 0, 0, 0, 255, 0, 255])
+        let invert = Data([0, 2, 0, 255, 0, 0, 0, 0, 0, 255])
+        let shared = header + invert + straight + straight + straight
+        var p = CurvesParams()
+        p.rgb = [CurvePoint(0, 1), CurvePoint(1, 0)]
+        let input = try open("curv", shared, mode: 1)
+        #expect(input.adjustment == .curves(p))
+        #expect(input.canSave)
+        try checkWrite(.curves(p), "curv", Data([0, 0, 1, 0, 0, 0, 2]) + invert + Data(count: 3), mode: .grayscale)
+        #expect(try !open("curv", shared, mode: 9).canSave)
+        let individual = header + straight + invert + straight + straight
+        let red = try open("curv", individual, mode: 1)
+        p.red = p.rgb
+        p.rgb = CurvePoint.identity
+        #expect(red.adjustment == .curves(p))
+        #expect(!red.canSave)
+    }
+
     @Test func curvesBitmap() throws {
         var inverted = Data([0, 0, 1, 0, 0, 0, 1, 0, 9])
         var points: [CurvePoint] = []
@@ -249,7 +283,7 @@ import Testing
         }
         try checkWrite(.curves(p), "curv", full)
         try checkLoss(.curves(p), modes: [.grayscale, .lab])
-        for bad in [legacy + Data([1]), green + extra + straight, Data([0, 0, 1, 0, 0, 0, 0]),
+        for bad in [legacy + Data([1]), green + extra + straight,
                     Data([0, 0, 1, 0, 0, 0, 16]) + bend, Data([0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]),
                     Data([0, 0, 1, 0, 0, 0, 1, 0, 2, 1, 0, 0, 0, 0, 255, 0, 255])] {
             #expect(try !open("curv", bad).canSave)

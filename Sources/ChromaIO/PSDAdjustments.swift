@@ -56,7 +56,8 @@ enum PSDAdjustments {
             // The short encoding has a 16-bit mask of 15 and exactly four complete RGB curves.
             let legacy = try probe.u16() == 15
             let mask = try legacy ? data.u16() : data.u32()
-            guard (1...15).contains(mask) else { return nil }
+            // No set bits means an editable identity adjustment.
+            guard mask <= 15 else { return nil }
             var records = Array(repeating: CurvePoint.identity, count: 4)
             for index in records.indices where mask & (1 << index) != 0 {
                 guard let points = try curve(&data) else { return nil }
@@ -64,7 +65,8 @@ enum PSDAdjustments {
             }
             if legacy {
                 guard data.remaining == 0 else { return nil }
-                if context.mode != .rgb { onLoss() }
+                let sharedGray = context.mode == .grayscale && records.dropFirst().allSatisfy { $0 == CurvePoint.identity }
+                if context.mode != .rgb && !sharedGray { onLoss() }
             } else {
                 if data.remaining >= 10 {
                     // The optional indexed copy must agree with the bitmap and point lists.

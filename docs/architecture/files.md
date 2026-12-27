@@ -316,7 +316,9 @@ Levels and Curves map the Gray record to one shared transfer and write it in cha
 also readable. Conflicting Gray transfers, edited Lab channels and extra nonidentity channels require
 Save As. The RGB adjustment model cannot apply them faithfully. The writer and save warning both
 check the destination color mode. Version 1 Curves uses a 32-bit bitmap and four-byte payload
-alignment. The short 16-bit mask is accepted only with all four complete RGB point lists.
+alignment. An empty bitmap represents identity, with or without an empty indexed copy. The short
+16-bit mask is accepted only with all four complete RGB point lists. A shared curve in this layout
+can save in place in Gray when all three individual curves are identity.
 
 [`PSDGradientMap`](../../Sources/ChromaIO/PSDGradientMap.swift) reads solid version 1 maps. Each
 20-byte color stop includes a reserved word. Opacity is a 0–255 code in a 16-bit field. A dummy word
