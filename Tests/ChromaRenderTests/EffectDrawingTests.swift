@@ -78,6 +78,24 @@ private func sample(_ layer: Layer, width: Int = 160, height: Int = 160) -> Pixe
     #expect(abs(image.pixel(101, 119).x * 255 - 7) < 1)
 }
 
+@Test func effectDrawingGradientStrokeFrame() {
+    var layer = Layer.pixels("Stroke", buffer: PixelBuffer(width: 40, height: 40, fill: .white), at: .init(x: 40, y: 40))
+    layer.style = LayerStyle()
+    var stroke = StrokeEffect()
+    stroke.gradient = .blackWhite
+    stroke.gradientAngle = 0
+    // A 12 px outside stroke spans 64 px, a 7 px centered stroke spans
+    // 48 px, and an inside stroke keeps one pixel of margin on each side.
+    for (alignment, size, x, expected) in [(StrokeAlignment.outside, 12.0, 31, Float(3.0 / 64)),
+                                           (.center, 7, 40, 4.0 / 48), (.inside, 8, 40, 1.0 / 42)] {
+        stroke.position = alignment
+        stroke.size = size
+        layer.style?.stroke = stroke
+        let result = sample(layer)
+        #expect(abs(result.pixel(x, 60).x - expected) < 0.001)
+    }
+}
+
 @Test func fillDrawingReflectedDiagonal() {
     let fill = GradientFill(style: .reflected, angle: 30)
     let layer = Layer(name: "Reflected", content: .gradientFill(fill))
@@ -245,6 +263,50 @@ func effectDrawingMaskAtTileBoundary(mode: ColorMode) throws {
     let coverage = sample(layer)
     #expect(abs(coverage.pixel(45, 80).w - 0.25) < 0.002)
     #expect(mixed.pixel(45, 80).w < 1)
+}
+
+@Test(arguments: frameBackends)
+func angleGradientCardinalAxes(backend: String) throws {
+    let compositor = Compositor(context: try MetalContext(frameBackend: backend))
+    for width in [40, 41] {
+        let size = IntSize(width: width, height: width - 10)
+        for angle in [0.0, 90, 180, 270, 89.9] {
+            for reverse in [false, true] {
+                let fill = GradientFill(style: .angle, angle: angle, reverse: reverse)
+                let reference = Document(size: size, layers: [Layer(name: "Fill", content: .gradientFill(fill))])
+                let cpu = CPUComposite(reference)
+                var overlay = Layer.pixels("Overlay", buffer: PixelBuffer(width: width, height: size.height, fill: .white))
+                overlay.style = LayerStyle()
+                overlay.style?.gradientOverlay = GradientOverlayEffect()
+                overlay.style?.gradientOverlay?.style = .angle
+                overlay.style?.gradientOverlay?.angle = angle
+                overlay.style?.gradientOverlay?.reverse = reverse
+                var stroke = Layer.pixels("Stroke", buffer: PixelBuffer(width: width - 6, height: size.height - 6, fill: .white),
+                                          at: .init(x: 3, y: 3))
+                stroke.style = LayerStyle()
+                stroke.style?.stroke = StrokeEffect()
+                stroke.style?.stroke?.gradientStyle = .angle
+                stroke.style?.stroke?.gradientAngle = angle
+                // Stroke has no Reverse switch. Reverse the two stops instead.
+                stroke.style?.stroke?.gradient = reverse ? .twoColor(.white, .black) : .blackWhite
+                for layer in [reference.layers[0], overlay, stroke] {
+                    let doc = Document(size: size, layers: [layer])
+                    let target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: 1))
+                    let texture = try compositor.renderForDisplay(doc, dirty: nil, target: target)
+                    let image = try readPrivateDrawable(texture, compositor: compositor)
+                    var error: Float = 0
+                    for y in 0..<size.height {
+                        for x in 0..<width {
+                            if layer.id == stroke.id && min(x, y, width - 1 - x, size.height - 1 - y) != 1 { continue }
+                            let expected = cpu.pixel(at: IntPoint(x: x, y: y))
+                            error = max(error, abs(image.pixel(x, y).x - expected.x))
+                        }
+                    }
+                    #expect(error < 0.002, "\(layer.name), \(width) px, \(angle)°, reverse \(reverse)")
+                }
+            }
+        }
+    }
 }
 
 @Test(arguments: [StrokeAlignment.outside, .center, .inside])

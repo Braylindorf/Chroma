@@ -268,6 +268,8 @@ sums the absolute projections along the axis and its perpendicular. Angle uses o
 turn from the axis. Scale changes the axis but never the turn count. A transform maps
 the center pixel and resolved axis into the destination frame and chooses the nearest pixel
 displacement. The fill keeps its drawing convention through later edits.
+A gradient Stroke expands the frame on each side by the outside portion of its width, rounded
+up to a whole pixel with a minimum of one. It samples from the central pixel of that frame.
 
 ### Pattern Fill and Pattern Overlay
 

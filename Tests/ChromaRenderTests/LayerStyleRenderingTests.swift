@@ -322,8 +322,12 @@ func layerStyleStrokePositionsAndFractionalCoverage(position: StrokeAlignment) {
         $0.style?.stroke = stroke
     }
     let gradient = compositor.flatten(doc)
-    expectPixel(gradient.pixel(8, 7), SIMD4(0.9375, 0.0625, 0, 1))
-    expectPixel(gradient.pixel(15, 7), SIMD4(0.0625, 0.9375, 0, 1))
+    expectPixel(gradient.pixel(8, 7), SIMD4(11.0 / 14, 3.0 / 14, 0, 1))
+    expectPixel(gradient.pixel(15, 7), SIMD4(4.0 / 14, 10.0 / 14, 0, 1))
+    doc.updateLayer(layer.id) { $0.style?.usesCoverageDrawing = nil }
+    let legacy = compositor.flatten(doc)
+    expectPixel(legacy.pixel(8, 7), SIMD4(0.9375, 0.0625, 0, 1))
+    expectPixel(legacy.pixel(15, 7), SIMD4(0.0625, 0.9375, 0, 1))
     expectPixel(gradient.pixel(8, 8), .zero)
 }
 

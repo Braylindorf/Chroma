@@ -14,7 +14,7 @@ struct StyleEffect {
     var offset: SIMD2<Float> = .zero
     var light: SIMD2<Float> = .zero
     var geometry: SIMD4<Float> = .zero // size, spread/choke or bevel soften, range or altitude, jitter or depth
-    var gradient: SIMD4<Float> = .zero // direction x/y, scale, unused
+    var gradient: SIMD4<Float> = .zero // direction x/y, scale, gradient stroke outset
     var opacity: Float
     var shadeOpacity: Float = 0
     var noise: Float = 0
@@ -165,7 +165,10 @@ struct LayerStyleParameters {
             fx.geometry.x = Self.pixels(s.size)
             fx.gradientStyle = Self.index(s.gradientStyle, in: GradientStyle.allCases)
             let direction = Self.direction(s.gradientAngle)
-            fx.gradient = SIMD4(direction.x, direction.y, 1, 0)
+            // The stroke frame encloses whole pixels and retains a one-pixel
+            // border even for an entirely inside stroke.
+            let outset = style.usesCoverageDrawing == true ? max(1, ceil(fx.offset.y)) : 0
+            fx.gradient = SIMD4(direction.x, direction.y, 1, outset)
             fx.flags = 32
             add(fx, gradient: s.gradient)
         }
@@ -175,10 +178,10 @@ struct LayerStyleParameters {
         var result = effects
         for (i, effect) in effects.enumerated() where effect.usesCoverage && effect.gradientIndex >= 0 && effect.gradientStyle != 0 {
             let frame = effect.flags & 32 != 0 ? layer : canvas
-            let size = SIMD2(Float(frame.width), Float(frame.height))
+            let size = SIMD2(Float(frame.width), Float(frame.height)) + 2 * effect.gradient.w
             let direction = SIMD2(effect.gradient.x, effect.gradient.y)
             let axis = GradientFill.pixelAxis(size: size, direction: direction, scale: effect.gradient.z)
-            result[i].gradient = SIMD4(axis.x, axis.y, 1, 0)
+            result[i].gradient = SIMD4(axis.x, axis.y, 1, effect.gradient.w)
         }
         return result
     }

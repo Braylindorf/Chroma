@@ -317,7 +317,7 @@ extension ShaderSources {
         float2 halfSize = max(bounds.zw * 0.5, 0.5);
         float2 d = p - (bounds.xy + bounds.zw * (0.5 + offset));
         bool pixelAxis = (flags & 256) && style != 0;
-        if (pixelAxis) {
+        if (pixelAxis || gradient.w > 0) {
             d = p - (bounds.xy + floor(halfSize) + 0.5 + bounds.zw * offset);
             if (style == 2 && all(d == 0)) d = float2(1, 0);
         }
@@ -532,6 +532,7 @@ extension ShaderSources {
                 }
             } else if (e.gradientIndex >= 0) {
                 float4 bounds = e.flags & 32 ? u.layerBounds : u.bounds;
+                bounds += float4(-1, -1, 2, 2) * e.gradient.w;
                 float2 position = style_gradient_position(p, u.factor, u.bounds);
                 float t = style_gradient_coordinate(position, bounds, e.gradient, e.gradientStyle, e.flags, float2(0.0));
                 t = style_gradient_dither(t, position, e.flags, u.seed ^ (uint(e.kind) * 0x9e3779b9u));
