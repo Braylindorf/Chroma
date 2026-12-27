@@ -461,7 +461,7 @@ which doesn't call the file damaged.
 - [`SliceExport.write`](../../Sources/ChromaUI/App/SliceExport.swift) and [`ArtboardExport.write`](../../Sources/ChromaUI/App/ArtboardExport.swift)
   use scoped Float32 bands for exact batches to write 16-bit PNG or 8-bit JPEG. Slice batches also write TIFF
   with the saved TIFF compression choice.
-  [`Exact16ExportTests`](../../Tests/ChromaIntegrationTests/Exact16ExportTests.swift) compares decoded batch PNGs
+  [`Exact16ExportTests`](../../Tests/ChromaDocumentTests/Exact16ExportTests.swift) compares decoded batch PNGs
   to a Double reference within one code and checks JPEG depth and dimensions.
 
 ### CMYK interchange
@@ -684,5 +684,5 @@ saves. An ordinary Export is a separate task.
 | [PSDAnnotationTests.swift](../../Tests/ChromaIOTests/PSDAnnotationTests.swift) | `roundTripDocumentAnnotations` checks the PSD resource layout and editable annotations in RGB and native CMYK PSD and PSB. `ignoresDamagedOptionalResourcePayloads` checks malformed metadata and adjacent resource recovery. `pathsBeyondThePSDRangeAreReportedAndRefused` holds the save question and the writer to the same limit. |
 | [PSDGuideArtboardTests.swift](../../Tests/ChromaIOTests/PSDGuideArtboardTests.swift) | Hand-written resource and descriptor bytes, board-edge compositing in each supported layered RGB, Grayscale and Lab depth, and recovery from damaged optional data. |
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
-| [DocumentPrintingTests.swift](../../Tests/ChromaIntegrationTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
-| [DocumentSaveOrderingTests.swift](../../Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
+| [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
+| [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |

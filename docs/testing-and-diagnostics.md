@@ -88,11 +88,11 @@ to three shards run in parallel. To reproduce CI locally, run the following in a
   `CHROMA_SHADERS_DIR` lets both the test processes and `scripts/bundle.sh` load that verified library instead of
   compiling Metal sources repeatedly. `MetalContext` also caches the loaded `MTLLibrary` per device and source digest
   within each process.
-- **Run selected groups** with `scripts/ci-test.sh unit-core integration-S` after building. Unit targets (`unit-core`,
-  `unit-render`, `unit-tools`, `unit-io`) and integration shards (`integration-AB`, `integration-CM`,
-  `integration-C-other`, `integration-D`, `integration-E`, `integration-F-I`, `integration-J-M`, `integration-NOQR`,
-  `integration-Pa-e`, `integration-P-other`, `integration-S`, `integration-T`, `integration-rest`) launch directly
-  through `swiftpm-testing-helper` when available to skip per-shard SwiftPM startup overhead.
+- **Run selected parts** with `scripts/ci-test.sh unit-core geometry-A-P` after building. The parts are the unit targets
+  (`unit-core`, `unit-render`, `unit-tools`, `unit-io`), `document`, `integration`, and larger targets divided by the first
+  letter of the suite: `interface-A-D`, `interface-E-N`, `interface-O-R`, `interface-rest`, `geometry-A-P`,
+  `geometry-rest`, `painting-A-G` and `painting-rest`. A new test target needs a part; `scripts/check-ci-test.sh` fails
+  without one. Parts launch directly through `swiftpm-testing-helper` when available to skip SwiftPM startup.
   Each part must report a successful, nonempty run for its target.
   `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
   bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out
@@ -112,13 +112,30 @@ to three shards run in parallel. To reproduce CI locally, run the following in a
 | `ChromaToolsTests` | One tool or operation with controlled input, through a small mock `ToolContext` | `PaintTestSupport.swift`, `SelectionTestSupport.swift`, `VectorTestSupport.swift` |
 | `ChromaRenderTests` | Shader compilation, CPU/GPU parity, incremental against fresh frames, level of detail, layer-effect chunk seams, Float32, native-ink display accuracy, Metal 4 against the classic queue | `ChromaRenderTests.swift` (the shader smoke test), `Metal4ParityTests.swift`, `CMYKDisplayTests.swift`, `ICCDisplayParityTests.swift` |
 | `ChromaIOTests` | Round trips, old `.chroma` versions, corrupt input, PSD containers and plates, TIFF, banded export | `NativeDocumentTests.swift`, `NativeV12Tests.swift`, `CMYKPSDPlateTests.swift` |
-| `ChromaIntegrationTests` | The real `EditorSession` with real tools, engines, file formats and AppKit views; the tool harnesses; the resource gate, integration benchmarks and UI snapshots | `EditingWorkflowTests.swift` |
+| `ChromaInterfaceTests` | Panels, the dock, dialogs, menus, shortcuts, the options bar, Settings, the start window, accessibility and UI snapshots | `PropertiesPanelTests.swift`, `OptionsBarAgreementTests.swift` |
+| `ChromaGeometryTests` | Shapes, paths, vector masks, type, Move, Free Transform, Warp, artboards and annotations | `PathWorkflowTests.swift`, `ArtboardWorkflowTests.swift` |
+| `ChromaPaintingTests` | Brushes, fills, gradients, patterns, adjustments, selections, masks, the canvas and layer commands | `BrushWorkflowTests.swift`, `SelectionToolInterleavingTests.swift` |
+| `ChromaDocumentTests` | Opening, saving, exporting and printing, color modes and profiles, exact 16-bit and Float32 storage, native CMYK | `FileRoundTripRegressionTests.swift`, `ColorModeWorkflowTests.swift` |
+| `ChromaIntegrationTests` | Workflows that cross those areas, the tool harnesses, adversarial suites, the resource gate and integration benchmarks | `EditingWorkflowTests.swift` |
+
+The last five drive the real `EditorSession` with real tools, engines, file formats and AppKit views. After a change in
+`ChromaUI`, build and run only the one that covers it, and the others before the change is done:
+
+```sh
+scripts/build-lock.sh swift build --product ChromaGeometryTests
+swift test --skip-build --test-product ChromaGeometryTests --filter PathWorkflowTests
+```
+
+A filter that matches nothing still succeeds, so check that the summary counts the tests you meant to run.
+`ChromaTestSupport` is a regular target with the helpers they share, such as `HostedPanel`, `eventually` and
+`TestDefaults`. Import it with `@testable`. A change there recompiles all five, so keep a helper that one area uses in
+that area's target. It must hold no tests: they would run again in every target that links it.
 
 Rules of thumb:
 
 - **A new workflow test** builds a small deterministic `Document`, makes a local `AppModel` and
   `EditorSession`, drives the normal tool or command, and asserts the final pixels or model **and** undo/redo
-  (or save/open). `ChromaIntegrationTests` imports `ChromaUI` with `@testable`.
+  (or save/open). These targets import `ChromaUI` with `@testable`.
 - **A tool that holds state across events** also gets an interleaving test: a command run mid-gesture and
   while the tool is pending. Use the harnesses below rather than a new one.
 - **An encoder and its decoder can share a mistake.** For a file format, assert bytes or use an independently
@@ -196,9 +213,9 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
-| `scripts/build-lock.sh <command…>` | Runs a build under the machine-wide build lock (`/tmp/chroma-build.lock`), so worktrees compile `ChromaIntegrationTests` one at a time. Wrap the build only, then test with `--skip-build`. |
+| `scripts/build-lock.sh <command…>` | Runs a build under the machine-wide build lock (`/tmp/chroma-build.lock`), so worktrees compile the targets that drive `EditorSession` one at a time. Wrap the build only, then test with `--skip-build`. |
 | `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 3; capped to 2 while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
-| `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
+| `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence, and that its parts cover every test target. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
 built with `scripts/bundle.sh debug`. It posts synthetic input, so the instance must be yours and frontmost.

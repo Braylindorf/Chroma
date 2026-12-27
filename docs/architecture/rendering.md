@@ -554,7 +554,7 @@ A missing, stale or unusable bundle falls back to runtime compilation of the ass
 
 For a shader change run the render suite and the affected integration presentation tests on the default
 backend, then force the classic queue. The parity suite exercises Metal 4 on capable hardware.
-See [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) and [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift).
+See [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) and [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift).
 
 ```sh
 swift test --filter ChromaRenderTests
@@ -579,7 +579,7 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | Test file | What it catches |
 | --- | --- |
 | [ProfilePresentationTests.swift](../../Tests/ChromaRenderTests/ProfilePresentationTests.swift) | Renders the canvas shader offscreen and compares managed output or CoreGraphics-tagged samples to the Double evaluator on ramps and patches, accounting for half-float rounding. Run it on both display backends when changing the plan, alpha binding or profile gate. |
-| [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
+| [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
 | [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping and masks. |
 | [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |

@@ -272,7 +272,7 @@ default configurations cover RGB8 and RGB16. Run the opt-in color cases separate
   is installed. See [ICCConversionTimingTests.swift](../Tests/ChromaCoreTests/ICCConversionTimingTests.swift).
 - With `CHROMA_LAB_TIMING=1`, `LabReadoutTests.labReadoutTiming` reports median and p95 for the warmed
   `SamplerReading.pointerLab` path, including sampling, conversion and formatting, by bit depth for
-  RGB, Grayscale, Lab and CMYK. See [LabReadoutTests.swift](../Tests/ChromaIntegrationTests/LabReadoutTests.swift).
+  RGB, Grayscale, Lab and CMYK. See [LabReadoutTests.swift](../Tests/ChromaDocumentTests/LabReadoutTests.swift).
 
 ## Reading the report
 

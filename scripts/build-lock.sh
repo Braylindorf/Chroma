@@ -1,11 +1,12 @@
 #!/bin/zsh
-# Runs a build while holding Chroma's machine-wide build lock, so parallel worktrees compile the integration
-# tests one at a time. A single one of those builds can use several gigabytes of memory.
+# Runs a build while holding Chroma's machine-wide build lock, so parallel worktrees compile the tests
+# that drive EditorSession one at a time. A single one of those builds can use several gigabytes of memory.
 #
-#   scripts/build-lock.sh swift build --product ChromaIntegrationTests
+#   scripts/build-lock.sh swift build --product ChromaInterfaceTests
 #
-# Use it for ChromaIntegrationTests and --build-tests. Builds of one smaller target don't need it. Wrap only the
-# build, then run the tests with --skip-build so the next build can start. Measurements have their own lock,
+# Use it for --build-tests and for ChromaInterfaceTests, ChromaGeometryTests, ChromaPaintingTests,
+# ChromaDocumentTests and ChromaIntegrationTests. Builds of the other targets don't need it. Wrap only the build,
+# then run the tests with --skip-build so the next build can start. Measurements have their own lock,
 # bench-lock.sh: never hold both, or two runs can wait for each other.
 #
 # Nested calls (CHROMA_BUILD_LOCKED=1) run directly. CHROMA_BUILD_LOCK overrides the lock file; the default is

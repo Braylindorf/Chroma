@@ -75,9 +75,15 @@ let package = Package(
             "ChromaCore", "ChromaIO", .product(name: "PrismColorCatalog", package: "PrismColor"),
         ], resources: [.copy("Fixtures")]),
         // Helpers the integration tests share. It holds no tests: they would run again in every target that links it.
+        // Its @testable imports need -enable-testing, so a release build without that flag has to name a product.
         .target(name: "ChromaTestSupport", dependencies: integration, path: "Tests/ChromaTestSupport"),
-        // End-to-end: drives EditorSession with the real tools, engines and file formats.
-        .testTarget(name: "ChromaIntegrationTests", dependencies: integration + ["ChromaTestSupport"],
+        // These drive EditorSession with the real tools, engines and file formats, one target per area.
+        .testTarget(name: "ChromaInterfaceTests", dependencies: integration + ["ChromaTestSupport"]),
+        .testTarget(name: "ChromaGeometryTests", dependencies: integration + ["ChromaTestSupport"]),
+        .testTarget(name: "ChromaPaintingTests", dependencies: integration + ["ChromaTestSupport"]),
+        .testTarget(name: "ChromaDocumentTests", dependencies: integration + ["ChromaTestSupport"],
                     resources: [.copy("Fixtures")]),
+        // End-to-end workflows, the tool harnesses, adversarial suites and benchmarks.
+        .testTarget(name: "ChromaIntegrationTests", dependencies: integration + ["ChromaTestSupport"]),
     ]
 )

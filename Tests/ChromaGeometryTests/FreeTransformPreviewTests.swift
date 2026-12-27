@@ -939,16 +939,6 @@ import Testing
         #expect(before == (try read(frame(editor, using: worker))))
     }
 
-    @Test func dragBenchmarkSmoke() throws {
-        let layer = pixels()
-        let session = session(layer)
-        let canvas = Compositor()
-        let context = BenchContext(baseline: 0, session: session, canvas: canvas, paintLayer: layer.id)
-        try context.transformDrag()
-        #expect(canvas.benchmarkFrameIsFinal)
-        #expect(session.transformPreview == nil)
-    }
-
     @Test func bicubicCommitUsesSelectedInterpolationAndEscapeCancels() throws {
         let layer = pixels()
         let session = session(layer, interpolation: .bicubic)

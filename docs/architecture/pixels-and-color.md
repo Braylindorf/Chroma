@@ -284,10 +284,10 @@ when the tool factory cannot edit plates or a command can still invoke an RGB-on
 | --- | --- |
 | [PixelFormatTests.swift](../../Tests/ChromaCoreTests/PixelFormatTests.swift) | `retainedStorageIsNeverMutated` checks a live alias across a write. |
 | [MemoryTileTests.swift](../../Tests/ChromaCoreTests/MemoryTileTests.swift) | `uniformTilesShareStorageAndPreserveExactBitsAfterMutation` checks interning and detachment. |
-| [ColorModeWorkflowTests.swift](../../Tests/ChromaIntegrationTests/ColorModeWorkflowTests.swift) | `brushFillAndPasteConstrainColor` exercises mode projection through editing commands. |
-| [NativeCMYKWorkflowTests.swift](../../Tests/ChromaIntegrationTests/NativeCMYKWorkflowTests.swift) | `maskPaintKeepsEveryInk` verifies plate preservation when painting the layer mask at both depths. `profileConvertIsAtomicAndUndoable` and `commandSafetyAndProcessAdjustments` exercise profile and command boundaries. |
+| [ColorModeWorkflowTests.swift](../../Tests/ChromaDocumentTests/ColorModeWorkflowTests.swift) | `brushFillAndPasteConstrainColor` exercises mode projection through editing commands. |
+| [NativeCMYKWorkflowTests.swift](../../Tests/ChromaDocumentTests/NativeCMYKWorkflowTests.swift) | `maskPaintKeepsEveryInk` verifies plate preservation when painting the layer mask at both depths. `profileConvertIsAtomicAndUndoable` and `commandSafetyAndProcessAdjustments` exercise profile and command boundaries. |
 | [ICCConversionParityTests.swift](../../Tests/ChromaCoreTests/ICCConversionParityTests.swift) | Checks exact paper endpoints, hidden inks, and fixed Generic CMYK patches, neutral ramp and black-ink ramp. |
-| [CMYKCommandAvailabilityTests.swift](../../Tests/ChromaIntegrationTests/CMYKCommandAvailabilityTests.swift) | `quickExportAvailabilityMatchesNativeWriter` checks the shared format gate and Quick Export’s rejection of native CMYK PNG. |
+| [CMYKCommandAvailabilityTests.swift](../../Tests/ChromaDocumentTests/CMYKCommandAvailabilityTests.swift) | `quickExportAvailabilityMatchesNativeWriter` checks the shared format gate and Quick Export’s rejection of native CMYK PNG. |
 
 ## Vector mask coverage
 

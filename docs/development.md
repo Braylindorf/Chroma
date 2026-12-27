@@ -35,7 +35,7 @@ ChromaCore, ChromaIO, ChromaRender, ChromaUI → PrismColorCore, PrismColorApple
 A file marked `// CONTRACT` is an interface other modules or folders build on: keep its signatures and persisted values,
 and add freely.
 
-Tests mirror the modules (`Tests/Chroma*Tests`); all but `ChromaToolsTests` also link `PrismColorCatalog`. `ChromaIntegrationTests` drives the real `EditorSession` through `App/Commands/`, session extensions and the engine.
+Tests mirror the modules (`Tests/Chroma*Tests`); all but `ChromaToolsTests` also link `PrismColorCatalog`. Five more targets drive the real `EditorSession` through `App/Commands/`, session extensions and the engine, one per area: `ChromaInterfaceTests`, `ChromaGeometryTests`, `ChromaPaintingTests`, `ChromaDocumentTests` and `ChromaIntegrationTests`. They share the helpers in `Tests/ChromaTestSupport`. See [Which target](testing-and-diagnostics.md#which-target).
 
 ## Rules that are easy to break
 
@@ -73,7 +73,7 @@ You need macOS 26 or later and Xcode 26 or later. Without network access, see [o
 
 | What | Command |
 | --- | --- |
-| Build | `swift build` (one module: `swift build --target ChromaRender`) |
+| Build | `swift build` (one module: `swift build --target ChromaRender`; release: `swift build -c release --product Chroma`) |
 | Test | `swift test` (one target or suite: `swift test --filter ChromaToolsTests`) |
 | Both display backends | Run `ChromaRenderTests` and `CanvasPresentationTests` on the default and with `CHROMA_METAL_BACKEND=legacy`. See [Rendering](architecture/rendering.md#shaders-and-backend-checks). |
 | Run the app | `scripts/bundle.sh && open build/Chroma.app` (release; it replaces `build/Chroma.app`) |
