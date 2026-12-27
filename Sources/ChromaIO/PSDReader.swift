@@ -531,7 +531,7 @@ enum PSDReader {
                                labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
         var source = ByteReader(data)
         let header = try Header(&source)
-        try source.skip(source.u32()) // Mode-specific data. Supported modes have no palette.
+        let modeData = try source.section(source.u32())
         var resources = try source.section(source.u32())
         let settings = try Resources(&resources, size: header.size)
         let profile: WorkingColorProfile
@@ -555,6 +555,7 @@ enum PSDReader {
         var unicodePathNames: [String?] = []
         var markedTransparency = false
         var skippedRecords = settings.skippedResource
+            || (header.depth == 32 && (try? PSDHDRToning.isDefault(modeData)) != true)
             || (header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty)
         var patterns = PSDPatterns.Reader()
         // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
