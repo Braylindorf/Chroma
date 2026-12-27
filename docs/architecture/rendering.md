@@ -191,6 +191,12 @@ fraction of the reference width and height. With layer alignment enabled, the re
 intersected with enabled finite mask bounds. A mask with nonzero outside coverage does not restrict
 the reference. A missing or empty intersection uses the canvas.
 
+`Gradient.color(at:)` and `lut` use the same segment sampler. Classic interpolates encoded components,
+Linear uses linear-light sRGB and Perceptual uses OKLab. Smooth uses an empirical two-stop curve in
+OKLab independent of the smoothness setting. It approximates more complex ramps. The other methods
+blend the midpoint-adjusted position toward smoothstep by half the smoothness fraction. Default native
+ramps use encoded components with no smoothing. The 256-entry lookup table can soften abrupt steps.
+
 The fill, Gradient Overlay and gradient strokes share the Metal gradient coordinate and Float32 lookup
 functions in `LayerStyleShaders`. Reduced display cells sample in document coordinates, and partial
 readback and export bands use the same origin. The screen uses the same half-float composite as other

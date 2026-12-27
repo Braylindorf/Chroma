@@ -145,6 +145,41 @@ extension PSDLayerRecordTests {
         }
     }
 
+    @Test func grayPaintUsesDeviceInkPercentages() throws {
+        let gray = PSDDescriptor(type: "Grsc", entries: [("Gry ", .double(62.92646825313568))])
+        let expected = Float(94.537 / 255)
+        let color = PSDDescriptor.Value.object(gray)
+        let solid = PSDDescriptor(type: "null", entries: [("Clr ", color)])
+        let tint = PSDDescriptor(type: "null", entries: [("useTint", .boolean(true)), ("tintColor", color)])
+        let cache = Data(count: 2) + Data(repeating: 128, count: 256)
+        let shape = try open(mode: 1, bottom: 16, channels: [(0, cache)],
+                             blocks: [("SoCo", solid.versionedBytes()), ("vmsk", try rectangle())])
+        #expect(shape.document.layers.first?.kind == .pixels)
+        #expect(!shape.canSaveInPlace)
+        let stops = [0.0, 4096].map { position in
+            PSDDescriptor.Value.object(PSDDescriptor(type: "Clrt", entries: [("Lctn", .number(position)), ("Clr ", color)]))
+        }
+        let paint = PSDDescriptor(type: "Grdn", entries: [("Clrs", .list(stops))])
+        let fill = PSDDescriptor(type: "null", entries: [("Grad", .object(paint))])
+        for mode: UInt16 in [1, 3] {
+            for (key, descriptor) in [("SoCo", solid), ("GdFl", fill), ("blwh", tint)] {
+                let input = try open(mode: mode, blocks: [(key, descriptor.versionedBytes())])
+                #expect(!input.canSaveInPlace)
+                let actual: RGBA?
+                switch input.document.layers.first?.content {
+                case .solidColor(let color): actual = color
+                case .gradientFill(let fill): actual = fill.gradient.stops.first?.color
+                case .adjustment(.blackAndWhite(let params)): actual = params.tint
+                default: actual = nil
+                }
+                #expect(abs((actual?.r ?? -1) - expected) < 0.00001)
+            }
+            let (style, save) = try readEffect("FrFX", [("Clr ", color)], depth: 8, mode: mode)
+            #expect(!save)
+            #expect(abs((style.stroke?.color.r ?? -1) - expected) < 0.00001)
+        }
+    }
+
     @Test func legacyEffectColorsRequireReadableComponents() throws {
         for version in [0, 2] {
             for mode: UInt16 in [0, 8, 99] {
@@ -218,5 +253,195 @@ extension PSDLayerRecordTests {
                 }
             }
         }
+    }
+
+    @Test func gradientInterpolationRoundTripsThroughNativeAndPSD() throws {
+        let colors = Gradient.twoColor(RGBA(r: 1, g: 0, b: 0), RGBA(r: 0, g: 0, b: 1))
+        guard case .object(let descriptor) = colors.descriptorValue else { return }
+        #expect(descriptor.scalar("Intr") == 0)
+        let cases: [(String, Double, [Int])] = [
+            ("Gcls", 0, [191, 0, 64]), ("Gcls", 4096, [203, 0, 52]), ("Lnr ", 4096, [231, 0, 124]),
+            ("Perc", 4096, [209, 68, 97]), ("Smoo", 4096, [202, 71, 105])
+        ]
+        for (method, smoothness, quarter) in cases {
+            let gradient = PSDDescriptor(type: "Grdn", entries: descriptor.entries.filter { $0.0 != "Intr" }
+                                         + [("Intr", .double(smoothness))])
+            let choice = PSDDescriptor.Value.enumeration("gradientInterpolationMethodType", method)
+            let fill = PSDDescriptor(type: "null", entries: [
+                ("Grad", .object(gradient)), ("Angl", .unit("#Ang", 0)), ("gradientsInterpolationMethod", choice)
+            ])
+            let input = try open(blocks: [("GdFl", fill.versionedBytes())])
+            #expect(input.canSaveInPlace)
+            try withIOTestDirectory { directory in
+                let url = directory.appendingPathComponent("gradient.chroma")
+                try DocumentIO.writeNative(input.document, to: url)
+                let manifest = try NativeAnnotationsTests.manifest(url)
+                let declared = (manifest["features"] as? [String])?.contains("gradient-interpolation")
+                #expect(declared == (method != "Gcls" || smoothness != 0))
+                let document = try DocumentIO.read(from: url)
+                guard case .gradientFill(let result)? = document.layers.first?.content else {
+                    Issue.record("Missing gradient"); return
+                }
+                let sample = result.gradient.color(at: 0.25)
+                for (actual, expected) in zip([sample.r, sample.g, sample.b], quarter) {
+                    #expect(abs(actual * 255 - Float(expected)) < 2)
+                }
+                var bytes = ByteReader(PSDEffects.writeGradientFill(result))
+                let saved = try PSDDescriptor.readVersioned(&bytes)
+                #expect(saved.object("Grad")?.scalar("Intr") == smoothness)
+                #expect(saved.enumeration("gradientsInterpolationMethod") == method)
+            }
+            for key in ["GrFl", "FrFX"] {
+                let field = key == "GrFl" ? "gs99" : "gradientsInterpolationMethod"
+                let (style, save) = try readEffect(key, [("Grad", .object(gradient)), (field, choice)])
+                #expect(save)
+                let effect = try rewritten(style, key)
+                #expect(effect.enumeration(field) == method)
+                #expect(effect.object("Grad")?.scalar("Intr") == smoothness)
+            }
+        }
+    }
+
+    @Test func gradientInterpolationRecognizesOnlyCompleteLegacySignatures() throws {
+        var resources = Data()
+        for (id, count) in [(1005, 16), (1037, 4), (1049, 4)] {
+            resources.appendTag("8BIM")
+            resources.appendBE(UInt16(id))
+            resources.appendBE(UInt16(0))
+            try resources.appendSized(Data(count: count))
+        }
+        var name = Data()
+        name.appendUnicode("Layer\0")
+        guard case .object(let base) = Gradient.blackWhite.descriptorValue else { return }
+        let fields = base.entries.map { $0.0 == "Intr" ? ("Intr", PSDDescriptor.Value.double(4096)) : $0 }
+        let ramp = PSDDescriptor(type: "Grdn", entries: fields)
+        let reordered = PSDDescriptor(type: "Grdn", entries: fields.reversed())
+        let legacy = PSDDescriptor(type: "null", entries: [("Grad", .object(ramp))])
+        let edited = PSDDescriptor(type: "null", entries: [("Grad", .object(reordered))])
+        let imported = PSDDescriptor(type: "null", entries: [
+            ("Grad", .object(ramp)), ("gradientsInterpolationMethod", .enumeration("gradientInterpolationMethodType", "Gcls"))
+        ])
+        func quarter(_ fill: PSDDescriptor, prefix: Data, named: Bool) throws -> Float {
+            let blocks = (named ? [("luni", name)] : []) + [("GdFl", fill.versionedBytes())]
+            let input = try open(blocks: blocks, resources: prefix)
+            guard case .gradientFill(let fill)? = input.document.layers.first?.content else {
+                Issue.record("Missing fill"); return -1
+            }
+            return fill.gradient.color(at: 0.25).r
+        }
+        #expect(try quarter(legacy, prefix: resources, named: true) == 0.25)
+        #expect(try quarter(legacy, prefix: Data(), named: true) == 0.203125)
+        #expect(try quarter(legacy, prefix: resources, named: false) == 0.203125)
+        #expect(try quarter(edited, prefix: resources, named: true) == 0.203125)
+        #expect(try quarter(imported, prefix: resources, named: true) == 0.203125)
+        let original = try #require(PSDEffects.gradientFill(legacy, onLoss: { Issue.record("Unexpected loss") }))
+        var bytes = ByteReader(PSDEffects.writeGradientFill(original))
+        #expect(try quarter(PSDDescriptor.readVersioned(&bytes), prefix: resources, named: true) == 0.203125)
+    }
+
+    @Test func gradientInterpolationUsesComplexSmoothCaches() throws {
+        let channels = (0...2).map { (Int16($0), Data(count: 2) + Data(repeating: UInt8($0 == 2 ? 255 : 0), count: 256)) }
+        for variant in 0...3 {
+            var gradient = Gradient.blackWhite
+            if variant == 1 { gradient.stops.insert(.init(location: 0.5, color: .white), at: 1) }
+            if variant == 2 { gradient.stops[0].midpoint = 0.25 }
+            if variant == 3 { gradient.stops[1].color.a = 0.4 }
+            let bytes = PSDDescriptor(type: "null", entries: [
+                ("Grad", gradient.descriptorValue),
+                ("gradientsInterpolationMethod", .enumeration("gradientInterpolationMethodType", "Smoo"))
+            ]).versionedBytes()
+            let live = try open(blocks: [("GdFl", bytes)])
+            #expect(live.document.layers.first?.kind == .gradientFill)
+            #expect(live.canSaveInPlace)
+            for extra in [[], [("vmsk", try rectangle() + Data(count: 2))]] {
+                let cached = try open(bottom: 16, channels: channels, blocks: [("GdFl", bytes)] + extra)
+                #expect(cached.document.layers.first?.kind == (variant == 0 ? .gradientFill : .pixels))
+                if variant != 0 {
+                    #expect(!cached.canSaveInPlace)
+                    #expect(CPUComposite(cached.document).pixel(at: .zero) == SIMD4<Float>(0, 0, 1, 1))
+                }
+            }
+        }
+    }
+
+    @Test func gradientInterpolationPreservesEditedEffectsAndMidpoints() throws {
+        let stops = Gradient(stops: [
+            .init(location: 0, color: .black, midpoint: 0.25), .init(location: 0.5, color: .white, midpoint: 0.75),
+            .init(location: 1, color: .black)
+        ])
+        guard case .object(let ramp) = stops.descriptorValue else { return }
+        let fields = ramp.entries.map { $0.0 == "Intr" ? ("Intr", PSDDescriptor.Value.double(4096)) : $0 }
+        let (original, save) = try readEffect("IrGl", [
+            ("Grad", .object(PSDDescriptor(type: "Grdn", entries: fields))),
+            ("gradientsInterpolationMethod", .enumeration("gradientInterpolationMethodType", "Lnr "))
+        ])
+        var gradient = try #require(original.innerGlow?.gradient)
+        let midpoint = gradient.color(at: 0.125).r
+        #expect(abs(midpoint * 255 - 188) < 1)
+        #expect(gradient.color(at: 0.875).r == midpoint)
+        gradient.stops[2].color = .clear
+        var style = original
+        style.innerGlow?.gradient = gradient
+        #expect(save)
+        var layer = Layer(name: "Paint", content: .solidColor(.white))
+        layer.style = style
+        layer.isVisible = false
+        layer.locks = .all
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("effect.chroma")
+            try DocumentIO.writeNative(Document(size: size, layers: [Layer.group("Group", children: [layer])]), to: url)
+            let result = try DocumentIO.read(from: url)
+            #expect(result.layer(layer.id)?.style?.innerGlow?.gradient == gradient)
+            let manifest = try NativeAnnotationsTests.manifest(url)
+            #expect(manifest["features"] as? [String] == ["gradient-interpolation"])
+        }
+    }
+
+    @Test func gradientInterpolationInLayeredModes() throws {
+        let paint: [PSDEffects.Entry] = [
+            ("Grad", Gradient.blackWhite.descriptorValue),
+            ("gs99", .enumeration("gradientInterpolationMethodType", "Lnr ")),
+            ("Angl", .unit("#Ang", -24)), ("Scl ", .unit("#Prc", 115))
+        ]
+        let modes: [(UInt16, [UInt16])] = [(3, [8, 16, 32]), (1, [8, 16, 32]), (9, [8, 16])]
+        for (mode, depths) in modes {
+            for depth in depths {
+                for large in [false, true] {
+                    let (style, _) = try readEffect("GrFl", paint, block: "lfxs", depth: depth, mode: mode, large: large)
+                    let result = try rewritten(style, "GrFl")
+                    #expect(result.enumeration("gs99") == "Lnr ")
+                    #expect(result.scalar("Angl") == -24)
+                    #expect(abs((result.scalar("Scl ") ?? 0) - 115) < 0.00001)
+                }
+            }
+        }
+        #expect(throws: IOError.self) { try readEffect("GrFl", paint, mode: 4) }
+    }
+
+    @Test func gradientInterpolationKeepsCachesForUnmatchedGeometryAndGrayPaint() throws {
+        let channels = (0...2).map { (Int16($0), Data(count: 2) + Data(repeating: UInt8($0 == 2 ? 255 : 0), count: 256)) }
+        let path = try rectangle() + Data(count: 2)
+        guard case .object(let base) = Gradient.blackWhite.descriptorValue else { return }
+        let fields = base.entries.map { $0.0 == "Intr" ? ("Intr", PSDDescriptor.Value.double(4096)) : $0 }
+        let ramp = PSDDescriptor(type: "Grdn", entries: fields)
+        let variants: [PSDEffects.Entry] = [("Type", .enumeration("GrdT", "Angl")),
+                                           ("Dthr", .boolean(true)), ("Angl", .unit("#Ang", 30))]
+        for option in variants {
+            let d = PSDDescriptor(type: "null", entries: [("Grad", .object(ramp)), option])
+            let input = try open(bottom: 16, channels: channels, blocks: [("GdFl", d.versionedBytes()), ("vmsk", path)])
+            #expect(input.document.layers.first?.kind == .pixels)
+            #expect(!input.canSaveInPlace)
+        }
+        let stops = [0.0, 4096].map { position in
+            let color = PSDDescriptor(type: "Grsc", entries: [("Gry ", .number(60))])
+            return PSDDescriptor.Value.object(PSDDescriptor(type: "Clrt", entries: [
+                ("Lctn", .number(position)), ("Clr ", .object(color))
+            ]))
+        }
+        let gray = PSDDescriptor(type: "Grdn", entries: [("Clrs", .list(stops))])
+        let fill = PSDDescriptor(type: "null", entries: [("Grad", .object(gray))])
+        let input = try open(mode: 1, bottom: 16, channels: [channels[0]], blocks: [("GdFl", fill.versionedBytes())])
+        #expect(input.document.layers.first?.kind == .pixels)
+        #expect(!input.canSaveInPlace)
     }
 }

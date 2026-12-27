@@ -29,7 +29,7 @@ extension PSDDescriptor {
     }
 
     /// Optional paint may be absent. An explicit color must survive conversion to the writer's RGB.
-    func styleColor(_ key: String, onLoss: () -> Void) -> RGBA? {
+    func styleColor(_ key: String, gray: GrayWorkingSpace?, onLoss: () -> Void) -> RGBA? {
         guard let d = object(key) else {
             if itemCounts[key] != nil { onLoss() }
             return nil
@@ -45,8 +45,9 @@ extension PSDDescriptor {
             if let r = d.scalar(keys.0), let g = d.scalar(keys.1), let b = d.scalar(keys.2) {
                 let scale = normalized ? 1.0 : 255.0
                 if min(r, g, b) < 0 || max(r, g, b) > scale { onLoss() }
-                return RGBA(r: Float(clamp(r / scale, 0, 1)), g: Float(clamp(g / scale, 0, 1)),
-                            b: Float(clamp(b / scale, 0, 1)))
+                let color = RGBA(r: Float(clamp(r / scale, 0, 1)), g: Float(clamp(g / scale, 0, 1)),
+                                 b: Float(clamp(b / scale, 0, 1)))
+                return gray?.chromeColor(color) ?? color
             }
         }
         onLoss()
@@ -88,12 +89,18 @@ extension PSDDescriptor {
     /// Newly decoded shapes can have a more faithful raster than our fill sampler.
     func canRenderShapeFill(bounds: IntRect, outline: IntRect) -> Bool {
         if let gradient = object("Grad") {
-            // Linear interpolation only. Other methods, smoothness, noise and
-            // dynamic stop colors need the original pixels.
-            let fields = ["Grad", "Type", "Angl", "Scl ", "Algn", "Rvrs", "Dthr", "Ofst", "chromaReflectedAngle"]
+            // Promoting a cached shape also replaces its geometry and dither.
+            // Only extend live interpolation to the axis-aligned two-color case.
+            let method = enumeration("gradientsInterpolationMethod") ?? enumeration("gs99") ?? "Gcls"
+            if gradient.scalar("Intr") != 0 || method != "Gcls" {
+                guard (enumeration("Type") ?? "Lnr ") == "Lnr ",
+                      (angle("Angl") ?? 0).truncatingRemainder(dividingBy: 90) == 0,
+                      boolean("Dthr") != true, gradient.objects("Clrs").count == 2 else { return false }
+            }
+            let fields = ["Grad", "Type", "Angl", "Scl ", "Algn", "Rvrs", "Dthr", "Ofst", "chromaReflectedAngle",
+                          "gradientsInterpolationMethod", "gs99"]
             return entries.allSatisfy { fields.contains($0.0) }
                 && gradient.entries.allSatisfy { ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"].contains($0.0) }
-                && gradient.scalar("Intr") == 0
                 && gradient.objects("Clrs").allSatisfy { ($0.enumeration("Type") ?? "UsrS") == "UsrS" }
         }
         // The sampler anchors the tile to the document. Linked placements
@@ -107,7 +114,7 @@ extension PSDDescriptor {
         }
     }
 
-    func gradient(onLoss: () -> Void) -> Gradient? {
+    func gradient(nativeWriter: Bool = false, gray: GrayWorkingSpace? = nil, onLoss: () -> Void) -> Gradient? {
         guard let descriptor = object("Grad") else {
             if itemCounts["Grad"] != nil { onLoss() }
             return nil
@@ -116,8 +123,23 @@ extension PSDDescriptor {
             onLoss()
             return nil
         }
+        var ramp = Gradient(name: descriptor.text("Nm  ") ?? "Custom", stops: [])
+        let methods = entries.filter { $0.0 == "gradientsInterpolationMethod" || $0.0 == "gs99" }
+        if let field = methods.first {
+            ramp.interpolation = enumeration(field.0).flatMap(Gradient.Interpolation.init(psdID:))
+            if ramp.interpolation == nil || methods.count > 1 { onLoss() }
+            if ramp.interpolation == .classic { ramp.interpolation = nil }
+        }
+        if descriptor.itemCounts["Intr"] != nil {
+            let amount = descriptor.scalar("Intr") ?? -1
+            // A terminated first layer name and the writer's resource prefix are
+            // necessary but not sufficient. Foreign rewrites can retain both.
+            let legacy = nativeWriter && methods.isEmpty && amount == 4096 && descriptor.isLegacyRamp
+            if !(0...4096).contains(amount) { onLoss() }
+            else if !legacy && amount > 0 { ramp.smoothness = amount / 4096 }
+        }
         let colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
-            guard let color = stop.styleColor("Clr ", onLoss: onLoss),
+            guard let color = stop.styleColor("Clr ", gray: gray, onLoss: onLoss),
                   let location = stop.scalar("Lctn") else { return nil }
             return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)), color: color,
                                  midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
@@ -132,17 +154,32 @@ extension PSDDescriptor {
         let counts = descriptor.itemCounts
         if colors.count != counts["Clrs", default: 0] || alphas.count != counts["Trns", default: 0] { onLoss() }
         guard !colors.isEmpty else { onLoss(); return nil }
-        let name = descriptor.text("Nm  ") ?? "Custom"
-        guard !alphas.isEmpty else { return Gradient(name: name, stops: colors) }
+        ramp.stops = colors
+        guard !alphas.isEmpty else { return ramp }
 
         if colors.count == alphas.count, zip(colors, alphas).allSatisfy({
             $0.location == $1.location && $0.midpoint == $1.midpoint
         }) {
-            let stops = zip(colors, alphas).map { color, alpha in
+            ramp.stops = zip(colors, alphas).map { color, alpha in
                 Gradient.Stop(location: color.location, color: color.color.withAlpha(alpha.color.a), midpoint: color.midpoint)
             }
-            return Gradient(name: name, stops: stops)
+            return ramp
         }
+        // A constant opacity needs no extra knots. Splitting a smooth segment at
+        // an opacity stop would change the color interpolation on both sides.
+        if alphas.count == 2, alphas[0].color.a == alphas[1].color.a,
+           let first = colors.first, let last = colors.last,
+           alphas[0].location <= first.location, alphas[1].location >= last.location {
+            if alphas[0].location < first.location {
+                ramp.stops.insert(.init(location: alphas[0].location, color: first.color), at: 0)
+            }
+            if alphas[1].location > last.location {
+                ramp.stops.append(.init(location: alphas[1].location, color: last.color))
+            }
+            for i in ramp.stops.indices { ramp.stops[i].color.a = alphas[0].color.a }
+            return ramp
+        }
+        if ramp.smoothness != nil || (ramp.interpolation ?? .classic) != .classic { onLoss() }
 
         // Preserve the bends in both interpolation tracks when the PSD stores them separately.
         var rgb = GradientTrack(stops: colors)
@@ -157,7 +194,27 @@ extension PSDDescriptor {
                 stops.append(Gradient.Stop(location: location, color: color))
             } while rgb.hasNext(at: location) || opacity.hasNext(at: location)
         }
-        return Gradient(name: name, stops: stops)
+        ramp.stops = stops
+        return ramp
+    }
+
+    private var isLegacyRamp: Bool {
+        guard type == "Grdn", entries.map(\.0) == ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"],
+              case .text(let name) = entries[0].1, name.last == "\0",
+              case .enumeration("GrdF", "CstS") = entries[1].1, case .number(4096) = entries[2].1 else { return false }
+        let colors = objects("Clrs"), alphas = objects("Trns")
+        guard !colors.isEmpty, colors.count == alphas.count,
+              colors.count == itemCounts["Clrs"], alphas.count == itemCounts["Trns"] else { return false }
+        for (color, alpha) in zip(colors, alphas) {
+            guard color.type == "Clrt", color.entries.map(\.0) == ["Lctn", "Mdpn", "Clr ", "Type"],
+                  case .enumeration("Clry", "UsrS") = color.entries[3].1,
+                  let rgb = color.object("Clr "), rgb.type == "RGBC", rgb.entries.map(\.0) == ["Rd  ", "Grn ", "Bl  "],
+                  alpha.type == "TrnS", alpha.entries.map(\.0) == ["Lctn", "Mdpn", "Opct"],
+                  case .unit("#Prc", _) = alpha.entries[2].1,
+                  color.scalar("Lctn") == alpha.scalar("Lctn"), color.scalar("Mdpn") == alpha.scalar("Mdpn")
+            else { return false }
+        }
+        return true
     }
 }
 
@@ -194,7 +251,40 @@ private struct GradientTrack {
     }
 }
 
+private extension Gradient.Interpolation {
+    init?(psdID: String) {
+        switch psdID {
+        case "Gcls": self = .classic
+        case "Lnr ": self = .linear
+        case "Perc": self = .perceptual
+        case "Smoo": self = .smooth
+        default: return nil
+        }
+    }
+
+    var psdID: String {
+        switch self {
+        case .classic: "Gcls"
+        case .linear: "Lnr "
+        case .perceptual: "Perc"
+        case .smooth: "Smoo"
+        }
+    }
+}
+
 extension Gradient {
+    func methodFields(overlay: Bool = false) -> [PSDEffects.Entry] {
+        // Mark imported classic ramps explicitly so full smoothness cannot be
+        // mistaken for the linear legacy layout when this file is reopened.
+        return [(overlay ? "gs99" : "gradientsInterpolationMethod",
+                 .enumeration("gradientInterpolationMethodType", (interpolation ?? .classic).psdID))]
+    }
+
+    var needsSmoothCache: Bool {
+        interpolation == .smooth && (stops.count != 2 || stops[0].midpoint != 0.5
+            || stops[0].color.a != stops[1].color.a)
+    }
+
     var descriptorValue: PSDDescriptor.Value {
         let sorted = stops.isEmpty ? Gradient.blackWhite.stops : stops.sorted { $0.location < $1.location }
         func fields(_ stop: Stop) -> [PSDEffects.Entry] {
@@ -212,7 +302,7 @@ extension Gradient {
             ]))
         }
         return .object(PSDDescriptor(type: "Grdn", entries: [
-            ("Nm  ", .text(name)), ("GrdF", .enumeration("GrdF", "CstS")), ("Intr", .number(4096)),
+            ("Nm  ", .text(name)), ("GrdF", .enumeration("GrdF", "CstS")), ("Intr", .double((smoothness ?? 0) * 4096)),
             ("Clrs", .list(colors)), ("Trns", .list(alphas))
         ]))
     }

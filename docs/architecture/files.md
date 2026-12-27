@@ -195,7 +195,9 @@ projective mapping. A pixel or vector mask with nondefault `density` or `feather
 use the default settings in their normal base version and byte layout. Layer effect clipping uses optional
 `layerMaskHidesEffects` and `vectorMaskHidesEffects` fields and requires `mask-effect-clipping` when stored.
 The writer omits false values. Missing fields decode as false. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
-midpoints, alpha, finite colors, angle, scale and center offset. Pattern Fill layers require `pattern-fills`
+midpoints, alpha, finite colors, angle, scale and center offset. A fill or layer effect with a nondefault
+gradient interpolation method or nonzero smoothness requires `gradient-interpolation`. Absent fields
+select component interpolation and zero smoothness. Pattern Fill layers require `pattern-fills`
 and reference a shared `patterns` table. Layer styles with Pattern Overlay require `pattern-overlays`
 and reference the same table. The style stores the effect switch, blend mode, opacity and placement
 separately from the shared tile. Each tile stores its RGBA8 plane and any exact UInt16 or associated
@@ -355,7 +357,32 @@ follows the 32-byte expansion before four-byte alignment. Short maps use 18-byte
 percent opacities and a zero expansion body. Independent color and opacity positions or midpoints
 require Save As because the editable gradient shares one set of stops.
 The same rule applies when only part of a layer style can be read, including additional instances
-of an effect or a pattern that cannot be resolved.
+of an effect or a pattern that cannot be resolved. Nonzero offsets on Gradient Overlay or Stroke,
+nondefault stroke scale, reversal, alignment or dithering, unsupported glow paint and contours
+whose points differ from the stored presets require Save As. A contour name alone cannot establish
+an exact match. Gray descriptor paint uses percent black ink. Its device gray code is one minus that fraction,
+with no extra transfer curve. Solid fills, gradient stops, effects and enabled monochrome tints
+use this rule. Gray paint requires Save As because export replaces the original color space.
+A gray solid vector shape prefers its existing cached pixels.
+Normalized float RGB reads in unit coordinates. Unreadable or clipped colors require Save As.
+
+`PSDStyleDescriptors` pairs coincident stops in order when combining color and opacity tracks.
+Independent tracks that split a nonlinear ramp require Save As. An omitted Gradient Fill angle
+means zero degrees. The interpolation method uses `gs99` on Gradient Overlay and
+`gradientsInterpolationMethod` on fills and strokes. `Intr` stores smoothness on a 0–4096 scale.
+A methodless 4096 ramp uses zero smoothness only with the writer's resource prefix, first terminated
+Unicode layer name, empty blending ranges, terminated ramp name, ordered fields and paired RGB and opacity stops.
+The writer marks imported smooth ramps with an explicit method to distinguish them from this layout.
+
+An enabled Smooth fill uses cached pixels and requires Save As if the combined ramp has fewer
+or more than two stops, its first midpoint differs from 50% or its opacity varies. The raster
+replaces the editable gradient in that case. Without a usable cache the fill retains the method
+and draws an approximation, as effects do. A partially decoded fill without a vector mask also
+prefers its raster, including unsupported methods, unreadable stops, gray paint and nonlinear
+ramps with independent tracks. For padded or wrapped shapes, a nonzero or missing smoothness
+or a non-Classic method requires a two-color, axis-aligned linear gradient without dither for
+live import. Other such shapes keep cached coverage and placement and require Save As.
+
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
 number, version, name source, transform pivot and change time. A color label, knockout, the clipped or interior blending
 options and Transparency Shapes Layer allow one at their default values.

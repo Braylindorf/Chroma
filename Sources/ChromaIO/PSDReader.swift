@@ -278,7 +278,7 @@ enum PSDReader {
         var style: LayerStyle?
         var artboard: Artboard?
         var usesCachedShape = false
-        var uncachedFill: (LayerContent, VectorMask)?
+        var uncachedFill: (LayerContent, VectorMask?)?
         var usesGeneratedFallback = false
         var skippedFeature = false
         var vectorMask: VectorMask?
@@ -348,7 +348,8 @@ enum PSDReader {
             var hasFillDescriptor = false
             var hasWrappedFill = false
             var fillDescriptor: PSDDescriptor?
-            var lostGradientStops = false
+            var partialGradient = false
+            var partialSolid = false
             var hasShapeStroke = false
             var fillEnabled = true
             var hasGradientDescriptor = false
@@ -394,11 +395,11 @@ enum PSDReader {
                     fillDescriptor = descriptor
                     if key == "PtFl", let fill = patterns.fill(descriptor, gray: gray) {
                         content = .patternFill(fill)
-                    } else if key == "GdFl", let fill = PSDEffects.gradientFill(descriptor, onLoss: {
-                        lostGradientStops = true
+                    } else if key == "GdFl", let fill = PSDEffects.gradientFill(descriptor, nativeWriter: nativeName, gray: gray, onLoss: {
+                        partialGradient = true
                         skippedFeature = true
                     }) {
-                        content = .gradientFill(gray.map { fill.mappingColors($0.chromeColor) } ?? fill)
+                        content = .gradientFill(fill)
                     } else {
                         skippedFeature = true
                     }
@@ -433,13 +434,11 @@ enum PSDReader {
                 default:
                     if PSDAdjustments.keys.contains(key) {
                         do {
-                            if let value = try PSDAdjustments.read(key, from: &block, context: context,
-                                                                   onLoss: { skippedFeature = true }) {
-                                if let gray, case .solidColor(let color) = value {
-                                    content = .solidColor(gray.chromeColor(color))
-                                } else {
-                                    content = value
-                                }
+                            if let value = try PSDAdjustments.read(key, from: &block, context: context, onLoss: {
+                                if key == "SoCo" { partialSolid = true }
+                                skippedFeature = true
+                            }) {
+                                content = value
                             } else {
                                 skippedFeature = true
                                 PSDReader.log.warning("Skipped PSD adjustment \(key, privacy: .public)")
@@ -462,6 +461,10 @@ enum PSDReader {
             let hasCache = !bounds.isEmpty && channels.contains {
                 (-1..<header.mode.channels).contains($0.id) && $0.length > 2
             }
+            let preferCache: Bool
+            if case .gradientFill(let fill) = content {
+                preferCache = fill.gradient.needsSmoothCache || (partialGradient && vectorMaskBlock == nil)
+            } else { preferCache = partialSolid && vectorMaskBlock != nil }
             if !fillEnabled {
                 content = .pixels(RasterContent(surface: TiledSurface(format: header.format)))
             }
@@ -472,9 +475,9 @@ enum PSDReader {
                     onLoss: { skippedFeature = true })
                 // Keep existing live fills editable, including the writer's own
                 // gradients. Only promote a previously cached shape when supported.
-                var needsFillCache = hasFillDescriptor && content == nil
+                var needsFillCache = (hasFillDescriptor && content == nil) || (preferCache && fillEnabled)
                 if recovered, fillEnabled, let fillDescriptor, let vectorMask,
-                   lostGradientStops || !fillDescriptor.canRenderShapeFill(bounds: bounds, outline: vectorMask.bounds) {
+                   partialGradient || !fillDescriptor.canRenderShapeFill(bounds: bounds, outline: vectorMask.bounds) {
                     skippedFeature = true
                     needsFillCache = true
                 }
@@ -499,16 +502,21 @@ enum PSDReader {
                 // Without an outline, a shape descriptor cannot bound its fill.
                 content = nil
             }
+            if preferCache, fillEnabled, hasCache, let fill = content {
+                uncachedFill = (fill, nil)
+                content = nil
+                skippedFeature = true
+            }
             if let key = ["lmfx", "lfxs", "lfx2", "lrFX"].first(where: { effectBlocks[$0] != nil }),
                var block = effectBlocks[key] {
                 do {
                     if key == "lrFX" {
                         style = try PSDLegacyEffects.read(&block, gray: gray) { skippedFeature = true }
                     } else {
-                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: settings.resolution) {
+                        style = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: settings.resolution,
+                                                   nativeWriter: nativeName) {
                             skippedFeature = true
                         }
-                        style = gray.map { decoded.mappingColors($0.chromeColor) } ?? decoded
                     }
                 } catch {
                     skippedFeature = true

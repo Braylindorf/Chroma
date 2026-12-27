@@ -107,8 +107,8 @@ public struct GradientFill: Codable, Hashable, Sendable {
         let index = coordinate.index(at: point)
         let low = Int(index)
         let stops = gradient.stops.sorted { $0.location < $1.location }
-        let first = Gradient.color(at: Float(low) / 255, sortedStops: stops).a
-        return first > 0 || (index > Float(low) && Gradient.color(at: Float(low + 1) / 255, sortedStops: stops).a > 0)
+        let first = gradient.sample(at: Float(low) / 255, sortedStops: stops).a
+        return first > 0 || (index > Float(low) && gradient.sample(at: Float(low + 1) / 255, sortedStops: stops).a > 0)
     }
 
     /// Bakes the fill before operations that require a finite raster. Layer masks stay separate.

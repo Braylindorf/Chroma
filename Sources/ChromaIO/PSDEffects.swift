@@ -21,7 +21,7 @@ enum PSDEffects {
     private static let strokePositions: [StrokeAlignment: String] = [.inside: "InsF", .center: "CtrF", .outside: "OutF"]
 
     static func read(_ source: inout ByteReader, patterns: PSDPatterns.Reader = .init(), gray: GrayWorkingSpace? = nil,
-                     resolution: Double = 72, onLoss: () -> Void = {}) throws -> LayerStyle {
+                     resolution: Double = 72, nativeWriter: Bool = false, onLoss: () -> Void = {}) throws -> LayerStyle {
         guard try source.u32() == 0 else { throw IOError.corrupt("unsupported PSD effects version") }
         let root = try PSDDescriptor.readVersioned(&source)
         var style = LayerStyle()
@@ -49,10 +49,14 @@ enum PSDEffects {
             return descriptor?.boolean("present") == false ? nil : descriptor
         }
 
+        func color(_ d: PSDDescriptor, _ key: String, fallback: RGBA) -> RGBA {
+            d.styleColor(key, gray: gray, onLoss: onLoss) ?? gray?.chromeColor(fallback) ?? fallback
+        }
+
         if let d = effect("DrSh", multi: "dropShadowMulti") {
             var fx = DropShadowEffect()
             readPaint(d, into: &fx)
-            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
+            fx.color = color(d, "Clr ", fallback: fx.color)
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
             fx.distance = length(d, "Dstn", fallback: fx.distance)
@@ -67,7 +71,7 @@ enum PSDEffects {
         if let d = effect("IrSh", multi: "innerShadowMulti") {
             var fx = InnerShadowEffect()
             readPaint(d, into: &fx)
-            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
+            fx.color = color(d, "Clr ", fallback: fx.color)
             fx.angle = d.angle("lagl") ?? fx.angle
             fx.useGlobalLight = d.boolean("uglg") ?? fx.useGlobalLight
             fx.distance = length(d, "Dstn", fallback: fx.distance)
@@ -80,14 +84,16 @@ enum PSDEffects {
         }
         if let d = effect("OrGl") {
             var fx = OuterGlowEffect()
-            readGlow(d, into: &fx, onLoss: onLoss)
+            fx.color = color(d, "Clr ", fallback: fx.color)
+            readGlow(d, into: &fx, nativeWriter: nativeWriter, gray: gray, onLoss: onLoss)
             fx.size = length(d, "blur", fallback: fx.size)
             fx.spread = d.fraction("Ckmt") ?? fx.spread
             style.outerGlow = fx
         }
         if let d = effect("IrGl") {
             var fx = InnerGlowEffect()
-            readGlow(d, into: &fx, onLoss: onLoss)
+            fx.color = color(d, "Clr ", fallback: fx.color)
+            readGlow(d, into: &fx, nativeWriter: nativeWriter, gray: gray, onLoss: onLoss)
             fx.size = length(d, "blur", fallback: fx.size)
             fx.choke = d.fraction("Ckmt") ?? fx.choke
             fx.source = d.enumeration("glwS") == "SrcC" ? .center : .edge
@@ -109,17 +115,17 @@ enum PSDEffects {
             fx.glossContour = d.contour("TrnS", onLoss: onLoss) ?? fx.glossContour
             fx.antiAliased = d.boolean("antialiasGloss") ?? d.boolean("AntA") ?? fx.antiAliased
             fx.highlightMode = blend(d.enumeration("hglM")) ?? fx.highlightMode
-            fx.highlightColor = d.styleColor("hglC", onLoss: onLoss) ?? fx.highlightColor
+            fx.highlightColor = color(d, "hglC", fallback: fx.highlightColor)
             fx.highlightOpacity = d.fraction("hglO").map(Float.init) ?? fx.highlightOpacity
             fx.shadowMode = blend(d.enumeration("sdwM")) ?? fx.shadowMode
-            fx.shadowColor = d.styleColor("sdwC", onLoss: onLoss) ?? fx.shadowColor
+            fx.shadowColor = color(d, "sdwC", fallback: fx.shadowColor)
             fx.shadowOpacity = d.fraction("sdwO").map(Float.init) ?? fx.shadowOpacity
             style.bevelEmboss = fx
         }
         if let d = effect("ChFX") {
             var fx = SatinEffect()
             readPaint(d, into: &fx)
-            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
+            fx.color = color(d, "Clr ", fallback: fx.color)
             fx.angle = d.angle("lagl") ?? d.angle("Angl") ?? fx.angle
             fx.distance = length(d, "Dstn", fallback: fx.distance)
             fx.size = length(d, "blur", fallback: fx.size)
@@ -131,11 +137,11 @@ enum PSDEffects {
         if let d = effect("SoFi", multi: "solidFillMulti") {
             var fx = ColorOverlayEffect()
             readPaint(d, into: &fx)
-            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
+            fx.color = color(d, "Clr ", fallback: fx.color)
             style.colorOverlay = fx
         }
         let gradientEffect = effect("GrFl", multi: "gradientFillMulti")
-        if let d = gradientEffect, let gradient = d.gradient(onLoss: onLoss) {
+        if let d = gradientEffect, let gradient = d.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss) {
             var fx = GradientOverlayEffect()
             readPaint(d, into: &fx)
             fx.gradient = gradient
@@ -158,10 +164,10 @@ enum PSDEffects {
         if let d = strokeEffect, d.enumeration("PntT") != "Ptrn" {
             var fx = StrokeEffect()
             readPaint(d, into: &fx)
-            fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
+            fx.color = color(d, "Clr ", fallback: fx.color)
             fx.size = length(d, "Sz  ", fallback: fx.size)
             fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
-            if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient(onLoss: onLoss) }
+            if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss) }
             if fx.gradient != nil, !d.hasDefaultStrokePlacement { onLoss() }
             fx.gradientStyle = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.gradientStyle
             fx.gradientAngle = d.angle("Angl") ?? fx.gradientAngle
@@ -222,7 +228,7 @@ enum PSDEffects {
         if let fx = style.gradientOverlay {
             append("GrFl", paintFields(fx) + gradientFields(fx.gradient, style: fx.style, angle: fx.angle,
                                                             align: fx.alignWithLayer, scale: fx.scale,
-                                                            reverse: fx.reverse, dither: fx.dither))
+                                                            reverse: fx.reverse, dither: fx.dither, overlay: true))
         }
         if let fx = style.patternOverlay, let patternFields {
             append("patternFill", paintFields(fx) + patternFields)
@@ -292,10 +298,10 @@ enum PSDEffects {
         ]
     }
 
-    private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T, onLoss: () -> Void) {
+    private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T, nativeWriter: Bool,
+                                                gray: GrayWorkingSpace?, onLoss: () -> Void) {
         readPaint(d, into: &fx)
-        fx.color = d.styleColor("Clr ", onLoss: onLoss) ?? fx.color
-        fx.gradient = d.gradient(onLoss: onLoss)
+        fx.gradient = d.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss)
         fx.technique = d.enumeration("GlwT") == "PrBL" ? .precise : .softer
         fx.contour = d.contour("TrnS", onLoss: onLoss) ?? fx.contour
         fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
@@ -312,14 +318,16 @@ enum PSDEffects {
             percent("Nose", fx.noise), percent("Inpr", fx.range), percent("ShdN", fx.jitter)
         ]
         // PSD selects solid versus gradient glow from the presence of Clr or Grad.
-        if let gradient = fx.gradient { fields.append(("Grad", gradient.descriptorValue)) }
-        else { fields.append(color("Clr ", fx.color)) }
+        if let gradient = fx.gradient {
+            fields.append(("Grad", gradient.descriptorValue))
+            fields += gradient.methodFields()
+        } else { fields.append(color("Clr ", fx.color)) }
         return fields
     }
 
-    static func gradientFill(_ descriptor: PSDDescriptor, onLoss: () -> Void) -> GradientFill? {
-        let form = descriptor.object("Grad")?.enumeration("GrdF")
-        guard form == nil || form == "CstS", let gradient = descriptor.gradient(onLoss: onLoss) else { return nil }
+    static func gradientFill(_ descriptor: PSDDescriptor, nativeWriter: Bool = false,
+                             gray: GrayWorkingSpace? = nil, onLoss: () -> Void) -> GradientFill? {
+        guard let gradient = descriptor.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss) else { return nil }
         let styleID = descriptor.enumeration("Type")
         guard styleID == nil || choice(styleID, from: gradientStyles) != nil else { return nil }
         let offset = descriptor.object("Ofst")
@@ -346,11 +354,12 @@ enum PSDEffects {
 
     private static func gradientFields(_ gradient: Gradient, style: GradientStyle, angle degrees: Double,
                                        align: Bool = true, scale: Double = 1, reverse: Bool = false,
-                                       dither: Bool = false, displacement: SIMD2<Double> = .zero) -> [Entry] {
+                                       dither: Bool = false, displacement: SIMD2<Double> = .zero,
+                                       overlay: Bool = false) -> [Entry] {
         let offset = PSDDescriptor(type: "Pnt ", entries: [percent("Hrzn", displacement.x), percent("Vrtc", displacement.y)])
         return [("Grad", gradient.descriptorValue), ("Type", .enumeration("GrdT", gradientStyles[style] ?? "Lnr ")),
                 angle("Angl", degrees), percent("Scl ", scale), ("Algn", .boolean(align)),
-                ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))]
+                ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))] + gradient.methodFields(overlay: overlay)
     }
 }
 

@@ -450,7 +450,7 @@ extension PSDLayerRecordTests {
         let fill = try PSDDescriptor.readVersioned(&bytes)
         let gradient = try #require(fill.object("Grad"))
         let linear = PSDDescriptor(type: gradient.type, entries: gradient.entries.filter { $0.0 != "Intr" } + [("Intr", .number(0))])
-        return PSDDescriptor(type: fill.type, entries: fill.entries.filter { $0.0 != "Grad" }
+        return PSDDescriptor(type: fill.type, entries: fill.entries.filter { $0.0 != "Grad" && $0.0 != "gradientsInterpolationMethod" }
                              + [("Grad", .object(linear))] + extra).versionedBytes()
     }
 
@@ -519,8 +519,7 @@ extension PSDLayerRecordTests {
         let offset = PatternFill(pattern: tile, offset: SIMD2(0.5, 0), linkWithLayer: false)
         let fractional = try #require(try patterns.descriptor(offset, layout: layout))
         let fills: [(String, Data)] = [
-            ("GdFl", PSDEffects.writeGradientFill(GradientFill())),
-            ("GdFl", try linearGradient(extra: [("gradientsInterpolationMethod", .enumeration("GIMt", "Perc"))])),
+            ("GdFl", try linearGradient(extra: [("gradientsInterpolationMethod", .enumeration("GIMt", "unknown"))])),
             ("GdFl", try linearGradient(extra: [("unknown", .boolean(true))])),
             ("PtFl", linked), ("PtFl", implicit), ("PtFl", fractional)
         ]

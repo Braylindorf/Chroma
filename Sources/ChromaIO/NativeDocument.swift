@@ -19,6 +19,7 @@ enum NativeDocument {
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let patternOverlaysFeature = "pattern-overlays"
+    fileprivate static let gradientInterpolationFeature = "gradient-interpolation"
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
     fileprivate static let textCapsScaleSpacingFeature = "text-caps-scale-spacing"
@@ -41,7 +42,7 @@ enum NativeDocument {
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
-                             NativeDocument.deepMasksFeature]
+                             NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -162,6 +163,9 @@ enum NativeDocument {
             features.append(maskEffectClippingFeature)
         }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
+        var hasInterpolation = false
+        for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
+        if hasInterpolation { features.append(gradientInterpolationFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
         if layers.contains(where: { $0.style?.patternOverlay != nil }) { features.append(patternOverlaysFeature) }
         let booleanPaths = ((document.workPath.map { [$0] } ?? []) + document.paths).filter(\.usesBooleanGeometry)
@@ -524,6 +528,27 @@ private struct Manifest: Codable {
     }
 }
 
+private extension Layer {
+    func requiresGradientInterpolation() throws -> Bool {
+        var required = false
+        func check(_ gradient: Gradient?) throws {
+            guard let gradient else { return }
+            if let value = gradient.smoothness, !(0...1).contains(value) {
+                throw IOError.corrupt("invalid gradient smoothness")
+            }
+            if gradient.smoothness != nil || gradient.interpolation != nil { required = true }
+        }
+        if case .gradientFill(let fill) = content { try check(fill.gradient) }
+        if let style {
+            try check(style.gradientOverlay?.gradient)
+            try check(style.stroke?.gradient)
+            try check(style.innerGlow?.gradient)
+            try check(style.outerGlow?.gradient)
+        }
+        return required
+    }
+}
+
 private struct StoredLayer: Codable {
     enum Content: Codable {
         case pixels(StoredRaster)
@@ -700,6 +725,9 @@ private struct StoredLayer: Codable {
         if let artboard {
             guard layer.isGroup else { throw IOError.corrupt("artboard on a non-group layer") }
             layer.artboard = artboard
+        }
+        if try layer.requiresGradientInterpolation(), !features.contains(NativeDocument.gradientInterpolationFeature) {
+            throw IOError.corrupt("missing gradient-interpolation feature")
         }
         return layer
     }

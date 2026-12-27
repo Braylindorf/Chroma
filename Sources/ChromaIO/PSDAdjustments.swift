@@ -17,11 +17,11 @@ enum PSDAdjustments {
                      onLoss: () -> Void = {}) throws -> LayerContent? {
         if key == "SoCo" {
             let descriptor = try PSDDescriptor.readVersioned(&data)
-            return descriptor.object("Clr ").flatMap(rgb).map(LayerContent.solidColor)
+            return descriptor.styleColor("Clr ", gray: context.profile.graySpace, onLoss: onLoss).map(LayerContent.solidColor)
         }
         if key == "GdFl" {
             let descriptor = try PSDDescriptor.readVersioned(&data)
-            return PSDEffects.gradientFill(descriptor, onLoss: onLoss).map(LayerContent.gradientFill)
+            return PSDEffects.gradientFill(descriptor, gray: context.profile.graySpace, onLoss: onLoss).map(LayerContent.gradientFill)
         }
         let adjustment: Adjustment
         switch key {
@@ -140,11 +140,16 @@ enum PSDAdjustments {
             if d.itemCounts["useTint"] != nil {
                 guard d.itemCounts["useTint"] == 1, let enabled = d.boolean("useTint") else { return nil }
                 if enabled {
-                    guard d.itemCounts["tintColor"] == 1, let color = d.object("tintColor"),
-                          ["Rd  ", "Grn ", "Bl  "].allSatisfy({ key in
-                              color.itemCounts[key] == 1 && (0...255).contains(color.scalar(key) ?? -1)
-                          }), let tint = rgb(color) else { return nil }
-                    p.tint = tint
+                    guard d.itemCounts["tintColor"] == 1, let color = d.object("tintColor") else { return nil }
+                    if let gray = color.grayColor {
+                        onLoss()
+                        p.tint = gray
+                    } else {
+                        guard ["Rd  ", "Grn ", "Bl  "].allSatisfy({ key in
+                            color.itemCounts[key] == 1 && (0...255).contains(color.scalar(key) ?? -1)
+                        }), let tint = rgb(color) else { return nil }
+                        p.tint = tint
+                    }
                 }
             }
             adjustment = .blackAndWhite(p)
