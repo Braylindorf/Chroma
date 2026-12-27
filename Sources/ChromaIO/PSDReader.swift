@@ -88,9 +88,13 @@ enum PSDReader {
         var legacySamplers: [ColorSampler]?
         var photoMetadata: PhotoMetadata?
         var hasLayerComps = false
+        var hasWriterPrefix = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
+            // The writer leads with resolution, light angle and altitude, in that order.
+            let prefix = [(1005, 16), (1037, 4), (1049, 4)]
+            var position = 0
             while source.remaining > 0 {
                 let signature = try source.tag()
                 guard ["8BIM", "MeSa", "PHUT", "AgHg", "DCSR"].contains(signature) else {
@@ -101,6 +105,14 @@ enum PSDReader {
                 let name = try source.section(nameLength)
                 try source.skip((nameLength + 1) % 2)
                 let count = try source.u32()
+                if position < prefix.count {
+                    if signature == "8BIM", nameLength == 0, (id, count) == prefix[position] {
+                        position += 1
+                        hasWriterPrefix = position == prefix.count
+                    } else {
+                        position = prefix.count
+                    }
+                }
                 var body = try source.section(count)
                 try source.skip(count % 2)
                 switch id {
@@ -257,7 +269,7 @@ enum PSDReader {
         }
 
         init(_ source: inout ByteReader, header: Header,
-             context: PSDAdjustments.Context, patterns: PSDPatterns.Reader, resolution: Double) throws {
+             context: PSDAdjustments.Context, patterns: PSDPatterns.Reader, settings: Resources) throws {
             let gray = context.profile.graySpace
             let large = header.large, nativeInks = header.mode == .cmyk
             // Some empty Gradient Fill caches use (top: 0, left: 0, bottom: -1, right: 0).
@@ -302,12 +314,11 @@ enum PSDReader {
 
             var effectBlocks: [String: ByteReader] = [:]
             var vectorMaskBlock: ByteReader?
-            // Chroma writes a terminated Unicode name first, no layer ID and an
-            // explicit effects flag before the unpadded path. Its masks retain
-            // native initial-plane overrides, including deliberately full unions.
+            // Chroma's vector masks use explicit starting planes. The resource
+            // prefix and first terminated name are stable across writer versions.
+            // Layer numbers and the mask effects flag are optional.
             var firstBlock = true
             var nativeName = false
-            var hasLayerID = false
             var explicitInitialFill = false
             var hasFillDescriptor = false
             var hasWrappedFill = false
@@ -324,7 +335,6 @@ enum PSDReader {
                 if nativeInks, ["knko","infx"].contains(key), block.remaining > 0, try block.u8() != 0 {
                     throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”")
                 }
-                if key == "lyid" { hasLayerID = true }
                 defer { firstBlock = false }
                 if key == "GdFl" { hasGradientDescriptor = true }
                 if ["SoCo", "GdFl", "PtFl", "vscg"].contains(key) { hasFillDescriptor = true }
@@ -338,7 +348,7 @@ enum PSDReader {
                 switch key {
                 case "luni":
                     let unicode = try block.unicode()
-                    nativeName = firstBlock && unicode.last == "\0"
+                    nativeName = settings.hasWriterPrefix && ranges.isEmpty && firstBlock && unicode.last == "\0"
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
                     if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
@@ -354,7 +364,7 @@ enum PSDReader {
                     else { skippedFeature = true }
                 case "vmsk", "vsms":
                     vectorMaskBlock = block
-                    explicitInitialFill = key == "vmsk" && vectorMaskHidesEffects != nil && nativeName
+                    explicitInitialFill = key == "vmsk" && nativeName && extra.remaining == 0
                 case "lmgm": layerMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
                 case "vmgm": vectorMaskHidesEffects = (try? block.u8()).map { $0 != 0 }
                 case "iOpa": fillOpacity = Float(try block.u8()) / 255
@@ -419,7 +429,7 @@ enum PSDReader {
             }
             if var block = vectorMaskBlock {
                 vectorMask = try? PSDPathResources.vectorMask(&block, size: header.size,
-                    explicitInitialFill: explicitInitialFill && !hasLayerID) { skippedFeature = true }
+                    explicitInitialFill: explicitInitialFill) { skippedFeature = true }
                 // A bounded cache alone does not imply a baked stroke. Keep the
                 // live fill and path unless the cache holds additional appearance.
                 if hasCache && (hasShapeStroke || (hasFillDescriptor && content == nil)) {
@@ -449,7 +459,7 @@ enum PSDReader {
                     if key == "lrFX" {
                         style = try PSDLegacyEffects.read(&block, gray: gray)
                     } else {
-                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: resolution) {
+                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: settings.resolution) {
                             skippedFeature = true
                         }
                         style = gray.map { decoded.mappingColors($0.chromeColor) } ?? decoded
@@ -579,7 +589,7 @@ enum PSDReader {
             }
             let decoded = try readLayers(&layerData, header: header, lab: lab,
                                          context: .init(mode: header.documentMode, profile: profile, conversion: labConversion),
-                                         effectsVisible: settings.effectsVisible, patterns: patterns, resolution: settings.resolution)
+                                         patterns: patterns, settings: settings)
             layers = decoded.layers
             mergedAlpha = decoded.mergedAlpha
             skippedRecords = skippedRecords || decoded.skipped
@@ -678,13 +688,13 @@ enum PSDReader {
     }
 
     private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
-                                   context: PSDAdjustments.Context, effectsVisible: Bool, patterns: PSDPatterns.Reader, resolution: Double)
+                                   context: PSDAdjustments.Context, patterns: PSDPatterns.Reader, settings: Resources)
         throws -> (layers: [Layer], mergedAlpha: Bool, skipped: Bool) {
         let signedCount = try source.i16()
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
         let records = try (0..<count).map { _ in
-            try Record(&source, header: header, context: context, patterns: patterns, resolution: resolution)
+            try Record(&source, header: header, context: context, patterns: patterns, settings: settings)
         }
         // PSD uses bottom-to-top records with a group terminator before its children.
         // Earlier Chroma exports used the reverse order, detectable in files with groups.
@@ -706,7 +716,7 @@ enum PSDReader {
                 record.usesCachedShape = false
                 layer = try readLayer(record, from: &source, header: header, lab: lab, legacyMaskCoordinates: legacyOrder)
             }
-            if !effectsVisible { layer.style?.isEnabled = false }
+            if !settings.effectsVisible { layer.style?.isEnabled = false }
             decoded.append((record.divider, layer, record.artboard))
         }
 

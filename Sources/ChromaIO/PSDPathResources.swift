@@ -113,12 +113,15 @@ enum PSDPathResources {
         }
         var check = records
         var started = false
+        var leadingContinuation = false
         while check.remaining > 0 {
             var record = try check.section(recordBytes)
             switch try record.u16() {
             case 0, 3:
                 let count = try record.u16()
-                guard count > 0, (-1...3).contains(try record.i16()), (1...2).contains(try record.u16()) else { return nil }
+                let operation = try record.i16()
+                guard count > 0, (-1...3).contains(operation), (1...2).contains(try record.u16()) else { return nil }
+                if !started { leadingContinuation = operation == -1 }
                 started = true
                 try check.skip(count * recordBytes)
             case 6: break
@@ -136,7 +139,11 @@ enum PSDPathResources {
         // Selector 8 describes the empty mask. Once drawn, the first component
         // establishes coverage. A leading Subtract cuts a hole, Intersect keeps
         // its interior, and Combine and Exclude both start on an empty plane.
-        if !(explicitInitialFill && remainder == 0), let first = path.subpaths.first?.operation {
+        let nativePlane = explicitInitialFill && remainder == 0
+        if !nativePlane && leadingContinuation && path.startsFilled {
+            onLoss() // There is no preceding operation to continue.
+        }
+        if !nativePlane, let first = path.subpaths.first?.operation {
             let full = first == .subtract || first == .intersect
             if path.startsFilled != full {
                 path.initialFill = full

@@ -515,3 +515,52 @@ extension PSDLayerRecordTests {
         }
     }
 }
+
+extension PSDLayerRecordTests {
+    private func writerResources() throws -> Data {
+        var resources = Data()
+        for (id, values): (UInt16, [UInt32]) in [(1005, [72 << 16, 65537, 72 << 16, 65537]), (1037, [120]), (1049, [30])] {
+            resources.appendTag("8BIM")
+            resources.appendBE(id)
+            resources.appendBE(UInt16(0))
+            resources.appendBE(UInt32(values.count * 4))
+            for value in values { resources.appendBE(value) }
+        }
+        return resources
+    }
+
+    @Test func explicitMaskPlanesWithAndWithoutClippingFlag() throws {
+        var name = Data()
+        name.appendUnicode("Shape\0")
+        let resources = try writerResources()
+        let fill = ("GdFl", PSDEffects.writeGradientFill(GradientFill()))
+        let hides = ("vmgm", Data(count: 4))
+        let number = ("lyid", Data([0, 0, 0, 5]))
+        for code: UInt8 in 0...3 {
+            var path = try rectangle()
+            let full = code < 2
+            path[8 + 26 + 3] = full ? 1 : 0
+            path[8 + 52 + 5] = code
+            for tags in [[], [hides], [number, hides]] {
+                let blocks = [("luni", name)] + tags + [fill, ("vmsk", path)]
+                let input = try open(blocks: blocks, resources: resources)
+                #expect(input.canSaveInPlace)
+                #expect(input.document.layers.first?.vectorMask?.path.startsFilled == full)
+                let external = try open(blocks: blocks)
+                #expect(!external.canSaveInPlace)
+                #expect(external.document.layers.first?.vectorMask?.path.startsFilled != full)
+            }
+        }
+    }
+
+    @Test func leadingContinuationProtectsAmbiguousFullPlane() throws {
+        var path = try rectangle()
+        path[8 + 26 + 3] = 1
+        path[8 + 52 + 4] = 255
+        path[8 + 52 + 5] = 255
+        let input = try open(bottom: 16, channels: [(-1, plane(255)), (0, plane(255))],
+                             blocks: [("vmsk", path + Data(count: 2))])
+        #expect(!input.canSaveInPlace)
+        #expect(input.document.layers.first?.vectorMask?.path.subpaths.count == 1)
+    }
+}
