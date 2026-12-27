@@ -204,25 +204,6 @@ public enum DocumentActions {
 
     // MARK: Save
 
-    /// Atomic replacement addresses a directory entry, including when the file is new.
-    private struct SaveDestination: Hashable, Sendable {
-        let device: dev_t
-        let directory: ino_t
-        let name: String
-
-        nonisolated init?(_ url: URL) {
-            let parent = url.deletingLastPathComponent()
-            var metadata = stat()
-            guard stat(parent.path, &metadata) == 0,
-                  let sensitive = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
-                    .volumeSupportsCaseSensitiveNames else { return nil }
-            device = metadata.st_dev
-            directory = metadata.st_ino
-            let filename = url.lastPathComponent
-            name = sensitive ? filename : filename.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
-        }
-    }
-
     private typealias Destination = Task<(url: URL, key: SaveDestination?), Never>
 
     private static func destination(for s: EditorSession, url: URL, resolved: Bool = false) -> Destination {
@@ -252,17 +233,47 @@ public enum DocumentActions {
         let url: URL
         let format: SaveFormat
         let destination: Destination
-        let task: Task<Void, Never>
+        let finish: () async -> Void
     }
-    // Two windows may name the same file, and Save As can change one window's target.
-    // Link each write to both predecessors before yielding the main actor.
-    private static var writes: [UUID: PendingSave] = [:]
+    /// The last save each session asked for.
+    private static var sessionWrites: [UUID: PendingSave] = [:]
+
+    private struct PendingWrite {
+        let destinations: Task<[SaveDestination?], Never>
+        let finish: () async -> Void
+    }
+    /// Every save and export that hasn't finished, whichever window or command asked for it.
+    private static var writes: [UUID: PendingWrite] = [:]
     static var hasPendingWrites: Bool { !writes.isEmpty }
 
     static func waitForWrites() async {
-        while let pending = writes.values.first { await pending.task.value }
+        while let pending = writes.values.first { await pending.finish() }
     }
-    private static var sessionWrites: [UUID: PendingSave] = [:]
+
+    /// Runs `write` once the earlier writes to any of its destinations have ended, whether or not they succeeded, then
+    /// `settle` with what it returned. Two windows may name the same file, and Save As can change one window's target,
+    /// so a session's save also follows its `previous` one. The order is fixed here, before the main actor yields.
+    private static func inOrder<Value: Sendable>(_ id: UUID = UUID(), to destinations: Task<[SaveDestination?], Never>,
+                                                 after previous: UUID? = nil, write: @escaping () async -> Value,
+                                                 settle: @escaping (Value) -> Void) -> Task<Value, Never> {
+        let predecessors = writes
+        let task = Task {
+            let mine = await destinations.value
+            for (prior, pending) in predecessors {
+                let theirs = await pending.destinations.value
+                // If a provider cannot identify its volume, conservatively preserve submission order.
+                if prior == previous || mine.contains(nil) || theirs.contains(nil) || !Set(mine).isDisjoint(with: theirs) {
+                    await pending.finish()
+                }
+            }
+            let value = await write()
+            writes[id] = nil
+            settle(value)
+            return value
+        }
+        writes[id] = PendingWrite(destinations: destinations, finish: { _ = await task.value })
+        return task
+    }
 
     /// File ▸ Save. Documents from flat formats (or never saved) go through Save As.
     public static func save(_ s: EditorSession, completion: ((Bool) -> Void)? = nil) {
@@ -362,19 +373,10 @@ public enum DocumentActions {
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let predecessors = Array(writes.values)
-        let previousSession = sessionWrites[s.id]?.id
-        let task = Task {
+        let task = inOrder(id, to: Task { [await destination.value.key] }, after: sessionWrites[s.id]?.id, write: {
             let (target, key) = await destination.value
-            for prior in predecessors {
-                let priorKey = await prior.destination.value.key
-                // If a provider cannot identify its volume, conservatively preserve submission order.
-                if prior.id == previousSession || key == nil || priorKey == nil || key == priorKey {
-                    await prior.task.value
-                }
-            }
-            let result: Result<Void, any Error> = await Task.detached(priority: .userInitiated) {
-                do {
+            return await Task.detached(priority: .userInitiated) { () -> Result<URL, any Error> in
+                Result {
                     if let key, SaveDestination(target) != key {
                         throw IOError.writeFailed("the destination folder changed. Choose a new location with Save As.")
                     }
@@ -382,14 +384,14 @@ public enum DocumentActions {
                         if let writer { try writer(doc, format, target) }
                         else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
                     }
-                    return .success(())
-                } catch { return .failure(error) }
+                    return target
+                }
             }.value
-            writes[id] = nil
+        }, settle: { result in
             if sessionWrites[s.id]?.id == id { sessionWrites[s.id] = nil }
             s.isSaving = sessionWrites[s.id] != nil
             switch result {
-            case .success:
+            case .success(let target):
                 s.markSaved(to: target, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
                 RecentDocuments.shared.add(target)
                 s.showMessage("Saved “\(url.lastPathComponent)”")
@@ -399,10 +401,8 @@ public enum DocumentActions {
                 ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
                 completion?(false)
             }
-        }
-        let pending = PendingSave(id: id, url: url, format: format, destination: destination, task: task)
-        sessionWrites[s.id] = pending
-        writes[id] = pending
+        })
+        sessionWrites[s.id] = PendingSave(id: id, url: url, format: format, destination: destination, finish: { _ = await task.value })
     }
 
     nonisolated private static func writeSnapshot(_ doc: Document, _ format: SaveFormat, _ url: URL,
@@ -449,11 +449,11 @@ public enum DocumentActions {
             s.app.preferences.share(in: &sharing)
             let options = sharing
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
+            let export = export(to: [url], format: format) {
+                try exportDocument(doc, format: format, options: options, to: url)
+            }
             Task {
-                let result = await runExport(format: format) {
-                    try exportDocument(doc, format: format, options: options, to: url)
-                }
-                switch result {
+                switch await export.value {
                 case .success: s.showMessage("Exported “\(url.lastPathComponent)”")
                 case .failure(let error):
                     s.showMessage("Couldn't export “\(url.lastPathComponent)”")
@@ -462,6 +462,14 @@ public enum DocumentActions {
             }
         }
         if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: run) } else { run(panel.runModal()) }
+    }
+
+    /// Queues an export of a snapshot behind the saves and exports already asked for at `urls`. Call it when the person
+    /// chooses the destination, before anything can yield the main actor.
+    static func export<Value: Sendable>(to urls: [URL], format: ExportFormat, _ write: @escaping @Sendable () throws -> Value)
+        -> Task<Result<Value, any Error>, Never> {
+        let destinations = Task.detached(priority: .userInitiated) { urls.map(SaveDestination.init) }
+        return inOrder(to: destinations, write: { await runExport(format: format, write) }, settle: { _ in })
     }
 
     // The software AV1 encoder waits on dispatch work. Keep its synchronous calls
@@ -540,7 +548,7 @@ public enum DocumentActions {
         // A running save decides what is left to ask about: it can cover every edit, or fail.
         if let pending = sessionWrites[s.id] {
             Task {
-                await pending.task.value
+                await pending.finish()
                 reviewClose(s, in: window, proceed: proceed)
             }
             return

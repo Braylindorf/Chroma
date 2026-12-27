@@ -176,11 +176,11 @@ enum SliceExport {
             s.app.preferences.share(in: &exportOptions)
             let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
+            let export = DocumentActions.export(to: targets, format: format) {
+                try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
+            }
             Task {
-                let result = await DocumentActions.runExport(format: format) {
-                    try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
-                }
-                switch result {
+                switch await export.value {
                 case .success(let urls):
                     s.showMessage("Exported \(urls.count) \(item) to “\(folder.lastPathComponent)”")
                 case .failure(let error):

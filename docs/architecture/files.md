@@ -730,11 +730,16 @@ Slice and artboard batches reserve filenames with Unicode case folding before wr
 `Straße` and `Strasse` receive distinct destinations even on a case-insensitive volume.
 
 [`DocumentActions.write`](../../Sources/ChromaUI/App/DocumentActions.swift) ends pending tool edits before capturing the committed
-document, current history entry and pixel aspect. It queues a detached write and orders it after the
-previous save from the same session and previous writes to the same destination across windows.
-`SaveDestination` identifies the parent directory by device/inode plus a filename folded only on a
-case-insensitive volume. This works for a new filename. Unknown destination identities conservatively
-serialize. Save during a pending Save As follows its destination.
+document, current history entry and pixel aspect.
+
+Everything that writes to a chosen file goes through `DocumentActions.inOrder`: saves, and through `DocumentActions.export`
+Export, Quick Export and slice and artboard batches. A write runs once the earlier ones that share any of its
+destinations have ended, whether or not they succeeded, so the last request decides what the file holds. Writes to other
+files don't wait. Queue an export when the person accepts the destination, before anything yields the main actor.
+A save also follows the previous save from the same session, and Save during a pending Save As follows its destination.
+[`SaveDestination`](../../Sources/ChromaUI/Session/SaveDestination.swift) identifies the parent directory by device/inode
+plus a filename folded only on a case-insensitive volume. This works for a new filename. Unknown destination identities
+conservatively serialize.
 The PSD warning keeps the same resolved destination, document and history entry through the decision,
 even if an earlier Save As finishes while it is open. Any subsequent edits stay unsaved.
 Export and Quick Export resolve the selected path before waiting for edits.
@@ -745,8 +750,7 @@ window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/Docume
 outstanding saves before it decides, then asks only about what they left unsaved. Requests to close the same session
 share one question and its answer.
 [`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
-saves are outstanding, then reevaluates dirty sessions before review. These checks cover queued document
-saves. An ordinary Export is a separate task.
+saves or exports are outstanding, then reevaluates dirty sessions before review.
 
 ## Tests that guard this
 
@@ -762,3 +766,4 @@ saves. An ordinary Export is a separate task.
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
+| [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, an unrelated file that doesn't wait, and quitting during an export. |
