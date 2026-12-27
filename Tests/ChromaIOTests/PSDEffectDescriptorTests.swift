@@ -96,4 +96,26 @@ extension PSDLayerRecordTests {
             }
         }
     }
+
+    @Test func middleGradientStopCannotDisappearSilently() throws {
+        for type in ["RGBC", "Grsc", "unknown"] {
+            let middle = type == "RGBC" ? PSDAdjustments.rgbDescriptor(RGBA(white: 0.2))
+                : PSDDescriptor(type: type, entries: [("Gry ", .number(20))])
+            let colors = [PSDAdjustments.rgbDescriptor(.white), middle, PSDAdjustments.rgbDescriptor(.black)]
+            let stops = colors.enumerated().map { index, color in
+                PSDDescriptor.Value.object(PSDDescriptor(type: "Clrt", entries: [
+                    ("Lctn", .number(Double(index * 2048))), ("Clr ", .object(color))
+                ]))
+            }
+            let gradient = PSDDescriptor(type: "Grdn", entries: [("Clrs", .list(stops))])
+            let (style, save) = try readEffect("GrFl", [("Grad", .object(gradient))])
+            let result = try #require(style.gradientOverlay?.gradient)
+            #expect(result.stops.count == 3 || !save)
+            if save {
+                #expect(abs(result.color(at: 0.5).r - 0.2) < 0.000001)
+                #expect(try rewritten(style, "GrFl").object("Grad")?.objects("Clrs").count == 3)
+            }
+            if type == "RGBC" { #expect(save) }
+        }
+    }
 }
