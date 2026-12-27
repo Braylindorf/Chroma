@@ -159,18 +159,49 @@ enum PSDReader {
         var enabled: Bool { flags & 2 == 0 }
         var inverted: Bool { flags & 4 != 0 }
 
-        static func read(_ body: inout ByteReader) throws -> (MaskInfo?, MaskInfo?, PSDMaskParameters) {
-            guard body.remaining > 0 else { return (nil, nil, PSDMaskParameters()) }
+        static func read(_ body: inout ByteReader, hasRealChannel: Bool, onLoss: () -> Void) throws
+            -> (MaskInfo?, MaskInfo?, PSDMaskParameters) {
+            let length = body.remaining
+            guard length > 0 else { return (nil, nil, PSDMaskParameters()) }
             let bounds = try PSDStructure.rect(&body)
             let outside = try body.u8(), flags = try body.u8()
             let primary = MaskInfo(bounds: bounds, outside: outside, flags: flags)
-            let parameters = flags & 16 != 0 ? try PSDMaskParameters.read(&body) : PSDMaskParameters()
-            if body.remaining >= 18 {
-                let flags = try body.u8(), outside = try body.u8()
-                let bounds = try PSDStructure.rect(&body)
-                return (primary, MaskInfo(bounds: bounds, outside: outside, flags: flags), parameters)
+            func header(_ bytes: inout ByteReader) throws -> MaskInfo {
+                let flags = try bytes.u8(), outside = try bytes.u8()
+                return MaskInfo(bounds: try PSDStructure.rect(&bytes), outside: outside, flags: flags)
             }
-            return (primary, nil, parameters)
+            func settings(_ bytes: inout ByteReader) throws -> PSDMaskParameters {
+                flags & 16 != 0 ? try PSDMaskParameters.read(&bytes) : PSDMaskParameters()
+            }
+
+            // Only channel -3 has a second rectangle. Parameters alone can exceed 36 bytes.
+            var real: MaskInfo?
+            let parameters: PSDMaskParameters
+            if hasRealChannel, body.remaining >= 18 {
+                var candidate = body
+                if let info = try? header(&candidate), let values = try? settings(&candidate) {
+                    real = info
+                    parameters = values
+                    body = candidate
+                } else {
+                    // Also accept the parameters-first order in the published layout.
+                    parameters = try settings(&body)
+                    if body.remaining >= 18 { real = try header(&body) }
+                }
+            } else {
+                parameters = try settings(&body)
+                // Earlier exports repeat the primary header after parameters without a -3 plane.
+                if flags & 16 != 0, !hasRealChannel, body.remaining >= 18 {
+                    var tail = body
+                    if let copy = try? header(&tail), copy.flags == flags & ~16,
+                       copy.outside == outside, copy.bounds == bounds { body = tail }
+                }
+            }
+            if body.remaining > 0 {
+                let padding = (4 - (length - body.remaining) % 4) % 4
+                if body.remaining != padding || body.data[body.offset..<body.end].contains(where: { $0 != 0 }) { onLoss() }
+            }
+            return (primary, real, parameters)
         }
     }
 
@@ -226,7 +257,11 @@ enum PSDReader {
             try source.skip(1)
             var extra = try source.section(source.u32())
             var maskData = try extra.section(extra.u32())
-            (mask, realMask, maskParameters) = try MaskInfo.read(&maskData)
+            var maskLoss = false
+            (mask, realMask, maskParameters) = try MaskInfo.read(&maskData, hasRealChannel: channels.contains { $0.id == -3 }) {
+                maskLoss = true
+            }
+            if maskLoss { skippedFeature = true }
             let rangeSize = try extra.u32()
             let ranges = try extra.bytes(rangeSize)
             if !ranges.isEmpty {

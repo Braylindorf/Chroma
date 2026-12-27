@@ -1,0 +1,105 @@
+import ChromaCore
+import Foundation
+import Testing
+@testable import ChromaIO
+
+@Suite struct PSDLayerRecordTests {
+    let size = IntSize(width: 16, height: 16)
+
+    /// Independent layer and channel lengths, including the eight-byte PSB fields.
+    func open(large: Bool = false, depth: UInt16 = 8, mode: UInt16 = 3, bottom: Int32 = 0,
+              mask: Data = Data(), channels: [(Int16, Data)] = [], blocks: [(String, Data)] = [],
+              resources: Data = Data(), copies: Int = 1) throws -> (document: Document, canSaveInPlace: Bool) {
+        func length(_ count: Int, to data: inout Data) {
+            if large { data.appendBE(UInt64(count)) } else { data.appendBE(UInt32(count)) }
+        }
+        var extra = Data()
+        try extra.appendSized(mask)
+        extra.append(Data(count: 8))
+        for (key, payload) in blocks {
+            extra.appendTag("8BIM" + key)
+            try extra.appendSized(payload)
+            if payload.count % 2 == 1 { extra.append(0) }
+        }
+        var record = Data(count: 8)
+        record.appendBE(bottom)
+        record.appendBE(Int32(bottom > 0 ? size.width : 0))
+        record.appendBE(UInt16(channels.count))
+        for (id, bytes) in channels {
+            record.appendBE(id)
+            length(bytes.count, to: &record)
+        }
+        record.appendTag("8BIMnorm")
+        record.append(contentsOf: [255, 0, 8, 0])
+        try record.appendSized(extra)
+        var info = Data()
+        info.appendBE(UInt16(copies))
+        for _ in 0..<copies { info.append(record) }
+        for _ in 0..<copies {
+            for (_, bytes) in channels { info.append(bytes) }
+        }
+        var section = Data()
+        length(info.count, to: &section)
+        section.append(info)
+        section.appendBE(UInt32(0))
+        let planes: UInt16 = mode == 1 ? 1 : mode == 4 ? 4 : 3
+        var file = Data("8BPS".utf8)
+        for word: UInt16 in [large ? 2 : 1, 0, 0, 0, planes, 0, 16, 0, 16, depth, mode, 0, 0] { file.appendBE(word) }
+        try file.appendSized(resources)
+        length(section.count, to: &file)
+        file.append(section)
+        file.append(Data(count: 2 + 256 * Int(planes * depth / 8)))
+        return try PSDReader.readForEditing(file, labProfile: { _ in .sRGB }, labConversion: .init())
+    }
+
+    func rectangle() throws -> Data {
+        let anchors = [CGPoint(x: 4, y: 4), CGPoint(x: 12, y: 4), CGPoint(x: 12, y: 12), CGPoint(x: 4, y: 12)]
+        let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: anchors.map { PathAnchor($0) }, isClosed: true)])
+        let candidate = VectorMask(path: path)
+        let vector = try #require(candidate)
+        return try #require(try PSDPathResources.writeVectorMask(vector, size: size))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func maskHeadersFollowChannelIDs(large: Bool, real: Bool) throws {
+        let path = try rectangle()
+        for bits: UInt8 in 0...15 {
+            var mask = Data(count: 8)
+            mask.appendBE(Int32(1))
+            mask.appendBE(Int32(2))
+            mask.append(contentsOf: [0, (real ? 8 : 0) | (bits == 0 ? 0 : 16)])
+            var channels: [(Int16, Data)] = [(-2, Data([0, 0, 41, 42]))]
+            if real {
+                mask.append(contentsOf: [2, 255])
+                for edge: Int32 in [5, 6, 6, 7] { mask.appendBE(edge) }
+                channels.append((-3, Data([0, 0, 211])))
+            }
+            if bits != 0 { mask.append(bits) }
+            if bits & 1 != 0 { mask.append(64) }
+            if bits & 2 != 0 { mask.appendBE(21.0.bitPattern) }
+            if bits & 4 != 0 { mask.append(128) }
+            if bits & 8 != 0 { mask.appendBE(10.0.bitPattern) }
+            while !mask.count.isMultiple(of: 4) { mask.append(0) }
+            let input = try open(large: large, mask: mask, channels: channels, blocks: [("vmsk", path), ("vmgm", Data(count: 4))])
+            let layer = try #require(input.document.layers.first)
+            let pixel = try #require(layer.mask)
+            let vector = try #require(layer.vectorMask)
+            #expect(pixel.origin == (real ? IntPoint(x: 6, y: 5) : .zero))
+            #expect(pixel.isEnabled == !real)
+            #expect(pixel.buffer[0, 0] == (real ? 211 : 41))
+            #expect(pixel.defaultValue == (real ? 255 : 0))
+            #expect(pixel.adjustments.density == (bits & 1 != 0 ? 64.0 / 255 : 1))
+            #expect(vector.adjustments.density == (bits & 4 != 0 ? 128.0 / 255 : 1))
+            #expect((pixel.adjustments.feather > 0) == (bits & 2 != 0))
+            #expect((vector.adjustments.feather > 0) == (bits & 8 != 0))
+            #expect(input.canSaveInPlace == (!large && !real))
+        }
+    }
+
+    @Test func extraMaskBytesKeepTheReadableSettings() throws {
+        let mask = Data(count: 16) + Data([255, 16, 1, 64, 17, 18, 19])
+        let input = try open(mask: mask, channels: [(-2, Data(count: 2))])
+        #expect(input.document.layers.first?.mask?.adjustments.density == 64.0 / 255)
+        #expect(!input.canSaveInPlace)
+    }
+}

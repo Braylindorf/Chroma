@@ -374,7 +374,10 @@ exact expanded size and end of input. When a multi-plane ZIP composite supplies 
 the decoded planes in a temporary file so it can read the corresponding rows from every plane in one band.
 
 PSD and PSB store Density as a byte and Feather as a big-endian double in the layer mask
-parameter fields. These apply separately to user and vector masks. `PSDMaskParameters`
+parameter fields. A real user channel (−3) places its flags, outside value and rectangle before
+the parameters. Without that channel even a long parameter block belongs to the primary header.
+The reader also recognizes a repeated primary header after the settings in legacy exports.
+Unknown trailing data requires Save As. These settings apply separately to user and vector masks. `PSDMaskParameters`
 bounds feather to the supported range on import and the mask channel keeps its stored samples.
 
 [`PSDStructure`](../../Sources/ChromaIO/PSDStructure.swift) sets group and raster limits for both the writer and the reader, so
