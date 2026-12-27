@@ -5,7 +5,6 @@ import Foundation
 struct PSDMaskParameters: Sendable {
     var pixel = MaskAdjustments()
     var vector = MaskAdjustments()
-    var hasParameters = false
     var requiresSaveAs = false
 
     // PSD feather describes Gaussian sigma. The native blur takes twice that value.
@@ -24,7 +23,7 @@ struct PSDMaskParameters: Sendable {
         }
         let pixel = try readSettings(density: 1, feather: 2)
         let vector = try readSettings(density: 4, feather: 8)
-        return Self(pixel: pixel, vector: vector, hasParameters: flags & 15 != 0, requiresSaveAs: loss)
+        return Self(pixel: pixel, vector: vector, requiresSaveAs: loss)
     }
 
     var encoded: Data {

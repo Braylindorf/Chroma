@@ -159,7 +159,7 @@ enum PSDReader {
         var enabled: Bool { flags & 2 == 0 }
         var inverted: Bool { flags & 4 != 0 }
 
-        static func read(_ body: inout ByteReader, hasRealChannel: Bool, onLoss: () -> Void) throws
+        static func read(_ body: inout ByteReader, hasRealChannel: Bool) throws
             -> (MaskInfo?, MaskInfo?, PSDMaskParameters) {
             let length = body.remaining
             guard length > 0 else { return (nil, nil, PSDMaskParameters()) }
@@ -179,8 +179,19 @@ enum PSDReader {
             var parameters: PSDMaskParameters
             if hasRealChannel, body.remaining >= 18 {
                 var candidate = body
-                if let info = try? header(&candidate), let values = try? settings(&candidate) {
+                let first = try? header(&candidate)
+                let values = try? settings(&candidate)
+                var alternate = body
+                // A density byte can parse as the outside code and shift otherwise
+                // valid coordinates. Prefer a complete parameters-first record then.
+                if let first, first.outside != 0 && first.outside != 255,
+                   let settings = try? settings(&alternate), let info = try? header(&alternate),
+                   info.outside == 0 || info.outside == 255, alternate.remaining <= 3 {
                     real = info
+                    parameters = settings
+                    body = alternate
+                } else if let first, let values {
+                    real = first
                     parameters = values
                     body = candidate
                 } else {
@@ -203,7 +214,9 @@ enum PSDReader {
             }
             if body.remaining > 0 {
                 let padding = (4 - (length - body.remaining) % 4) % 4
-                if body.remaining != padding || body.data[body.offset..<body.end].contains(where: { $0 != 0 }) { onLoss() }
+                if body.remaining != padding || body.data[body.offset..<body.end].contains(where: { $0 != 0 }) {
+                    parameters.requiresSaveAs = true
+                }
             }
             return (primary, real, parameters)
         }
@@ -228,6 +241,8 @@ enum PSDReader {
         var style: LayerStyle?
         var artboard: Artboard?
         var usesCachedShape = false
+        var uncachedFill: (LayerContent, VectorMask)?
+        var usesGeneratedFallback = false
         var skippedFeature = false
         var vectorMask: VectorMask?
         var layerMaskHidesEffects: Bool?
@@ -267,11 +282,9 @@ enum PSDReader {
             try source.skip(1)
             var extra = try source.section(source.u32())
             var maskData = try extra.section(extra.u32())
-            var maskLoss = false
-            (mask, realMask, maskParameters) = try MaskInfo.read(&maskData, hasRealChannel: channels.contains { $0.id == -3 }) {
-                maskLoss = true
-            }
-            if maskLoss || maskParameters.requiresSaveAs { skippedFeature = true }
+            let hasRealChannel = channels.contains { $0.id == -3 }
+            (mask, realMask, maskParameters) = try MaskInfo.read(&maskData, hasRealChannel: hasRealChannel)
+            if maskParameters.requiresSaveAs { skippedFeature = true }
             let rangeSize = try extra.u32()
             let ranges = try extra.bytes(rangeSize)
             if !ranges.isEmpty {
@@ -288,7 +301,8 @@ enum PSDReader {
 
             var effectBlocks: [String: ByteReader] = [:]
             var vectorMaskBlock: ByteReader?
-            var hasPatternDescriptor = false
+            var hasFillDescriptor = false
+            var hasShapeStroke = false
             var hasGradientDescriptor = false
             while let (key, block) = try PSDStructure.nextTaggedBlock(&extra, large: large, alignment: 2) {
                 var block = block
@@ -300,14 +314,17 @@ enum PSDReader {
                     throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”")
                 }
                 if key == "GdFl" { hasGradientDescriptor = true }
+                if ["SoCo", "GdFl", "PtFl", "vscg"].contains(key) { hasFillDescriptor = true }
                 switch key {
                 case "luni":
                     let unicode = try block.unicode()
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
                     if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
+                case "vscg", "vstk":
+                    hasShapeStroke = true
+                    skippedFeature = true
                 case "PtFl":
-                    hasPatternDescriptor = true
                     if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
                     else { skippedFeature = true }
                 case "vmsk", "vsms": vectorMaskBlock = block
@@ -367,16 +384,40 @@ enum PSDReader {
                       channels.allSatisfy({ $0.length == 2 }) else { throw IOError.corrupt("invalid PSD layer bounds") }
                 skippedFeature = true
             }
-            // The cached pixels retain a shape's coverage. A plain solid fill would paint the whole canvas.
             if var block = vectorMaskBlock {
-                if hasPatternDescriptor || content.isGradientFill || maskParameters.hasParameters || nativeInks
-                    || layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil || !effectBlocks.isEmpty {
-                    vectorMask = try? PSDPathResources.vectorMask(&block, size: size)
-                    vectorMask?.adjustments = maskParameters.vector
-                    if vectorMask?.path.isEmpty == true { skippedFeature = true }
-                    if vectorMask == nil { usesCachedShape = true; content = nil }
-                } else if case .solidColor = content {
+                let hasCache = !bounds.isEmpty && channels.contains { $0.id >= -1 && $0.length > 2 }
+                let boundedFill = hasFillDescriptor && hasCache && bounds != IntRect(size: size)
+                    && channels.contains { $0.id == -1 && $0.length > 2 } && vectorMaskHidesEffects == nil
+                vectorMask = try? PSDPathResources.vectorMask(&block, size: size) { skippedFeature = true }
+                // A shape stroke extends beyond its path. A fill cached to the shape's
+                // bounds already has its outline in alpha. Neither needs a second clip.
+                if hasCache && (hasShapeStroke || (hasFillDescriptor && content == nil)
+                    || (boundedFill && maskParameters.vector == .standard && vectorMask?.isEnabled != false)) {
+                    if let content, var vector = vectorMask {
+                        vector.adjustments = maskParameters.vector
+                        uncachedFill = (content, vector)
+                    }
                     usesCachedShape = true
+                    vectorMask = nil
+                    content = nil
+                } else if var vector = vectorMask {
+                    // A bounded shape with one additive contour can carry the empty
+                    // mask's initial-fill flag. Combining with a full plane hides the edge.
+                    if boundedFill, vector.path.startsFilled, vector.path.subpaths.count == 1,
+                       vector.path.subpaths.first?.operation == .combine {
+                        var path = vector.path
+                        path.initialFill = false
+                        if let outline = VectorMask(path: path, isEnabled: vector.isEnabled, isLinked: vector.isLinked) {
+                            vector = outline
+                        }
+                        skippedFeature = true
+                    }
+                    vector.adjustments = maskParameters.vector
+                    vectorMask = vector
+                    if vector.path.isEmpty { skippedFeature = true }
+                } else if hasFillDescriptor {
+                    // Never turn an unreadable outline into a canvas-wide fill.
+                    usesCachedShape = hasCache
                     content = nil
                 }
             }
@@ -396,7 +437,10 @@ enum PSDReader {
                     PSDReader.log.warning("Skipped unreadable PSD effects \(key, privacy: .public)")
                 }
             }
-            if vectorMaskBlock != nil && vectorMask == nil { skippedFeature = true }
+            if vectorMaskBlock != nil && vectorMask == nil {
+                skippedFeature = true
+                usesGeneratedFallback = !usesCachedShape && (mask?.flags ?? 0) & 8 != 0
+            }
             if flags & 1 != 0 { locks.insert(.transparency) }
         }
     }
@@ -451,7 +495,7 @@ enum PSDReader {
                 try section.skip(section.u32())
             }
             while let (key, block) = try PSDStructure.nextTaggedBlock(&section, large: header.large, alignment: 4) {
-                if ["lnkD", "lnk2", "lnk3", "lnkE", "Txt2"].contains(key) { skippedRecords = true }
+                if ["lnkD", "lnk2", "lnk3", "lnkE", "Txt2", "Anno"].contains(key) { skippedRecords = true }
                 if key == "pths", !settings.savedPaths.isEmpty {
                     var body = block
                     unicodePathNames = (try? PSDPathResources.unicodeNames(&body)) ?? unicodePathNames
@@ -626,9 +670,21 @@ enum PSDReader {
         let firstDivider = records.first { (1...3).contains($0.divider) }?.divider
         let legacyOrder = firstDivider.map { $0 != 3 } ?? false
         var decoded: [(divider: Int, layer: Layer, artboard: Artboard?)] = []
-        for record in records {
-            var layer = try readLayer(record, from: &source, header: header, lab: lab,
-                                      legacyMaskCoordinates: legacyOrder)
+        for var record in records {
+            let start = source
+            var layer: Layer
+            do {
+                layer = try readLayer(record, from: &source, header: header, lab: lab, legacyMaskCoordinates: legacyOrder)
+            } catch let error as IOError {
+                // An unusable shape preview must not hide a readable fill and path.
+                // Retry the same bounded channel sections, skipping only cached color.
+                guard let (fill, vector) = record.uncachedFill else { throw error }
+                source = start
+                record.content = fill
+                record.vectorMask = vector
+                record.usesCachedShape = false
+                layer = try readLayer(record, from: &source, header: header, lab: lab, legacyMaskCoordinates: legacyOrder)
+            }
             if !effectsVisible { layer.style?.isEnabled = false }
             decoded.append((record.divider, layer, record.artboard))
         }
@@ -701,7 +757,16 @@ enum PSDReader {
             }
             switch channel.id {
             case -2:
-                if !generatedShapeMask, let mask = primary { userMask = try readMask(mask, from: contents, header: header) }
+                if !generatedShapeMask, let mask = primary {
+                    // An optional generated preview can fail independently of the layer.
+                    // Missing editable geometry already protects this source from replacement.
+                    if record.usesGeneratedFallback {
+                        do { userMask = try readMask(mask, from: contents, header: header) }
+                        catch is IOError { break }
+                    } else {
+                        userMask = try readMask(mask, from: contents, header: header)
+                    }
+                }
             case -3:
                 if let mask = real { realMask = try readMask(mask, from: contents, header: header) }
             case -1, 0..<header.mode.channels:
@@ -737,10 +802,12 @@ enum PSDReader {
         let storedMask = record.vectorMask == nil ? userMask ?? realMask : realMask ?? userMask
         if let mask = storedMask {
             layer.mask = mask
-        } else if !generatedShapeMask, let mask = primary {
+        } else if !generatedShapeMask, !record.usesGeneratedFallback, let mask = primary {
             layer.mask = emptyMask(mask, wordCoverage: header.format == .rgba16u)
         }
-        layer.mask?.adjustments = record.maskParameters.pixel
+        if !record.usesGeneratedFallback || userMask == nil {
+            layer.mask?.adjustments = record.maskParameters.pixel
+        }
         return layer
     }
 
@@ -1035,11 +1102,4 @@ enum PSDReader {
         return UInt8((max(0, Int(sample) + a - 255) * 255 + a / 2) / a)
     }
 
-}
-
-private extension LayerContent? {
-    var isGradientFill: Bool {
-        if case .gradientFill = self { return true }
-        return false
-    }
 }

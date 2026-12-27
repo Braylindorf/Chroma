@@ -9,7 +9,7 @@ import Testing
     /// Independent layer and channel lengths, including the eight-byte PSB fields.
     func open(large: Bool = false, depth: UInt16 = 8, mode: UInt16 = 3, bottom: Int32 = 0,
               mask: Data = Data(), channels: [(Int16, Data)] = [], blocks: [(String, Data)] = [],
-              resources: Data = Data(), copies: Int = 1) throws -> (document: Document, canSaveInPlace: Bool) {
+              resources: Data = Data(), copies: Int = 1, annotations: Bool = false) throws -> (document: Document, canSaveInPlace: Bool) {
         func length(_ count: Int, to data: inout Data) {
             if large { data.appendBE(UInt64(count)) } else { data.appendBE(UInt32(count)) }
         }
@@ -43,6 +43,11 @@ import Testing
         section.append(info)
         section.appendBE(UInt32(0))
         let planes: UInt16 = mode == 1 ? 1 : mode == 4 ? 4 : 3
+        if annotations {
+            section.appendTag("8BIMAnno")
+            section.appendBE(UInt32(4))
+            section.appendBE(UInt32(1))
+        }
         var file = Data("8BPS".utf8)
         for word: UInt16 in [large ? 2 : 1, 0, 0, 0, planes, 0, 16, 0, 16, depth, mode, 0, 0] { file.appendBE(word) }
         try file.appendSized(resources)
@@ -187,5 +192,184 @@ extension PSDLayerRecordTests {
                 }
             }
         }
+    }
+}
+
+extension PSDLayerRecordTests {
+    private func plane(_ value: UInt8) -> Data { Data(count: 2) + Data(repeating: value, count: 256) }
+
+    @Test(arguments: [false, true])
+    func vectorAndGeneratedCoverage(large: Bool) throws {
+        let path = try rectangle()
+        #expect(path.count == 190)
+        var mask = Data(count: 8)
+        mask.appendBE(Int32(16))
+        mask.appendBE(Int32(16))
+        mask.append(contentsOf: [0, 24, 4, 128])
+        let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(255)), (-2, plane(73))]
+        for tail in [Data(), Data([0, 0]), Data([0, 1]), Data([1, 2, 3]), Data(repeating: 42, count: 26)] {
+            let input = try open(large: large, bottom: 16, mask: mask, channels: channels, blocks: [("vmsk", path + tail)])
+            let layer = try #require(input.document.layers.first)
+            #expect(layer.mask == nil)
+            #expect(layer.vectorMask?.adjustments.density == 128.0 / 255)
+            let cpu = CPUComposite(input.document)
+            #expect(abs(cpu.pixel(at: .zero).w - 127.0 / 255) < 0.005)
+            #expect(cpu.pixel(at: IntPoint(x: 6, y: 6)).w == 1)
+            #expect(input.canSaveInPlace == (!large && !tail.contains(where: { $0 != 0 })))
+        }
+        var disabled = path
+        disabled[7] = 4
+        let off = try open(large: large, bottom: 16, mask: mask, channels: channels, blocks: [("vmsk", disabled + Data(count: 2))])
+        #expect(off.document.layers.first?.vectorMask?.isEnabled == false)
+        #expect(CPUComposite(off.document).pixel(at: .zero).w == 1)
+        var unsupported = path
+        unsupported[7] = 1
+        let fallback = try open(large: large, bottom: 16, mask: mask, channels: channels, blocks: [("vmsk", unsupported)])
+        #expect(!fallback.canSaveInPlace)
+        #expect(fallback.document.layers.first?.mask?.buffer[0, 0] == 73)
+        #expect(abs(CPUComposite(fallback.document).pixel(at: .zero).w - 73.0 / 255) < 0.005)
+    }
+
+    @Test(arguments: [false, true], [UInt16(8), 16, 32])
+    func uncachedSolidFill(large: Bool, depth: UInt16) throws {
+        let solid = PSDAdjustments.solid(.black)
+        for padding in [0, 2] {
+            let path = try rectangle() + Data(count: padding)
+            let channels = [Int16(-1), 0, 1, 2].map { ($0, Data(count: 2)) }
+            let input = try open(large: large, depth: depth, channels: channels, blocks: [("SoCo", solid), ("vmsk", path)])
+            let document = input.document
+            let cpu = CPUComposite(document)
+            #expect(document.layers.first?.kind == .solidColor)
+            #expect(cpu.pixel(at: .zero).w == 0)
+            #expect(cpu.pixel(at: IntPoint(x: 8, y: 8)) == RGBA.black.premultiplied)
+            try withIOTestDirectory { directory in
+                let url = directory.appendingPathComponent(large ? "solid.psb" : "solid.psd")
+                var preview = PixelBuffer(width: 16, height: 16)
+                for y in 0..<16 {
+                    for x in 0..<16 { preview.setPixel(x, y, cpu.pixel(at: IntPoint(x: x, y: y))) }
+                }
+                try DocumentIO.writePSD(document, flattened: preview, to: url)
+                let copy = try DocumentIO.read(from: url)
+                #expect(copy.layers.first?.vectorMask != nil)
+                #expect(CPUComposite(copy).pixel(at: .zero).w == 0)
+                #expect(CPUComposite(copy).pixel(at: IntPoint(x: 8, y: 8)) == RGBA.black.premultiplied)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func cachedStrokeIsNotClippedByItsOwnOutline(padded: Bool, hollow: Bool) throws {
+        let path = try rectangle() + Data(count: padded ? 2 : 0)
+        var style = LayerStyle()
+        style.dropShadow = DropShadowEffect()
+        let blocks = [("vsms", path), ("vscg", Data()), ("vstk", Data()), ("lfx2", PSDEffects.write(style))]
+        var alpha = plane(0)
+        for y in 2..<14 {
+            for x in 2..<14 where !hollow || x < 4 || y < 4 || x >= 12 || y >= 12 { alpha[2 + y * 16 + x] = 255 }
+        }
+        let channels: [(Int16, Data)] = [(-1, alpha), (0, plane(0)), (1, plane(0)), (2, plane(255))]
+        let input = try open(bottom: 16, channels: channels, blocks: blocks)
+        #expect(!input.canSaveInPlace)
+        #expect(input.document.layers.first?.style?.dropShadow != nil)
+        let cpu = CPUComposite(input.document)
+        #expect(cpu.pixel(at: IntPoint(x: 8, y: 3)) == SIMD4<Float>(0, 0, 1, 1))
+        #expect(cpu.pixel(at: IntPoint(x: 8, y: 8)).w == (hollow ? 0 : 1))
+        let control = try open(bottom: 16, channels: channels, blocks: [("vmsk", path)])
+        #expect(CPUComposite(control.document).pixel(at: IntPoint(x: 8, y: 3)).w == 0)
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func shapeCachesAndIndependentMasks() throws {
+        let path = try rectangle() + Data(count: 2)
+        let solid = ("SoCo", PSDAdjustments.solid(.black))
+        let gradient = ("GdFl", PSDEffects.writeGradientFill(GradientFill()))
+        let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
+        for fill in [solid, gradient] {
+            let blocks = [fill, ("vmsk", path)]
+            let cached = try open(bottom: 14, channels: channels, blocks: blocks)
+            #expect(!cached.canSaveInPlace)
+            #expect(CPUComposite(cached.document).pixel(at: IntPoint(x: 8, y: 8)).z == 1)
+            let live = try open(bottom: 16, channels: channels, blocks: blocks + [("vmgm", Data(count: 4))])
+            #expect(live.document.layers.first?.vectorMask != nil)
+            #expect(CPUComposite(live.document).pixel(at: .zero).w == 0)
+            let annotated = try open(blocks: blocks, annotations: true)
+            #expect(!annotated.canSaveInPlace)
+        }
+    }
+
+    @Test func boundedShapeWithInitialFillAndLiveVectorDensity() throws {
+        var path = try rectangle()
+        path[8 + 26 + 3] = 1
+        let mask = Data(count: 16) + Data([255, 16, 4, 191])
+        let input = try open(bottom: 14, mask: mask, channels: [(-1, plane(255)), (0, plane(0))],
+                             blocks: [("SoCo", PSDAdjustments.solid(.black)), ("vmsk", path)])
+        #expect(!input.canSaveInPlace)
+        let cpu = CPUComposite(input.document)
+        #expect(abs(cpu.pixel(at: .zero).w - 64.0 / 255) < 0.005)
+        #expect(cpu.pixel(at: IntPoint(x: 8, y: 8)).w == 1)
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func maskCoverageInEachLayeredMode() throws {
+        for mode: UInt16 in [1, 3, 4, 9] {
+            for depth: UInt16 in [8, 16, 32] where depth != 32 || mode == 1 || mode == 3 {
+                let sample = depth == 32 ? Data([0, 0, 0x3f, 0x80, 0, 0]) : Data([0, 0]) + Data(repeating: 255, count: Int(depth / 8))
+                var mask = Data(count: 8)
+                mask.appendBE(Int32(1))
+                mask.appendBE(Int32(1))
+                mask.append(contentsOf: [0, 24, 0, 255])
+                for edge: Int32 in [4, 4, 5, 5] { mask.appendBE(edge) }
+                mask.append(10)
+                mask.appendBE(4.0.bitPattern)
+                mask.appendBE(2.0.bitPattern)
+                mask.append(Data(count: 3))
+                let colors: [Int16] = mode == 1 ? [0] : mode == 4 ? [0, 1, 2, 3] : [0, 1, 2]
+                let channels: [(Int16, Data)] = colors.map { ($0, Data(count: 2)) } + [(-2, sample), (-3, sample)]
+                let input = try open(depth: depth, mode: mode, mask: mask, channels: channels,
+                                     blocks: [("vmsk", try rectangle() + Data(count: 2))])
+                let layer = try #require(input.document.layers.first)
+                #expect(layer.mask?.value(atDocument: IntPoint(x: 4, y: 4)) == 255)
+                #expect(layer.mask?.adjustments.feather == 8)
+                #expect(layer.vectorMask?.adjustments.feather == 4)
+                #expect(layer.vectorMask?.isEnabled == true)
+            }
+        }
+    }
+
+    @Test func damagedGeneratedFallbackKeepsLayer() throws {
+        var mask = Data(count: 8)
+        mask.appendBE(Int32(16))
+        mask.appendBE(Int32(16))
+        mask.append(contentsOf: [255, 24, 4, 128])
+        var path = try rectangle()
+        path[7] = 1
+        let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(255)), (-2, Data(count: 2))]
+        let input = try open(bottom: 16, mask: mask, channels: channels, blocks: [("vmsk", path)])
+        #expect(!input.canSaveInPlace)
+        #expect(input.document.layers.first?.raster?.pixel(atDocument: .zero).x == 1)
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func damagedCacheKeepsReadableFillAndOutline() throws {
+        let fill = ("GdFl", PSDEffects.writeGradientFill(GradientFill()))
+        let path = try rectangle()
+        let channels: [(Int16, Data)] = [(-1, Data([0, 0, 255])), (0, plane(0))]
+        let input = try open(bottom: 14, channels: channels, blocks: [fill, ("vmsk", path)])
+        #expect(!input.canSaveInPlace)
+        #expect(input.document.layers.first?.kind == .gradientFill)
+        #expect(input.document.layers.first?.vectorMask != nil)
+        #expect(CPUComposite(input.document).pixel(at: .zero).w == 0)
+    }
+
+    @Test func parametersBeforeRealHeader() throws {
+        var mask = Data(count: 16) + Data([255, 24, 1, 64, 0, 0])
+        for edge: Int32 in [0, 0, 1, 1] { mask.appendBE(edge) }
+        let input = try open(mask: mask, channels: [(-3, Data([0, 0, 111]))], blocks: [("vmsk", try rectangle())])
+        let pixel = try #require(input.document.layers.first?.mask)
+        #expect(pixel.value(atDocument: .zero) == 111)
+        #expect(pixel.adjustments.density == 64.0 / 255)
     }
 }

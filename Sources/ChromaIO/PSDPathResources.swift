@@ -98,11 +98,19 @@ enum PSDPathResources {
 
     /// The editable path of a layer's vector mask. An inverted mask, or records Chroma doesn't define,
     /// leave the file's cached coverage in use.
-    static func vectorMask(_ body: inout ByteReader, size: IntSize) throws -> VectorMask? {
+    static func vectorMask(_ body: inout ByteReader, size: IntSize, onLoss: () -> Void = {}) throws -> VectorMask? {
         guard try body.u32() == 3 else { return nil }
         let flags = try body.u32()
-        guard flags & ~6 == 0, body.remaining.isMultiple(of: recordBytes) else { return nil }
-        var check = body
+        guard flags & ~6 == 0 else { return nil }
+        // The block length may include alignment to four bytes. Never pass a partial
+        // record to the path decoder, and protect unfamiliar tails on readable paths.
+        let remainder = body.remaining % recordBytes
+        var records = try body.section(body.remaining - remainder)
+        if remainder > 0 {
+            let tail = try body.bytes(remainder)
+            if remainder != 2 || records.remaining.isMultiple(of: 4) || tail.contains(where: { $0 != 0 }) { onLoss() }
+        }
+        var check = records
         var started = false
         while check.remaining > 0 {
             var record = try check.section(recordBytes)
@@ -115,10 +123,13 @@ enum PSDPathResources {
             case 6: break
             case 8:
                 guard try record.u16() <= 1 else { return nil }
-            default: return nil
+            case 1, 2, 4, 5: return nil // Detached knot.
+            default:
+                guard started else { return nil }
+                onLoss() // A future standalone record follows a complete contour.
             }
         }
-        var path = try read(&body, name: "Vector Mask", size: size)
+        var path = try read(&records, name: "Vector Mask", size: size)
         // An initially filled path with no contours reveals the entire fill layer.
         guard started || path.startsFilled else { return nil }
         // A fixed-point rounding error at an integer edge can change the enclosing

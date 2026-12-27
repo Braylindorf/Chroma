@@ -423,7 +423,7 @@ enum PSDWriter {
         if needsSeparateMasks(layer) {
             return try? PSDPathResources.writeVectorMask(vector, size: size, allowingProjectedOutline: true)
         }
-        guard layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard
+        guard layer.kind == .solidColor || layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard
                 || (layer.mask?.adjustments ?? .standard) != .standard else { return nil }
         return try? PSDPathResources.writeVectorMask(vector, size: size)
     }
