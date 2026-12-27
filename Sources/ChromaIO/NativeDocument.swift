@@ -37,6 +37,7 @@ enum NativeDocument {
     /// Declares that Fill isn't opacity on the layers where `Layer.fillIsNotOpacity` holds.
     fileprivate static let contentFillFeature = "content-fill"
     fileprivate static let knockoutFeature = "knockout"
+    fileprivate static let blendingGroupsFeature = "blending-groups"
     /// Declares that adjustments use the current formulas except where they store `earlierFormula`.
     fileprivate static let adjustmentFormulasFeature = "adjustment-formulas"
 
@@ -60,6 +61,7 @@ enum NativeDocument {
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
                              NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
                              NativeDocument.contentFillFeature, NativeDocument.knockoutFeature,
+                             NativeDocument.blendingGroupsFeature,
                              NativeDocument.adjustmentFormulasFeature, NativeDocument.coverageFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
@@ -183,6 +185,7 @@ enum NativeDocument {
         // CMYK layers multiply Opacity by Fill.
         if document.colorMode != .cmyk, layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
         if layers.contains(where: { $0.knockout != .none }) { features.append(knockoutFeature) }
+        if layers.contains(where: { !$0.blendsClippedLayersAsGroup || $0.blendsInteriorEffectsAsGroup }) { features.append(blendingGroupsFeature) }
         if layers.contains(where: {
             if case .adjustment(let adjustment) = $0.content { return adjustment.dependsOnFormula && !adjustment.usesEarlierFormula }
             return false
@@ -558,7 +561,7 @@ private struct Manifest: Codable {
 
 private extension Layer {
     var requiresCoverageDrawing: Bool {
-        requiresCoverageGeometry || (style?.usesCoverageDrawing == true && drawsEffectsOnComposite)
+        requiresCoverageGeometry || (style?.usesCoverageDrawing == true && drawsEffectsOnComposite())
     }
 
     /// Whether the fill or an effect has another shape with the declaration, however the layer blends.
@@ -695,6 +698,8 @@ private struct StoredLayer: Codable {
     let fillOpacity: Float
     let blendMode: BlendMode
     let knockout: LayerKnockout?
+    let blendsClippedLayersAsGroup: Bool?
+    let blendsInteriorEffectsAsGroup: Bool?
     let locks: LayerLocks
     let mask: StoredMask?
     let vectorMask: VectorMask?
@@ -714,6 +719,8 @@ private struct StoredLayer: Codable {
         fillOpacity = layer.fillOpacity
         blendMode = layer.blendMode
         knockout = layer.knockout == .none ? nil : layer.knockout
+        blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup ? nil : false
+        blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup ? true : nil
         locks = layer.locks
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
@@ -741,6 +748,13 @@ private struct StoredLayer: Codable {
         if let knockout {
             guard features.contains(NativeDocument.knockoutFeature) else { throw IOError.corrupt("a knockout requires the knockout feature") }
             layer.knockout = knockout
+        }
+        if blendsClippedLayersAsGroup != nil || blendsInteriorEffectsAsGroup != nil {
+            guard features.contains(NativeDocument.blendingGroupsFeature) else {
+                throw IOError.corrupt("blending groups require the blending-groups feature")
+            }
+            layer.blendsClippedLayersAsGroup = blendsClippedLayersAsGroup ?? true
+            layer.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup ?? false
         }
         layer.locks = locks
         if mask?.density != nil || mask?.feather != nil || (vectorMask?.adjustments ?? .standard) != .standard {

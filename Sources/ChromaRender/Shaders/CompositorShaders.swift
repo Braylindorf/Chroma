@@ -168,6 +168,15 @@ extension ShaderSources {
         return float4(straight * bare + blended * below, bare + below);
     }
 
+    // Opaque content on the pixels `d`, for what is drawn on it before the layer's coverage `a` mixes both into the composite.
+    inline float4 chroma_content_pixel(float3 color, float a, float4 d, bool inGroup, float4 under, float groupFill, int mode,
+                                       float fill, float neutral) {
+        if (!inGroup) return chroma_opaque_pixel(color, d, mode, fill, neutral);
+        bool scales = neutral >= 0.0;
+        float amount = scales ? 1.0 : fill;
+        return mix(d, chroma_group_color(color, a * amount, d, under, groupFill, mode, scales ? fill : 1.0, neutral), amount);
+    }
+
     inline float4 chroma_composite_in_group(float4 s, float4 g, float4 under, float groupFill, int mode, float opacity,
                                             float fill, float neutral) {
         s *= opacity;
@@ -350,6 +359,43 @@ extension ShaderSources {
         uint2 tid [[thread_position_in_grid]]) {
         float4 under = (u.flags & 128) ? backdrop.read(uint2(u.origin + int2(tid) - u.backdropOrigin)) : float4(0.0);
         chroma_composite_at(target, source, mask, coverage, u, tid, true, ChromaReach::knockout, under);
+    }
+
+    // The two ends of a clipping chain whose layers blend one by one: its base's content on the backdrop in the target, and
+    // the finished colors mixed into the composite by the coverage of the base. A negative `fillNeutral` makes Fill coverage.
+    kernel void chroma_composite_stack(
+        texture2d<float, access::read_write> target [[texture(0)]],
+        texture2d<float, access::read> source [[texture(1)]],
+        texture2d<float, access::read> mask [[texture(2)]],
+        texture2d<float, access::read> coverage [[texture(3)]],
+        texture2d<float, access::read> backdrop [[texture(4)]],
+        constant CompositeUniforms &u [[buffer(0)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        const int2 p = u.origin + int2(tid);
+        const uint2 pixel = uint2(p - u.targetOrigin);
+        float weight = u.opacity;
+        if (u.flags & 2) {
+            int2 m = p - u.maskOrigin;
+            bool inside = all(m >= 0) && m.x < int(mask.get_width()) && m.y < int(mask.get_height());
+            weight *= (inside && (u.flags & 4)) ? mask.read(uint2(m)).r : u.maskDefault;
+        }
+        float4 s = source.read(uint2(p - u.sourceOrigin)), d = target.read(pixel);
+        if (u.operation == 8) {
+            if (s.a <= 0.0) return;
+            bool inGroup = u.flags & 128;
+            float4 under = inGroup ? backdrop.read(uint2(p - u.backdropOrigin)) : float4(0.0);
+            target.write(chroma_content_pixel(s.rgb / s.a, s.a * weight, d, inGroup, under, u.groupFill, u.blendMode, u.fill,
+                                              u.fillNeutral), pixel);
+            return;
+        }
+        const float content = coverage.read(uint2(p - u.coverageOrigin)).a;
+        if (u.operation >= 10) { // The colors alone, for measuring. Without a backdrop there may be none.
+            target.write(content <= 0.0 || s.a <= 0.0 ? float4(0.0) : u.operation == 10 ? s * (content / s.a) : s, pixel);
+            return;
+        }
+        float covered = saturate(weight * content);
+        if (u.blendMode == 2) covered = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, covered);
+        target.write(mix(d, s, covered), pixel);
     }
 
     // Area-weighted box downsample, including odd texture dimensions. A destination

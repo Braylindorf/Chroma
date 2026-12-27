@@ -177,7 +177,7 @@ half-float intermediates. Layered PSD export reads the original words from stora
 [`CompositePass.compositeClippingChain`](../../Sources/ChromaRender/Compositor/CompositePass.swift) applies
 consecutive clipped siblings in stack order to the base’s straight colors. Each adjustment mixes its blend
 result into those colors using its opacity and mask, preserving alpha. The stack takes the base’s coverage, mask, opacity and blend mode when it meets the
-backdrop. An unclipped adjustment acts on the composite below it. An adjustment has no independent
+backdrop, unless the base [blends on its own](#blending-groups). An unclipped adjustment acts on the composite below it. An adjustment has no independent
 coverage to serve as a clipping base. A clipped layer at the bottom of a sibling stack renders as
 unclipped and can serve as the base for the clips above it.
 [`CPUComposite`](../../Sources/ChromaCore/Blending/CPUComposite.swift) applies the same chain rules to point
@@ -227,7 +227,7 @@ the kernel. `CompositePass` keeps a copy of the backdrop under a Pass Through gr
 The Background is drawn as its own texture only when a visible layer reaches it, `Layer.revealsBackground`. A composite of
 some layers, as for Merge Down, still exposes a Background that isn't among them, `RenderLayer.isOnlyExposed`. The cached layer
 signatures record which layer is exposed, so locking or unlocking the Background redraws the canvas and previews. They also
-record `GroupContent.showsOnlyItself` and `isMeasuredClipped`, which only an `inputOfAdjustment` document sets, so that
+record `GroupContent.showsOnlyItself`, `isMeasuredClipped` and `Layer.measuredStack`, which only an `inputOfAdjustment` document sets, so that
 `HistogramReader` tells two inputs apart.
 Merging layers with a knockout that reaches below them can change the picture, because the merged pixels can't cut into
 layers outside the merge.
@@ -392,16 +392,54 @@ effect. Inside the shape, the content meets the backdrop in the layer's mode wit
 that in its own mode. Outside it, shadows, glows and the outer parts of a bevel or stroke blend with the backdrop. A shadow
 that the layer doesn't knock out also lies under the content. The two parts are weighted by the shape's coverage, and the
 result is mixed into the backdrop by the layer's opacity and mask. A Multiply layer with a Linear Dodge overlay therefore
-multiplies first and adds afterwards.
+multiplies first and adds afterwards. Two settings of a layer, its [blending groups](#blending-groups), move clipped layers and some
+effects across that line.
 
 `chroma_style_finish` and the `chroma_style_…pattern_finish` kernels, one for each way of reading a pattern, draw that, with the mask and the backdrop of a
 [reduced Pass Through group](#fill) bound, and `CompositePass` puts their output in place of the backdrop. In Normal the picture
 is the same when the layer's appearance is drawn on its own and blended once, unless reduced Fill leaves backdrop in what an
 effect with a blend mode sees. Those layers use `chroma_style_composite`, which needs neither texture.
-`Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern Overlay. The
-decision is no for Dissolve, which scatters the whole appearance, and for styles without `usesCoverageDrawing`, so documents
+`Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern Overlay. With
+default blending groups, the decision is no for Dissolve, which scatters the whole appearance, and for styles without `usesCoverageDrawing`, so documents
 from earlier versions keep an appearance blended with the layer's mode. Rasterizing the effects of such a layer can change
 the picture, because its pixels only blend as a whole.
+
+#### Blending groups
+
+`Layer.blendsClippedLayersAsGroup` and `Layer.blendsInteriorEffectsAsGroup` say what a layer's blend mode and Fill apply to besides
+its own content. They are independent, have no controls and arrive in PSD files. The first is on by default and the second off.
+Interior effects are the three overlays, Satin and Inner Glow.
+
+| Clipped layers | Interior effects | Order inside the shape |
+| --- | --- | --- |
+| On | Off | Content and clipped layers meet the backdrop with the mode and Fill, then all effects |
+| Off | Off | Content meets the backdrop, then the clipped layers, then all effects |
+| On | On | Content, clipped layers and interior effects meet the backdrop, then the other effects |
+| Off | On | Content and interior effects meet the backdrop, then the clipped layers, then the other effects |
+
+Inner Shadow, Bevel & Emboss and Stroke always lie above clipped layers. The base's coverage, mask and opacity weight the finished colors in
+every row. A clipped layer that blends on its own therefore shows at 0% Fill of its base.
+
+`Layer.separatesClippedLayers` is false where turning the first setting off changes nothing, as on a Normal base at 100% Fill
+without grouped effects. `CompositePass` then draws the chain as usual. Otherwise `drawStackColors` draws the opaque colors that
+the base has on the backdrop into a texture, the clipped layers blend into that, and `chroma_composite_stack` or the style
+kernels put the result in place of the backdrop. A clipped adjustment gets those colors as its input too. `inputOfAdjustment`
+sets `Layer.measuredStack` on the base, which puts the colors in place of everything below it with the coverage of its content.
+A clipped Pass Through group with reduced Fill comes after them and gets them with the opacity they have. An ordinary base under a clipped
+group is measured in the same way, so that places where the group's content leaves nothing don't count as black.
+The base stays where it is and keeps its Fill, opacity, masks and knockout, because each of them can decide which colors those are.
+`CPUComposite` follows the same table. Layer signatures record both
+settings.
+
+Merging resets both, and rasterizing the effects resets the second. Merge Down bakes a base that separates its clipped layers with
+all of them. With such a base anywhere in the merge, also in its groups, it refuses if anything may show below the merge or below any group around it
+(`Document.baseLosingItsBackdrop`). Only hidden layers, layers at 0% opacity, pixel layers without pixels, groups of those and artboards without
+a fill may lie there. A visible knockout above a merge at the top level counts too, because it can show a Background that is part of the merge.
+The rule doesn't work out which modes, knockouts or isolated groups in between would keep the colors apart, so it also refuses merges
+that would keep the picture. Merges without such a base don't depend on it. CMYK documents refuse such a base, also while
+its clipped layers are hidden, and drop both settings on every other layer.
+
+#### Effect geometry
 
 Stroke, Spread and Choke measure the distance to each candidate boundary plus the uncovered
 fraction outside (or the covered fraction inside), keeping the minimum. No candidate a pixel
@@ -770,6 +808,8 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
 | [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift), [AdjustmentInputTableTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTableTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping, knockouts, effects, artboards, Fill and masks. The table reads the compositor's side off its pictures and holds `CPUComposite` to it too. `histogramReaderTellsInputsApart` catches a cached histogram for a changed input. |
 | [EffectBlendingTests.swift](../../Tests/ChromaRenderTests/EffectBlendingTests.swift) | An effect taking on its layer's blend mode or Fill, in every mode and depth, at soft edges, under masks and in groups. A document from an earlier version changing its look, `CPUComposite` differing from Metal, and an edit leaving old pixels behind |
+| [ClippingBlendingTests.swift](../../Tests/ChromaRenderTests/ClippingBlendingTests.swift) | Clipped layers or interior effects joining the wrong side of the [blending groups](#blending-groups) table, in every mode and depth, at soft edges, under masks, in groups and with knockouts. An adjustment measured on other colors than it gets, `CPUComposite` differing from Metal, and a changed setting leaving old pixels behind |
+| [RandomStackTests.swift](../../Tests/ChromaDocumentTests/RandomStackTests.swift) | Random stacks with every blend mode, reduced Fill and opacity, knockouts, groups and artboards: Merge Down changing the picture where a base separates its clipped layers, and `inputOfAdjustment` differing between Metal and `CPUComposite` in color, alpha or pixel count. Raise `seeds` for a longer search. |
 | [TrimKnockoutTests.swift](../../Tests/ChromaDocumentTests/TrimKnockoutTests.swift) | Trim cropping away what the canvas shows, where `CPUComposite` and Metal disagree on which groups are isolated. Also after reopening the file. |
 | [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |
 | [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) | `metal4ViewportMatchesLegacyBytes` and `queueResidencyRetainsAnEvictedTextureThroughSubmission` check backend agreement and lifetime. |

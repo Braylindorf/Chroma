@@ -275,6 +275,8 @@ enum PSDReader {
         var name: String
         var fillOpacity: Float = 1
         var knockout = LayerKnockout.none
+        var blendsClippedLayersAsGroup = true
+        var blendsInteriorEffectsAsGroup = false
         var divider = 0
         /// Photoshop's number for the layer, or 0.
         var number: UInt32 = 0
@@ -345,6 +347,8 @@ enum PSDReader {
             try extra.skip((4 - (nameLength + 1) % 4) % 4)
 
             var effectBlocks: [String: ByteReader] = [:]
+            /// Repeated records with another value require Save As. The last one counts.
+            var blendingOptions: [String: UInt8] = [:]
             var vectorMaskBlock: ByteReader?
             // Chroma's vector masks use explicit starting planes. The resource
             // prefix and first terminated name are stable across writer versions.
@@ -440,11 +444,20 @@ enum PSDReader {
                     if let stored = PSDStructure.knockouts.first(where: { $0.value == first })?.key { knockout = stored }
                     else { skippedFeature = true }
                     if value.dropFirst().contains(where: { $0 != 0 }) { skippedFeature = true }
-                case "lclr", "infx":
+                    if let earlier = blendingOptions.updateValue(first, forKey: key), earlier != first { skippedFeature = true }
+                case "lclr":
+                    if try block.bytes(block.remaining).contains(where: { $0 != 0 }) { skippedFeature = true }
+                case "clbl", "infx":
                     let value = try block.bytes(block.remaining)
-                    if nativeInks, key == "infx", value.first ?? 0 != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
-                    if value.contains(where: { $0 != 0 }) { skippedFeature = true }
-                case "clbl", "tsly":
+                    guard let first = value.first else { break }
+                    if nativeInks, key == "infx", first != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
+                    if first > 1 || value.dropFirst().contains(where: { $0 != 0 }) { skippedFeature = true }
+                    if let earlier = blendingOptions.updateValue(first, forKey: key), earlier != first { skippedFeature = true }
+                    if key == "infx" { blendsInteriorEffectsAsGroup = first != 0 }
+                    // A CMYK document can't hold the setting.
+                    else if nativeInks { if first == 0 { skippedFeature = true } }
+                    else { blendsClippedLayersAsGroup = first != 0 }
+                case "tsly":
                     if block.remaining > 0, try block.u8() != 1 { skippedFeature = true }
                 case "shmd":
                     if (try? PSDDescriptor.holdsOnlyLayerTime(&block)) != true { skippedFeature = true }
@@ -912,6 +925,8 @@ enum PSDReader {
         layer.opacity = record.opacity
         layer.fillOpacity = record.fillOpacity
         layer.knockout = record.knockout
+        layer.blendsClippedLayersAsGroup = record.blendsClippedLayersAsGroup
+        layer.blendsInteriorEffectsAsGroup = record.blendsInteriorEffectsAsGroup
         layer.isClippingMask = record.clipping
         layer.isVisible = record.flags & 2 == 0
         layer.locks = record.locks

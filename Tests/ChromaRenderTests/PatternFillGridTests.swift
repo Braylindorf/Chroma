@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import simd
 import Testing
 @testable import ChromaCore
 @testable import ChromaRender
@@ -231,6 +232,59 @@ func zoomedOutPatternsShowTheFullView(factor: Int, overlay: Bool) throws {
             }
         }
         #expect(worst < 0.003, "\(width) \(scale) \(angle)")
+    }
+}
+
+/// The pattern's pixels on the grid, blended as the layer's mode, Fill and both blending settings say. Every way of reading a
+/// pattern has a kernel of its own for this, in full and zoomed-out views.
+@Test(arguments: [BlendMode.multiply, .linearDodge, .luminosity], [1, 2, 8])
+func placedOverlaysBlendWithTheirLayer(mode: BlendMode, factor: Int) throws {
+    let ground = SIMD3<Float>(0.8, 0.6, 0.4), paint = SIMD3<Float>(0.3, 0.55, 0.9), over = SIMD3<Float>(0.2, 0.9, 0.6)
+    func solid(_ color: SIMD3<Float>) -> Layer { Layer(name: "Solid", content: .solidColor(RGBA(r: color.x, g: color.y, b: color.z))) }
+    func overlaid(_ color: SIMD3<Float>, _ pattern: SIMD4<Float>) -> SIMD3<Float> {
+        let result = BlendMath.composite(src: pattern * 0.7, dst: SIMD4(color, 1), mode: .screen, opacity: 1, dissolveNoise: 0)
+        return SIMD3(result.x, result.y, result.z)
+    }
+    func clipped(_ color: SIMD3<Float>) -> SIMD3<Float> { (color + over) / 2 }
+    func blended(_ color: SIMD3<Float>) -> SIMD3<Float> {
+        if let neutral = mode.fillNeutral { return BlendMath.blendColor(ground, neutral + (color - neutral) * 0.6, mode) }
+        return ground + (BlendMath.blendColor(ground, color, mode) - ground) * 0.6
+    }
+    let large = noise(alpha: true, width: 500, height: 420), small = noise(alpha: true), compositor = Compositor()
+    for (pattern, scale, angle, usesGrid) in [(small, 0.33, 0.0, true), (small, 1.5, 0, true), (noise(), 0.77, -90, true), (small, 0.5, 30, true),
+                                              (small, 2, 180, true), (small, 2.6, 20, true), (large, 2.5, -90, true), (small, 0.77, 30, nil)] as [(Pattern, Double, Double, Bool?)] {
+        var fill = PatternFill(pattern: pattern, scale: scale, angle: angle, offset: SIMD2(2.25, -1.5))
+        fill.placement.usesPixelGrid = usesGrid
+        let sampler = fill.sampler(footprint: factor)
+        for (clipsAsGroup, effectsAsGroup) in [(true, false), (false, false), (true, true), (false, true)] {
+            var base = solid(paint), clip = solid(over)
+            (base.blendMode, base.fillOpacity, clip.isClippingMask, clip.opacity) = (mode, 0.6, true, 0.5)
+            (base.blendsClippedLayersAsGroup, base.blendsInteriorEffectsAsGroup) = (clipsAsGroup, effectsAsGroup)
+            var effect = PatternOverlayEffect(fill: fill)
+            (effect.blendMode, effect.opacity) = (.screen, 0.7)
+            base.style = LayerStyle()
+            base.style?.patternOverlay = effect
+            let side = 24 * factor, doc = Document(size: IntSize(width: side, height: side), pixelFormat: .rgba32f, layers: [solid(ground), base, clip])
+            let target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: factor)), cpu = CPUComposite(doc)
+            let gpu = factor == 1 ? try compositor.samplePrecise(doc, in: doc.bounds).colors : []
+            let view = factor == 1 ? nil : try readPrivateDrawable(try compositor.renderForDisplay(doc, dirty: nil, target: target), compositor: compositor)
+            var worst: Float = 0
+            for y in 0..<24 {
+                for x in 0..<24 {
+                    let pixel = sampler.pixel(at: SIMD2(Double(x) + 0.5, Double(y) + 0.5) * Double(factor))
+                    let expected = switch (clipsAsGroup, effectsAsGroup) {
+                    case (true, false): overlaid(blended(clipped(paint)), pixel)
+                    case (false, false): overlaid(clipped(blended(paint)), pixel)
+                    case (true, true): blended(overlaid(clipped(paint), pixel))
+                    case (false, true): clipped(blended(overlaid(paint, pixel)))
+                    }
+                    let metal = view?.pixel(x, y) ?? gpu[y * 24 + x]
+                    worst = max(worst, simd_reduce_max(simd_abs(metal - SIMD4(expected, 1))))
+                    if factor == 1 { worst = max(worst, simd_reduce_max(simd_abs(cpu.pixel(at: IntPoint(x: x, y: y)) - SIMD4(expected, 1)))) }
+                }
+            }
+            #expect(worst < 0.002, "\(scale) \(angle), clips \(clipsAsGroup), effects \(effectsAsGroup): \(worst)")
+        }
     }
 }
 

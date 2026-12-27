@@ -134,6 +134,8 @@ private func drag(_ tool: any Tool, _ ctx: any ToolContext, from a: CGPoint, to 
         #expect(!targets({ _ in }, group: { $0.fillOpacity = 0 }))
         #expect(targets({ _ in }, clippedTo: { _ in }))
         #expect(!targets({ _ in }, clippedTo: { $0.isVisible = false }))
+        #expect(!targets({ _ in }, clippedTo: { $0.fillOpacity = 0 }))
+        #expect(targets({ _ in }, clippedTo: { $0.fillOpacity = 0; $0.blendsClippedLayersAsGroup = false }), "its clips don't take its Fill")
     }
 
     @Test func snapOffSnapsNothingButSmartGuidesStillMarkExactAlignment() {

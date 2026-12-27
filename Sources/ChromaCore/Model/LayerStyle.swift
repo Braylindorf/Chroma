@@ -261,6 +261,13 @@ public struct LayerStyle: Codable, Sendable, Equatable {
             || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || drawsBevel || drawsPattern
     }
 
+    /// Whether an effect is drawn that a layer can blend together with its content. Inner Shadow, Bevel & Emboss and Stroke
+    /// always lie on top.
+    package var drawsInteriorEffects: Bool {
+        isEnabled && (drawsPattern || gradientOverlay?.isEnabled == true || colorOverlay?.isEnabled == true || satin?.isEnabled == true
+            || innerGlow?.isEnabled == true)
+    }
+
     /// Whether an effect inside the layer's shape has a blend mode, so that it looks different on a faded content.
     package var blendsInside: Bool {
         guard isEnabled else { return false }

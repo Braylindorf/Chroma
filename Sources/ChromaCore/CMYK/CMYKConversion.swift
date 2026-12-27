@@ -25,10 +25,15 @@ public extension Document {
         }
         var convertedTiles: [UInt64: CMYKTile] = [:]
         var document = self
+        let separated = Self.separatedBases(in: layers)
         func convertLayer(_ layer: inout Layer) throws {
             try Task.checkCancellation()
             if format == .cmyk8 { layer.mask?.narrowTo8Bit() }
-            guard layer.style?.isEmpty != false, layer.knockout == .none else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
+            guard layer.style?.isEmpty != false, layer.knockout == .none, !separated.contains(layer.id) else {
+                throw CMYKDocumentError.unsupportedLayer(layer.name)
+            }
+            // Without effects, neither setting shows without layers to separate.
+            (layer.blendsClippedLayersAsGroup, layer.blendsInteriorEffectsAsGroup) = (true, false)
             if layer.children != nil, [.normal, .passThrough].contains(layer.blendMode) { return }
             guard layer.blendMode == .normal else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
             let oldInk = layer.inkRaster

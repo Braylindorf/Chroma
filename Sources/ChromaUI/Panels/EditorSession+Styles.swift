@@ -23,7 +23,7 @@ extension EditorSession {
         let blendsDifferently = layers.contains { id in
             guard var layer = document.layer(id) else { return false }
             layer.style = moved
-            return layer.drawsEffectsOnComposite
+            return layer.drawsEffectsOnComposite()
         }
         let affected = blendsDifferently || LayerEffectKind.allCases.contains { effect in
             guard (kind == nil || kind == effect), effect.isEnabled(in: style) else { return false }

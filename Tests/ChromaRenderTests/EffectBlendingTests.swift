@@ -178,15 +178,15 @@ import Testing
         var top = layer()
         for overlay in Overlay.allCases {
             top.style = style(overlay, .multiply)
-            for mode in [BlendMode.normal, .dissolve] { top.blendMode = mode; #expect(!top.drawsEffectsOnComposite) }
+            for mode in [BlendMode.normal, .dissolve] { top.blendMode = mode; #expect(!top.drawsEffectsOnComposite()) }
             (top.blendMode, top.fillOpacity) = (.normal, 0.5)
-            #expect(top.drawsEffectsOnComposite)
+            #expect(top.drawsEffectsOnComposite())
             top.style = style(overlay, .normal)
-            #expect(!top.drawsEffectsOnComposite)
+            #expect(!top.drawsEffectsOnComposite())
             top.blendMode = .screen
-            #expect(top.drawsEffectsOnComposite)
+            #expect(top.drawsEffectsOnComposite())
             top.style?.usesCoverageDrawing = nil
-            #expect(!top.drawsEffectsOnComposite)
+            #expect(!top.drawsEffectsOnComposite())
             top.fillOpacity = 1
         }
     }

@@ -139,8 +139,8 @@ import Testing
             ("shmd", metadata(entries: ["layerTime"])), ("shmd", Data(count: 4))
         ]
         let lossy: [(String, Data)] = [
-            ("lclr", Data([0, 1, 0, 0, 0, 0, 0, 0])), ("infx", Data([1, 0, 0, 0])), ("knko", Data([2, 0, 0, 0])),
-            ("clbl", Data(count: 4)), ("tsly", Data(count: 4)), ("shmd", metadata(entries: ["layerTime", "note"])),
+            ("lclr", Data([0, 1, 0, 0, 0, 0, 0, 0])), ("infx", Data([2, 0, 0, 0])), ("knko", Data([2, 0, 0, 0])),
+            ("clbl", Data([0, 0, 0, 1])), ("tsly", Data(count: 4)), ("shmd", metadata(entries: ["layerTime", "note"])),
             ("shmd", metadata("mlst", entries: ["layerTime"])), ("shmd", Data([0, 0, 0, 1])), ("SoLd", Data(count: 4)),
             ("zzzz", Data(count: 4))
         ]

@@ -641,6 +641,14 @@ public struct ShapeContent: Codable, Sendable, Equatable {
     }
 }
 
+/// How a clipping stack shows its colors to an adjustment that is measured.
+package enum MeasuredStack: Sendable {
+    /// Opaque, faded only by the coverage of the base's content.
+    case withCoverage
+    /// As the next clipped layer finds them, with the opacity they have where the backdrop lets something through.
+    case atFullCoverage
+}
+
 public struct GroupContent: Sendable {
     /// Bottom-to-top, like `Document.layers`.
     public var children: [Layer]
@@ -649,8 +657,8 @@ public struct GroupContent: Sendable {
     /// Composites to the pixels of the group alone, which still blend with what is below. Only a document made to be
     /// measured has it (`Document.inputOfAdjustment`); files don't store it.
     package var showsOnlyItself = false
-    /// Composites over the straight colors of the stack below, where knockouts do nothing, as a clipped layer does. It stays
-    /// out of the stack itself, which would give it the coverage of its base. Set for measuring only, like `showsOnlyItself`.
+    /// Composites over the stack below, `MeasuredStack.atFullCoverage`, where knockouts do nothing, as a clipped layer does. It
+    /// stays out of the stack itself, which would give it the coverage of its base. Set for measuring only, like `showsOnlyItself`.
     package var isMeasuredClipped = false
     public init(children: [Layer] = [], isExpanded: Bool = true) { self.children = children; self.isExpanded = isExpanded }
 }
@@ -691,6 +699,15 @@ public struct Layer: Identifiable, Sendable {
     public var blendMode: BlendMode
     /// Has no effect on clipped layers, adjustments, artboards and layers with visible effects.
     public var knockout = LayerKnockout.none
+    /// Applies the blend mode and Fill to the layers clipped to this one as well, as part of its content. Otherwise they blend
+    /// with this layer as it looks on its backdrop.
+    public var blendsClippedLayersAsGroup = true
+    /// Applies the blend mode and Fill to the overlays, Satin and Inner Glow as well, as part of the content.
+    public var blendsInteriorEffectsAsGroup = false
+    /// Replaces the composite with the colors that this base and the layers clipped to it have on the backdrop, where the base has
+    /// content. Only a document made to be measured has it (`Document.inputOfAdjustment`). It takes effect without clipped layers
+    /// too. Files don't store it.
+    package var measuredStack: MeasuredStack?
     public var locks: LayerLocks
     public var mask: LayerMask?
     /// A document-space path that clips this layer independently of its pixel mask.
@@ -719,15 +736,25 @@ public struct Layer: Identifiable, Sendable {
 
     /// Whether the effects blend with the layer as it looks on its backdrop. The renderers otherwise put them on the content alone
     /// and blend the whole appearance with the layer's mode. That gives the same picture in Normal, unless reduced Fill lets
-    /// the backdrop into what an effect blends with. Dissolve and documents with earlier drawing always do it that way.
-    package var drawsEffectsOnComposite: Bool {
-        guard kind != .adjustment, let style, style.usesCoverageDrawing == true, style.drawsEffects else { return false }
-        switch blendMode {
-        case .normal, .passThrough: return fillOpacity < 1 && style.blendsInside
-        case .dissolve: return false
-        default: return true
-        }
+    /// the backdrop into what an effect blends with. Dissolve and documents with earlier drawing do it that way too, except
+    /// where one of the two group settings matters. `hasClips` says that a layer clipped to this one is drawn.
+    package func drawsEffectsOnComposite(hasClips: Bool = false) -> Bool {
+        guard kind != .adjustment, let style, style.drawsEffects else { return false }
+        if hasClips && separatesClippedLayers { return true }
+        if groupsInteriorEffects && (changesWithBackdrop || fillOpacity < 1) { return true }
+        return style.usesCoverageDrawing == true && (changesWithBackdrop || (blendMode != .dissolve && fillOpacity < 1 && style.blendsInside))
     }
+
+    /// Whether clipped layers look different for blending with this layer on its backdrop, instead of being part of its content.
+    package var separatesClippedLayers: Bool {
+        !blendsClippedLayersAsGroup && kind != .adjustment && (changesWithBackdrop || fillOpacity < 1 || groupsInteriorEffects)
+    }
+
+    /// Whether the blend mode and Fill apply to an effect together with the content.
+    package var groupsInteriorEffects: Bool { blendsInteriorEffectsAsGroup && style?.drawsInteriorEffects == true }
+
+    /// Whether the content's color depends on the backdrop at full opacity and Fill.
+    private var changesWithBackdrop: Bool { blendMode != .normal && blendMode != .passThrough && blendMode != .dissolve }
 
     /// Moves Fill into Opacity where it isn't opacity, for a file that was drawn as if it were.
     package mutating func moveFillIntoOpacity() {

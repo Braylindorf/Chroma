@@ -286,7 +286,9 @@ final class LayerStyleCache {
             // A skipped base must still reset the clipping chain below.
             let style = parameters[child.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
             let opacity = child.layer.opacity * (style == nil ? child.layer.fillOpacity : 1)
-            if child.isDrawn && (!child.includesLayer || opacity > 0) {
+            // Its clips can show without the content.
+            let onlyClips = opacity <= 0 && child.layer.opacity > 0 && child.layer.separatesClippedLayers
+            if child.isDrawn && (!child.includesLayer || opacity > 0 || onlyClips) {
                 childBounds = contentBounds(child, measured: &measured)
                 if child.includesLayer {
                     if let style {
@@ -303,6 +305,7 @@ final class LayerStyleCache {
                 childBounds = childBounds.flatMap { rect in base.map { $0.intersection(rect) } }
             } else {
                 base = childBounds
+                if onlyClips { childBounds = nil }
             }
             bounds = bounds.union(childBounds)
         }
@@ -356,6 +359,8 @@ final class LayerStyleCache {
                 signature.fillOpacity = 1
                 signature.mode = .normal
                 signature.isClippingMask = false
+                signature.blendsClippedLayersAsGroup = true
+                signature.blendsInteriorEffectsAsGroup = false
                 if layer.layerMaskHidesEffects {
                     signature.maskOrigin = nil
                     signature.maskSize = nil

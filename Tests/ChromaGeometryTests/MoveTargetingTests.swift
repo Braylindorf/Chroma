@@ -152,7 +152,7 @@ import Testing
     // MARK: Clipping masks
 
     enum ClippingBase: CaseIterable {
-        case normal, hidden, clear, zeroFill, zeroFillWithEffect, masked, group, hiddenGroupChild, adjustment, flagged
+        case normal, hidden, clear, zeroFill, zeroFillOfItsOwn, clearZeroFillOfItsOwn, zeroFillWithEffect, masked, group, hiddenGroupChild, adjustment, flagged
     }
 
     /// A blue layer over the whole canvas and a second, smaller one, both clipped to an 8×8 square. Wherever the
@@ -165,6 +165,9 @@ import Testing
         case .hidden: base.isVisible = false
         case .clear: base.opacity = 0
         case .zeroFill: base.fillOpacity = 0
+        case .zeroFillOfItsOwn, .clearZeroFillOfItsOwn:
+            (base.fillOpacity, base.blendsClippedLayersAsGroup) = (0, false)
+            if kind == .clearZeroFillOfItsOwn { base.opacity = 0 }
         case .zeroFillWithEffect: base = Self.zeroFill(base)
         case .masked: base.mask = LayerMask(size: IntSize(width: 64, height: 64), fill: 0)
         case .group: base = Layer.group("Base", children: [base])
@@ -190,7 +193,7 @@ import Testing
             if let shown { #expect(picked == shown, "\(p)") }
             else { #expect(picked != wide.id && picked != small.id, "\(p) shows \(color)") }
         }
-        let expected = [.normal, .group, .flagged].contains(kind)
+        let expected = [.normal, .zeroFillOfItsOwn, .group, .flagged].contains(kind)
         #expect((image.pixel(4, 4) == blue.premultiplied) == expected, "the fixture draws what its name says")
     }
 
@@ -206,6 +209,27 @@ import Testing
         #expect(MoveTargeting.contentBounds(of: group, documentBounds: bounds) == CGRect(x: 20, y: 20, width: 8, height: 8))
         let effect = Layer.group("Group", children: [shown, Self.zeroFill(Self.square("Effect", at: .zero))])
         #expect(MoveTargeting.contentBounds(of: effect, documentBounds: bounds) == CGRect(x: 0, y: 0, width: 28, height: 28))
+    }
+
+    /// A base at 0% Fill still shows the layers clipped to it if they blend on their own, inside its shape.
+    @Test func aGroupsOutlineIncludesClippedLayersThatShowWithoutTheirBase() {
+        let bounds = IntRect(x: 0, y: 0, width: 64, height: 64), base = Self.square("Base", at: IntPoint(x: 20, y: 20))
+        func outline(_ change: (inout Layer, inout Layer) -> Void = { _, _ in }) -> CGRect? {
+            var base = base, clip = Self.square("Clip", at: IntPoint(x: 24, y: 16))
+            (base.fillOpacity, base.blendsClippedLayersAsGroup, clip.isClippingMask) = (0, false, true)
+            change(&base, &clip)
+            var second = Self.square("Second", at: IntPoint(x: 0, y: 0))
+            second.isClippingMask = true
+            return MoveTargeting.contentBounds(of: .group("Group", children: [base, clip, second]), documentBounds: bounds)
+        }
+        #expect(outline() == CGRect(x: 24, y: 20, width: 4, height: 4))
+        #expect(outline { base, _ in base.fillOpacity = 0.5 } == CGRect(x: 20, y: 20, width: 8, height: 8))
+        #expect(outline { base, _ in base.blendsClippedLayersAsGroup = true } == nil)
+        #expect(outline { base, _ in base.opacity = 0 } == nil)
+        #expect(outline { base, _ in base.isVisible = false } == nil)
+        #expect(outline { _, clip in clip.isVisible = false } == nil)
+        #expect(outline { _, clip in clip.opacity = 0 } == nil)
+        #expect(outline { _, clip in clip = .group("Clip", children: [clip]); clip.isClippingMask = true } == CGRect(x: 24, y: 20, width: 4, height: 4))
     }
 
     // MARK: Fill 0%

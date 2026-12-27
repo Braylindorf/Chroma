@@ -148,11 +148,11 @@ final class CompositePass {
                 continue
             }
             // An adjustment modifies its backdrop and has no standalone content alpha.
-            if firstClip == index || !base.includesLayer || base.layer.kind == .adjustment {
+            if base.layer.measuredStack == nil && firstClip == index || !base.includesLayer || base.layer.kind == .adjustment {
                 try composite(base, into: target, region: region)
             } else {
                 let clips = list[firstClip..<index].filter(\.isDrawn)
-                if clips.isEmpty {
+                if clips.isEmpty && base.layer.measuredStack == nil {
                     try composite(base, into: target, region: region)
                 } else {
                     try compositeClippingChain(base, clips: clips, into: target, region: region)
@@ -189,14 +189,9 @@ final class CompositePass {
             group.isMeasuredClipped = false
             var node = node
             node.layer.content = .group(group)
-            try withScratch(region) { scratch in
-                var colors = scratch
-                colors.knockouts = .ignored
-                try apply(.opaque, from: target, to: colors, region: region)
-                try composite(node, into: colors, region: region)
-                try apply(.replace, from: colors, to: target, region: region)
-            }
-            return
+            var colors = target
+            (colors.knockouts, colors.group) = (.ignored, nil)
+            return try composite(node, into: colors, region: region)
         }
 
         // The colors of a clipping stack keep a knockout from doing anything.
@@ -296,10 +291,62 @@ final class CompositePass {
         }
     }
 
+    /// Draws the base of a chain on the backdrop and the clips on that, all at full coverage, and hands over the colors with
+    /// the base's style or, if it has no effects or `needsContent` is set, its content.
+    private func drawStackColors(_ base: RenderLayer, clips: [RenderLayer], over target: CompositePlane, region: IntRect,
+                                 needsContent: Bool = false,
+                                 _ body: (_ colors: CompositePlane, _ content: CompositePlane, _ style: LayerStyleParameters?) throws -> Void) throws {
+        let style = styles.parameters[base.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
+        try withScratch(region) { content in
+            if style == nil || needsContent { try drawContent(base, into: content, region: region) }
+            try withScratch(region) { scratch in
+                var colors = scratch
+                colors.knockouts = .ignored
+                var backdrop: CompositePlane? = target
+                if base.layer.activeKnockout != .none, case .reach(let group, let background) = target.knockouts {
+                    backdrop = (base.layer.activeKnockout == .deep ? background : group).map {
+                        CompositePlane(texture: $0.texture, origin: $0.origin, residency: $0.residency)
+                    }
+                } else {
+                    colors.group = target.group
+                }
+                try apply(.replace, from: backdrop, to: colors, region: region)
+                if let style {
+                    try compositeStyled(base, style: style, into: target, region: region, stage: .content, output: colors)
+                } else {
+                    try apply(.content, from: content, to: colors, region: region, layer: base.layer)
+                }
+                colors.group = nil
+                for clip in clips {
+                    try composite(clip, into: colors, region: region, targetIsRegionScratch: true)
+                }
+                try body(colors, content, style)
+            }
+        }
+    }
+
     private func compositeClippingChain(_ base: RenderLayer, clips: [RenderLayer],
                                         into target: CompositePlane, region: IntRect) throws {
         let style = styles.parameters[base.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
-        guard base.layer.opacity > 0, style != nil || base.layer.fillOpacity > 0 || base.layer.activeKnockout != .none else { return }
+        if let measured = base.layer.measuredStack {
+            return try drawStackColors(base, clips: clips, over: target, region: region, needsContent: true) { colors, content, _ in
+                try apply(measured == .withCoverage ? .stack : .fullStack, from: colors, to: target, region: region, coverage: content)
+            }
+        }
+        if base.layer.separatesClippedLayers {
+            guard base.layer.opacity > 0 else { return }
+            try drawStackColors(base, clips: clips, over: target, region: region) { colors, content, style in
+                if let style {
+                    try compositeStyled(base, style: style, into: target, region: region, stage: .effects(over: colors))
+                } else {
+                    try apply(.cover, from: colors, to: target, region: region, layer: base.layer, coverage: content)
+                }
+            }
+            return
+        }
+        let ignoresKnockout = if case .ignored = target.knockouts { true } else { false }
+        guard base.layer.opacity > 0,
+              style != nil || base.layer.fillOpacity > 0 || (!ignoresKnockout && base.layer.activeKnockout != .none) else { return }
         try withScratch(region) { coverage in
             try drawContent(base, into: coverage, region: region)
             try withScratch(region) { scratch in
@@ -321,7 +368,8 @@ final class CompositePass {
     }
 
     private func compositeStyled(_ node: RenderLayer, style: LayerStyleParameters, into target: CompositePlane,
-                                 region: IntRect, clippedColors: CompositePlane? = nil) throws {
+                                 region: IntRect, clippedColors: CompositePlane? = nil, stage requested: LayerStylePass.Stage? = nil,
+                                 output: CompositePlane? = nil) throws {
         let layer = node.layer
         let float32 = preciseReadback || layer.containsExact16BitRaster || layer.contains16BitLayerMask
         let pass = float32 && !preciseReadback ? floatStylePass : stylePass
@@ -329,7 +377,7 @@ final class CompositePass {
         var appearance = layer
         appearance.knockout = .none
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
-        let finishes = layer.drawsEffectsOnComposite
+        let stage = requested ?? (layer.drawsEffectsOnComposite() ? .finished : .appearance)
         let region = region.intersection(styles.domain)
         guard !region.isEmpty else { return }
         let paintingShape = styles.usesPaintRegion(for: layer.id, region: region)
@@ -377,13 +425,20 @@ final class CompositePass {
             }
 
             let overlap = core.intersection(region)
-            try withScratch(overlap, format: format) { styled in
+            func draw(into styled: CompositePlane) throws {
                 finish()
                 try pass.composite(geometry, style: style, layer: layer, over: target, into: styled,
                                         region: overlap, bounds: styles.documentBounds,
                                         alignment: styles.alignments[layer.id] ?? styles.documentBounds, grid: cache.grid,
-                                        clippedColors: clippedColors, cache: styles, finishes: finishes, mask: cache.masks[layer.id])
-                if finishes { try apply(.replace, from: styled, to: target, region: overlap) }
+                                        clippedColors: clippedColors, cache: styles, stage: stage, mask: cache.masks[layer.id])
+            }
+            if let output {
+                try draw(into: output)
+                continue
+            }
+            try withScratch(overlap, format: format) { styled in
+                try draw(into: styled)
+                if stage.finishes { try apply(.replace, from: styled, to: target, region: overlap) }
                 else { try apply(.blend, from: styled, to: target, region: overlap, layer: appearance) }
             }
         }
@@ -510,7 +565,7 @@ final class CompositePass {
         try body(CompositePlane(texture: texture, origin: region.origin))
     }
 
-    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix, multiplyCoverage }
+    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix, multiplyCoverage, content, cover, stack, fullStack }
 
     private func apply(_ operation: Operation, from source: CompositePlane? = nil,
                        to target: CompositePlane, region: IntRect, color: SIMD4<Float> = .zero,
@@ -519,6 +574,8 @@ final class CompositePass {
         let mask = explicitMask ?? layer.flatMap { cache.masks[$0.id] }
         let mode = layer?.blendMode ?? .normal
         let fill = clamp(layer?.fillOpacity ?? 1, 0, 1), neutral = fill < 1 ? mode.fillNeutral : nil
+        // Fill stays apart from the opacity where content is drawn at full coverage.
+        let isStack = [.content, .cover, .stack, .fullStack].contains(operation)
         var knocksOut = false, exposed: CompositePlane.Reference?
         if operation == .blend, let knockout = layer?.activeKnockout, knockout != .none,
            case .reach(let group, let background) = target.knockouts {
@@ -533,7 +590,7 @@ final class CompositePass {
             sourceOrigin: vector(source?.origin ?? .zero),
             maskOrigin: vector(mask?.texture == nil ? .zero : mask?.rect.origin ?? .zero),
             coverageOrigin: vector(coverage?.origin ?? .zero),
-            opacity: clamp((layer?.opacity ?? 1) * (neutral == nil && !knocksOut ? fill : 1), 0, 1),
+            opacity: clamp((layer?.opacity ?? 1) * (neutral == nil && !knocksOut && !isStack ? fill : 1), 0, 1),
             maskDefault: mask?.defaultValue ?? 1,
             blendMode: mode.shaderIndex, operation: operation.rawValue,
             flags: (source == nil ? 0 : 1) | (mask == nil ? 0 : 2) | (mask?.texture == nil ? 0 : 4)
@@ -541,23 +598,24 @@ final class CompositePass {
                 | (source?.isConstant == true ? 32 : 0) | (fullAssociation ? 64 : 0) | (exposed == nil ? 0 : 128),
             dissolveSeed: mode == .dissolve ? layer.map { BlendMath.dissolveSeed($0.id) } ?? 0 : 0,
             gridFactor: UInt32(cache.grid.factor),
-            fill: neutral == nil && !knocksOut ? 1 : fill, fillNeutral: neutral ?? (knocksOut ? -1 : 0))
-        let group = operation == .blend && !knocksOut && mode != .normal && mode != .passThrough && mode != .dissolve
+            fill: neutral == nil && !knocksOut && !isStack ? 1 : fill, fillNeutral: neutral ?? (knocksOut || isStack ? -1 : 0))
+        let group = (operation == .blend || operation == .content) && !knocksOut && mode != .normal && mode != .passThrough && mode != .dissolve
             ? target.group : nil
         let below = knocksOut ? exposed : group?.below
         if let below { uniforms.backdropOrigin = vector(below.origin) }
         if let group { uniforms.groupFill = group.fill }
+        if isStack, group != nil { uniforms.flags |= 128 }
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
             && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix || operation == .multiplyCoverage)
-        let kernel = knocksOut ? "chroma_composite_knockout" : group != nil ? "chroma_composite_group_backdrop"
+        let kernel = isStack ? "chroma_composite_stack" : knocksOut ? "chroma_composite_knockout" : group != nil ? "chroma_composite_group_backdrop"
             : neutral != nil ? "chroma_composite_fill" : floatMask ? "chroma_composite_float_mask" : nil
         if let kernel {
             dispatchPipeline = try context.computePipeline(kernel)
             compute.setComputePipelineState(dispatchPipeline)
         }
-        if knocksOut || group != nil { compute.setTexture(below?.texture ?? dummy, index: 4, residency: below?.residency) }
+        if knocksOut || isStack || group != nil { compute.setTexture(below?.texture ?? dummy, index: 4, residency: below?.residency) }
         compute.setTexture(target.texture, index: 0, residency: target.residency)
         compute.setTexture(source?.texture ?? dummy, index: 1, residency: source?.residency)
         compute.setTexture(mask?.texture ?? dummy, index: 2, residency: mask?.residency)

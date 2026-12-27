@@ -592,13 +592,17 @@ extension ShaderSources {
     struct StyleBlend {
         int2 maskOrigin;
         int2 groupOrigin;
+        int2 startOrigin;
         float opacity;
         float maskDefault;
         float neutral;
         float groupFill;
         int mode;
-        uint flags; // 1 has a mask texture, 2 is in a Pass Through group with Fill below 1
+        uint content; // the effects before this one are below the content or blend together with it
+        uint flags;
     };
+    // Flags of StyleBlend: 1 has a mask texture, 2 is in a Pass Through group with Fill below 1, 4 continues on the colors in
+    // `start`, 8 stops at those colors for layers to be drawn on them.
 
     // `finishes` draws the content and the effects one after the other on the backdrop, and mixes the result into it by `weight`.
     // The shadows and the outer glow come first in `effects`. Otherwise the output is the layer's appearance on its own.
@@ -615,7 +619,7 @@ extension ShaderSources {
                                        constant PatternArguments *pattern,
                                        device const float4 *first, device const float4 *second,
                                        int reading, uint2 tid, constant StyleBlend *blend = nullptr, float weight = 1.0,
-                                       float4 group = float4(0.0)) {
+                                       float4 group = float4(0.0), float4 start = float4(0.0)) {
         int2 p = u.origin + int2(tid);
         uint2 local = uint2(p - u.inputOrigin);
         float4 raw = float4(source.read(local));
@@ -629,19 +633,17 @@ extension ShaderSources {
         int strokeBevel = -1;
         // The content's backdrop, which includes a shadow that isn't knocked out.
         float4 under = background;
-        bool blended = false;
-        if (finishes) outside = background;
+        float outer = 0.0; // coverage painted outside the shape
+        if (finishes) {
+            inside = float4(rgb, 1.0);
+            outside = background;
+        }
 
         for (uint i = 0; ; ++i) {
-            if (finishes && !blended && (i >= u.count || effects[i].kind > outerGlow)) {
-                blended = true;
-                if (blend->flags & 2) {
-                    float amount = blend->neutral < 0.0 ? u.fill : 1.0, scale = blend->neutral < 0.0 ? 1.0 : u.fill;
-                    inside = mix(under, chroma_group_color(rgb, a * weight * amount, under, group, blend->groupFill, blend->mode,
-                                                           scale, blend->neutral), amount);
-                } else {
-                    inside = chroma_opaque_pixel(rgb, under, blend->mode, u.fill, blend->neutral);
-                }
+            if (finishes && i == blend->content) {
+                inside = blend->flags & 4 ? start
+                    : chroma_content_pixel(inside.rgb, a * weight, under, blend->flags & 2, group, blend->groupFill, blend->mode,
+                                           u.fill, blend->neutral);
             }
             if (i >= u.count) break;
             constant StyleEffect &e = effects[i];
@@ -671,7 +673,10 @@ extension ShaderSources {
                     float opacity = (light ? e.opacity : e.shadeOpacity) * style_contour(abs(value), e, curves);
                     float4 paint = style_paint(light ? e.color : e.shade, opacity);
                     if (side == 0) inside = chroma_composite_pixel(paint, inside, mode, 1.0, noise);
-                    else if (finishes) outside = chroma_composite_pixel(paint, outside, mode, 1.0, noise);
+                    else if (finishes) {
+                        outside = chroma_composite_pixel(paint, outside, mode, 1.0, noise);
+                        outer = paint.a + outer * (1.0 - paint.a);
+                    }
                     else if (a < 1.0) outside = style_exterior(paint, outside, style_over(below, background), mode, noise);
                 }
                 continue;
@@ -713,6 +718,7 @@ extension ShaderSources {
                     float4 outline = style_paint(color, e.opacity * coverage.y / (1.0 - a));
                     outside = finishes ? chroma_composite_pixel(outline, outside, e.mode, 1.0, noise)
                                        : style_exterior(outline, outside, style_over(below, background), e.mode, noise);
+                    outer = outline.a + outer * (1.0 - outline.a);
                 }
                 continue;
             }
@@ -729,14 +735,24 @@ extension ShaderSources {
             float4 paint = style_paint(color, e.opacity * strength);
             if (finishes && e.kind <= outerGlow) {
                 outside = chroma_composite_pixel(paint, outside, e.mode, 1.0, noise);
+                outer = paint.a + outer * (1.0 - paint.a);
                 if (e.kind == dropShadow && !(e.flags & 2)) under = chroma_composite_pixel(paint, under, e.mode, 1.0, noise);
             } else if (e.kind <= outerGlow) below = style_exterior(paint, below, background, e.mode, noise);
             else inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
         }
 
         // Interior and exterior cover complementary areas of an antialiased texel.
+        if (finishes && (blend->flags & 8)) {
+            output.write(a > 0.0 ? inside : background, uint2(p - u.outputOrigin));
+            return;
+        }
         float4 top = inside * a + outside * (1.0 - a);
         if (finishes) {
+            if (blend->mode == 2) { // Scatter the coverage of the content and its effects together.
+                float covered = a + outer * (1.0 - a);
+                if (covered > 0.0) top = (top - background * (1.0 - covered)) / covered;
+                weight = chroma_dissolve_coverage(uint2(p), u.factor, u.seed, weight * covered);
+            }
             output.write(mix(background, top, weight), uint2(p - u.outputOrigin));
             return;
         }
@@ -798,6 +814,10 @@ extension ShaderSources {
         return blend.flags & 2 ? group.read(uint2(p - blend.groupOrigin)) : float4(0.0);
     }
 
+    inline float4 style_start(texture2d<float, access::read> start, constant StyleBlend &blend, int2 p) {
+        return blend.flags & 4 ? start.read(uint2(p - blend.startOrigin)) : float4(0.0);
+    }
+
     kernel void chroma_style_finish(texture2d<float, access::read> source [[texture(0)]],
                                        texture2d<float, access::read> backdrop [[texture(1)]],
                                        texture2d<float, access::write> output [[texture(2)]],
@@ -805,6 +825,7 @@ extension ShaderSources {
                                        texture2d<float, access::read> clipped [[texture(4)]],
                                        texture2d<float, access::read> mask [[texture(5)]],
                                        texture2d<float, access::read> group [[texture(6)]],
+                                       texture2d<float, access::read> start [[texture(7)]],
                                        constant StyleComposite &u [[buffer(0)]],
                                        constant StyleEffect *effects [[buffer(1)]],
                                        constant float *curves [[buffer(2)]],
@@ -813,7 +834,8 @@ extension ShaderSources {
                                        uint2 tid [[thread_position_in_grid]]) {
         int2 p = u.origin + int2(tid);
         style_composite<true>(source, backdrop, output, masks, clipped, u, effects, curves, gradient,
-                              nullptr, nullptr, nullptr, patternSmooth, tid, &blend, style_weight(mask, blend, p), style_group(group, blend, p));
+                              nullptr, nullptr, nullptr, patternSmooth, tid, &blend, style_weight(mask, blend, p), style_group(group, blend, p),
+                              style_start(start, blend, p));
     }
 
     template <int reading>
@@ -824,6 +846,7 @@ extension ShaderSources {
                                        texture2d<float, access::read> clipped [[texture(4)]],
                                        texture2d<float, access::read> mask [[texture(5)]],
                                        texture2d<float, access::read> group [[texture(6)]],
+                                       texture2d<float, access::read> start [[texture(7)]],
                                        constant StyleComposite &u [[buffer(0)]],
                                        constant StyleEffect *effects [[buffer(1)]],
                                        constant float *curves [[buffer(2)]],
@@ -835,7 +858,8 @@ extension ShaderSources {
                                        uint2 tid [[thread_position_in_grid]]) {
         int2 p = u.origin + int2(tid);
         style_composite<true>(source, backdrop, output, masks, clipped, u, effects, curves, gradient,
-                              &pattern, first, second, reading, tid, &blend, style_weight(mask, blend, p), style_group(group, blend, p));
+                              &pattern, first, second, reading, tid, &blend, style_weight(mask, blend, p), style_group(group, blend, p),
+                              style_start(start, blend, p));
     }
     template [[host_name("chroma_style_pattern_finish")]] [[kernel]]
     decltype(style_pattern_finish<patternSmooth>) style_pattern_finish<patternSmooth>;

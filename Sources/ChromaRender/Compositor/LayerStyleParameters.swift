@@ -38,6 +38,13 @@ struct StyleEffect {
 
     var effect: StyleEffectKind? { StyleEffectKind(rawValue: kind) }
     var isBelowContent: Bool { effect == .dropShadow || effect == .outerGlow }
+    /// One of the effects that `Layer.blendsInteriorEffectsAsGroup` blends together with the content.
+    var isInterior: Bool {
+        switch effect {
+        case .patternOverlay, .gradientOverlay, .colorOverlay, .satin, .innerGlow: true
+        default: false
+        }
+    }
     var usesCoverage: Bool { flags & 256 != 0 }
     var coverageDistance: Bool { usesCoverage && technique != 1 }
     var morphology: Float {

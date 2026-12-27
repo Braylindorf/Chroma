@@ -58,6 +58,7 @@ public extension Document {
         }
         for layer in allLayers {
             guard layer.artboard == nil, layer.style?.isEmpty != false, layer.knockout == .none,
+                  layer.blendsClippedLayersAsGroup, !layer.blendsInteriorEffectsAsGroup,
                   layer.opacity.isFinite, (0...1).contains(layer.opacity),
                   layer.fillOpacity.isFinite, (0...1).contains(layer.fillOpacity)
             else { throw CMYKDocumentError.unsupportedLayer(layer.name) }

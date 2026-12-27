@@ -227,15 +227,21 @@ import Testing
                 layer.content = .group(group)
             }
         }
-        let edits: [(String, (inout Layer) -> Void)] = [
-            ("shows only itself", content { $0.showsOnlyItself.toggle() }),
-            ("measured clipped", content { $0.isMeasuredClipped.toggle() }),
-        ]
-        for (name, edit) in edits {
-            var other = input
-            other.updateLayer(measured.id, edit)
-            try expectOneReaderTellsApart(input, other, name)
+        var other = input, cuts = input
+        other.updateLayer(measured.id, content { $0.showsOnlyItself.toggle() })
+        try expectOneReaderTellsApart(input, other, "shows only itself")
+        cuts.updateLayer(multiply.id) { $0.knockout = .deep }
+        other = cuts
+        other.updateLayer(measured.id, content { $0.isMeasuredClipped.toggle() })
+        try expectOneReaderTellsApart(cuts, other, "measured clipped")
+        // The layer on top shows how opaque each of them is. The documents share it, so that nothing but the mode differs.
+        var stacks = [input, input, input], top = paint("Top", RGBA(r: 0.2, g: 0.4, b: 0.8), .rgba32f)
+        top.blendMode = .multiply
+        for (index, stack) in [nil, MeasuredStack.withCoverage, .atFullCoverage].enumerated() {
+            stacks[index].layers = [base, top]
+            stacks[index].updateLayer(base.id) { ($0.opacity, $0.fillOpacity, $0.blendsClippedLayersAsGroup, $0.measuredStack) = (0.6, 0.25, false, stack) }
         }
+        for pair in [(0, 1), (1, 2), (0, 2)] { try expectOneReaderTellsApart(stacks[pair.0], stacks[pair.1], "measured stack \(pair)") }
         var cutting = input, cut = Layer.pixels("Cut", buffer: PixelBuffer(width: 2, height: 4, fill: .black), format: .rgba32f)
         cut.fillOpacity = 0
         cutting.layers = [base, cut]

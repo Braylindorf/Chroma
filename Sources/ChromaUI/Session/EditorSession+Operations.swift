@@ -389,6 +389,7 @@ public extension EditorSession {
             do {
                 let raster = try exactStyle ? compositor.bakingExactStyle(for: l, in: document)
                     : compositor.bakingPatternStyle(for: l, in: document)
+                let hasClips = document.siblings(of: id).map { Document.hasClippedLayers(above: $0.index, in: $0.layers) } ?? false
                 performImmediately("Rasterize Layer Style") { d in
                     d.updateLayer(id) { layer in
                         layer.content = .pixels(raster)
@@ -398,11 +399,12 @@ public extension EditorSession {
                         layer.opacity = 1
                         layer.fillOpacity = 1
                         layer.knockout = .none
+                        layer.blendsInteriorEffectsAsGroup = false
                     }
                 }
                 if document.activeLayerID == id { paintTarget = .pixels }
                 // The pixels blend as a whole, and the effects blended with the layer on its backdrop.
-                if l.drawsEffectsOnComposite { showMessage("The layer may look different with its effects merged into its pixels.") }
+                if l.drawsEffectsOnComposite(hasClips: hasClips) { showMessage("The layer may look different with its effects merged into its pixels.") }
             } catch { showMessage(error.localizedDescription) }
             return
         }
@@ -599,8 +601,10 @@ public extension EditorSession {
         let keepsClippingMask = clipsShareBase && siblings[pair].allSatisfy {
             $0.blendMode == .normal && $0.kind != .adjustment && $0.style?.hasVisibleEffects != true
         }
-        // Backdrop-dependent clips must be baked with their base and the rest of the run.
+        // Backdrop-dependent clips must be baked with their base and the rest of the run. So must clips that show without the
+        // base's own content, because the merged pixels would clip them to less than the base covers.
         let bakesRuns = upperRun != lowerRun || (clipsShareBase && !keepsClippingMask)
+            || (!clipsShareBase && siblings[below].separatesClippedLayers)
         let range = bakesRuns ? lowerRun.lowerBound...(upperRun.upperBound - 1) : pair
         return MergeDownPlan(range: range, keepsClippingMask: keepsClippingMask, bakesRuns: bakesRuns)
     }
@@ -708,6 +712,7 @@ public extension EditorSession {
                 l.content = content
                 // Reset baked properties before the result is composited again.
                 l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil
+                l.blendsClippedLayersAsGroup = true; l.blendsInteriorEffectsAsGroup = false
                 l.isClippingMask = keepsClippingMask
                 l.style = nil
             }

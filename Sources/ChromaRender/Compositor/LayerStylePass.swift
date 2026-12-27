@@ -32,12 +32,29 @@ final class LayerStylePass {
     private struct BlendArguments {
         var maskOrigin: SIMD2<Int32>
         var groupOrigin: SIMD2<Int32>
+        var startOrigin: SIMD2<Int32>
         var opacity: Float
         var maskDefault: Float
         var neutral: Float
         var groupFill: Float
         var mode: Int32
+        var content: UInt32
         var flags: UInt32
+    }
+
+    /// How much of a layer one composite draws.
+    enum Stage {
+        /// The layer's appearance, still to be blended with the target.
+        case appearance
+        /// The target with the layer on it: its content blended by its mode and Fill, the effects drawn on that, and both mixed
+        /// in by its opacity and mask.
+        case finished
+        /// Only the colors of the content on the target, at full coverage, for clipped layers to blend with.
+        case content
+        /// The rest of `finished` over such colors.
+        case effects(over: CompositePlane)
+
+        var finishes: Bool { if case .appearance = self { false } else { true } }
     }
 
     private struct GradientFillArguments {
@@ -241,12 +258,10 @@ final class LayerStylePass {
         return result
     }
 
-    /// Writes the layer's appearance to `output`, still to be blended with `target`. With `finishes`, writes `target` with
-    /// the layer on it, blended by its mode, Fill, opacity and `mask` before the effects are drawn.
     func composite(_ geometry: LayerStyleCache.Geometry, style: LayerStyleParameters, layer: Layer,
                    over target: CompositePlane, into output: CompositePlane, region: IntRect,
                    bounds: IntRect, alignment: IntRect, grid: DisplayGrid, clippedColors: CompositePlane?,
-                   cache: LayerStyleCache, finishes: Bool = false, mask: LayerTextureCache.Mask? = nil) throws {
+                   cache: LayerStyleCache, stage: Stage = .appearance, mask: LayerTextureCache.Mask? = nil) throws {
         let curves: any MTLBuffer
         if let cached = self.curves {
             curves = cached
@@ -282,19 +297,39 @@ final class LayerStylePass {
         let pattern = try style.pattern.map {
             try patternBindings($0, origin: geometry.source.origin, canvas: bounds, grid: grid, cache: cache)
         }
+        let finishes = stage.finishes
         let kernel = "chroma_style_" + (pattern.map { "\($0.reading)pattern_" } ?? "") + (finishes ? "finish" : "composite")
         var textures = [geometry.source.texture, target.texture, output.texture, masks,
                         clippedColors?.texture ?? geometry.source.texture]
         var effects = style.alignedEffects(canvas: bounds, layer: alignment)
-        // Outside the bounds of a mask texture its default applies, as in `CompositePass.apply`.
-        let group = layer.blendMode == .normal || layer.blendMode == .passThrough ? nil : target.group
+        let group = layer.blendMode == .normal || layer.blendMode == .passThrough || layer.blendMode == .dissolve ? nil : target.group
         var blend = BlendArguments(maskOrigin: Self.vector(mask?.rect.origin ?? .zero), groupOrigin: Self.vector(group?.below.origin ?? .zero),
-                                   opacity: clamp(layer.opacity, 0, 1), maskDefault: mask?.defaultValue ?? 1,
+                                   startOrigin: .zero, opacity: clamp(layer.opacity, 0, 1), maskDefault: mask?.defaultValue ?? 1,
                                    neutral: layer.blendMode.fillNeutral ?? -1, groupFill: group?.fill ?? 1,
-                                   mode: layer.blendMode.shaderIndex, flags: (mask?.texture == nil ? 0 : 1) | (group == nil ? 0 : 2))
+                                   mode: layer.blendMode.shaderIndex, content: 0, flags: (mask?.texture == nil ? 0 : 1) | (group == nil ? 0 : 2))
         if finishes {
-            textures += [mask?.texture ?? geometry.source.texture, group?.below.texture ?? geometry.source.texture]
-            effects = effects.filter(\.isBelowContent) + effects.filter { !$0.isBelowContent }
+            let below = effects.filter(\.isBelowContent), interior = effects.filter(\.isInterior)
+            let onTop = effects.filter { !$0.isBelowContent && !$0.isInterior }, groups = layer.blendsInteriorEffectsAsGroup
+            var start: CompositePlane?
+            switch stage {
+            case .appearance, .finished:
+                effects = below + interior + onTop
+                blend.content = UInt32(below.count + (groups ? interior.count : 0))
+            case .content:
+                effects = below + (groups ? interior : [])
+                blend.content = UInt32(effects.count)
+                blend.flags |= 8
+            case .effects(let colors):
+                effects = below + (groups ? [] : interior) + onTop
+                blend.content = UInt32(below.count)
+                blend.flags |= 4
+                blend.startOrigin = Self.vector(colors.origin)
+                start = colors
+            }
+            args.count = UInt32(effects.count)
+            // The kernel reads as many effects as `count` says. The buffer needs contents even for none.
+            if effects.isEmpty { effects = style.effects }
+            textures += [mask?.texture, group?.below.texture, start?.texture].map { $0 ?? geometry.source.texture }
         }
         try run(kernel, compute, size: region.size, textures: textures) { compute in
             try compute.setBytes(&args, length: MemoryLayout<CompositeArguments>.stride, index: 0)

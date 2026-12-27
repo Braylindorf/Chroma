@@ -327,12 +327,15 @@ struct LayerSignature: Equatable {
     var fillOpacity: Float
     var mode: BlendMode
     var knockout: LayerKnockout
+    var blendsClippedLayersAsGroup: Bool
+    var blendsInteriorEffectsAsGroup: Bool
     /// Whether this is the Background that a knockout exposes, which its position lock decides.
     var isExposed: Bool
     var rasterOffset: IntPoint?
     /// Set in a document made to be measured, `Document.inputOfAdjustment`.
     var showsOnlyItself: Bool
     var isMeasuredClipped: Bool
+    var measuredStack: MeasuredStack?
     var adjustment: Adjustment?
     var color: RGBA?
     var gradientFill: GradientFill?
@@ -368,9 +371,12 @@ struct LayerSignature: Equatable {
         fillOpacity = layer.fillOpacity
         mode = layer.blendMode
         knockout = layer.activeKnockout
+        blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup
+        blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup
         self.isExposed = isExposed
         showsOnlyItself = layer.showsOnlyItself
         isMeasuredClipped = layer.isMeasuredClipped
+        measuredStack = layer.measuredStack
         rasterOffset = layer.raster?.offset
         if case .adjustment(let value) = layer.content { adjustment = value }
         if case .solidColor(let value) = layer.content { color = value }

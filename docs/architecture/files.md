@@ -198,7 +198,9 @@ The writer omits false values. Missing fields decode as false. A layer whose [Fi
 declares `content-fill`. In a file without that declaration, Fill on such a layer means opacity, so the reader multiplies it
 into the layer's Opacity and sets Fill to 100%, which draws the layer as the file's author saw it. CMYK documents multiply Fill
 into Opacity and never declare it. A layer's optional
-`knockout`, `shallow` or `deep`, requires `knockout` and is omitted when there is none. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+`knockout`, `shallow` or `deep`, requires `knockout` and is omitted when there is none. A layer whose [blending groups](rendering.md#blending-groups) aren't the
+default stores `blendsClippedLayersAsGroup` as false or `blendsInteriorEffectsAsGroup` as true, and either one requires
+`blending-groups`. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. A fill or layer effect with a nondefault
 gradient interpolation method or nonzero smoothness requires `gradient-interpolation`. Absent fields
 select component interpolation and zero smoothness. Pattern Fill layers require `pattern-fills`
@@ -431,8 +433,8 @@ keep their raster because endpoint placement can differ. Other unsupported shape
 coverage and placement and require Save As.
 
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
-number, version, name source, transform pivot and change time. A color label, the clipped or interior blending
-options and Transparency Shapes Layer allow one at their default values.
+number, version, name source, transform pivot and change time. A color label and Transparency
+Shapes Layer allow one at their default values.
 [`PSDResourceLoss`](../../Sources/ChromaIO/PSDResourceLoss.swift) classifies skipped image resources and global blocks.
 Layer links, layer comps, notes, animation and clipping path assignments require Save As. Empty lists, inactive
 timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
@@ -447,6 +449,9 @@ speckles move once, when that PSD is opened.
 The reader and writer keep a layer's [knockout](rendering.md#knockout) in `knko`. A shallow one inside a group allows an in-place save.
 One that reaches the Background, or that is combined with clipping, effects or an adjustment, requires Save As, because the
 written file doesn't mark the Background and Chroma ignores the knockout of such layers or simplifies it.
+A layer's [blending groups](rendering.md#blending-groups) are kept in `clbl` and `infx`. The writer stores only a value that isn't the
+default. Any value but 0 or 1, padding that isn't zero, or a repeated record with another value requires Save As, as for `knko`. The last record counts. In CMYK files, `clbl` at 0 requires Save As and
+`infx` at 1 keeps the file from opening.
 The writer adds Version Info, image resource 1057, after the resolution and light resources that every Chroma PSD and PSB
 starts with. A layer record is taken for Chroma's own when the file starts with those and the record has no blending ranges and a
 terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity and the earlier

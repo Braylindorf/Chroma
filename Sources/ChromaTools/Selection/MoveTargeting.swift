@@ -63,7 +63,10 @@ public enum MoveTargeting {
             if isClipped {
                 let shows = clipShows ?? base(below: i, in: layers).map { base in
                     var covered: [Layer] = []
-                    return showsClippedLayers(base) && hit(in: [base], at: point, path: &covered, documentBounds: documentBounds)
+                    var base = base
+                    guard showsClippedLayers(base) else { return false }
+                    base.fillOpacity = 1
+                    return hit(in: [base], at: point, path: &covered, documentBounds: documentBounds)
                 } ?? false
                 clipShows = shows
                 guard shows else { continue }
@@ -98,10 +101,10 @@ public enum MoveTargeting {
         return layers[layers[..<index].lastIndex { !$0.isClippingMask } ?? 0]
     }
 
-    /// Whether layers clipped to `base` are drawn where it has pixels. Its Fill fades them with its own content,
-    /// and an adjustment has no pixels to clip to.
+    /// Whether layers clipped to `base` are drawn where it has pixels. Its Fill fades them with its own content unless they
+    /// blend on their own, and an adjustment has no pixels to clip to.
     nonisolated static func showsClippedLayers(_ base: Layer) -> Bool {
-        isDrawn(base) && base.fillOpacity > 0 && base.kind != .adjustment
+        base.isVisible && base.opacity > 0 && (base.fillOpacity > 0 || !base.blendsClippedLayersAsGroup) && base.kind != .adjustment
     }
 
     /// Document-space bounds of a layer's visible content: an artboard's rectangle, a fill layer's canvas,
@@ -113,13 +116,22 @@ public enum MoveTargeting {
     public nonisolated static func contentBounds(of layer: Layer, documentBounds: IntRect) -> CGRect? {
         if let board = layer.artboard { return board.rect.cgRect }
         if let children = layer.children {
-            return children.enumerated().reduce(nil as CGRect?) { r, entry in
-                // A clipped child draws only inside its base, whose bounds are already counted.
-                let (i, child) = entry
-                guard isDrawn(child), i == 0 || !child.isClippingMask,
-                      let b = contentBounds(of: child, documentBounds: documentBounds) else { return r }
-                return r?.union(b) ?? b
+            var result: CGRect?, clip: CGRect?
+            for (i, child) in children.enumerated() {
+                // A clipped child draws only inside its base, whose bounds are already counted unless Fill hides its content.
+                if i > 0, child.isClippingMask {
+                    guard let area = clip, isDrawn(child), child.kind != .adjustment,
+                          let bounds = contentBounds(of: child, documentBounds: documentBounds)?.intersection(area),
+                          !bounds.isEmpty else { continue }
+                    result = result?.union(bounds) ?? bounds
+                    continue
+                }
+                clip = nil
+                guard isDrawn(child) || showsClippedLayers(child),
+                      let bounds = contentBounds(of: child, documentBounds: documentBounds) else { continue }
+                if isDrawn(child) { result = result?.union(bounds) ?? bounds } else { clip = bounds }
             }
+            return result
         }
         if [.solidColor, .gradientFill, .patternFill].contains(layer.kind) { return documentBounds.cgRect }
         if let raster = layer.inkRaster {
