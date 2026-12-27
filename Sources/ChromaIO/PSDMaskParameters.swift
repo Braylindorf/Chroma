@@ -6,17 +6,25 @@ struct PSDMaskParameters: Sendable {
     var pixel = MaskAdjustments()
     var vector = MaskAdjustments()
     var hasParameters = false
+    var requiresSaveAs = false
 
-    static func read(_ body: inout ByteReader) throws -> Self {
+    // PSD feather describes Gaussian sigma. The native blur takes twice that value.
+    private static let radiusPerSigma = 2.0
+
+    static func read(_ body: inout ByteReader, legacyRadius: Bool = false) throws -> Self {
         let flags = try body.u8()
+        var loss = flags & ~15 != 0
         func readSettings(density: UInt8, feather: UInt8) throws -> MaskAdjustments {
             let fraction = flags & density == 0 ? 1 : Double(try body.u8()) / 255
-            let radius = flags & feather == 0 ? 0 : Double(bitPattern: try body.number(UInt64.self))
-            return MaskAdjustments(density: fraction, feather: radius)
+            let stored = flags & feather == 0 ? 0 : Double(bitPattern: try body.number(UInt64.self))
+            let radius = legacyRadius ? stored : stored * radiusPerSigma
+            let settings = MaskAdjustments(density: fraction, feather: radius)
+            if settings.feather != radius { loss = true }
+            return settings
         }
         let pixel = try readSettings(density: 1, feather: 2)
         let vector = try readSettings(density: 4, feather: 8)
-        return Self(pixel: pixel, vector: vector, hasParameters: flags & 15 != 0)
+        return Self(pixel: pixel, vector: vector, hasParameters: flags & 15 != 0, requiresSaveAs: loss)
     }
 
     var encoded: Data {
@@ -29,7 +37,7 @@ struct PSDMaskParameters: Sendable {
             }
             if settings.feather != 0 {
                 flags |= feather
-                fields.appendBE(settings.feather.bitPattern)
+                fields.appendBE((settings.feather / Self.radiusPerSigma).bitPattern)
             }
         }
         append(pixel, density: 1, feather: 2)

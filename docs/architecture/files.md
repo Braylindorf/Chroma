@@ -378,7 +378,9 @@ parameter fields. A real user channel (−3) places its flags, outside value and
 the parameters. Without that channel even a long parameter block belongs to the primary header.
 The reader also recognizes a repeated primary header after the settings in legacy exports.
 Unknown trailing data requires Save As. These settings apply separately to user and vector masks. `PSDMaskParameters`
-bounds feather to the supported range on import and the mask channel keeps its stored samples.
+maps PSD feather (Gaussian sigma) to twice that value in native radius units, except for
+legacy repeated-header records which store native radius directly. PSD export divides by two.
+A radius outside 0–1000 px is clamped and requires Save As. The mask samples stay unchanged.
 
 [`PSDStructure`](../../Sources/ChromaIO/PSDStructure.swift) sets group and raster limits for both the writer and the reader, so
 a file that saves also opens. Change the limits there only.

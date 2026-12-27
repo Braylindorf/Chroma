@@ -90,8 +90,8 @@ import Testing
             #expect(pixel.defaultValue == (real ? 255 : 0))
             #expect(pixel.adjustments.density == (bits & 1 != 0 ? 64.0 / 255 : 1))
             #expect(vector.adjustments.density == (bits & 4 != 0 ? 128.0 / 255 : 1))
-            #expect((pixel.adjustments.feather > 0) == (bits & 2 != 0))
-            #expect((vector.adjustments.feather > 0) == (bits & 8 != 0))
+            #expect(pixel.adjustments.feather == (bits & 2 != 0 ? 42 : 0))
+            #expect(vector.adjustments.feather == (bits & 8 != 0 ? 20 : 0))
             #expect(input.canSaveInPlace == (!large && !real))
         }
     }
@@ -101,5 +101,29 @@ import Testing
         let input = try open(mask: mask, channels: [(-2, Data(count: 2))])
         #expect(input.document.layers.first?.mask?.adjustments.density == 64.0 / 255)
         #expect(!input.canSaveInPlace)
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func featherUnitsAndLegacyHeader() throws {
+        var mask = Data(count: 16) + Data([255, 16, 2])
+        mask.appendBE(21.0.bitPattern)
+        let legacy = mask + Data([0, 255]) + Data(count: 16)
+        let original = try open(mask: legacy, channels: [(-2, Data(count: 2))])
+        #expect(original.document.layers.first?.mask?.adjustments.feather == 21)
+        #expect(original.canSaveInPlace)
+        let external = try open(mask: mask, channels: [(-2, Data(count: 2))])
+        #expect(external.document.layers.first?.mask?.adjustments.feather == 42)
+        #expect(external.canSaveInPlace)
+        var wide = Data(count: 16) + Data([255, 16, 2])
+        wide.appendBE(501.0.bitPattern)
+        let clipped = try open(mask: wide, channels: [(-2, Data(count: 2))])
+        #expect(clipped.document.layers.first?.mask?.adjustments.feather == 1000)
+        #expect(!clipped.canSaveInPlace)
+        let settings = PSDMaskParameters(pixel: .init(feather: 42), vector: .init(feather: 20))
+        var expected = Data([10])
+        expected.appendBE(21.0.bitPattern)
+        expected.appendBE(10.0.bitPattern)
+        #expect(settings.encoded == expected)
     }
 }

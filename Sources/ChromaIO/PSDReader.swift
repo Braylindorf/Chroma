@@ -176,7 +176,7 @@ enum PSDReader {
 
             // Only channel -3 has a second rectangle. Parameters alone can exceed 36 bytes.
             var real: MaskInfo?
-            let parameters: PSDMaskParameters
+            var parameters: PSDMaskParameters
             if hasRealChannel, body.remaining >= 18 {
                 var candidate = body
                 if let info = try? header(&candidate), let values = try? settings(&candidate) {
@@ -189,12 +189,16 @@ enum PSDReader {
                     if body.remaining >= 18 { real = try header(&body) }
                 }
             } else {
+                var start = body
                 parameters = try settings(&body)
                 // Earlier exports repeat the primary header after parameters without a -3 plane.
                 if flags & 16 != 0, !hasRealChannel, body.remaining >= 18 {
                     var tail = body
                     if let copy = try? header(&tail), copy.flags == flags & ~16,
-                       copy.outside == outside, copy.bounds == bounds { body = tail }
+                       copy.outside == outside, copy.bounds == bounds {
+                        parameters = try PSDMaskParameters.read(&start, legacyRadius: true)
+                        body = tail
+                    }
                 }
             }
             if body.remaining > 0 {
@@ -261,7 +265,7 @@ enum PSDReader {
             (mask, realMask, maskParameters) = try MaskInfo.read(&maskData, hasRealChannel: channels.contains { $0.id == -3 }) {
                 maskLoss = true
             }
-            if maskLoss { skippedFeature = true }
+            if maskLoss || maskParameters.requiresSaveAs { skippedFeature = true }
             let rangeSize = try extra.u32()
             let ranges = try extra.bytes(rangeSize)
             if !ranges.isEmpty {

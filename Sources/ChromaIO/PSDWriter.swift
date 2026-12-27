@@ -458,14 +458,9 @@ enum PSDWriter {
             try PSDStructure.appendRect(rect, to: &maskData)
             maskData.append(outside)
             maskData.append(flags | (parameters.isEmpty ? 0 : 16))
-            if parameters.isEmpty {
-                maskData.appendBE(UInt16(0))
-            } else {
-                maskData.append(parameters)
-                maskData.append(flags)
-                maskData.append(outside)
-                try PSDStructure.appendRect(rect, to: &maskData)
-            }
+            // There is no -3 channel. Only alignment padding follows the settings.
+            maskData.append(parameters)
+            while !maskData.count.isMultiple(of: 4) { maskData.append(0) }
             if mask != nil { channels.append(-2) }
         }
 
