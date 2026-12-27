@@ -186,4 +186,37 @@ extension PSDLayerRecordTests {
             }
         }
     }
+
+    @Test func coincidentStopsSurviveIndependentTracks() throws {
+        func track(_ alpha: Bool, _ edge: Bool) -> PSDDescriptor.Value {
+            let positions = edge ? [0, 2048, 2048, 4096] : [0, 4096]
+            return .list(positions.enumerated().map { index, position in
+                let high = index >= positions.count / 2
+                let paint: PSDEffects.Entry = alpha ? ("Opct", .unit("#Prc", high || !edge ? 100 : 0))
+                    : ("Clr ", .object(PSDAdjustments.rgbDescriptor(high ? .white : .black)))
+                return .object(PSDDescriptor(type: alpha ? "TrnS" : "Clrt", entries: [
+                    ("Lctn", .number(Double(position))), ("Mdpn", .number(!edge && !alpha ? 25 : 50)), paint
+                ]))
+            })
+        }
+        for (color, alpha) in [(true, false), (false, true), (true, true)] {
+            let ramp = PSDDescriptor(type: "Grdn", entries: [("Clrs", track(false, color)), ("Trns", track(true, alpha))])
+            let fill = PSDDescriptor(type: "null", entries: [("Grad", .object(ramp))])
+            let input = try open(depth: 16, blocks: [("GdFl", fill.versionedBytes())])
+            guard case .gradientFill(let result)? = input.document.layers.first?.content else {
+                Issue.record("Missing fill"); return
+            }
+            var bytes = ByteReader(PSDEffects.writeGradientFill(result))
+            let copy = try #require(PSDDescriptor.readVersioned(&bytes).gradient(onLoss: { Issue.record("Lost stop") }))
+            for gradient in [result.gradient, copy] {
+                #expect(gradient.stops.filter { $0.location == 0.5 }.count == 2)
+                for t: Float in [0.25, 0.49, 0.51, 0.75] {
+                    let sample = gradient.color(at: t)
+                    if color { #expect(sample.r == (t < 0.5 ? 0 : 1)) }
+                    else if t == 0.25 { #expect(sample.r == 0.5) }
+                    #expect(sample.a == (alpha && t < 0.5 ? 0 : 1))
+                }
+            }
+        }
+    }
 }

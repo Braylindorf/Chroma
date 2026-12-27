@@ -148,8 +148,14 @@ extension PSDDescriptor {
         var rgb = GradientTrack(stops: colors)
         var opacity = GradientTrack(stops: alphas)
         let locations = Set(rgb.breakpoints).union(opacity.breakpoints).sorted()
-        let stops = locations.map { location in
-            Gradient.Stop(location: location, color: rgb.sample(at: location).withAlpha(opacity.sample(at: location).a))
+        var stops: [Gradient.Stop] = []
+        for location in locations {
+            // Emit every coincident stop in order. The other track holds its last
+            // value at this location once it runs out of coincident stops.
+            repeat {
+                let color = rgb.sample(at: location).withAlpha(opacity.sample(at: location).a)
+                stops.append(Gradient.Stop(location: location, color: color))
+            } while rgb.hasNext(at: location) || opacity.hasNext(at: location)
         }
         return Gradient(name: name, stops: stops)
     }
@@ -168,11 +174,19 @@ private struct GradientTrack {
         }
     }
 
+    func hasNext(at location: Float) -> Bool {
+        index < stops.count && stops[index].location == location
+    }
+
     mutating func sample(at location: Float) -> RGBA {
-        while index + 1 < stops.count, stops[index + 1].location <= location { index += 1 }
-        let left = stops[index]
-        guard location > left.location, index + 1 < stops.count else { return left.color }
-        let right = stops[index + 1]
+        if hasNext(at: location) {
+            defer { index += 1 }
+            return stops[index].color
+        }
+        guard index > 0 else { return stops[0].color }
+        let left = stops[index - 1]
+        guard location > left.location, index < stops.count else { return left.color }
+        let right = stops[index]
         let t = (location - left.location) / (right.location - left.location)
         let midpoint = clamp(left.midpoint, 0.01, 0.99)
         let u = t < midpoint ? 0.5 * t / midpoint : 0.5 + 0.5 * (t - midpoint) / (1 - midpoint)
