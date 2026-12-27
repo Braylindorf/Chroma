@@ -297,6 +297,8 @@ public enum DocumentActions {
         /// Returns the files it left, once it can't change any of the given destinations anymore.
         let finish: ([SaveDestination?]) async -> [LeftFile]
         var save: PendingSave?
+        /// The files an export replaces, as they were when the person chose them.
+        var exported: [(url: URL, file: FileRecord)] = []
         /// It was stopped while its writer replaced a file. Only later writes to that file still wait for it.
         var isStopped = false
     }
@@ -322,6 +324,16 @@ public enum DocumentActions {
         writes.filter { $1.session === s && $1.save != nil && !$1.isStopped }.max { $0.value.order < $1.value.order }
     }
 
+    /// The last write that decides whether closing `s` loses anything: a save, or an export that replaces its file.
+    private static func writeBeforeClosing(_ s: EditorSession) -> UUID? {
+        writes.filter { _, write in
+            !write.isStopped && (write.session === s && write.save != nil || write.exported.contains { url, file in
+                s.app.owners(of: url, file: file, or: write.session).contains { $0 === s }
+            })
+        }.max { $0.value.order < $1.value.order }?.key
+    }
+    static func isWriting(_ s: EditorSession) -> Bool { writeBeforeClosing(s) != nil }
+
     /// Waits for every write of `app` in turn. After half a second it asks, because a server that stopped responding can hold
     /// one for good. False means the person cancelled what waits for it.
     static func finishWrites(in app: AppModel) async -> Bool {
@@ -331,10 +343,11 @@ public enum DocumentActions {
         return true
     }
 
-    private static func finishWrite(_ id: UUID) async -> Bool {
+    /// The question belongs to `s`, or to the session that writes.
+    private static func finishWrite(_ id: UUID, for s: EditorSession? = nil) async -> Bool {
         await sharedWait(id) {
             while let write = writes[id], !write.isStopped {
-                switch await offerToStop(id, write.message, write.detail, in: write.session, waits: write.isAsking, end: write.end) {
+                switch await offerToStop(id, write.message, write.detail, in: s ?? write.session, waits: write.isAsking, end: write.end) {
                 case .alertFirstButtonReturn: return false
                 case .alertSecondButtonReturn:
                     write.stop()
@@ -712,11 +725,10 @@ public enum DocumentActions {
     static func export<Value: Sendable>(from s: EditorSession, to urls: [URL], format: ExportFormat,
                                         _ write: @escaping @Sendable () throws -> Value) -> Task<Result<Value, any Error>, Never> {
         // The person agreed to replace what is there now.
-        let destinations = Task.detached(priority: .userInitiated) { urls.map(FileRecord.init) }
-        let claim = WriteClaim(), id = UUID()
-        return inOrder(id, for: s, claim, urls, isExport: true, to: Task { await destinations.value.map(\.place) },
+        let files = urls.map(FileRecord.init), claim = WriteClaim(), id = UUID()
+        let result = inOrder(id, for: s, claim, urls, isExport: true, to: Task { files.map(\.place) },
                        stopped: .failure(WriteCancelled()), write: { left -> Result<Value, any Error> in
-            for (url, file) in zip(urls, await destinations.value) {
+            for (url, file) in zip(urls, files) {
                 claim.allow(left.last { $0.record.place == file.place }?.record ?? file, at: url)
             }
             while !claim.isStopped {
@@ -743,6 +755,8 @@ public enum DocumentActions {
             guard case .failure(let error) = result else { return false }
             return !(error is WriteCancelled)
         })
+        writes[id]?.exported = Array(zip(urls, files))
+        return result
     }
 
     /// The person stopped it, or was asked about a file that changed and kept that one.
@@ -922,10 +936,11 @@ public enum DocumentActions {
             }
             return
         }
-        // A running save decides what is left to ask about: it can cover every edit, or fail.
-        if let pending = latestSave(of: s) {
+        // A running write decides what is left to ask about: a save can cover every edit or fail, and an export can
+        // replace the file that has this version.
+        if let write = writeBeforeClosing(s) {
             Task {
-                if await finishWrite(pending.key) { reviewClose(s, in: window, attempt) } else { proceed(false) }
+                if await finishWrite(write, for: s) { reviewClose(s, in: window, attempt) } else { proceed(false) }
             }
             return
         }
@@ -1021,7 +1036,7 @@ final class WindowCloseGuard: NSObject, NSWindowDelegate {
         if confirmed { return original?.windowShouldClose?(sender) ?? true }
         // A pending transform commits first, so closing asks to save it instead of dropping it silently.
         session?.endPendingToolEdits()
-        guard let s = session, s.isDirty || s.isSaving || s.runningEdit != nil else { return original?.windowShouldClose?(sender) ?? true }
+        guard let s = session, s.isDirty || DocumentActions.isWriting(s) || s.runningEdit != nil else { return original?.windowShouldClose?(sender) ?? true }
         DocumentActions.confirmClose(s, in: sender) { [weak self, weak sender] ok in
             guard ok, let self, let sender else { return }
             confirmed = true

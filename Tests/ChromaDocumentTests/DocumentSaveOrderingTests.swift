@@ -386,15 +386,15 @@ import Testing
             for sheet in window.sheets { window.endSheet(sheet) }
             window.close()
         }
+        var answers: [Bool] = []
+        DocumentActions.confirmClose(session, in: window) { answers.append($0) }
+        try #require(asksToSave(window))
         // The document's own held export to the same file keeps its save waiting behind it.
         let document = session.committedDocument
         _ = DocumentActions.export(from: session, to: [url], format: .psd) {
             gate.wait()
             try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: url)
         }
-        var answers: [Bool] = []
-        DocumentActions.confirmClose(session, in: window) { answers.append($0) }
-        try #require(asksToSave(window))
         window.endSheet(try #require(window.attachedSheet), returnCode: .alertFirstButtonReturn)
         try #require(await eventually { session.isSaving && window.attachedSheet == nil })
         if editsAgain { session.newLayer() }

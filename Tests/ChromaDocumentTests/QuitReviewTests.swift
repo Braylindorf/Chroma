@@ -21,12 +21,12 @@ import Testing
     }
 
     private func export(_ session: EditorSession, to url: URL, after gate: WorkerGate? = nil, fails: Bool = false) {
-        let document = session.committedDocument
+        let document = session.committedDocument, format: ExportFormat = url.pathExtension == "png" ? .png : .psd
         let write: @Sendable () throws -> Void = {
             if fails { throw IOError.writeFailed("the disk is full") }
-            try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: url)
+            try DocumentActions.exportDocument(document, format: format, options: .init(), to: url)
         }
-        let export = DocumentActions.export(from: session, to: [url], format: .psd) { try gate.map { try $0.hold(write) } ?? write() }
+        let export = DocumentActions.export(from: session, to: [url], format: format) { try gate.map { try $0.hold(write) } ?? write() }
         // What Quick Export does with the result.
         Task {
             guard case .failure(let error) = await export.value, !(error is DocumentActions.WriteCancelled) else { return }
@@ -242,11 +242,13 @@ import Testing
             try DocumentActions.exportDocument(other.document, format: .psd, options: .init(), to: file)
             let session = try app.open(file), window = DocumentWindow(session), gate = WorkerGate()
             defer { gate.open(); window.close() }
-            export(session, to: file, after: gate)
             session.newLayer()
             var closing: [Bool] = []
             DocumentActions.confirmClose(session, in: window.window) { closing.append($0) }
             try #require(await eventually { window.asksToSave })
+            session.undo()
+            export(session, to: file, after: gate)
+            session.redo()
             window.answer(.alertFirstButtonReturn)
             try #require(await eventually(within: 10) { question(window, about: "A.psd") != nil }, "waits without a way out")
             press(cancels ? "Cancel" : "Stop", in: question(window, about: "A.psd"))
@@ -403,6 +405,27 @@ import Testing
             #expect(await eventually { window.asksToSave || window.closes > 0 })
             #expect(window.asksToSave, "closed the version that isn't on the disk")
             #expect(try layerCount(file) == 1)
+        }
+    }
+
+    /// The window holds the only copy of the picture once the export replaced it. An export to another file changes nothing.
+    @Test(arguments: [false, true])
+    func closeWaitsForAnExportOverItsOwnFile(exportsElsewhere: Bool) async throws {
+        try await withSaveFolder { folder in
+            let app = AppModel(), file = folder.appending(path: "Picture.png")
+            try DocumentActions.exportDocument(document(AppModel()).document, format: .png, options: .init(), to: file)
+            let session = try app.open(file), window = DocumentWindow(session), gate = WorkerGate()
+            defer { gate.open(); window.close() }
+            session.newLayer()
+            export(session, to: exportsElsewhere ? folder.appending(path: "Other.png") : file, after: gate)
+            session.undo()
+            try #require(!session.isDirty)
+            window.window.performClose(nil)
+            #expect(window.closes == (exportsElsewhere ? 1 : 0))
+            gate.open()
+            #expect(await eventually { !DocumentActions.hasPendingWrites(in: app) })
+            #expect(await eventually { window.asksToSave != exportsElsewhere })
+            #expect(session.isDirty != exportsElsewhere)
         }
     }
 
