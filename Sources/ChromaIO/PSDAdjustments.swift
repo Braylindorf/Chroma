@@ -199,7 +199,7 @@ enum PSDAdjustments {
         case "post": adjustment = .posterize(levels: clamp(try data.u16(), 2, 255))
         case "thrs": adjustment = .threshold(level: RasterIO.unit(Float(try data.u16()) / 255))
         case "grdm":
-            guard let p = try gradient(&data) else { return nil }
+            guard let p = try gradient(&data, onLoss: onLoss) else { return nil }
             adjustment = .gradientMap(p)
         default: return nil
         }
@@ -455,76 +455,11 @@ enum PSDAdjustments {
         }
     }
 
-    private static func appendColor(_ color: RGBA, to data: inout Data) {
+    static func appendColor(_ color: RGBA, to data: inout Data) {
         data.appendBE(UInt16(0))
         for value in [color.r, color.g, color.b] {
             data.appendBE(UInt16((RasterIO.unit(value) * 65535).rounded()))
         }
         data.appendBE(UInt16(0))
-    }
-
-    private static func gradient(_ data: inout ByteReader) throws -> GradientMapParams? {
-        guard try data.u16() == 1 else { return nil }
-        var p = GradientMapParams()
-        p.reverse = try data.u8() != 0
-        p.dither = try data.u8() != 0
-        let name = try data.unicode()
-        let count = try data.u16()
-        guard count > 0, count <= data.remaining / 18 else { return nil }
-        var stops: [Gradient.Stop] = []
-        for _ in 0..<count {
-            let location = try data.u32(), midpoint = try data.u32()
-            guard let color = try color10(&data) else { return nil }
-            stops.append(Gradient.Stop(location: RasterIO.unit(Float(location) / 4096), color: color,
-                                       midpoint: RasterIO.unit(Float(midpoint) / 100)))
-        }
-
-        let alphaCount = try data.u16()
-        guard alphaCount <= data.remaining / 10 else { return nil }
-        var alphaStops: [Gradient.Stop] = []
-        for _ in 0..<alphaCount {
-            let location = try data.u32(), midpoint = try data.u32(), opacity = try data.u16()
-            alphaStops.append(Gradient.Stop(location: RasterIO.unit(Float(location) / 4096),
-                                            color: RGBA(white: 0, a: RasterIO.unit(Float(opacity) / 100)),
-                                            midpoint: RasterIO.unit(Float(midpoint) / 100)))
-        }
-        if !alphaStops.isEmpty {
-            let rgb = Gradient(stops: stops)
-            let alpha = Gradient(stops: alphaStops)
-            for stop in alphaStops where !stops.contains(where: { $0.location == stop.location }) {
-                stops.append(Gradient.Stop(location: stop.location, color: rgb.color(at: stop.location), midpoint: stop.midpoint))
-            }
-            for i in stops.indices { stops[i].color.a = alpha.color(at: stops[i].location).a }
-            stops.sort { $0.location < $1.location }
-        }
-        p.gradient = Gradient(name: name.last == "\0" ? String(name.dropLast()) : name, stops: stops)
-        return p
-    }
-
-    private static func writeGradient(_ p: GradientMapParams) -> Data? {
-        let stops = p.gradient.stops.sorted { $0.location < $1.location }
-        guard let count = UInt16(exactly: stops.count), count > 0 else { return nil }
-        var body = Data()
-        body.appendBE(UInt16(1))
-        body.append(p.reverse ? 1 : 0)
-        body.append(p.dither ? 1 : 0)
-        body.appendUnicode(p.gradient.name + "\0")
-        body.appendBE(count)
-        for stop in stops {
-            body.appendBE(UInt32((RasterIO.unit(stop.location) * 4096).rounded()))
-            body.appendBE(UInt32((RasterIO.unit(stop.midpoint) * 100).rounded()))
-            appendColor(stop.color, to: &body)
-        }
-        body.appendBE(count)
-        for stop in stops {
-            body.appendBE(UInt32((RasterIO.unit(stop.location) * 4096).rounded()))
-            body.appendBE(UInt32((RasterIO.unit(stop.midpoint) * 100).rounded()))
-            body.appendBE(UInt16((RasterIO.unit(stop.color.a) * 100).rounded()))
-        }
-        body.appendBE(UInt16(2))
-        body.appendBE(UInt16(4096))
-        body.appendBE(UInt16(32))
-        body.append(Data(count: 32))
-        return body
     }
 }

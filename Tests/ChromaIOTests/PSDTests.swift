@@ -188,7 +188,7 @@ import Testing
         selective.ranges[.reds] = SIMD4(1, -2, 3, 4)
         selective.absolute = true
         var gradient = GradientMapParams()
-        gradient.gradient.stops[0].color.a = 0.3
+        gradient.gradient.stops[0].color.a = 77.0 / 255
         gradient.dither = true
         let expected: [Adjustment] = [
             .brightnessContrast(.init(brightness: 45, contrast: -17)), .levels(levels), .curves(curves),

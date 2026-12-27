@@ -317,6 +317,12 @@ also readable. Conflicting Gray transfers, edited Lab channels and extra noniden
 Save As. The RGB adjustment model cannot apply them faithfully. The writer and save warning both
 check the destination color mode. Version 1 Curves uses a 32-bit bitmap and four-byte payload
 alignment. The short 16-bit mask is accepted only with all four complete RGB point lists.
+
+[`PSDGradientMap`](../../Sources/ChromaIO/PSDGradientMap.swift) reads solid version 1 maps. Each
+20-byte color stop includes a reserved word. Opacity is a 0–255 code in a 16-bit field. A dummy word
+follows the 32-byte expansion before four-byte alignment. Short maps use 18-byte color stops, paired
+percent opacities and a zero expansion body. Independent color and opacity positions or midpoints
+require Save As because the editable gradient shares one set of stops.
 The same rule applies when only part of a layer style can be read, including additional instances
 of an effect or a pattern that cannot be resolved.
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer

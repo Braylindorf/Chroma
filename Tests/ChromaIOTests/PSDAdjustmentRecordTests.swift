@@ -54,6 +54,12 @@ import Testing
                 #expect(try bytes.bytes(expected.count) == expected)
                 try bytes.skip(expected.count % 2)
                 #expect(try bytes.bytes(8) == Data("8BIMvmsk".utf8))
+                let reopened = try PSDReader.read(file)
+                guard case .adjustment(let result) = reopened.layers.last?.content else {
+                    Issue.record("Missing \(key) in \(depth)-bit \(ext)")
+                    continue
+                }
+                #expect(result == adjustment)
             }
         }
     }
@@ -254,5 +260,72 @@ import Testing
         #expect(try open("curv", gray, mode: 1).adjustment == .curves(p))
         #expect(try !open("curv", gray, mode: 9).canSave)
         try checkWrite(.curves(p), "curv", gray, mode: .grayscale)
+    }
+
+    @Test func gradientMapLayout() throws {
+        // "X" followed by its terminator. The first opacity count is at offset 54.
+        let header = Data([0, 1, 1, 0, 0, 0, 0, 2, 0, 88, 0, 0, 0, 2])
+        let red = Data([0, 0, 0, 0, 0, 0, 0, 25, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0])
+        let blue = Data([0, 0, 16, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0])
+        let pad = Data([0, 0])
+        let colors = header + red + pad + blue + pad
+        let opacity = Data([0, 2, 0, 0, 0, 0, 0, 0, 0, 25, 0, 64, 0, 0, 16, 0, 0, 0, 0, 50, 0, 191])
+        let expansion = Data([0, 2, 16, 0, 0, 32]) + Data(count: 32)
+        let full = colors + opacity + expansion + pad
+        #expect(colors.count == 54 && full.count == 116)
+        var p = GradientMapParams()
+        p.reverse = true
+        p.gradient = Gradient(name: "X", stops: [
+            .init(location: 0, color: RGBA(r: 1, g: 0, b: 0, a: 64.0 / 255), midpoint: 0.25),
+            .init(location: 1, color: RGBA(r: 0, g: 0, b: 1, a: 191.0 / 255))
+        ])
+        let standard = try #require(PSDAdjustments.write(.gradientMap(.init())).first?.1)
+        #expect(standard.count == 140)
+        #expect(standard.suffix(4) == Data(count: 4))
+        let input = try open("grdm", full)
+        #expect(input.adjustment == .gradientMap(p))
+        #expect(input.canSave)
+        try checkWrite(.gradientMap(p), "grdm", full)
+        var percent = opacity
+        percent[11] = 25
+        percent[21] = 75
+        let legacy = header + red + blue + percent + expansion
+        p.gradient.stops[0].color.a = 0.25
+        p.gradient.stops[1].color.a = 0.75
+        #expect(try open("grdm", legacy).adjustment == .gradientMap(p))
+        #expect(try !open("grdm", legacy.dropLast()).canSave)
+        let incomplete = try open("grdm", full.dropLast(2))
+        #expect(incomplete.adjustment == input.adjustment)
+        #expect(!incomplete.canSave)
+        var mismatched = full
+        mismatched[63] = 50 // First opacity midpoint differs from its color midpoint.
+        #expect(try !open("grdm", mismatched).canSave)
+        var invalid = full
+        invalid[64] = 1 // Opacity greater than 255.
+        #expect(try !open("grdm", invalid).canSave)
+        invalid = full
+        invalid[83] = 1 // Noise gradient.
+        #expect(try !open("grdm", invalid).canSave)
+
+        let green = Data([0, 0, 4, 0, 0, 0, 0, 75, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0])
+        var three = full
+        three[13] = 3
+        three.insert(contentsOf: green, at: 34)
+        let unequal = try open("grdm", three)
+        #expect(!unequal.canSave)
+        guard case .gradientMap(let map) = unequal.adjustment else {
+            Issue.record("Missing unequal stop lists")
+            return
+        }
+        let stops = map.gradient.stops
+        #expect(stops.map(\.location) == [0, 0.25, 1])
+        #expect(stops.map(\.midpoint) == [0.25, 0.75, 0.5])
+        #expect(stops[1].color.g == 1 && abs(stops[1].color.a - 0.5) < 0.001)
+        three[75] = 3 // Three opacity stops.
+        three.insert(contentsOf: [0, 0, 4, 0, 0, 0, 0, 75, 0, 128], at: 86)
+        three.append(pad) // 146 bytes including dummy, rounded to 148.
+        let matched = try open("grdm", three)
+        #expect(matched.canSave)
+        try checkWrite(try #require(matched.adjustment), "grdm", three)
     }
 }
