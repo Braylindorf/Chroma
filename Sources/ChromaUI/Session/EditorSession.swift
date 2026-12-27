@@ -26,6 +26,8 @@ public final class EditorSession: Identifiable, ToolContext {
     public let id = UUID()
     public var displayName: String
     public var fileURL: URL?
+    /// The file at `fileURL` as this window last read or wrote it. Without one, Save can't tell whether it changed.
+    @ObservationIgnored var fileRecord: FileRecord?
     /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
     var requiresSaveAs = false
     /// Unsaved changes since the last save/open (undoing back to the saved state clears it). Stored and
@@ -919,8 +921,15 @@ public final class EditorSession: Identifiable, ToolContext {
 
     // MARK: Saving
 
+    /// Names the file this window shows, and what this window knows about it.
+    func setFile(_ url: URL, record: FileRecord?) {
+        fileURL = url
+        fileRecord = record
+        displayName = url.deletingPathExtension().lastPathComponent
+    }
+
     public func markSaved(to url: URL) {
-        markSaved(to: url, at: history.current.id, pixelAspectRatio: document.pixelAspectRatio)
+        markSaved(to: url, record: nil, at: history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
 
     /// Records that the current history state matches the file on disk (clears `isDirty`).

@@ -17,6 +17,13 @@ enum ShellAlerts {
         alert.addButton(withTitle: "OK")
         if let window, window.attachedSheet == nil { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
+
+    /// Shows a question that holds up a save or a quit, where the person can reach it, and returns the answer.
+    static func ask(_ alert: NSAlert, in window: NSWindow?) async -> NSApplication.ModalResponse {
+        guard let window, window.attachedSheet == nil else { return alert.runModal() }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        return await alert.beginSheetModal(for: window)
+    }
 }
 
 /// Windows showing each session (the close guard and save sheets need them).
@@ -206,11 +213,12 @@ public enum DocumentActions {
 
     private typealias Destination = Task<(url: URL, key: SaveDestination?), Never>
 
-    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false) -> Destination {
+    /// `following` is the record of a file that Save may follow to where it was moved.
+    private static func destination(for s: EditorSession, url: URL, resolved: Bool = false, following record: FileRecord? = nil) -> Destination {
         if let pending = sessionWrites[s.id], pending.url == url { return pending.destination }
         let bound = resolved || s.fileURL?.path == url.path
         return Task.detached(priority: .userInitiated) {
-            let target = bound ? url : DocumentFile(url).url
+            let target = record?.moved(from: url) ?? (bound ? url : DocumentFile(url).url)
             return (target, SaveDestination(target))
         }
     }
@@ -282,18 +290,19 @@ public enum DocumentActions {
 
     static func save(_ s: EditorSession, confirm: PSDSaveWarning.Confirm, completion: ((Bool) -> Void)?) {
         if let pending = sessionWrites[s.id] {
-            write(s, to: pending.url, format: pending.format, confirm: confirm, completion: completion)
+            write(s, to: pending.url, format: pending.format, inPlace: true, confirm: confirm, completion: completion)
             return
         }
         guard s.canSaveInPlace, let url = s.fileURL, let format = SaveFormat(url: url) else {
             saveAs(s, completion: completion); return
         }
-        write(s, to: url, format: format, confirm: confirm, completion: completion)
+        write(s, to: url, format: format, inPlace: true, confirm: confirm, completion: completion)
     }
 
+    /// `inPlace` is File ▸ Save: no panel asked about replacing what is there now.
     /// Ask once per kind of conversion while the document stays open. Discarding a mask or a path
     /// outright always needs approval for the current snapshot.
-    static func write(_ s: EditorSession, to url: URL, format: SaveFormat, confirm: PSDSaveWarning.Confirm,
+    static func write(_ s: EditorSession, to url: URL, format: SaveFormat, inPlace: Bool = false, confirm: PSDSaveWarning.Confirm,
                       completion: ((Bool) -> Void)?) {
         // Save uses the open file or pending destination. Save As resolves the panel choice at acceptance.
         do {
@@ -304,11 +313,11 @@ public enum DocumentActions {
             completion?(false)
             return
         }
-        let bound = destination(for: s, url: url, resolved: true)
+        let bound = destination(for: s, url: url, resolved: true, following: inPlace ? s.fileRecord : nil)
         var snapshot = SaveSnapshot(s)
         let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
         func submit() {
-            enqueueWrite(s, snapshot: snapshot, to: url, format: format, destination: bound, completion: completion)
+            enqueueWrite(s, snapshot: snapshot, to: url, format: format, inPlace: inPlace, destination: bound, completion: completion)
         }
         guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
             submit()
@@ -365,7 +374,7 @@ public enum DocumentActions {
     }
 
     private static func enqueueWrite(_ s: EditorSession, snapshot: SaveSnapshot, to url: URL, format: SaveFormat,
-                                     destination: Destination,
+                                     inPlace: Bool = false, destination: Destination,
                                      writer: (@Sendable (Document, SaveFormat, URL) throws -> Void)? = nil,
                                      completion: ((Bool) -> Void)?) {
         let doc = snapshot.document, entry = snapshot.entry
@@ -373,10 +382,20 @@ public enum DocumentActions {
         s.isSaving = true
         s.showMessage("Saving “\(url.lastPathComponent)”…")
         let id = UUID()
-        let task = inOrder(id, to: Task { [await destination.value.key] }, after: sessionWrites[s.id]?.id, write: {
+        let task = inOrder(id, to: Task { [await destination.value.key] }, after: sessionWrites[s.id]?.id, write: { () async -> SaveOutcome in
             let (target, key) = await destination.value
-            return await Task.detached(priority: .userInitiated) { () -> Result<URL, any Error> in
-                Result {
+            // Ask in this save's turn, when what the earlier writes left is there to compare.
+            // A name that a Save As panel gave, and that never became this window's file, was approved there.
+            if inPlace, let record = s.fileRecord, let file = s.fileURL?.path, file == url.path || file == target.path,
+               let difference = await Task.detached(priority: .userInitiated, operation: { record.difference(at: target) }).value {
+                switch await FileChangeWarning.ask(s, about: target, difference) {
+                case .replace: break
+                case .saveAs: return .elsewhere
+                case .cancel: return .cancelled
+                }
+            }
+            return await Task.detached(priority: .userInitiated) { () -> SaveOutcome in
+                do {
                     if let key, SaveDestination(target) != key {
                         throw IOError.writeFailed("the destination folder changed. Choose a new location with Save As.")
                     }
@@ -384,25 +403,37 @@ public enum DocumentActions {
                         if let writer { try writer(doc, format, target) }
                         else { try writeSnapshot(doc, format, target, labConversion: labConversion) }
                     }
-                    return target
-                }
+                    return .saved(target, FileRecord(target))
+                } catch { return .failed(error) }
             }.value
-        }, settle: { result in
+        }, settle: { outcome in
             if sessionWrites[s.id]?.id == id { sessionWrites[s.id] = nil }
             s.isSaving = sessionWrites[s.id] != nil
-            switch result {
-            case .success(let target):
-                s.markSaved(to: target, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
+            switch outcome {
+            case .saved(let target, let record):
+                s.markSaved(to: target, record: record, at: entry, pixelAspectRatio: doc.pixelAspectRatio)
                 RecentDocuments.shared.add(target)
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
-            case .failure(let error):
+            case .elsewhere:
+                s.showMessage("“\(url.lastPathComponent)” wasn't saved")
+                saveAs(s, format: format, completion: completion)
+            case .cancelled:
+                s.showMessage("“\(url.lastPathComponent)” wasn't saved")
+                completion?(false)
+            case .failed(let error):
                 s.showMessage("Couldn't save “\(url.lastPathComponent)”")
                 ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
                 completion?(false)
             }
         })
         sessionWrites[s.id] = PendingSave(id: id, url: url, format: format, destination: destination, finish: { _ = await task.value })
+    }
+
+    private enum SaveOutcome: Sendable {
+        case saved(URL, FileRecord), failed(any Error)
+        /// The person chose Save As or Cancel when asked about the file.
+        case elsewhere, cancelled
     }
 
     nonisolated private static func writeSnapshot(_ doc: Document, _ format: SaveFormat, _ url: URL,
@@ -449,7 +480,7 @@ public enum DocumentActions {
             s.app.preferences.share(in: &sharing)
             let options = sharing
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
-            let export = export(to: [url], format: format) {
+            let export = export(from: s, to: [url], format: format) {
                 try exportDocument(doc, format: format, options: options, to: url)
             }
             Task {
@@ -464,12 +495,20 @@ public enum DocumentActions {
         if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: run) } else { run(panel.runModal()) }
     }
 
-    /// Queues an export of a snapshot behind the saves and exports already asked for at `urls`. Call it when the person
-    /// chooses the destination, before anything can yield the main actor.
-    static func export<Value: Sendable>(to urls: [URL], format: ExportFormat, _ write: @escaping @Sendable () throws -> Value)
-        -> Task<Result<Value, any Error>, Never> {
+    /// Queues an export of a snapshot of `s` behind the saves and exports already asked for at `urls`. Call it when the
+    /// person chooses the destination, before anything can yield the main actor.
+    static func export<Value: Sendable>(from s: EditorSession, to urls: [URL], format: ExportFormat,
+                                        _ write: @escaping @Sendable () throws -> Value) -> Task<Result<Value, any Error>, Never> {
         let destinations = Task.detached(priority: .userInitiated) { urls.map(SaveDestination.init) }
-        return inOrder(to: destinations, write: { await runExport(format: format, write) }, settle: { _ in })
+        let export = inOrder(to: destinations, write: { () async -> (result: Result<Value, any Error>, records: [FileRecord]) in
+            let result = await runExport(format: format, write)
+            // Only a layered file can be one that a window saves to.
+            guard format.isLayered, case .success = result else { return (result, []) }
+            return (result, await Task.detached(priority: .userInitiated) { urls.map(FileRecord.init) }.value)
+        }, settle: { export in
+            for (url, record) in zip(urls, export.records) where s.fileURL?.path == url.path { s.fileRecord = record }
+        })
+        return Task { await export.value.result }
     }
 
     // The software AV1 encoder waits on dispatch work. Keep its synchronous calls
@@ -665,10 +704,9 @@ final class WindowCloseGuard: NSObject, NSWindowDelegate {
 
 extension EditorSession {
     /// Marks the state at history entry `entry` (when the save started) as the one on disk.
-    func markSaved(to url: URL, at entry: UUID, pixelAspectRatio: PixelAspectRatio) {
-        fileURL = url
+    func markSaved(to url: URL, record: FileRecord?, at entry: UUID, pixelAspectRatio: PixelAspectRatio) {
+        setFile(url, record: record)
         requiresSaveAs = false
-        displayName = url.deletingPathExtension().lastPathComponent
         setSavedEntry(entry, pixelAspectRatio: pixelAspectRatio)
     }
 }

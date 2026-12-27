@@ -27,6 +27,7 @@ so reopening the same multipage file offers the choice again. Single-picture fil
 If inspection fails because the file moved or became unreadable, an open session can still show its window.
 With no matching session the error reaches the caller.
 The window keeps that resolved path, so redirecting a link later cannot change which document Save replaces.
+A window whose file was moved or renamed is found by the file itself and takes the new name.
 The reader also reports whether the source can be saved in place. Imported pages and mismatched
 file types keep their URL for reopening but require Save As until a new file has been saved successfully.
 A queued save uses the same destination for ordering and writing, including a second Save during Save As.
@@ -744,6 +745,20 @@ The PSD warning keeps the same resolved destination, document and history entry 
 even if an earlier Save As finishes while it is open. Any subsequent edits stay unsaved.
 Export and Quick Export resolve the selected path before waiting for edits.
 
+`EditorSession.fileRecord` holds the [`FileRecord`](../../Sources/ChromaUI/Session/FileRecord.swift) of what the window
+last read or wrote: the file's number, size and modification date. Open takes it before reading, and every save, and an
+export over the window's own file, takes it again right after writing. Tags, permissions and other metadata don't
+touch those values. Volumes without stable file numbers, such as FAT disks, and servers are compared by size and a date
+rounded to two seconds.
+- **Moved.** If nothing has the old name, Save follows the file to its new place on the same volume (`FileRecord.moved`).
+  A new name that differs only in case is followed too, although the old one still finds the file on most disks.
+  It doesn't follow into the Trash, to another file type or to a second hard link.
+- **Missing, replaced or changed.** In its turn, before writing, Save asks with `FileChangeWarning`: Save As, write there
+  anyway, or Cancel, which leaves the files alone and the document edited.
+- Save As and Export don't compare. Their panel already asked about replacing the file.
+
+A change made while the save is being encoded isn't noticed.
+
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
 window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/DocumentActions.swift) waits for the session's
@@ -766,4 +781,5 @@ saves or exports are outstanding, then reevaluates dirty sessions before review.
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
+| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, and volumes without stable file numbers. |
 | [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, an unrelated file that doesn't wait, and quitting during an export. |

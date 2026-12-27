@@ -185,7 +185,7 @@ struct ExportDialog: View {
         session.showMessage("Exporting “\(url.lastPathComponent)”…")
         session.afterPendingToolEdits {
             let doc = session.document
-            let export = DocumentActions.export(to: [url], format: format) {
+            let export = DocumentActions.export(from: session, to: [url], format: format) {
                 try DocumentActions.exportDocument(doc, format: format, options: options, to: url)
             }
             Task {

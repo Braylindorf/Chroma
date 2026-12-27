@@ -176,7 +176,7 @@ enum SliceExport {
             s.app.preferences.share(in: &exportOptions)
             let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
-            let export = DocumentActions.export(to: targets, format: format) {
+            let export = DocumentActions.export(from: s, to: targets, format: format) {
                 try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
             }
             Task {

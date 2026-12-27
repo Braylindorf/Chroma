@@ -31,7 +31,7 @@ import Testing
 
     private func export(_ session: EditorSession, to url: URL, after gate: DispatchSemaphore? = nil, fails: Bool = false, log: Log) {
         let document = session.committedDocument
-        let export = DocumentActions.export(to: [url], format: .psd) {
+        let export = DocumentActions.export(from: session, to: [url], format: .psd) {
             gate?.wait()
             if fails { throw Failure() }
             try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: url)
@@ -88,13 +88,14 @@ import Testing
             let snapshot = document
             let targets = batch.targets(snapshot, baseName: "Set", format: .png, in: folder)
             try #require(targets.count == 2)
+            let session = AppModel().createDocument(.init(size: .init(width: 8, height: 8)))
             let single = targets[1], gate = DispatchSemaphore(value: 0)
             defer { gate.signal() }
-            let first = DocumentActions.export(to: [single], format: .png) {
+            let first = DocumentActions.export(from: session, to: [single], format: .png) {
                 gate.wait()
                 try DocumentActions.exportDocument(snapshot, format: .png, options: .init(), to: single)
             }
-            let second = DocumentActions.export(to: targets, format: .png) {
+            let second = DocumentActions.export(from: session, to: targets, format: .png) {
                 try batch.write(snapshot, baseName: "Set", format: .png, to: folder)
             }
             try await Task.sleep(for: .milliseconds(150))
