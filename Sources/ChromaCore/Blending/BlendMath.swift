@@ -106,10 +106,7 @@ public enum BlendMath {
         neutral + (source - neutral) * fill
     }
 
-    package static func dissolveSeed(_ id: LayerID) -> UInt32 {
-        let bytes = id.raw.uuid
-        return UInt32(bytes.0) << 24 | UInt32(bytes.1) << 16 | UInt32(bytes.2) << 8 | UInt32(bytes.3)
-    }
+    package static func dissolveSeed(_ id: LayerID) -> UInt32 { id.patternSeed }
 
     @inline(__always)
     static func dissolveNoise(at p: IntPoint, seed: UInt32) -> Float {

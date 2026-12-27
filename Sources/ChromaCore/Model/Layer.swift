@@ -3,7 +3,18 @@ import Foundation
 
 public struct LayerID: Hashable, Codable, Sendable, CustomStringConvertible {
     public let raw: UUID
-    public init() { raw = UUID() }
+    /// The first 32 bits also place the layer's Dissolve speckles and gradient dither. The top bit stays clear, so
+    /// they fit the positive layer number of a PSD.
+    public init() { self.init(patternSeed: UInt32.random(in: 1..<1 << 31)) }
+    package init(patternSeed: UInt32) {
+        var bytes = UUID().uuid
+        (bytes.0, bytes.1, bytes.2, bytes.3) = withUnsafeBytes(of: patternSeed.bigEndian) { ($0[0], $0[1], $0[2], $0[3]) }
+        raw = UUID(uuid: bytes)
+    }
+    package var patternSeed: UInt32 {
+        let bytes = raw.uuid
+        return UInt32(bytes.0) << 24 | UInt32(bytes.1) << 16 | UInt32(bytes.2) << 8 | UInt32(bytes.3)
+    }
     public init(raw: UUID) { self.raw = raw }
     public var description: String { String(raw.uuidString.prefix(8)) }
 }

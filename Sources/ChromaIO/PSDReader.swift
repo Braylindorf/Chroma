@@ -276,6 +276,8 @@ enum PSDReader {
         var fillOpacity: Float = 1
         var knockout = LayerKnockout.none
         var divider = 0
+        /// Photoshop's number for the layer, or 0.
+        var number: UInt32 = 0
         var locks: LayerLocks = []
         var content: LayerContent?
         var style: LayerStyle?
@@ -426,8 +428,10 @@ enum PSDReader {
                 case "artb", "artd", "abdd":
                     if let board = try? PSDArtboardDescriptor.read(&block, gray: gray) { artboard = board }
                     else { skippedFeature = true }
-                case "lyid", "lyvr", "lnsr", "fxrp":
-                    break // Photoshop's layer number, version, name source and transform pivot.
+                case "lyid":
+                    if block.remaining >= 4 { number = UInt32(try block.u32()) }
+                case "lyvr", "lnsr", "fxrp":
+                    break // Photoshop's layer version, name source and transform pivot.
                 case "knko":
                     let value = try block.bytes(block.remaining), first = value.first ?? 0
                     if nativeInks, first != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
@@ -777,7 +781,8 @@ enum PSDReader {
         let firstDivider = records.first { (1...3).contains($0.divider) }?.divider
         let legacyOrder = firstDivider.map { $0 != 3 } ?? false
         var decoded: [(record: Record, layer: Layer)] = []
-        for var record in records {
+        // The numbers also seed Dissolve and gradient dither, which have to look the same each time the file opens.
+        for (var record, number) in zip(records, PSDStructure.layerNumbers(records.map(\.number))) {
             let start = source
             var layer: Layer
             do {
@@ -792,6 +797,7 @@ enum PSDReader {
                 record.usesCachedShape = false
                 layer = try readLayer(record, from: &source, header: header, lab: lab, legacyMaskCoordinates: legacyOrder)
             }
+            layer.id = LayerID(patternSeed: number)
             if !settings.effectsVisible { layer.style?.isEnabled = false }
             decoded.append((record, layer))
         }

@@ -32,6 +32,19 @@ enum PSDStructure {
     ]
     static let blendModes = Dictionary(uniqueKeysWithValues: BlendMode.allCases.map { (key($0), $0) })
 
+    /// Layer numbers for records in file order, without the sign bit. The first record keeps a proposed number. Records
+    /// without one, and later ones with the same, take the lowest numbers that are free. Reading and writing share this, so
+    /// a file and its copies number their layers alike.
+    static func layerNumbers(_ proposed: [UInt32]) -> [UInt32] {
+        let proposed = proposed.map { $0 & 0x7FFF_FFFF }
+        var taken = Set(proposed), kept: Set<UInt32> = [], free: UInt32 = 1
+        return proposed.map { number in
+            if number != 0, kept.insert(number).inserted { return number }
+            while !taken.insert(free).inserted { free += 1 }
+            return free
+        }
+    }
+
     static let knockouts: [LayerKnockout: UInt8] = [.none: 0, .shallow: 1, .deep: 2]
 
     /// Whether a layer cuts to the document's Background, whose standing a written PSD doesn't state, or combines a knockout

@@ -323,6 +323,14 @@ enum PSDWriter {
         // PSD stores each group's divider after its children. Keep the pending records off the
         // thread stack so even the deepest readable group can be written on a worker.
         var parents: [(siblings: ArraySlice<Layer>, divider: Record)] = []
+        // A layer number is a positive signed integer, so a seed above that range loses its top bit.
+        var all: [Layer] = [], pending = layers
+        while let layer = pending.popLast() {
+            all.append(layer)
+            pending.append(contentsOf: layer.children ?? [])
+        }
+        let numbers = Dictionary(zip(all.map(\.id), PSDStructure.layerNumbers(all.map { $0.id.patternSeed })),
+                                 uniquingKeysWith: { first, _ in first })
         var remaining = layers[...]
         while true {
             guard let original = remaining.popFirst() else {
@@ -384,7 +392,7 @@ enum PSDWriter {
                     if layer.blendMode == .passThrough { layer.blendMode = .normal }
                     groupBlocks.insert(("artb", PSDArtboardDescriptor.write(board, layout: layout)), at: 0)
                 }
-                let opening = try record(layer, layout: layout, large: large, divider: divider,
+                let opening = try record(layer, number: numbers[original.id], layout: layout, large: large, divider: divider,
                                          blocks: groupBlocks, stylePattern: stylePattern)
                 parents.append((remaining, opening))
                 remaining = group.children[...]
@@ -423,7 +431,7 @@ enum PSDWriter {
                     bounds = .zero
                 }
                 if !bounds.isEmpty { try checkRaster(bounds.size, layout: layout, name: "“\(layer.name)”") }
-                records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
+                records.append(try record(layer, number: numbers[original.id], bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
                                           layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
         }
@@ -454,7 +462,7 @@ enum PSDWriter {
         }
     }
 
-    private static func record(_ layer: Layer, bounds: IntRect = .zero, raster: RasterContent? = nil,
+    private static func record(_ layer: Layer, number: UInt32? = nil, bounds: IntRect = .zero, raster: RasterContent? = nil,
                                solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
                                blocks: [(String, Data)] = [], stylePattern: [PSDEffects.Entry]? = nil) throws -> Record {
         var channels = layout.layerChannels
@@ -487,6 +495,11 @@ enum PSDWriter {
         var unicode = Data()
         unicode.appendUnicode(layer.name + "\0")
         try PSDStructure.appendTaggedBlock("luni", unicode, to: &extra)
+        if let number {
+            var data = Data()
+            data.appendBE(number)
+            try PSDStructure.appendTaggedBlock("lyid", data, to: &extra)
+        }
         let fill = PSDStructure.alphaByte(fillOpacity ?? layer.fillOpacity)
         if fill != 255 {
             try PSDStructure.appendTaggedBlock("iOpa", Data([fill, 0, 0, 0]), to: &extra)

@@ -399,6 +399,12 @@ Layer links, layer comps, notes, animation and clipping path assignments require
 timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
 at import because layer order, canvas positions and path names can change before the writer runs.
 [`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
+The layer number, `lyid`, also places a layer's Dissolve speckles and gradient dither, `LayerID.patternSeed`, so they
+stay where they are each time a file opens. `PSDStructure.layerNumbers` gives records without a number, or with one an
+earlier record has, the lowest free one. It leaves out the top bit, in the reader and the writer alike, before it
+compares them. The rest of a `LayerID` is random, so two open copies of a file never share IDs. The writer stores the
+seed as the number. A `.chroma` layer whose seed is above the positive signed range loses the top bit there, and its
+speckles move once, when that PSD is opened.
 The reader and writer keep a layer's [knockout](rendering.md#knockout) in `knko`. A shallow one inside a group allows an in-place save.
 One that reaches the Background, or that is combined with clipping, effects or an adjustment, requires Save As, because the
 written file doesn't mark the Background and Chroma ignores the knockout of such layers or simplifies it.
