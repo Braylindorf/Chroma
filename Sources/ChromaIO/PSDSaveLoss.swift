@@ -32,10 +32,15 @@ public enum PSDSaveLoss: Hashable, Sendable {
 public extension DocumentIO {
     /// What `writePSD` would flatten or leave out, each kind once. Empty when the layers reopen as they are.
     static func psdSaveLosses(in document: Document) -> [PSDSaveLoss] {
-        let distant = PSDPathResources.distantPaths(in: document)
+        psdSaveLosses(in: document, exporting: false)
+    }
+
+    /// Export asks only about limits on reopening the tree. It leaves the source untouched.
+    package static func psdSaveLosses(in document: Document, exporting: Bool) -> [PSDSaveLoss] {
+        let distant = exporting ? [] : PSDPathResources.distantPaths(in: document)
         var losses: [PSDSaveLoss] = distant.isEmpty ? [] : [.omittedPaths(distant.map(PSDPathResources.displayName))]
         if document.colorMode == .bitmap {
-            guard let layer = document.layers.first else { return losses }
+            guard !exporting, let layer = document.layers.first else { return losses }
             if document.layers.count != 1 || !isPlainImage(layer, in: document.bounds) { losses.append(.layers) }
             return losses
         }
@@ -46,6 +51,7 @@ public extension DocumentIO {
             count += 1
             if count == 8_001 { add(.layerCount) }
             if depth == 10, layer.children != nil { add(.groupDepth) }
+            if exporting { continue }
             var keepsPattern = false
             switch layer.content {
             case .text: add(.text)

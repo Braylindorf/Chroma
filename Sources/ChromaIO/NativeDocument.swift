@@ -1,6 +1,15 @@
 import ChromaCore
 import Foundation
 
+extension DocumentIO {
+    /// Leave room in the manifest for layer content below the last group. The encoder can
+    /// sometimes fit a deeper tree of empty groups, but a pixel layer there may not fit.
+    package static func fitsNativeGroupDepth(_ document: Document) -> Bool {
+        let limit = NativeDocument.manifestGroupLimit - 2
+        return !document.layerTree.contains { $0.depth >= limit && $0.layer.children != nil }
+    }
+}
+
 /// CHROMA v1. Big-endian header, ordered payloads, a UTF-8 JSON manifest, then a
 /// 24-byte-per-entry directory. In v1.2 the low byte of the directory flags is
 /// the codec and the next byte tags the tile format (0 for masks and preview).
@@ -10,6 +19,7 @@ import Foundation
 enum NativeDocument {
     static let magic = Data([0x43, 0x48, 0x52, 0x4f, 0x4d, 0x41, 0x0d, 0x0a])
     private static let headerSize = 36
+    fileprivate static let manifestGroupLimit = 127
 
     fileprivate static let deepMasksFeature = "deep-document-word-masks"
     fileprivate static let cubicShapesFeature = "cubic-shapes"
@@ -83,7 +93,7 @@ enum NativeDocument {
                                 includePreview: Bool = true) throws -> PreparedDocument {
         let deep = try LayerTreeStack.needsWorker(document)
         // Each stored group adds four JSON containers. Foundation permits 512 in total.
-        guard !deep || !document.layerTree.contains(where: { $0.depth >= 127 && $0.layer.children != nil }) else {
+        guard !deep || !document.layerTree.contains(where: { $0.depth >= manifestGroupLimit && $0.layer.children != nil }) else {
             throw IOError.writeFailed("Too many nested groups for a Chroma document.")
         }
         return try LayerTreeStack.run(ifNeeded: deep) {

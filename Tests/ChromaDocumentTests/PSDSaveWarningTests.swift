@@ -3,6 +3,7 @@ import ChromaCore
 import ChromaIO
 import ChromaTools
 @testable import ChromaUI
+@testable import ChromaTestSupport
 import Foundation
 import Testing
 
@@ -42,6 +43,120 @@ import Testing
         try await body(directory)
     }
 
+    enum RetryOutcome: CaseIterable { case saved, cancelled, failed }
+
+    @Test(arguments: RetryOutcome.allCases)
+    func quitFollowsThePSBRetry(_ outcome: RetryOutcome) async throws {
+        _ = NSApplication.shared
+        try await withSaveFolder { folder in
+            let app = AppModel(swatchDefaults: TestDefaults.make(#function))
+            let session = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            let window = DocumentWindow(session)
+            defer { window.close() }
+            session.newLayer()
+            let psd = folder.appending(path: "A.psd")
+            let psb = folder.appending(path: outcome == .failed ? "Missing/B.psb" : "B.psb")
+            let quit = QuitRequest()
+            var saved: [Bool] = []
+            quit.steps = [{ _, finish in
+                DocumentActions.write(session, to: psd, format: .psd, confirm: PSDSaveWarning.present,
+                                      retry: { _, _, _, _, choose in
+                    choose(outcome == .cancelled ? nil : DocumentFile(psb))
+                }) { ok in
+                    saved.append(ok)
+                    finish(ok)
+                }
+            }]
+            DocumentIO.$psdByteLimit.withValue(64) {
+                #expect(quit.ask(app) == .terminateLater)
+            }
+            try #require(await eventually { !quit.replies.isEmpty })
+            #expect(saved == [outcome == .saved])
+            #expect(quit.replies == saved)
+            #expect(session.isDirty == (outcome != .saved))
+            #expect(!FileManager.default.fileExists(atPath: psd.path))
+            #expect(FileManager.default.fileExists(atPath: psb.path) == (outcome == .saved))
+        }
+    }
+
+    @Test(arguments: [ExportFormat.psd, .psb])
+    func exportLeavesSaveOnlyLossesForSave(format: ExportFormat) async throws {
+        _ = NSApplication.shared
+        try await withDirectory { directory in
+            let s = session(directory, layers: [text, shape])
+            let url = directory.appending(path: "Copy." + format.fileExtension)
+            let result: Result<URL, any Error> = await withCheckedContinuation { done in
+                DocumentActions.exportCopy(from: s, document: s.committedDocument, to: url,
+                                           replacing: FileRecord(url), format: format, options: .init(),
+                                           confirm: { _, _, _, decide in
+                    Issue.record("Export asked about text or shapes")
+                    decide(.cancel)
+                }) { target, result in done.resume(returning: result.map { target }) }
+            }
+            #expect((try? result.get()) == url)
+            let response = await save(s, choice: .cancel)
+            #expect(response.asked == [[.text, .shapes]])
+        }
+    }
+
+    @Test func failedRetryNamesThePSBExport() async throws {
+        _ = NSApplication.shared
+        try await withSaveFolder { folder in
+            let s = session(folder, layers: [.pixels("Paint")])
+            let psd = folder.appending(path: "Copy.psd")
+            let psb = folder.appending(path: "Missing/Other.psb")
+            let (target, result): (URL, Result<Void, any Error>) = await DocumentIO.$psdByteLimit.withValue(64) {
+                await withCheckedContinuation { done in
+                    DocumentActions.exportCopy(from: s, document: s.committedDocument, to: psd,
+                                               replacing: FileRecord(psd), format: .psd, options: .init(),
+                                               retry: { _, _, _, _, choose in choose(DocumentFile(psb)) }) {
+                        done.resume(returning: ($0, $1))
+                    }
+                }
+            }
+            #expect(target == psb)
+            guard case .failure(let error) = result else { Issue.record("Expected a failed retry"); return }
+            #expect(!(error is PSDSizeLimit) && !(error is DocumentActions.WriteCancelled))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func retryHoldsTheFileFromPanelAcceptance(exporting: Bool) async throws {
+        _ = NSApplication.shared
+        try await withSaveFolder { folder in
+            let s = session(folder, layers: [.pixels("Paint")], file: "Source.chroma")
+            let window = DocumentWindow(s)
+            defer { window.close() }
+            let psd = folder.appending(path: "Copy.psd")
+            let psb = folder.appending(path: "Other.psb")
+            let changed = Data("New contents".utf8)
+            try Data("Old".utf8).write(to: psb)
+            let retry: PSBRetry.Choose = { _, _, _, _, choose in
+                let accepted = DocumentFile(psb)
+                do { try changed.write(to: psb, options: .atomic) }
+                catch { Issue.record(error) }
+                choose(accepted)
+            }
+            var completed: Bool?
+            DocumentIO.$psdByteLimit.withValue(64) {
+                if exporting {
+                    DocumentActions.exportCopy(from: s, document: s.committedDocument, to: psd,
+                                               replacing: FileRecord(psd), format: .psd, options: .init(), retry: retry) { _, result in
+                        completed = (try? result.get()) != nil
+                    }
+                } else {
+                    DocumentActions.write(s, to: psd, format: .psd, confirm: PSDSaveWarning.present,
+                                          retry: retry) { completed = $0 }
+                }
+            }
+            try #require(await eventually { window.question != nil || completed != nil })
+            #expect(window.question?.contains("was changed outside this window") == true)
+            window.answer(exporting ? .alertSecondButtonReturn : .alertThirdButtonReturn)
+            #expect(await eventually { completed == false })
+            #expect(try Data(contentsOf: psb) == changed)
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func oversizedPSDNeedsItsOwnPSBDestination(exporting: Bool, cancelled: Bool) async throws {
         _ = NSApplication.shared
@@ -57,14 +172,14 @@ import Testing
             let retry: PSBRetry.Choose = { _, failed, limit, isExport, finish in
                 attempts += 1
                 #expect(failed == url && isExport == exporting && limit == .bytes)
-                finish(cancelled ? nil : other)
+                finish(cancelled ? nil : DocumentFile(other))
             }
             let success: Bool = await DocumentIO.$psdByteLimit.withValue(64) {
                 await withCheckedContinuation { done in
                     if exporting {
                         DocumentActions.exportCopy(from: s, document: s.committedDocument, to: url,
-                                                   replacing: FileRecord(url), format: .psd, options: .init(), retry: retry) {
-                            done.resume(returning: (try? $0.get()) == other)
+                                                   replacing: FileRecord(url), format: .psd, options: .init(), retry: retry) { target, result in
+                            done.resume(returning: target == other && (try? result.get()) != nil)
                         }
                     } else {
                         DocumentActions.write(s, to: url, format: .psd, confirm: PSDSaveWarning.present,
@@ -103,7 +218,7 @@ import Testing
                                                confirm: { _, _, losses, decide in
                         asked.append(losses)
                         decide(answer)
-                    }) { done.resume(returning: $0) }
+                    }) { target, result in done.resume(returning: result.map { target }) }
                 }
             }
             if case .success = await export(.cancel) { Issue.record("Export ignored Cancel") }

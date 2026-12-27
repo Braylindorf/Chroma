@@ -1,9 +1,39 @@
 import ChromaCore
 import Foundation
+import Synchronization
 import Testing
 @testable import ChromaIO
 
 @Suite struct PSDContainerTests {
+    @Test(arguments: [8, 16, 32])
+    func oversizedRGBLayerStopsReadingRows(depth: Int) throws {
+        try withIOTestDirectory { directory in
+            let channel = directory.appending(path: "Channel")
+            try Data().write(to: channel)
+            let file = try FileHandle(forWritingTo: channel)
+            defer { try? file.close() }
+            let rows = 120_000
+            let reads = Mutex(0)
+            let limit: UInt64 = 256 * 1024
+            DocumentIO.$psdByteLimit.withValue(limit) {
+                #expect(throws: PSDSizeLimit.bytes) {
+                    _ = try PSDChannelWriter.writeLayer(to: file, rowBytes: 512, rows: rows, depth: depth, large: false) { _, row, bytes in
+                        reads.withLock { $0 += 1 }
+                        // Reproducible changing samples exercise PackBits and predicted ZIP.
+                        var state = UInt32(row + 1)
+                        for i in bytes.indices {
+                            state = state &* 1_664_525 &+ 1_013_904_223
+                            bytes[i] = UInt8(state >> 24)
+                        }
+                    }
+                }
+            }
+            let count = reads.withLock { $0 }
+            #expect(count > 0 && count < rows)
+            #expect(try file.offset() <= limit)
+        }
+    }
+
     @Test(arguments: [BitDepth.eight, .sixteen])
     func oversizedLabLayerStopsSpooling(depth: BitDepth) throws {
         var document = Document(size: .init(width: 16, height: 256))

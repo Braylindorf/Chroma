@@ -615,10 +615,12 @@ public enum DocumentActions {
                 s.showMessage("“\(url.lastPathComponent)” wasn't saved")
                 retry(s, url, limit, false) { chosen in
                     guard let chosen else { completion?(false); return }
-                    let target = DocumentActions.destination(for: s, url: chosen, resolved: true, inPlace: false)
-                    enqueueWrite(s, snapshot: snapshot, to: chosen, format: .psb, destination: target, completion: completion)
+                    let target = Task { Destination(url: chosen.url, file: chosen.record) }
+                    enqueueWrite(s, snapshot: snapshot, to: chosen.url, format: .psb, destination: target, completion: completion)
                 }
-                return true
+                // The retry owns the completion and any failure. Counting this attempt would
+                // cancel Quit even after the replacement succeeded.
+                return false
             case .failed(let error):
                 s.showMessage("Couldn't save “\(url.lastPathComponent)”")
                 ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
@@ -715,9 +717,9 @@ public enum DocumentActions {
             sharing.sixteenBit = doc.exact16BitEditingUnavailableReason != nil
             s.app.preferences.share(in: &sharing)
             let file = FileRecord(url)
-            exportCopy(from: s, document: doc, to: url, replacing: file, format: format, options: sharing) { result in
+            exportCopy(from: s, document: doc, to: url, replacing: file, format: format, options: sharing) { url, result in
                 switch result {
-                case .success(let url): s.showMessage("Exported “\(url.lastPathComponent)”")
+                case .success: s.showMessage("Exported “\(url.lastPathComponent)”")
                 case .failure(is WriteCancelled): s.showMessage("“\(url.lastPathComponent)” wasn't exported")
                 case .failure(let error):
                     s.showMessage("Couldn't export “\(url.lastPathComponent)”")
@@ -732,35 +734,34 @@ public enum DocumentActions {
     static func exportCopy(from s: EditorSession, document: Document, to url: URL, replacing file: FileRecord,
                            format: ExportFormat, options: ExportOptions, confirm: PSDSaveWarning.Confirm = PSDSaveWarning.present,
                            retry: @escaping PSBRetry.Choose = PSBRetry.choose,
-                           completion: @escaping (Result<URL, any Error>) -> Void) {
+                           completion: @escaping (URL, Result<Void, any Error>) -> Void) {
         func submit(_ copy: Document, to url: URL, replacing file: FileRecord, format: ExportFormat) {
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
             let task = export(from: s, to: [url], replacing: [file], format: format) {
                 try exportDocument(copy, format: format, options: options, to: url)
-                return url
             }
             Task {
                 let result = await task.value
                 guard format == .psd, case .failure(let limit as PSDSizeLimit) = result else {
-                    completion(result)
+                    completion(url, result)
                     return
                 }
                 retry(s, url, limit, true) { chosen in
-                    guard let chosen else { completion(.failure(WriteCancelled())); return }
-                    submit(copy, to: chosen, replacing: FileRecord(chosen), format: .psb)
+                    guard let chosen else { completion(url, .failure(WriteCancelled())); return }
+                    submit(copy, to: chosen.url, replacing: chosen.record, format: .psb)
                 }
             }
         }
         guard format.isPSD else { submit(document, to: url, replacing: file, format: format); return }
         do { try format.validateDestination(url) }
-        catch { completion(.failure(error)); return }
-        PSDSaveWarning.approve(s, url: url, document: document, confirm: confirm) { choice, copy in
+        catch { completion(url, .failure(error)); return }
+        PSDSaveWarning.approve(s, url: url, document: document, exporting: true, confirm: confirm) { choice, copy in
             switch choice {
             case .savePSD: submit(copy, to: url, replacing: file, format: format)
             case .saveChroma:
                 saveAs(s, format: .chroma, completion: nil)
-                completion(.failure(WriteCancelled()))
-            case .cancel: completion(.failure(WriteCancelled()))
+                completion(url, .failure(WriteCancelled()))
+            case .cancel: completion(url, .failure(WriteCancelled()))
             }
         }
     }

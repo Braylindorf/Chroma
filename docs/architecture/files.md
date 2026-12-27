@@ -413,7 +413,8 @@ and limits of 30,000 pixels per side and 2 GiB per file. PSB uses 64-bit layer a
 Channel writers check the PSD ceiling as they stream, allowing for the shorter of ZIP and PackBits.
 A `PSDSizeLimit` cancels atomic replacement. Save and Export offer a new PSB panel through
 [`PSBRetry`](../../Sources/ChromaUI/App/PSBRetry.swift). Accepting it queues the same snapshot and options
-with a new destination, replacement record and claim. Tests lower `DocumentIO.psdByteLimit` per task.
+with a new destination, replacement record and claim. The panel records the file in its acceptance
+callback. Close and Quit follow the result of the retry. Tests lower `DocumentIO.psdByteLimit` per task.
 [`PSDColorLayout`](../../Sources/ChromaIO/PSDColorLayout.swift) maps Bitmap, Gray, RGB, CMYK and Lab to mode IDs 0, 1, 3, 4 and 9
 and uses the document depth, with an optional 8→16 export.
 Float RGB and Grayscale carry a neutral 74-byte `hdrt` record in the color-mode section.
@@ -466,7 +467,7 @@ encoding, document paths too far from the canvas to encode and the layers of a B
 layer carries: a mask, effects, blending, hidden pixels or pixels past the canvas. It shares the writer's own checks for
 pattern fills (`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`), adjustments and document
 paths (`PSDPathResources`).
-`DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save, Save As or Export writes
+`DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save or Save As writes
 such a file, with the choice of a Chroma document, the PSD or neither. Converting a vector mask and merging
 two enabled masks are distinct losses. Agreement covers each kind until the document closes
 (`EditorSession.acceptedPSDLosses`), except when a path cannot be stored and the PSD would omit it, omit a vector
@@ -476,9 +477,10 @@ of the snapshot with `DocumentIO.withoutDistantPSDPaths`, so the `pths` names an
 document keeps every path. Paths with nonfinite coordinates are refused, never offered as an omission.
 More than 8,000 layers and groups combined or more than ten nested groups can prevent other readers
 from restoring the tree. Both warnings leave the hierarchy intact and are independent of the writer's
-record and depth limits. Export shares the session's answers and leaves the document unsaved.
-When the writer
-starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
+record and depth limits. Export asks only about those two limits, shares the session's answers and
+leaves the document unsaved. It never removes distant paths to complete a copy. The alert offers a
+Chroma document only when the group depth leaves room for layer content in the native manifest.
+When the writer starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
 
 | Feature | What survives |
 | --- | --- |

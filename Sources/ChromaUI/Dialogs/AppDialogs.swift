@@ -190,10 +190,10 @@ struct ExportDialog: View {
         let file = FileRecord(url)
         session.afterPendingToolEdits {
             DocumentActions.exportCopy(from: session, document: session.document, to: url, replacing: file,
-                                       format: format, options: options) { result in
+                                       format: format, options: options) { url, result in
                 isExporting = false
                 switch result {
-                case .success(let url):
+                case .success:
                     session.showMessage("Exported “\(url.lastPathComponent)”")
                     close()
                 case .failure(is DocumentActions.WriteCancelled):

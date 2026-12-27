@@ -4,7 +4,7 @@ import ChromaIO
 /// The original panel approved only the PSD. The PSB always needs its own name and approval.
 @MainActor
 enum PSBRetry {
-    typealias Choose = @MainActor (EditorSession, URL, PSDSizeLimit, Bool, @escaping (URL?) -> Void) -> Void
+    typealias Choose = @MainActor (EditorSession, URL, PSDSizeLimit, Bool, @escaping (DocumentFile?) -> Void) -> Void
 
     static func warning(url: URL, limit: PSDSizeLimit, exporting: Bool) -> NSAlert {
         let alert = NSAlert()
@@ -16,7 +16,7 @@ enum PSBRetry {
         return alert
     }
 
-    static func choose(_ s: EditorSession, url: URL, limit: PSDSizeLimit, exporting: Bool, finish: @escaping (URL?) -> Void) {
+    static func choose(_ s: EditorSession, url: URL, limit: PSDSizeLimit, exporting: Bool, finish: @escaping (DocumentFile?) -> Void) {
         let alert = warning(url: url, limit: limit, exporting: exporting)
         Task {
             let window = SessionWindows.shared.window(for: s)
@@ -28,11 +28,13 @@ enum PSBRetry {
             panel.directoryURL = url.deletingLastPathComponent()
             panel.nameFieldStringValue = url.deletingPathExtension().appendingPathExtension("psb").lastPathComponent
             if exporting { panel.prompt = "Export" }
-            let response: NSApplication.ModalResponse
-            if let window, window.attachedSheet == nil { response = await panel.beginSheetModal(for: window) }
-            else { response = panel.runModal() }
-            panel.orderOut(nil)
-            finish(response == .OK ? panel.url?.resolvingSymlinksInPath() : nil)
+            let accept: (NSApplication.ModalResponse) -> Void = { response in
+                let chosen = response == .OK ? panel.url.map(DocumentFile.init) : nil
+                panel.orderOut(nil)
+                finish(chosen)
+            }
+            if let window, window.attachedSheet == nil { panel.beginSheetModal(for: window, completionHandler: accept) }
+            else { accept(panel.runModal()) }
         }
     }
 }

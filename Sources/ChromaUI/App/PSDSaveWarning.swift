@@ -4,19 +4,25 @@ import ChromaCore
 import ChromaIO
 
 @MainActor
-enum PSDSaveWarning {
+struct PSDSaveWarning {
+    let url: URL
+    let exporting: Bool
+    let canSaveNative: Bool
+
     enum Choice { case saveChroma, savePSD, cancel }
-    typealias Confirm = @MainActor (EditorSession, URL, [PSDSaveLoss], @escaping (Choice) -> Void) -> Void
+    typealias Confirm = @MainActor (EditorSession, PSDSaveWarning, [PSDSaveLoss], @escaping (Choice) -> Void) -> Void
 
     /// Save and Export share the decision for each kind of loss in this window.
-    static func approve(_ s: EditorSession, url: URL, document: Document, confirm: Confirm,
+    static func approve(_ s: EditorSession, url: URL, document: Document, exporting: Bool = false, confirm: Confirm,
                         decide: @escaping (Choice, Document) -> Void) {
-        let losses = DocumentIO.psdSaveLosses(in: document)
+        let losses = DocumentIO.psdSaveLosses(in: document, exporting: exporting)
         guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
             decide(.savePSD, document)
             return
         }
-        confirm(s, url, losses) { choice in
+        let canSaveNative = DocumentIO.fitsNativeGroupDepth(document)
+        let question = PSDSaveWarning(url: url, exporting: exporting, canSaveNative: canSaveNative)
+        confirm(s, question, losses) { choice in
             guard choice == .savePSD else { decide(choice, document); return }
             s.acceptedPSDLosses.formUnion(losses.filter {
                 switch $0 {
@@ -24,18 +30,14 @@ enum PSDSaveWarning {
                 default: true
                 }
             })
-            decide(choice, DocumentIO.withoutDistantPSDPaths(document))
+            decide(choice, exporting ? document : DocumentIO.withoutDistantPSDPaths(document))
         }
     }
 
-    static func present(_ s: EditorSession, url: URL, losses: [PSDSaveLoss], decide: @escaping (Choice) -> Void) {
-        let alert = warning(url: url, losses: losses)
+    static func present(_ s: EditorSession, question: PSDSaveWarning, losses: [PSDSaveLoss], decide: @escaping (Choice) -> Void) {
+        let alert = question.warning(losses: losses)
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            switch response {
-            case .alertFirstButtonReturn: decide(.saveChroma)
-            case .alertSecondButtonReturn: decide(.savePSD)
-            default: decide(.cancel)
-            }
+            decide(question.choice(for: response))
         }
         if let window = SessionWindows.shared.window(for: s), window.attachedSheet == nil {
             alert.beginSheetModal(for: window, completionHandler: finish)
@@ -44,7 +46,15 @@ enum PSDSaveWarning {
         }
     }
 
-    static func warning(url: URL, losses: [PSDSaveLoss]) -> NSAlert {
+    func choice(for response: NSApplication.ModalResponse) -> Choice {
+        switch response {
+        case .alertFirstButtonReturn: canSaveNative ? .saveChroma : .savePSD
+        case .alertSecondButtonReturn where canSaveNative: .savePSD
+        default: .cancel
+        }
+    }
+
+    func warning(losses: [PSDSaveLoss]) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
         if losses.allSatisfy({ $0 == .layerCount || $0 == .groupDepth }) {
@@ -53,14 +63,14 @@ enum PSDSaveWarning {
             alert.messageText = "“\(url.lastPathComponent)” can't keep everything editable."
         }
         let format = url.pathExtension.lowercased() == "psb" ? "PSB" : "PSD"
-        alert.informativeText = explanation(of: losses, format: format)
-        alert.addButton(withTitle: "Save as Chroma Document…")
-        alert.addButton(withTitle: "Save \(format) Anyway")
+        alert.informativeText = Self.explanation(of: losses, format: format, canSaveNative: canSaveNative)
+        if canSaveNative { alert.addButton(withTitle: "Save as Chroma Document…") }
+        alert.addButton(withTitle: exporting ? "Export \(format) Anyway" : "Save \(format) Anyway")
         alert.addButton(withTitle: "Cancel")
         return alert
     }
 
-    static func explanation(of losses: [PSDSaveLoss], format: String = "PSD") -> String {
+    static func explanation(of losses: [PSDSaveLoss], format: String = "PSD", canSaveNative: Bool = true) -> String {
         var sentences: [String] = []
         if losses.contains(.layerCount) {
             sentences.append("With more than 8,000 layers and groups, other apps may open only the merged image.")
@@ -84,8 +94,7 @@ enum PSDSaveWarning {
         if !adjustments.isEmpty {
             sentences.append("Adjustment layers \(format) can't store will be left out: \(adjustments.formatted(.list(type: .and))).")
         }
-        // Chroma's own nesting limit is lower than the reader's.
-        if !losses.contains(.groupDepth) { sentences.append("A Chroma document keeps them all.") }
+        if canSaveNative { sentences.append("A Chroma document keeps them all.") }
         return sentences.joined(separator: " ")
     }
 
