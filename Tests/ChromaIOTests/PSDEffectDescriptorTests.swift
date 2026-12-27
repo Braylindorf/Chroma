@@ -444,4 +444,41 @@ extension PSDLayerRecordTests {
         #expect(input.document.layers.first?.kind == .pixels)
         #expect(!input.canSaveInPlace)
     }
+
+    @Test func contourPresetCoordinatesAndTolerance() throws {
+        typealias Points = [(Int, Int)]
+        let stock: Points = [(0, 0), (32, 7), (64, 38), (96, 101), (128, 166), (159, 209),
+                             (191, 235), (223, 248), (255, 255)]
+        let legacy: Points = [(0, 0), (32, 8), (64, 40), (96, 100), (128, 168), (160, 208),
+                              (192, 236), (224, 248), (255, 255)]
+        func read(_ points: Points, corner: Int? = nil) throws -> (LayerStyle, Bool) {
+            let curve = points.enumerated().map { index, pair in
+                var fields: [PSDEffects.Entry] = [("Hrzn", .number(Double(pair.0))), ("Vrtc", .number(Double(pair.1)))]
+                if index == corner { fields.append(("Cnty", .boolean(true))) }
+                return PSDDescriptor.Value.object(PSDDescriptor(type: "CrPt", entries: fields))
+            }
+            let path = PSDDescriptor(type: "ShpC", entries: [("Crv ", .list(curve))])
+            return try readEffect("ChFX", [("MpgS", .object(path))])
+        }
+        for points in [stock, legacy] {
+            let (style, save) = try read(points)
+            #expect(save)
+            #expect(style.satin?.contour == .gaussian)
+            let written = try #require(try rewritten(style, "ChFX").object("MpgS"))
+            #expect(written.objects("Crv ").compactMap { $0.scalar("Hrzn") } == stock.map { Double($0.0) })
+            #expect(written.objects("Crv ").compactMap { $0.scalar("Vrtc") } == stock.map { Double($0.1) })
+        }
+        var edited = stock
+        edited[1].1 += 1
+        #expect(try !read(edited).1)
+        let near: Points = [(0, 0), (130, 253), (255, 0)]
+        let (cone, save) = try read(near)
+        #expect(save)
+        #expect(cone.satin?.contour == .cone)
+        #expect(try !read(near, corner: 1).1)
+        #expect(try !read([(0, 0), (131, 255), (255, 0)]).1)
+        #expect(try !read([(0, 0), (128, 252), (255, 0)]).1)
+        #expect(try !read([(0, 1), (128, 255), (255, 0)]).1)
+        #expect(try !read([(0, 0), (128, 255), (254, 0)]).1)
+    }
 }

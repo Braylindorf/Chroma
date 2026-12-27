@@ -359,8 +359,9 @@ require Save As because the editable gradient shares one set of stops.
 The same rule applies when only part of a layer style can be read, including additional instances
 of an effect or a pattern that cannot be resolved. Nonzero offsets on Gradient Overlay or Stroke,
 nondefault stroke scale, reversal, alignment or dithering, unsupported glow paint and contours
-whose points differ from the stored presets require Save As. A contour name alone cannot establish
-an exact match. Gray descriptor paint uses percent black ink. Its device gray code is one minus that fraction,
+outside the preset tables require Save As. Gaussian accepts the stored and legacy point lists
+exactly and writes the stored list. Other presets require matching endpoints and point counts,
+with up to two units of variation per interior coordinate. Corner flags rule out a preset match. Gray descriptor paint uses percent black ink. Its device gray code is one minus that fraction,
 with no extra transfer curve. Solid fills, gradient stops, effects and enabled monochrome tints
 use this rule. Gray paint requires Save As because export replaces the original color space.
 A gray solid vector shape prefers its existing cached pixels.

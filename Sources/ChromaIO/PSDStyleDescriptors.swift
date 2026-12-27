@@ -66,8 +66,8 @@ extension PSDDescriptor {
             return ContourPoint(x: x, y: y)
         }
         if points.count == descriptor.itemCounts["Crv "],
-           !curve.dropFirst().dropLast().contains(where: { $0.itemCounts["Cnty"] != nil }),
-           let exact = EffectContour.allCases.first(where: { $0.points == points }) { return exact }
+           !curve.contains(where: { $0.itemCounts["Cnty"] != nil && $0.boolean("Cnty") != false }),
+           let preset = EffectContour.match(points) { return preset }
 
         onLoss()
         guard points.count > 1 else {
@@ -328,6 +328,33 @@ private struct ContourPoint: Equatable {
 }
 
 extension EffectContour {
+    fileprivate static func match(_ points: [ContourPoint]) -> EffectContour? {
+        // Gaussian has two known encodings. Accept only those exact sequences.
+        let legacyGaussian = [(0, 0), (32, 8), (64, 40), (96, 100), (128, 168), (160, 208),
+                              (192, 236), (224, 248), (255, 255)]
+        if points == gaussian.points || points == legacyGaussian.map({ ContourPoint(x: Double($0.0), y: Double($0.1)) }) {
+            return .gaussian
+        }
+        var best: EffectContour?
+        var bestError = Double.infinity
+        candidates: for preset in allCases where preset != .gaussian {
+            let reference = preset.points
+            guard points.count == reference.count, points.first == reference.first,
+                  points.last == reference.last else { continue }
+            var error = 0.0
+            for (a, b) in zip(points, reference) {
+                let dx = a.x - b.x, dy = a.y - b.y
+                guard abs(dx) <= 2, abs(dy) <= 2 else { continue candidates }
+                error += dx * dx + dy * dy
+            }
+            if error < bestError {
+                best = preset
+                bestError = error
+            }
+        }
+        return best
+    }
+
     /// Sampled in PSD's 0...255 contour coordinates. Chroma exposes these presets
     /// as identifiers, so custom curves are matched to the closest preset on import.
     fileprivate var points: [ContourPoint] {
@@ -336,8 +363,8 @@ extension EffectContour {
         case .cone: [(0, 0), (128, 255), (255, 0)]
         case .coneInverted: [(0, 255), (128, 0), (255, 255)]
         case .cove: [(0, 0), (8, 128), (80, 180), (128, 255), (255, 255)]
-        case .gaussian: [(0, 0), (32, 8), (64, 40), (96, 100), (128, 168), (160, 208),
-                         (192, 236), (224, 248), (255, 255)]
+        case .gaussian: [(0, 0), (32, 7), (64, 38), (96, 101), (128, 166), (159, 209),
+                         (191, 235), (223, 248), (255, 255)]
         case .halfRound: [(0, 0), (32, 75), (88, 168), (192, 240), (255, 255)]
         case .ring: [(0, 0), (32, 112), (64, 236), (96, 240), (128, 140), (160, 32),
                      (192, 8), (224, 100), (255, 255)]
