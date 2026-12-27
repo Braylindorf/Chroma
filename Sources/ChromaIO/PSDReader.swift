@@ -548,7 +548,7 @@ enum PSDReader {
                 try section.skip(section.u32())
             }
             while let (key, block) = try PSDStructure.nextTaggedBlock(&section, large: header.large, alignment: 4) {
-                if ["lnkD", "lnk2", "lnk3", "lnkE", "Txt2", "Anno"].contains(key) { skippedRecords = true }
+                if PSDResourceLoss.global(key, block: block) { skippedRecords = true }
                 if key == "pths", !settings.savedPaths.isEmpty {
                     var body = block
                     unicodePathNames = (try? PSDPathResources.unicodeNames(&body)) ?? unicodePathNames

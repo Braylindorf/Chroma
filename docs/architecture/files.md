@@ -343,7 +343,7 @@ The same rule applies when only part of a layer style can be read, including add
 of an effect or a pattern that cannot be resolved.
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
 number, version, name source, transform pivot and change time. A color label, knockout, the clipped or interior blending
-options and Transparency Shapes Layer allow one at their default values. Layer comps require Save As.
+options and Transparency Shapes Layer allow one at their default values. Layer comps and populated or unreadable document notes (`Anno`) require Save As.
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses a legacy RGB working space.
 [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes 1039 when profile embedding is enabled,
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
@@ -377,7 +377,7 @@ PSD and PSB store Density as a byte and Feather as a big-endian double in the la
 parameter fields. A real user channel (−3) places its flags, outside value and rectangle before
 the parameters. Without that channel even a long parameter block belongs to the primary header.
 The reader also recognizes a repeated primary header after the settings in legacy exports.
-Unknown trailing mask data and document annotations (`Anno`) require Save As. These settings apply separately to user and vector masks. `PSDMaskParameters`
+Unknown trailing mask data requires Save As. These settings apply separately to user and vector masks. `PSDMaskParameters`
 maps PSD feather (Gaussian sigma) to twice that value in native radius units, except for
 legacy repeated-header records which store native radius directly. PSD export divides by two.
 A radius outside 0–1000 px is clamped and requires Save As. The mask samples stay unchanged.
