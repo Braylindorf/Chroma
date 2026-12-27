@@ -237,6 +237,7 @@ enum PSDAdjustments {
             appendColor(p.color, to: &body)
             body.appendBE(UInt32(clamp(integer(p.density), 0, 100)))
             body.append(p.preserveLuminosity ? 1 : 0)
+            body.append(Data(count: 3))
         case .channelMixer(let p):
             key = "mixr"
             body.appendBE(UInt16(1))
