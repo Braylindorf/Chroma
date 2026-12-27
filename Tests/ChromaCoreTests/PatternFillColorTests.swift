@@ -95,7 +95,8 @@ import Testing
 /// Between two reductions the sampler blends both, so shrinking fades a pattern into its average without a jump.
 @Test func patternFillBlendsItsReductions() {
     let bars = Pattern(name: "Bars", width: 2, height: 1, rgba8: Data([0, 0, 0, 255, 255, 255, 255, 255]))
-    let fill = PatternFill(pattern: bars, scale: 0.5.squareRoot())
+    var fill = PatternFill(pattern: bars, scale: 0.5.squareRoot())
+    fill.placement.usesPixelGrid = nil
     for x in 0..<9 {
         let place = ((Double(x) + 0.5) / fill.scale).truncatingRemainder(dividingBy: 2)
         let full = 1 - abs((place + 1.5).truncatingRemainder(dividingBy: 2) - 1)

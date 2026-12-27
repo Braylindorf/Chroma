@@ -1,6 +1,7 @@
 import ChromaCore
 @testable import ChromaTestSupport
 @testable import ChromaUI
+import Foundation
 import Testing
 
 @MainActor
@@ -90,6 +91,19 @@ import Testing
     #expect(defaults.usesCoverageDrawing(for: .outerGlow) == true)
     #expect(defaults.usesCoverageDrawing(for: .stroke) == nil)
     editor.cancel()
+}
+
+@MainActor
+@Test func patternOverlayDefaultKeepsItsSampling() {
+    let defaults = LayerStyleDefaults(store: TestDefaults.make("pattern-default"))
+    let tile = Pattern(name: "Tile", width: 1, height: 1, rgba8: Data([1, 2, 3, 255]))
+    for sampling in [nil, true] {
+        var style = LayerStyle()
+        style.patternOverlay = PatternOverlayEffect(fill: PatternFill(pattern: tile, scale: 0.5))
+        style.patternOverlay?.fill.placement.usesPixelGrid = sampling
+        defaults.makeDefault(.patternOverlay, from: style)
+        #expect(defaults.patternOverlay?.fill.placement.usesPixelGrid == sampling)
+    }
 }
 
 @MainActor

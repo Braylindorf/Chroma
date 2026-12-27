@@ -202,6 +202,7 @@ final class LayerStyleDefaults {
             let preset = ChromaCore.Pattern(id: overlay.pattern.id, name: overlay.pattern.name, width: 1, height: 1, rgba8: Data(count: 4))
             s.patternOverlay?.fill = PatternFill(pattern: preset, scale: overlay.scale, angle: overlay.angle, offset: overlay.offset,
                                                  linkWithLayer: overlay.linkWithLayer)
+            s.patternOverlay?.fill.placement.usesPixelGrid = overlay.fill.placement.usesPixelGrid
         }
         kind.setEnabled(true, in: &s, defaults: s)
         if let data = try? JSONEncoder().encode(s) {

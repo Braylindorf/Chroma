@@ -53,6 +53,16 @@ final class LayerStylePass {
         var second: SIMD2<Int32>
         var factor: UInt32
         var levelMix: Float
+        // Only the turned and enlarged kernels read the rest.
+        var direction: SIMD2<Int64>
+        var slope: SIMD2<Int64>
+        var gridOrigin: SIMD2<Int32>
+        var gridX: SIMD2<Int32>
+        var gridY: SIMD2<Int32>
+        var turnSize: SIMD2<Int32>
+        var turnStart: SIMD2<Int32>
+        var quarters: Int32
+        var bounds: UInt32
     }
 
     private let context: MetalContext
@@ -114,9 +124,9 @@ final class LayerStylePass {
     func patternTile(_ fill: PatternFill, region: IntRect, canvas: IntRect, grid: DisplayGrid,
                      cache: LayerStyleCache, compute: FrameComputeEncoder) throws -> CompositePlane {
         let texture = try sourceTexture(region.size)
-        let (arguments, buffers) = try patternBindings(fill, origin: region.origin, canvas: canvas, grid: grid, cache: cache)
+        let (arguments, buffers, reading) = try patternBindings(fill, origin: region.origin, canvas: canvas, grid: grid, cache: cache)
         var args = arguments
-        try run("chroma_pattern_fill", compute, size: region.size, textures: [texture]) {
+        try run("chroma_\(reading)pattern_fill", compute, size: region.size, textures: [texture]) {
             try $0.setBytes(&args, length: MemoryLayout<PatternArguments>.stride, index: 0)
             $0.setBuffer(buffers.first, offset: 0, index: 1)
             $0.setBuffer(buffers.second, offset: 0, index: 2)
@@ -125,15 +135,15 @@ final class LayerStylePass {
     }
 
     private func patternBindings(_ fill: PatternFill, origin tile: IntPoint, canvas: IntRect, grid: DisplayGrid,
-                                 cache: LayerStyleCache) throws -> (PatternArguments, LayerStyleCache.PatternBuffers) {
-        let sampler = fill.sampler(footprint: grid.factor)
-        let key = LayerStyleCache.PatternKey(pixels: fill.storage, level: sampler.levelIndex)
+                                 cache: LayerStyleCache) throws -> (PatternArguments, LayerStyleCache.PatternBuffers, reading: String) {
+        let sampler = fill.sampler(footprint: grid.factor, loadsPixels: false)
+        let key = LayerStyleCache.PatternKey(pixels: fill.storage, first: sampler.firstSource, second: sampler.secondSource)
         let buffers: LayerStyleCache.PatternBuffers
         if let cached = cache.patternBuffers.value(for: key) {
             buffers = cached
         } else {
-            let first = try buffer(sampler.first.pixels)
-            let second = sampler.first.size == sampler.second.size ? first : try buffer(sampler.second.pixels)
+            let first = try buffer(fill.storage.level(sampler.firstSource).pixels)
+            let second = sampler.firstSource == sampler.secondSource ? first : try buffer(fill.storage.level(sampler.secondSource).pixels)
             buffers = LayerStyleCache.PatternBuffers(first: first, second: second)
             cache.patternBuffers.store(buffers, for: key, bytes: first.length + (first === second ? 0 : second.length))
             cache.patternBuffers.trim()
@@ -141,14 +151,22 @@ final class LayerStylePass {
         let origin = SIMD2(Double(tile.x * grid.factor), Double(tile.y * grid.factor))
         let edges = sampler.clipEdges(relativeTo: origin)
         let clip = edges.isEmpty ? simd_float4x4(columns: (.zero, .zero, .zero, .zero)) : simd_float4x4(edges[0], edges[1], edges[2], edges[3])
+        let turn = sampler.turn
+        let corner = turn == nil ? .zero : sampler.gridPixel(at: origin + 0.5)
         let args = PatternArguments(
             clip: clip, canvas: Self.vector(canvas), phase: sampler.phase(at: origin),
             axisX: SIMD2<Float>(sampler.axes.columns.0), axisY: SIMD2<Float>(sampler.axes.columns.1),
             period: sampler.period, origin: Self.vector(tile),
             first: SIMD2(Int32(sampler.first.size.width), Int32(sampler.first.size.height)),
             second: SIMD2(Int32(sampler.second.size.width), Int32(sampler.second.size.height)),
-            factor: UInt32(grid.factor), levelMix: sampler.mix)
-        return (args, buffers)
+            factor: UInt32(grid.factor), levelMix: sampler.mix,
+            direction: turn?.angle.lowHalf ?? .zero, slope: turn?.angle.highHalf ?? .zero, gridOrigin: SIMD2(Int32(corner.x), Int32(corner.y)),
+            gridX: turn == nil ? .zero : SIMD2<Int32>(sampler.axes.columns.0, rounding: .toNearestOrEven),
+            gridY: turn == nil ? .zero : SIMD2<Int32>(sampler.axes.columns.1, rounding: .toNearestOrEven),
+            turnSize: turn?.size ?? .zero, turnStart: turn?.start ?? .zero, quarters: turn?.quarters ?? 0,
+            bounds: sampler.bounds.rawValue)
+        let reading = turn.map { $0.enlarges ? "enlarged_" : "turned_" } ?? ""
+        return (args, buffers, reading)
     }
 
     private var matteFormat: MTLPixelFormat { float32 ? .r32Float : .r16Float }
@@ -251,7 +269,7 @@ final class LayerStylePass {
         let pattern = try style.pattern.map {
             try patternBindings($0, origin: geometry.source.origin, canvas: bounds, grid: grid, cache: cache)
         }
-        let kernel = pattern == nil ? "chroma_style_composite" : "chroma_style_pattern_composite"
+        let kernel = pattern.map { "chroma_style_\($0.reading)pattern_composite" } ?? "chroma_style_composite"
         try run(kernel, compute, size: region.size,
                 textures: [geometry.source.texture, target.texture, output.texture, masks,
                            clippedColors?.texture ?? geometry.source.texture]) { compute in
@@ -261,7 +279,7 @@ final class LayerStylePass {
             }
             compute.setBuffer(curves, offset: 0, index: 2)
             compute.setBuffer(ramp, offset: 0, index: 3)
-            if let (arguments, buffers) = pattern {
+            if let (arguments, buffers, _) = pattern {
                 var arguments = arguments
                 try compute.setBytes(&arguments, length: MemoryLayout<PatternArguments>.stride, index: 4)
                 compute.setBuffer(buffers.first, offset: 0, index: 5)

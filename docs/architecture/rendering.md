@@ -278,13 +278,37 @@ from a document-space origin. It retains its authored scale and angle and compos
 with them, including nonuniform resizing and reflection. Linking makes layer moves and affine
 transforms carry the pattern origin with the layer. Canvas edits carry linked and unlinked periods alike.
 
-CPU and Metal sample associated color from the same periodic pyramid. The base level preserves native
-sample precision at aligned 100% scale. Area-reduced levels and wrapped bilinear taps handle
-minification without dark borders at the repeat. `LayerStyleCache` retains the raw visible fill tiles
+CPU and Metal read associated color from the same buffers, and a tile aligned at 100% keeps its native
+samples. [`PatternFillGrid`](../../Sources/ChromaCore/Model/PatternFillGrid.swift) decides how any other
+placement lands on document pixels:
+
+- **Scale.** A scale of 50% or less starts from the repeated tile averaged 2 × 2 from its origin until the
+  scale that remains is above 50%. An odd side keeps its length and spans two repeats.
+- **Upright tiles** blend neighboring texels, wrapping at the repeat, at pixel index / remaining scale.
+  There is no half-pixel offset, so the origin's own pixel shows the first texel unchanged. When no scale
+  remains, the origin rounds to a whole pixel.
+- **Turned tiles** are resized once to a whole pixel size with a cubic, first rows and then columns. The rest
+  of the angle after quarter turns, at most 45°, uses a cubic with 1/128-texel phases along the rows and then
+  the columns. Neither step reads across the repeat.
+- **Placement.** Copies of a turned tile start on whole pixels, rounded up from the ideal lattice, so every
+  copy is identical. The copy whose ideal area holds a pixel's top left corner draws it.
+
+Opaque byte tiles round to whole codes after every averaging and cubic pass. Other tiles only clamp the
+cubic's overshoot, and Float32 color stays unclamped. `PatternFillTurn` holds the angle in fixed point, so
+both sides choose the same copy, texels and phases. A tile that a quarter-turned enlargement would grow beyond
+2²⁰ texels is read through a table of weights instead of being stored. Turned and enlarged patterns have Metal
+kernels of their own, since their code slows down every other pattern in a shared one. Canvas flips and quarter
+turns only change the frame the pixels are counted in.
+
+Tiles enlarged at other angles, skewed or stretched tiles, reduced display cells, and placements whose
+`usesPixelGrid` is missing use a periodic pyramid instead. Its area-reduced levels and wrapped bilinear taps
+sample at pixel centers and handle minification without dark borders at the repeat.
+
+`LayerStyleCache` retains the raw visible fill tiles
 and bounds GPU lookup buffers independently of the canvas size. Both Metal queues dispatch the fill
 kernel through `CompositePass`, then apply the ordinary layer masks, opacity, blending, effects, and clipping.
 
-Pattern Overlay samples the same periodic pyramid inside the layer-style composite, below the other
+Pattern Overlay samples the same way inside the layer-style composite, below the other
 effects there. Its alpha and opacity weight the pattern paint, and the layer's
 coverage clips the result. Fill opacity only fades the underlying content. Overlay phase is relative
 to a style tile in Metal and is derived from the document origin in Double. The overlay shares the

@@ -113,7 +113,7 @@ extension PSDDescriptor {
         }
         // The sampler anchors the tile to the document. Linked placements
         // are relative to the layer and fractional phases round differently.
-        guard entries.allSatisfy({ ["Ptrn", "Algn", "Scl ", "Angl", "phase"].contains($0.0) }),
+        guard entries.allSatisfy({ ["Ptrn", "Algn", "Scl ", "Angl", "phase", "chromaPatternGeometry", "chromaEarlierDrawing"].contains($0.0) }),
               boolean("Algn") == false || (bounds.origin == .zero && outline.origin == .zero) else { return false }
         guard let phase = object("phase") else { return true }
         return ["Hrzn", "Vrtc"].allSatisfy {

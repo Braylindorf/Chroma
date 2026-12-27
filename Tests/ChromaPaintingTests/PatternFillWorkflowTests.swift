@@ -112,11 +112,11 @@ private let bars = Pattern(name: "Bars", width: 2, height: 1, rgba8: Data([255, 
     session.options.selection.wandTolerance = 10
     session.options.selection.antiAlias = false
     session.setActiveTool(.magicWand)
-    let click = ToolEvent(location: CGPoint(x: 3, y: 2))
+    let click = ToolEvent(location: CGPoint(x: 1, y: 2))
     session.activeTool.mouseDown(click, session)
     session.activeTool.mouseUp(click, session)
-    // The red bar's center lies between columns 2 and 3. Their neighbors are already part blue.
-    #expect(session.document.selection?.bounds == IntRect(x: 2, y: 0, width: 2, height: 5))
+    // An enlarged tile shows its red texel in column 1. The neighbors are already part blue.
+    #expect(session.document.selection?.bounds == IntRect(x: 1, y: 0, width: 1, height: 5))
 }
 
 /// The Layers panel draws the pattern as it lies on the canvas, and draws it again when it changes.
@@ -127,8 +127,9 @@ private let bars = Pattern(name: "Bars", width: 2, height: 1, rgba8: Data([255, 
     let row = try #require(session.layerRows.row(id)), first = try key()
     let image = try #require(await ThumbnailRenderer.render(layer: row.layer, key: first, colorSpace: row.colorSpace))
     let picture = NSBitmapImageRep(cgImage: image)
-    let left = try #require(picture.colorAt(x: image.width / 8, y: 2)), right = try #require(picture.colorAt(x: image.width * 3 / 8, y: 2))
-    #expect(left.redComponent > 0.8 && left.blueComponent < 0.3 && right.blueComponent > 0.8 && right.redComponent < 0.3)
+    // Columns 10 and 20 of the canvas show the blue and the red texel.
+    let blue = try #require(picture.colorAt(x: image.width / 4, y: 2)), red = try #require(picture.colorAt(x: image.width / 2, y: 2))
+    #expect(red.redComponent > 0.8 && red.blueComponent < 0.3 && blue.blueComponent > 0.8 && blue.redComponent < 0.3)
     session.perform("Scale") { $0.updateLayer(id) { $0.content = .patternFill(PatternFill(pattern: bars, scale: 5)) } }
     #expect(try key() != first)
 }

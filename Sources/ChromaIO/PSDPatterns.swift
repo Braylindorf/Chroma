@@ -122,7 +122,8 @@ enum PSDPatterns {
             try fill(PSDDescriptor.readVersioned(&source), gray: gray)
         }
 
-        func fill(_ descriptor: PSDDescriptor, gray: GrayWorkingSpace?) -> PatternFill? {
+        func fill(_ descriptor: PSDDescriptor, nativeWriter: Bool = false, keepsEarlierLook: Bool = false,
+                  gray: GrayWorkingSpace?) -> PatternFill? {
             guard let id = descriptor.object("Ptrn")?.text("Idnt"), let tile = patterns[id] else { return nil }
             let phase = descriptor.object("phase")
             let offset = SIMD2(phase?.scalar("Hrzn") ?? 0, phase?.scalar("Vrtc") ?? 0)
@@ -135,6 +136,7 @@ enum PSDPatterns {
                       let yx = geometry.scalar("yx"), let yy = geometry.scalar("yy") else { return nil }
                 placement.basis = SIMD4(xx, xy, yx, yy)
             }
+            placement.usesPixelGrid = PSDEffects.Drawing.current(descriptor, nativeWriter: nativeWriter, keepsEarlierLook: keepsEarlierLook)
             guard placement.isValid else { return nil }
             let fill = PatternFill(storage: tile, placement: placement)
             guard let gray else { return fill }
@@ -196,7 +198,8 @@ enum PSDPatterns {
                 ("Algn", .boolean(fill.linkWithLayer)), ("phase", .object(phase))
             ]
             let basis = fill.placement.basis
-            if overlay, basis != SIMD4(1, 0, 0, 1) || !(0...360).contains(fill.angle) {
+            // The pixel grid turns with the canvas, so its fills keep the angle and the canvas edits apart.
+            if overlay || fill.drawsOnPixelGrid, basis != SIMD4(1, 0, 0, 1) || !(0...360).contains(fill.angle) {
                 let geometry = PSDDescriptor(type: "null", entries: [
                     ("scale", .double(fill.scale)), ("angle", .double(fill.angle)),
                     ("xx", .double(basis.x)), ("xy", .double(basis.y)),
@@ -204,6 +207,7 @@ enum PSDPatterns {
                 ])
                 fields.append(("chromaPatternGeometry", .object(geometry)))
             }
+            fields += PSDEffects.Drawing.fields(fill.placement.usesPixelGrid)
             return fields
         }
 

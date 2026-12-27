@@ -559,6 +559,8 @@ private struct Manifest: Codable {
 private extension Layer {
     var requiresCoverageDrawing: Bool {
         if case .gradientFill(let fill) = content, fill.usesPixelAxis { return true }
+        if case .patternFill(let fill) = content, fill.drawsOnPixelGrid { return true }
+        if style?.patternOverlay?.fill.drawsOnPixelGrid == true { return true }
         guard let style, style.usesCoverageDrawing == true else { return false }
         if let overlay = style.gradientOverlay, overlay.style != .linear { return true }
         return style.stroke != nil || style.dropShadow?.size ?? 0 > 0 || style.innerShadow?.size ?? 0 > 0

@@ -120,7 +120,8 @@ func patternFillDisplayBackendsAndCPUAgree(configuration: (ColorMode, PixelForma
         #expect(texture.width == region.width)
         #expect(texture.height == region.height)
         let result = try renderer.samplePrecise(doc, in: region)
-        #expect(result.colors.allSatisfy { $0 == SIMD4(0.5, 0.5, 0.5, 1) })
+        // A byte tile averages to whole codes, and half a code rounds up.
+        for color in result.colors { expectPixel(color, SIMD4(128, 128, 128, 255) / 255, tolerance: 0.0003) }
     }
 }
 

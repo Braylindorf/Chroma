@@ -22,7 +22,7 @@ enum PSDEffects {
 
     // A current writer can copy a style or fill from an earlier document.
     // Only that exception needs a field, and only our own records use it.
-    private enum Drawing {
+    enum Drawing {
         static let key = "chromaEarlierDrawing"
 
         static func current(_ descriptor: PSDDescriptor, nativeWriter: Bool, keepsEarlierLook: Bool) -> Bool? {
@@ -171,7 +171,7 @@ enum PSDEffects {
             style.gradientOverlay = fx
         }
         let patternEffect = effect("patternFill", multi: "patternFillMulti")
-        if let d = patternEffect, let fill = patterns.fill(d, gray: gray) {
+        if let d = patternEffect, let fill = patterns.fill(d, nativeWriter: nativeWriter, keepsEarlierLook: keepsEarlierLook, gray: gray) {
             var fx = PatternOverlayEffect(fill: fill)
             readPaint(d, into: &fx, onLoss: onLoss)
             if fx.isValid { style.patternOverlay = fx }

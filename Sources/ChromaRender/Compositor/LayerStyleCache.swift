@@ -35,7 +35,8 @@ final class LayerStyleCache {
 
     struct PatternKey: Hashable {
         let pixels: PatternFillPixels
-        let level: Int
+        let first: PatternFillSource
+        let second: PatternFillSource
     }
 
     struct PatternBuffers {

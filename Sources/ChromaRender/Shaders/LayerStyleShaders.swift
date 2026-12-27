@@ -395,6 +395,15 @@ extension ShaderSources {
         int2 second;
         uint factor;
         float levelMix;
+        long2 direction;
+        long2 slope;
+        int2 gridOrigin;
+        int2 gridX;
+        int2 gridY;
+        int2 turnSize;
+        int2 turnStart;
+        int quarters;
+        uint bounds;
     };
 
     inline float4 pattern_mix(float4 a, float4 b, float amount) {
@@ -412,8 +421,90 @@ extension ShaderSources {
         return pattern_mix(top, bottom, f.y);
     }
 
+    // Matches PatternFillBounds.
+    inline float4 pattern_bound(float4 value, uint bounds) {
+        float alpha = clamp(value.a, 0.0f, 1.0f);
+        if (bounds == 0) return float4(value.rgb, alpha);
+        float4 color = clamp(value, 0.0f, alpha);
+        return bounds == 2 ? floor(color * 255.0f + 0.5001f) / 255.0f : color;
+    }
+
+    // One texel of a repeat enlarged through the weight table in `second`.
+    inline float4 pattern_enlarged(int2 p, constant PatternArguments &u,
+                                   device const float4 *first, device const float4 *second) {
+        int2 size = u.quarters % 2 == 0 ? u.turnSize : u.turnSize.yx;
+        if (u.quarters == 1) p = int2(size.x - 1 - p.y, p.x);
+        else if (u.quarters == 2) p = size - 1 - p;
+        else if (u.quarters == 3) p = int2(p.y, size.y - 1 - p.x);
+        float4 column = second[2 * p.x], columnEnd = second[2 * p.x + 1];
+        float4 row = second[2 * (size.x + p.y)], rowEnd = second[2 * (size.x + p.y) + 1];
+        float across[6] = { column.y, column.z, column.w, columnEnd.x, columnEnd.y, columnEnd.z };
+        float down[6] = { row.y, row.z, row.w, rowEnd.x, rowEnd.y, rowEnd.z };
+        int2 start = int2(int(column.x), int(row.x));
+        float4 result = 0.0f;
+        for (int m = 0; m < 6; m++) {
+            int y = clamp(start.y + m, 0, u.first.y - 1) * u.first.x;
+            float4 sum = 0.0f;
+            for (int n = 0; n < 6; n++) sum += first[y + clamp(start.x + n, 0, u.first.x - 1)] * across[n];
+            result += pattern_bound(sum, u.bounds) * down[m];
+        }
+        return pattern_bound(result, u.bounds);
+    }
+
+    inline float4 pattern_turn_weights(int phase) {
+        float t = float(phase) / 128.0f;
+        float t2 = t * t, t3 = t2 * t;
+        return float4(-0.75f * t + 1.5f * t2 - 0.75f * t3, 1.0f - 2.25f * t2 + 1.25f * t3,
+                      0.75f * t + 1.5f * t2 - 1.25f * t3, 0.75f * t3 - 0.75f * t2);
+    }
+
+    // The origin of the copy that owns a position. Only whole pixels decide it.
+    inline int pattern_turn_copy(long position, int length, int start) {
+        int whole = start < 0 ? int((position + 0xFFFFFFFFL) >> 32) + length - 1 : int(position >> 32);
+        int rest = whole % length;
+        return whole - (rest < 0 ? rest + length : rest);
+    }
+
+    // How a pattern is read. Each way has kernels of its own, because unused code slows down the others.
+    constant int patternSmooth = 0;
+    constant int patternTurned = 1;
+    constant int patternEnlarged = 2;
+
+    // The integer steps of PatternFillTurn.
+    inline float4 pattern_turned(int2 local, constant PatternArguments &u,
+                                 device const float4 *first, device const float4 *second, int reading) {
+        int2 p = u.gridOrigin + u.gridX * local.x + u.gridY * local.y;
+        long c = u.direction.x, s = u.direction.y, up = 0xFFFFFFFFL;
+        long i = pattern_turn_copy(p.x * c - p.y * s, u.turnSize.x, u.turnStart.x);
+        long j = pattern_turn_copy(p.x * s + p.y * c, u.turnSize.y, u.turnStart.y);
+        p -= int2(int((i * c + j * s + up) >> 32), int((j * c - i * s + up) >> 32));
+        int2 last = u.turnSize - 1;
+        if (reading == patternEnlarged) return pattern_enlarged(clamp(p - u.turnStart, int2(0), last), u, first, second);
+        if (s == 0) {
+            p = clamp(p - u.turnStart, int2(0), last);
+            return first[p.y * u.turnSize.x + p.x];
+        }
+        // Positions count 1/128 of a texel.
+        int v = int(((2 * p.x + 1) * s + 2 * p.y * c) >> 26);
+        float4 across = pattern_turn_weights(v & 127);
+        int row = (v >> 7) - 1;
+        long x = 2 * p.x * u.slope.x - (2 * row + 1) * u.slope.y;
+        float4 result = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            int phase = int(x >> 26);
+            float4 along = pattern_turn_weights(phase & 127);
+            int4 columns = clamp((phase >> 7) - u.turnStart.x + int4(-1, 0, 1, 2), 0, last.x)
+                + clamp(row + k - u.turnStart.y, 0, last.y) * u.turnSize.x;
+            float4 sum = first[columns.x] * along.x + first[columns.y] * along.y
+                + first[columns.z] * along.z + first[columns.w] * along.w;
+            result += pattern_bound(sum, u.bounds) * across[k];
+            x -= 2 * u.slope.y;
+        }
+        return pattern_bound(result, u.bounds);
+    }
+
     inline float4 pattern_pixel(int2 p, constant PatternArguments &u,
-                                device const float4 *first, device const float4 *second) {
+                                device const float4 *first, device const float4 *second, int reading) {
         float2 position = style_gradient_position(p, u.factor, u.canvas);
         float2 local = position - float2(u.origin) * float(u.factor);
         if (any(u.clip[0].zw != 0.0f)) {
@@ -426,21 +517,29 @@ extension ShaderSources {
             }
             if (signs == 3) return float4(0.0f);
         }
+        if (reading != patternSmooth) return pattern_turned(p - u.origin, u, first, second, reading);
         float2 phase = u.phase + u.axisX * local.x + u.axisY * local.y;
         phase -= floor(phase / u.period) * u.period;
         float4 color = pattern_sample(first, phase, u.period, u.first);
         if (u.levelMix > 0.0f) color = pattern_mix(color, pattern_sample(second, phase, u.period, u.second), u.levelMix);
-        return color;
+        return u.bounds == 2 ? pattern_bound(color, 2) : color;
     }
 
-    kernel void chroma_pattern_fill(texture2d<float, access::write> output [[texture(0)]],
-                                    constant PatternArguments &u [[buffer(0)]],
-                                    device const float4 *first [[buffer(1)]],
-                                    device const float4 *second [[buffer(2)]],
-                                    uint2 gid [[thread_position_in_grid]]) {
+    template <int reading>
+    [[kernel]] void pattern_fill(texture2d<float, access::write> output [[texture(0)]],
+                                 constant PatternArguments &u [[buffer(0)]],
+                                 device const float4 *first [[buffer(1)]],
+                                 device const float4 *second [[buffer(2)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
         if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
-        output.write(pattern_pixel(int2(gid) + u.origin, u, first, second), gid);
+        output.write(pattern_pixel(int2(gid) + u.origin, u, first, second, reading), gid);
     }
+    template [[host_name("chroma_pattern_fill")]] [[kernel]]
+    decltype(pattern_fill<patternSmooth>) pattern_fill<patternSmooth>;
+    template [[host_name("chroma_turned_pattern_fill")]] [[kernel]]
+    decltype(pattern_fill<patternTurned>) pattern_fill<patternTurned>;
+    template [[host_name("chroma_enlarged_pattern_fill")]] [[kernel]]
+    decltype(pattern_fill<patternEnlarged>) pattern_fill<patternEnlarged>;
 
     inline float4 style_over(float4 s, float4 d) { return s + d * (1.0 - s.a); }
 
@@ -474,7 +573,7 @@ extension ShaderSources {
                                        device const float4 *gradient,
                                        constant PatternArguments *pattern,
                                        device const float4 *first, device const float4 *second,
-                                       uint2 tid) {
+                                       int reading, uint2 tid) {
         int2 p = u.origin + int2(tid);
         uint2 local = uint2(p - u.inputOrigin);
         float4 raw = float4(source.read(local));
@@ -495,7 +594,7 @@ extension ShaderSources {
 
             if (pattern != nullptr && e.kind == patternOverlay) {
                 if (a > 0.0f) {
-                    float4 paint = pattern_pixel(p, *pattern, first, second) * e.opacity;
+                    float4 paint = pattern_pixel(p, *pattern, first, second, reading) * e.opacity;
                     inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
                 }
                 continue;
@@ -589,10 +688,11 @@ extension ShaderSources {
                                        device const float4 *gradient [[buffer(3)]],
                                        uint2 tid [[thread_position_in_grid]]) {
         style_composite(source, backdrop, output, masks, clipped, u, effects, curves, gradient,
-                        nullptr, nullptr, nullptr, tid);
+                        nullptr, nullptr, nullptr, patternSmooth, tid);
     }
 
-    kernel void chroma_style_pattern_composite(texture2d<float, access::read> source [[texture(0)]],
+    template <int reading>
+    [[kernel]] void style_pattern_composite(texture2d<float, access::read> source [[texture(0)]],
                                        texture2d<float, access::read> backdrop [[texture(1)]],
                                        texture2d<float, access::write> output [[texture(2)]],
                                        texture2d_array<float, access::read> masks [[texture(3)]],
@@ -606,8 +706,14 @@ extension ShaderSources {
                                        device const float4 *second [[buffer(6)]],
                                        uint2 tid [[thread_position_in_grid]]) {
         style_composite(source, backdrop, output, masks, clipped, u, effects, curves, gradient,
-                        &pattern, first, second, tid);
+                        &pattern, first, second, reading, tid);
     }
+    template [[host_name("chroma_style_pattern_composite")]] [[kernel]]
+    decltype(style_pattern_composite<patternSmooth>) style_pattern_composite<patternSmooth>;
+    template [[host_name("chroma_style_turned_pattern_composite")]] [[kernel]]
+    decltype(style_pattern_composite<patternTurned>) style_pattern_composite<patternTurned>;
+    template [[host_name("chroma_style_enlarged_pattern_composite")]] [[kernel]]
+    decltype(style_pattern_composite<patternEnlarged>) style_pattern_composite<patternEnlarged>;
 
     """
 }

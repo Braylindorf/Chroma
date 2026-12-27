@@ -200,6 +200,57 @@ import Testing
         }
     }
 
+    /// The pattern's own record carries its sampling, so an earlier overlay keeps it beside current effects.
+    @Test(arguments: ["psd", "psb"])
+    func mixedPatternSampling(_ type: String) throws {
+        var bytes = Data()
+        for i in 0..<20 { bytes.append(contentsOf: [UInt8(i * 13), UInt8(255 - i * 9), UInt8(i * 97 % 256), 255]) }
+        let tile = Pattern(name: "Noise", width: 5, height: 4, rgba8: bytes)
+        let turn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(Self.size.height), ty: 0)
+        let fills = [PatternFill(pattern: tile, scale: 0.75, angle: 30, offset: SIMD2(2, 1)),
+                     PatternFill(pattern: tile, scale: 1.5, angle: 0, offset: SIMD2(1, 3)).applying(turn)]
+        let key = Data("chromaEarlierDrawing".utf8)
+        for fill in fills {
+            for overlay in [false, true] {
+                var layer = Layer(name: "Pattern", content: overlay ? .solidColor(.white) : .patternFill(fill))
+                if overlay {
+                    layer.style = LayerStyle()
+                    layer.style?.patternOverlay = PatternOverlayEffect(fill: fill)
+                }
+                func placement(_ document: Document) throws -> PatternFill {
+                    let opened = try #require(document.layers.first)
+                    if case .patternFill(let fill) = opened.content { return fill }
+                    return try #require(opened.style?.patternOverlay?.fill)
+                }
+                let source = Document(size: Self.size, layers: [layer])
+                let fresh = try Self.written(source, type) { file in
+                    #expect(file.range(of: key) == nil)
+                    return file
+                }.document
+                #expect(try placement(fresh).placement.usesPixelGrid == true)
+                let old = try Self.written(source, type, Self.released).document
+                #expect(try placement(old).placement.usesPixelGrid == nil)
+                let copy = try Self.written(old, type) { file in
+                    #expect(file.range(of: key) != nil)
+                    return file
+                }.document
+                #expect(try placement(copy).placement.usesPixelGrid == nil)
+                #expect(try placement(Self.written(old, type, Self.foreign).document).placement.usesPixelGrid == true)
+                let a = CPUComposite(source), b = CPUComposite(fresh), c = CPUComposite(old), d = CPUComposite(copy)
+                var moved = false
+                for y in 0..<Self.size.height {
+                    for x in 0..<Self.size.width {
+                        let point = IntPoint(x: x, y: y)
+                        expectPixel(b.pixel(at: point), a.pixel(at: point), tolerance: 0.0001)
+                        expectPixel(d.pixel(at: point), c.pixel(at: point), tolerance: 0.0001)
+                        if simd_reduce_max(simd_abs(a.pixel(at: point) - c.pixel(at: point))) > 0.02 { moved = true }
+                    }
+                }
+                #expect(moved)
+            }
+        }
+    }
+
     @Test(arguments: ["psd", "psb"], formats)
     func fillBecomesOpacity(_ type: String, _ format: PixelFormat) throws {
         for item in Self.fills {
