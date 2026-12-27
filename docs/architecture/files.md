@@ -141,7 +141,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 
 | Version emitted | First matching condition in [`NativeDocument.write`](../../Sources/ChromaIO/NativeDocument.swift) |
 | --- | --- |
-| 1.9 | Cubic shape layers declare `cubic-shapes`. Text layers with character overrides declare `text-runs`, and those with caps, letter scale or paragraph spacing `text-caps-scale-spacing`. |
+| 1.9 | A 32-bit RGB or Grayscale document with a word layer mask declares `deep-document-word-masks` with base version 8. Cubic shape layers declare `cubic-shapes`. Text layers with character overrides declare `text-runs`, and those with caps, letter scale or paragraph spacing `text-caps-scale-spacing`. |
 | 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
 | 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents, including the retained plane of a destructively cropped vector cache. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
@@ -178,7 +178,10 @@ Finite coordinates outside the canvas are retained.
 
 Version 1.9 declares a `features` list and a `baseVersion` for the existing storage layout (2–8).
 The reader rejects unknown feature names before decoding layer content and applies the base version's
-ICC, tile and mask checks. Cubic shapes use the `cubicPath` kind and require `cubic-shapes`, even in nested
+ICC, tile and mask checks. The reader requires `deep-document-word-masks` exactly when a 32-bit
+document stores a word mask. Grayscale at this depth keeps its RGB working profile. The writer uses
+byte storage for each such mask whose coverage codes are all multiples of 257. Outside coverage is
+always a byte. Cubic shapes use the `cubicPath` kind and require `cubic-shapes`, even in nested
 groups. Each outline is limited to 65,536 subpaths and 65,536 total anchors. Its coordinates and handles
 must be finite with magnitude at most one billion document pixels. Text overrides use the optional
 `runs` key. The reader requires `text-runs` for that key and rejects ranges outside the string, ranges that
@@ -486,7 +489,8 @@ Layered export retains offsets, color and alpha words, and supported masks.
 PSD text and shapes with baked strokes use their pixel caches when available.
 
 Mask planes preserve 16-bit coverage, outside coverage, and inversion, disable and linkage flags.
-Byte mask planes widen by 257. `PSDWriter.write` requires 16-bit output for word masks. Additional PSD
+Byte mask planes widen by 257. A float mask rounds to the nearest UInt16 code and uses byte storage
+when every code is a multiple of 257. `PSDWriter.write` requires 16- or 32-bit output for word masks. Additional PSD
 image and layer channels have no editable slot. In a merged-only document, a saved channel never supplies coverage. Marked merged RGB and Gray transparency reverses PSD's white matte at UInt16 precision, with
 loss of hidden color and possible quantization of straight samples. Lab and CMYK carry coverage separately.
 

@@ -212,8 +212,8 @@ enum PSDWriter {
         }
         let layout = try PSDColorLayout(document: document, options: options)
         let depth = layout.depth
-        if depth != 16, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
-            throw IOError.writeFailed("Export at 16 bits to retain the layer mask words.")
+        if depth < 16, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
+            throw IOError.writeFailed("Export at 16 or 32 bits to retain the layer mask words.")
         }
         if document.pixelFormat == .rgba16u || document.containsExact16BitRasters {
             try NativeDocument.validateExactStorage(document)

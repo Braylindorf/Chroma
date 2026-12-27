@@ -11,6 +11,7 @@ enum NativeDocument {
     static let magic = Data([0x43, 0x48, 0x52, 0x4f, 0x4d, 0x41, 0x0d, 0x0a])
     private static let headerSize = 36
 
+    fileprivate static let deepMasksFeature = "deep-document-word-masks"
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
@@ -39,7 +40,8 @@ enum NativeDocument {
                              NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
-                             NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature]
+                             NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
+                             NativeDocument.deepMasksFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -97,6 +99,19 @@ enum NativeDocument {
         if document.colorMode == .cmyk { try document.validateInkStack() }
         let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
         if exact { try validateExactStorage(document) }
+        var document = document
+        if document.bitDepth == .thirtyTwo, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
+            // A mask edited back to exact byte levels needs no feature declaration.
+            func compactMasks(_ layers: inout [Layer]) {
+                for i in layers.indices {
+                    if let words = layers[i].mask?.wordBuffer, words.data.allSatisfy({ $0.isMultiple(of: 257) }) {
+                        layers[i].mask?.narrowTo8Bit()
+                    }
+                    layers[i].withChildren { compactMasks(&$0) }
+                }
+            }
+            compactMasks(&document.layers)
+        }
         let layers = document.allLayers
         guard layers.allSatisfy({ layer in
             if case .gradientFill(let fill) = layer.content { return fill.isValid }
@@ -119,8 +134,8 @@ enum NativeDocument {
             || (document.colorMode != .cmyk && (wordMasks || document.colorProfile.legacyName == nil))
         if storesGrayICC { try document.colorProfile.requireGray(.openPreserving, depth: document.bitDepth) }
         else if storesWorkingICC { try document.colorProfile.requireRGB(.openPreserving, depth: document.bitDepth) }
-        guard !wordMasks || document.bitDepth == .sixteen else {
-            throw IOError.writeFailed("16-bit layer masks require a 16-bit document")
+        guard !wordMasks || document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo else {
+            throw IOError.writeFailed("Word masks require a 16- or 32-bit document")
         }
         let baseVersion = wordMasks ? 8 : exact ? 7 : storesGrayICC ? 6 : storesWorkingICC ? 5
             : document.colorMode == .cmyk ? 4 : extended ? 3 : 2
@@ -162,6 +177,7 @@ enum NativeDocument {
             }) {
             features.append(pathOperationsFeature)
         }
+        if wordMasks && document.bitDepth == .thirtyTwo { features.append(deepMasksFeature) }
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
@@ -438,10 +454,12 @@ private struct Manifest: Codable {
         }
         if exact { try NativeDocument.validateExactStorage(document) }
         let wordMasks = read.hasStoredWordMasks
-        guard (version == 8) == wordMasks, !wordMasks || document.bitDepth == .sixteen else {
+        let deepMasks = wordMasks && document.bitDepth == .thirtyTwo
+        guard (version == 8) == wordMasks, !wordMasks || document.bitDepth == .sixteen || deepMasks,
+              features.contains(NativeDocument.deepMasksFeature) == deepMasks else {
             throw IOError.corrupt("invalid Chroma word-mask version or document depth")
         }
-        if version == 6 || (version >= 7 && document.colorMode == .grayscale) {
+        if version == 6 || (version >= 7 && document.colorMode == .grayscale && !deepMasks) {
             guard document.colorMode == .grayscale else { throw IOError.corrupt("a grayscale ICC requires Grayscale mode") }
             try profile.requireGray(.openPreserving, depth: document.bitDepth)
         } else {

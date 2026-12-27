@@ -102,7 +102,7 @@ extension Document {
         let projection = ModeProjection(mode: mode)
         for i in result.layers.indices {
             try Task.checkCancellation()
-            result.layers[i].narrowLayerMasks()
+            if format == .rgba8 { result.layers[i].narrowLayerMasks() }
             result.layers[i].constrain(projection, format: format, previous: nil, projectsExactSource: true)
         }
         result.colorMode = mode
@@ -126,6 +126,7 @@ extension Document {
             for i in layers.indices {
                 layers[i].constrain(color, format: format, previous: nil)
                 if format == .rgba16u { layers[i].convertRasters(to: format) }
+                if format == .rgba8 { layers[i].narrowLayerMasks() }
             }
         }
         pixelFormat = format

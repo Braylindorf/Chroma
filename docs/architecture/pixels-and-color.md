@@ -91,7 +91,8 @@ multiple of 257, including RGB beneath zero alpha. Encoding into half-float asso
 precision and rounds the associated channels and alpha to binary16, so hidden color becomes zero.
 Widening half-float unassociates at Float32 and rounds to UInt16, with zero RGB at zero alpha. Mode
 and profile conversions into 16-bit RGB, Grayscale or Lab target UInt16. Layer mask bytes widen by 257,
-and masks narrow to bytes when changing to a depth other than 16 bits.
+and masks narrow to bytes for 8-bit and Bitmap storage. A 32-bit document supports both byte and
+word masks independently of its Float32 pixel storage.
 
 Leaving exact storage through Bitmap or 32-bit Grayscale projects the actual source samples
 before writing the destination representation. Bitmap uses the legacy working-space luma threshold

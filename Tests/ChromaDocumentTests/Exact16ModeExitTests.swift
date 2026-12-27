@@ -46,7 +46,7 @@ import Testing
         #expect(session.history.entries.count == 2)
         #expect(session.document.colorMode == route.mode)
         #expect(session.document.bitDepth == route.depth)
-        if route == .lab16 {
+        if route == .lab16 || route.depth == .thirtyTwo {
             #expect(session.document.activeLayer?.mask?.wordBuffer?.data == originalMask)
         } else {
             #expect(session.document.activeLayer?.mask?.wordBuffer == nil)

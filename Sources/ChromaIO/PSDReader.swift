@@ -1006,6 +1006,29 @@ enum PSDReader {
         for first in stride(from: 0, to: bounds.height, by: step) {
             let range = first..<min(first + step, bounds.height)
             let data = try rows.decode(range, parallel: true)
+            if depth == 32 {
+                // Stay in bytes until the first value between byte levels. Round in
+                // Double so multiplication cannot move a float across a half step.
+                data.withUnsafeBytes { raw in
+                    for i in 0..<(range.count * bounds.width) {
+                        let bits = raw.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+                        let sample = Float(bitPattern: bits.bigEndian)
+                        let code = sample.isFinite ? UInt16((Double(RasterIO.unit(sample)) * 65535).rounded()) : 0
+                        let value = info.inverted ? ~code : code
+                        if words == nil {
+                            if value.isMultiple(of: 257) {
+                                bytes.append(UInt8(value / 257))
+                                continue
+                            }
+                            words = bytes.map { UInt16($0) * 257 }
+                            bytes = []
+                            words?.reserveCapacity(bounds.area)
+                        }
+                        words?.append(value)
+                    }
+                }
+                continue
+            }
             if canWiden, words == nil,
                stride(from: data.startIndex, to: data.endIndex, by: 2).contains(where: { data[$0] != data[$0 + 1] }) {
                 words = bytes.map { UInt16($0) * 257 }
@@ -1031,8 +1054,7 @@ enum PSDReader {
             } else {
                 data.withUnsafeBytes { raw in
                     bytes.append(contentsOf: (0..<(range.count * bounds.width)).lazy.map { i in
-                        let value = depth == 32 ? PSDStructure.alphaByte(PSDChannels.sample(data, at: i, depth: depth))
-                            : raw[i * (depth / 8)]
+                        let value = raw[i * 2]
                         return info.inverted ? ~value : value
                     })
                 }

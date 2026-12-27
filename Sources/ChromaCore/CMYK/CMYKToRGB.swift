@@ -62,7 +62,7 @@ public extension Document {
 
         func convert(_ layer: inout Layer) throws {
             if format == .rgba16u { layer.mask?.promoteTo16Bit() }
-            else if format.bitDepth != .sixteen { layer.mask?.narrowTo8Bit() }
+            else if format == .rgba8 { layer.mask?.narrowTo8Bit() }
             switch layer.content {
             case .group:
                 try layer.withChildren { children in

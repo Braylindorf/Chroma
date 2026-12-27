@@ -151,7 +151,7 @@ public struct Document: Sendable {
     /// Reason to disable destructive operations whose working representation loses exact samples.
     public var exact16BitEditingUnavailableReason: String? {
         let exact = pixelFormat == .rgba16u || containsExact16BitRasters
-            || (colorMode != .cmyk && layerTree.contains { $0.layer.mask?.is16Bit == true })
+            || (colorMode != .cmyk && bitDepth != .thirtyTwo && layerTree.contains { $0.layer.mask?.is16Bit == true })
         return exact ? PixelFormat.exact16BitEditingUnavailableReason : nil
     }
 
