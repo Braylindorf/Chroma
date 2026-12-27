@@ -38,6 +38,49 @@ import Testing
         }
     }
 
+    @Test func layerLinksIncludeDividerSlots() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("links.psd")
+            let image = PixelBuffer(width: 4, height: 4, fill: .white)
+            let group = Layer.group("Group", children: [.pixels("A", buffer: image), .pixels("B", buffer: image)])
+            let document = Document(size: image.size, layers: [group, .pixels("C", buffer: image)])
+            try DocumentIO.writePSD(document, flattened: image, to: url)
+            let original = try Data(contentsOf: url)
+            let unlinked = resource(1026, Data(count: 10))
+            let links = resource(1026, Data([0, 2, 0, 0, 0, 2, 0, 1, 0, 1]))
+            for flags in [Data(), resource(1072, Data(repeating: 1, count: 5)), resource(1072, Data(count: 5))] {
+                #expect(try read(flags + unlinked, in: original).canSaveInPlace)
+                #expect(try !read(flags + links, in: original).canSaveInPlace)
+            }
+            #expect(try !read(resource(1026, Data(count: 9)), in: original).canSaveInPlace)
+            #expect(try !read(unlinked + resource(1072, Data([1, 1, 1, 1, 2])), in: original).canSaveInPlace)
+            #expect(try !read(resource(1026, Data([0, 0, 0, 0, 0, 0, 0, 0, 1, 0])), in: original).canSaveInPlace)
+        }
+    }
+
+    private func resource(_ id: UInt16, _ body: Data, name: String = "") -> Data {
+        var result = Data("8BIM".utf8)
+        result.appendBE(id)
+        result.append(UInt8(name.utf8.count))
+        result.append(contentsOf: name.utf8)
+        if name.utf8.count.isMultiple(of: 2) { result.append(0) }
+        result.appendBE(UInt32(body.count))
+        result.append(body)
+        if !body.count.isMultiple(of: 2) { result.append(0) }
+        return result
+    }
+
+    private func read(_ resources: Data, in original: Data? = nil) throws -> (document: Document, canSaveInPlace: Bool) {
+        var bytes = try original ?? file()
+        var header = ByteReader(bytes)
+        try header.skip(26)
+        try header.skip(header.u32())
+        let start = header.offset
+        let length = try header.u32()
+        bytes.replaceSubrange(start..<header.offset, with: words(UInt32(length + resources.count)) + resources)
+        return try PSDReader.readForEditing(bytes, labProfile: { _ in .sRGB }, labConversion: .init())
+    }
+
     private func words(_ fields: UInt32...) -> Data {
         var data = Data()
         for field in fields { data.appendBE(field) }

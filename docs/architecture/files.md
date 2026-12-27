@@ -343,7 +343,7 @@ The same rule applies when only part of a layer style can be read, including add
 of an effect or a pattern that cannot be resolved.
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
 number, version, name source, transform pivot and change time. A color label, knockout, the clipped or interior blending
-options and Transparency Shapes Layer allow one at their default values. Layer comps and populated or unreadable document notes (`Anno`) require Save As.
+options and Transparency Shapes Layer allow one at their default values. Layer links, layer comps and populated or unreadable document notes (`Anno`) require Save As.
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses a legacy RGB working space.
 [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes 1039 when profile embedding is enabled,
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.

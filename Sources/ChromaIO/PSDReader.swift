@@ -87,7 +87,7 @@ enum PSDReader {
         var samplers: [ColorSampler]?
         var legacySamplers: [ColorSampler]?
         var photoMetadata: PhotoMetadata?
-        var hasLayerComps = false
+        var skippedResource = false
         var hasWriterPrefix = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
@@ -136,8 +136,6 @@ enum PSDReader {
                     profileData = Data(try body.bytes(count))
                 case PhotoMetadataIO.psdXMPResource where signature == "8BIM" && count <= PhotoMetadata.maximumByteCount:
                     photoMetadata = PhotoMetadataIO.read(packet: body.data[body.offset..<body.end]) ?? photoMetadata
-                case 1065 where signature == "8BIM":
-                    if (try? PSDDescriptor.listsLayerComps(&body)) != false { hasLayerComps = true }
                 case 1041 where count >= 1:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
@@ -156,7 +154,8 @@ enum PSDReader {
                     samplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: false, canvas: IntRect(size: size).cgRect)) ?? samplers
                 case PSDAnnotationResources.legacySamplersID where signature == "8BIM":
                     legacySamplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: true, canvas: IntRect(size: size).cgRect)) ?? legacySamplers
-                default: break
+                default:
+                    if PSDResourceLoss.image(id, body: body) { skippedResource = true }
                 }
             }
         }
@@ -532,7 +531,7 @@ enum PSDReader {
         var alternate: ByteReader?
         var unicodePathNames: [String?] = []
         var markedTransparency = false
-        var skippedRecords = settings.hasLayerComps
+        var skippedRecords = settings.skippedResource
             || (header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty)
         var patterns = PSDPatterns.Reader()
         // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
