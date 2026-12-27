@@ -12,7 +12,7 @@ Keep the identifier, extension and document-type registrations in [Info.plist](.
 | User action | Route |
 | --- | --- |
 | Open | [`DocumentActions.showOpenPanel`](../../Sources/ChromaUI/App/DocumentActions.swift) uses `DocumentIO.readableTypes` and sends its URLs to `DocumentActions.open`. Finder and Open Recent use the same serialized chooser. [`AppModel.open`](../../Sources/ChromaUI/Session/AppModel.swift) finds the window that already has the file, however its path is spelled. `openInBackground` reads single files on a worker, as `open(_:choice:)` does selected pages and layer stacks. Files open one at a time, in order. [`DocumentIO.read(from:)`](../../Sources/ChromaIO/DocumentIO.swift) routes Chroma and PSD/PSB by extension or signature. Other input goes to `RasterIO`, which recognizes [HDR files](#hdr-interchange) and tries direct 16-bit rows before general ImageIO import. |
-| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG), PSB and PSDs with discarded channels or unsupported layer records go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
+| Save | [`DocumentActions.save`](../../Sources/ChromaUI/App/DocumentActions.swift) uses the pending save target for that session, otherwise checks in-place eligibility and `SaveFormat(url:)`. Only the chroma and psd extensions have in-place formats here. New documents, flat imports (including CMYK JPEG), PSB and PSDs with discarded channels, unsupported layer records or lost document data go through Save As. Both commands ask first when [the PSD would lose something editable](#what-a-psd-save-asks-about). |
 | Save As | [`DocumentActions.saveAs`](../../Sources/ChromaUI/App/DocumentActions.swift) offers Chroma Document and PSD Document to preserve layers. Use Export for flat JPEG or TIFF. `writeSnapshot` calls `DocumentIO.writeNative` directly for Chroma. PSD follows the layered export path to obtain a merged image as well as layer channels. |
 | Export / Quick Export | [`ExportDialog`](../../Sources/ChromaUI/Dialogs/AppDialogs.swift) and [`DocumentActions.quickExport`](../../Sources/ChromaUI/App/DocumentActions.swift) take snapshots at different boundaries. The dialog captures `session.document` inside `afterPendingToolEdits`. Quick Export ends pending edits and captures `committedDocument`. [`DocumentActions.exportDocument`](../../Sources/ChromaUI/App/DocumentActions.swift) routes CMYK to `DocumentIO.exportInks`, native export to `DocumentIO.exportNative`, and other formats through `Compositor.exportSource`. Export produces a copy without marking a history entry saved. |
 | Artboards to Files | [`ArtboardExport`](../../Sources/ChromaUI/App/ArtboardExport.swift) writes each visible board intersecting the canvas as an independent PNG or JPEG. It shares the slice naming and replacement prompt. `Compositor.exportArtboard` composites only the board into its region, keeping document coordinates for effects and adjustments. |
@@ -104,14 +104,17 @@ samples on Paste. Transfers between modes follow Place's profile conversion and 
 [PhotoMetadataIO](../../Sources/ChromaIO/PhotoMetadataIO.swift) reads EXIF, IPTC, TIFF, GPS and XMP through
 the raster decoder's ImageIO source. Direct 16-bit PNG and TIFF imports open a metadata-only source.
 The document carries a copy-on-write UTF-8 XMP packet of at most 256 KiB. Malformed and oversized packets
-are optional data and can be discarded. The packet excludes orientation, sample dimensions and layout,
+are omitted on import. The packet excludes orientation, sample dimensions and layout,
 resolution, color-profile tags, thumbnails and opaque maker notes. The pixel and ICC paths supply the
 output orientation, size, resolution and color description.
 
 Saving a Chroma or PSD document keeps the packet, including location. Chroma stores it in the optional
 `photoMetadata` manifest field, which changes neither the version nor the features: a reader without the
 field opens the document and leaves the packet behind. PSD and PSB use image resource 1060 (XMP). Standalone EXIF and IPTC PSD
-resources have separate binary layouts and are outside this mapping.
+resources have separate binary layouts and are outside this mapping. When the document retains XMP, the
+reader treats standalone EXIF, IPTC and copyright resources as copies, regardless of resource order. Without
+a retained packet, descriptive data there requires Save As. Oversized or unimportable PSD XMP requires
+Save As unless the packet fits the limit and its XML contains only document, instance or version IDs.
 
 Export offers All, Copyright and contact only, or None. GPS and structured location fields require an
 explicit opt-in for each Export dialog. Quick Export, slices and artboards use the remembered metadata
@@ -343,7 +346,12 @@ The same rule applies when only part of a layer style can be read, including add
 of an effect or a pattern that cannot be resolved.
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
 number, version, name source, transform pivot and change time. A color label, knockout, the clipped or interior blending
-options and Transparency Shapes Layer allow one at their default values. Layer links, layer comps and populated or unreadable document notes (`Anno`) require Save As.
+options and Transparency Shapes Layer allow one at their default values.
+[`PSDResourceLoss`](../../Sources/ChromaIO/PSDResourceLoss.swift) classifies skipped image resources and global blocks.
+Layer links, layer comps, notes, animation and clipping path assignments require Save As. Empty lists, inactive
+timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
+at import because layer order, canvas positions and path names can change before the writer runs.
+[`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses a legacy RGB working space.
 [`PSDWriter.makeResources`](../../Sources/ChromaIO/PSDWriter.swift) writes 1039 when profile embedding is enabled,
 except for an assumed ICC on the exact 16-bit path or one that is both assumed and flagged untagged.
@@ -442,8 +450,10 @@ and light resources, first terminated layer name and final unpadded mask. Layer 
 flags are optional. An ambiguous leading continuation on a full foreign mask requires Save As.
 Document paths retain their own initial fill.
 
-[`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) skips invalid optional path, guide, slice and sampler
-payloads inside valid resource boundaries. Invalid resource framing can prevent opening the file.
+When a Work Path, saved path, guide list, slice or sampler payload is unreadable,
+[`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) keeps the file open and requires Save As.
+Duplicate saved path IDs, conflicting guide lists and sampler lists over the document limit also require
+Save As. Invalid resource framing can prevent opening the file.
 
 Managed Grayscale PSD artboard, solid-fill, gradient-fill and layer-style RGB descriptors use sRGB. The reader encodes them into gray
 device codes, and the writer converts stored colors to sRGB for these descriptors. Raster planes carry gray

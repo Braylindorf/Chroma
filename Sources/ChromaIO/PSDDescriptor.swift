@@ -2,7 +2,7 @@ import Foundation
 
 /// PSD descriptor values used by adjustment layers, fills, and layer effects.
 struct PSDDescriptor {
-    indirect enum Value {
+    indirect enum Value: Sendable {
         case number(Double)
         case double(Double)
         case unit(String, Double)

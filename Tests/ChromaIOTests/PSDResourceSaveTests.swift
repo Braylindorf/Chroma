@@ -152,19 +152,270 @@ import Testing
         #expect(try !read(resource(1054, Data())).canSaveInPlace)
     }
 
+    @Test func inactiveTimelineAndTracks() throws {
+        let duration = PSDDescriptor(type: "null", entries: [("numerator", .number(6000)), ("denominator", .number(600))])
+        let inactive: [(String, PSDDescriptor.Value)] = [
+            ("Vrsn", .number(1)), ("frameRate", .number(30)), ("duration", .object(duration)),
+            ("globalTrackList", .list([])), ("hasMotion", .boolean(false))
+        ]
+        func timeline(_ fields: [(String, PSDDescriptor.Value)]) -> Data {
+            resource(1075, PSDDescriptor(type: "null", entries: fields).versionedBytes())
+        }
+        #expect(try read(timeline([]) + timeline(inactive)).canSaveInPlace)
+        let track = PSDDescriptor.Value.object(PSDDescriptor(type: "animationTrack", entries: []))
+        let audio = PSDDescriptor(type: "null", entries: [("audioClipGroupList", .list([track]))])
+        let changes: [(String, PSDDescriptor.Value)] = [
+            ("enab", .boolean(true)), ("hasMotion", .boolean(true)), ("globalTrackList", .list([track])),
+            ("audioClipGroupList", .object(audio)), ("globalTrackList", .number(0)), ("other", .text("track"))
+        ]
+        for change in changes {
+            let fields = inactive.filter { $0.0 != change.0 } + [change]
+            #expect(try !read(timeline(fields) + timeline(inactive)).canSaveInPlace, "\(change.0)")
+        }
+        #expect(try !read(resource(1075, words(16))).canSaveInPlace)
+    }
+
+    @Test func plugInSettingsAndAnimation() throws {
+        func frames(_ ids: [Double], light: Double? = nil, delay: Double = 1000, loops: Double = 0) -> Data {
+            let frames = ids.map { id in
+                var fields: [(String, PSDDescriptor.Value)] = [("FrID", .number(id))]
+                if let light { fields += [("FrDl", .number(delay)), ("FrGA", .double(light)), ("FrGL", .double(40))] }
+                return PSDDescriptor.Value.object(.init(type: "null", entries: fields))
+            }
+            let state = PSDDescriptor(type: "null", entries: [
+                ("FsID", .number(0)), ("AFrm", .number(0)), ("FsFr", .list(ids.map { .number($0) })), ("LCnt", .number(loops))
+            ])
+            var desc = PSDDescriptor(type: "null", entries: [
+                ("AFSt", .number(0)), ("FrIn", .list(frames)), ("FSts", .list([.object(state)]))
+            ]).versionedBytes()
+            while !desc.count.isMultiple(of: 4) { desc.append(0) }
+            let chunk = Data("8BIMAnDs".utf8) + words(UInt32(desc.count)) + desc + Data("8BIMRoll".utf8) + words(8, 0, 0)
+            return Data("maniIRFR".utf8) + words(UInt32(chunk.count)) + chunk
+        }
+        let output = PSDDescriptor(type: "null", entries: [("Version", .number(0))])
+        let settings = resource(4000, Data("mset".utf8) + output.versionedBytes())
+            + resource(4002, Data("ms4w".utf8) + words(2))
+        let target = PSDDescriptor(type: "TargetSettings", entries: []).versionedBytes()
+        let options = Data("mopt".utf8) + words(3, 1) + Data(count: 1138) + words(UInt32(target.count)) + target
+        #expect(try read(resource(4000, options)).canSaveInPlace)
+        #expect(try !read(resource(4000, options.dropLast())).canSaveInPlace)
+        for count: UInt32 in [0, 2, 7] {
+            var body = Data("mopt".utf8) + words(3, count)
+            for _ in 0..<count { body.append(options.dropFirst(12)) }
+            #expect(try read(resource(4000, body)).canSaveInPlace)
+            #expect(try !read(resource(4000, body.dropLast())).canSaveInPlace)
+            #expect(try !read(resource(4000, body + Data([0]))).canSaveInPlace)
+        }
+        let web = Data("ms4w".utf8) + words(.max)
+        #expect(try read(resource(4000, web)).canSaveInPlace)
+        #expect(try !read(resource(4000, web.dropLast())).canSaveInPlace)
+        let info = Data("mfri".utf8) + words(2, 16, 1, 0, 1, 0)
+        #expect(try read(settings + resource(4003, frames([9])) + resource(4004, info)).canSaveInPlace)
+        let lighting = resource(1037, words(90)) + resource(1049, words(40))
+        #expect(try read(resource(4000, frames([9], light: 90)) + lighting).canSaveInPlace)
+        #expect(try !read(lighting + resource(4000, frames([9], light: 30))).canSaveInPlace)
+        for (delay, loops) in [(0.0, 1.0), (500, 3), (1000, 7), (-1, 0), (500, -1)] {
+            let still = frames([9], light: 90, delay: delay, loops: loops)
+            #expect(try read(lighting + resource(4000, still)).canSaveInPlace == (delay >= 0 && loops >= 0))
+        }
+        for block in [frames([9, 15]), frames([9]).dropLast(), Data("mfri".utf8) + words(2, 16, 2, 0, 1, 0),
+                      Data("mset".utf8), Data("mopt".utf8), Data("other".utf8), Data()] {
+            #expect(try !read(resource(4999, block) + settings).canSaveInPlace)
+        }
+    }
+
+    @Test func clippingPathIsSeparateFromActivePath() throws {
+        let points = [CGPoint.zero, CGPoint(x: 3, y: 0), CGPoint(x: 3, y: 1), CGPoint(x: 0, y: 1)]
+        let path = VectorPath(name: "Cut", subpaths: [Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)])
+        let saved = resource(2000, try PSDPathResources.write(path, size: .init(width: 4, height: 4)), name: path.name)
+        #expect(try read(saved).canSaveInPlace)
+        let assignment = Data([3, 67, 117, 116, 0, 0, 0, 0, 0, 8])
+        let input = try read(saved + resource(2999, assignment))
+        #expect(!input.canSaveInPlace)
+        #expect(input.document.paths.first?.name == "Cut")
+        #expect(input.document.activePathID == nil)
+        #expect(try !read(resource(2999, Data([3, 67]))).canSaveInPlace)
+        #expect(try read(resource(2999, Data([0]))).canSaveInPlace)
+    }
+
+    @Test func unrepresentedDocumentData() throws {
+        let empty = PSDDescriptor(type: "null", entries: []).versionedBytes()
+        let iptc = Data([0x1c, 2, 0, 0, 2, 0, 2])
+        #expect(try read(resource(1028, iptc) + resource(1036, Data([1])) + resource(1069, words(1))).canSaveInPlace)
+        for block in [resource(1028, iptc + Data([0x1c, 2, 5, 0, 1, 65])), resource(1034, Data([1])),
+                      resource(1035, Data("example.org".utf8)), resource(1058, Data([1])), resource(1080, words(16)),
+                      resource(7000, Data([1])), resource(3999, words(42))] {
+            #expect(try !read(block).canSaveInPlace)
+        }
+        func global(_ key: String, _ body: Data) throws -> Bool {
+            var section = words(0, 0)
+            try PSDStructure.appendTaggedBlock(key, body, to: &section, alignment: 4)
+            return try read(Data(), in: file(section: section)).canSaveInPlace
+        }
+        #expect(try global("cinf", empty))
+        let idle = PSDDescriptor(type: "timelapseData", entries: [
+            ("timelapseRecordingState", .number(0)), ("timelapseSegments", .list([]))
+        ])
+        #expect(try global("TlpD", idle.versionedBytes()))
+        let recording = PSDDescriptor(type: idle.type, entries: [("timelapseSegments", .list([.number(1)]))])
+        #expect(try !global("TlpD", recording.versionedBytes()))
+        #expect(try !global("zzzz", words(42)))
+    }
+
+    @Test func matchingGuideLists() throws {
+        let guide = resource(1032, words(1, 576, 576, 1, 32) + Data([0]))
+        let colored = resource(1092, words(2, 576, 576, 1, 32) + Data([0, 0, 74, 255, 255]))
+        #expect(try read(colored + guide).canSaveInPlace)
+        #expect(try !read(colored).canSaveInPlace)
+    }
+
+    @Test func protectedInEveryLayeredMode() throws {
+        for (mode, channels, depths) in [(3, 3, [8, 16, 32]), (1, 1, [8, 16, 32]), (9, 3, [8, 16]), (4, 4, [8, 16])] {
+            for depth in depths {
+                var bytes = Data("8BPS".utf8)
+                bytes.appendBE(UInt16(1))
+                bytes.append(Data(count: 6))
+                bytes.appendBE(UInt16(channels))
+                bytes.append(words(4, 4, UInt32(depth << 16 | mode), 0, 0, 0))
+                bytes.append(Data(count: 2 + 16 * channels * (depth / 8)))
+                #expect(try read(resource(1026, words(0)), in: bytes).canSaveInPlace)
+                #expect(try !read(resource(4000, Data("data".utf8)), in: bytes).canSaveInPlace)
+            }
+        }
+    }
+
+    @Test func metadataCopiesDependOnRetainedXMP() throws {
+        let packet = Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/">
+            <tiff:Make>Camera</tiff:Make></rdf:Description></rdf:RDF></x:xmpmeta>
+            """.utf8)
+        let xmp = resource(1060, packet)
+        // A big-endian TIFF with a single camera make field.
+        let exif = Data([77, 77, 0, 42]) + words(8) + Data([0, 1, 1, 15, 0, 2]) + words(7, 26, 0) + Data("Camera\0".utf8)
+        for copy in [resource(1028, Data([0x1c, 2, 5, 0, 1, 65])), resource(1034, Data([1])),
+                     resource(1035, Data("example.org".utf8)), resource(1058, exif), resource(1059, exif)] {
+            #expect(try !read(copy).canSaveInPlace)
+            for pair in [copy + xmp, xmp + copy] {
+                let input = try read(pair)
+                #expect(input.canSaveInPlace)
+                #expect(input.document.photoMetadata?.xmpPacket.range(of: Data("Camera".utf8)) != nil)
+            }
+        }
+        for bad in [Data("invalid".utf8), packet + Data(count: PhotoMetadata.maximumByteCount)] {
+            let broken = resource(1060, bad)
+            #expect(try !read(broken).canSaveInPlace)
+            for pair in [broken + xmp, xmp + broken] {
+                let input = try read(pair)
+                #expect(!input.canSaveInPlace)
+                #expect(input.document.photoMetadata != nil)
+            }
+        }
+    }
+
+    @Test func unreadableResourcesProtectOriginal() throws {
+        for id: UInt16 in [1025, 1032, 1038, 1073, 2000] {
+            #expect(try !read(resource(id, words(1))).canSaveInPlace, "truncated \(id)")
+        }
+        #expect(try !read(resource(1032, words(1, 576, 576, 1, 32) + Data([2]))).canSaveInPlace)
+        let first = resource(2000, Data(), name: "First")
+        let second = resource(2000, Data(), name: "Second")
+        #expect(try read(first).canSaveInPlace)
+        let duplicate = try read(first + second)
+        #expect(!duplicate.canSaveInPlace)
+        #expect(duplicate.document.paths.map(\.name) == ["First"])
+        let work = resource(1025, Data())
+        let broken = resource(1025, words(1))
+        for pair in [work + broken, broken + work] {
+            let input = try read(pair)
+            #expect(!input.canSaveInPlace)
+            #expect(input.document.workPath != nil)
+        }
+    }
+
+    @Test func legacyXMPIdentifiers() throws {
+        func packet(_ content: String, attributes: String = "") -> Data {
+            Data("""
+                <x:xapmeta xmlns:x='adobe:ns:meta/' x:xaptk='2.8'>
+                <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+                <rdf:Description about='uuid:1' xmlns:mm='http://ns.adobe.com/xap/1.0/mm/' \(attributes)>
+                \(content)</rdf:Description></rdf:RDF></x:xapmeta>
+                """.utf8)
+        }
+        let id = "<mm:DocumentID>doc:1</mm:DocumentID>"
+        for data in [packet(id), packet(id + "<mm:InstanceID>2</mm:InstanceID>", attributes: "mm:VersionID='3'")] {
+            let input = try read(resource(1060, data))
+            #expect(input.document.photoMetadata == nil)
+            #expect(input.canSaveInPlace)
+        }
+        for data in [packet(id + "<mm:History>edit</mm:History>"), packet(id, attributes: "mm:Other='a'"),
+                     packet("<other:DocumentID xmlns:other='urn:other'>title</other:DocumentID>"),
+                     packet(id).dropLast(), packet(id) + Data(repeating: 32, count: PhotoMetadata.maximumByteCount)] {
+            #expect(try !read(resource(1060, data)).canSaveInPlace)
+        }
+    }
+
+    @Test func importedResourceLimits() throws {
+        func guide(_ x: UInt32) -> Data { resource(1032, words(1, 576, 576, 1, x * 32) + Data([0])) }
+        #expect(try read(guide(1) + guide(1)).canSaveInPlace)
+        let conflict = try read(guide(1) + guide(2))
+        #expect(!conflict.canSaveInPlace)
+        #expect(conflict.document.guides.map(\.position) == [2])
+        let damaged = try read(resource(2000, Data(count: 25)) + guide(2))
+        #expect(!damaged.canSaveInPlace)
+        #expect(damaged.document.paths.isEmpty && damaged.document.guides.count == 1)
+        for id: UInt16 in [1038, 1073] {
+            for count in [ColorSampler.limit, ColorSampler.limit + 1] {
+                var points = words(1, UInt32(count))
+                for i in 0..<count { points.append(words(8, UInt32(i)) + Data(count: 2)) }
+                let input = try read(resource(id, points))
+                #expect(input.canSaveInPlace == (count == ColorSampler.limit))
+                #expect(input.document.colorSamplers.count == ColorSampler.limit)
+            }
+        }
+    }
+
+    @Test func standardResourceDefaults() throws {
+        let empty = PSDDescriptor(type: "null", entries: []).versionedBytes()
+        let populated = PSDDescriptor(type: "null", entries: [("amount", .number(2))]).versionedBytes()
+        for id: UInt16 in [1000, 1001, 1002, 1003, 1009, 1019, 1020, 1021, 1022, 1023, 1027, 1029,
+                           1030, 1052, 1086, 1087, 7002, 7003, 7004, 7005, 7006] {
+            #expect(try read(resource(id, words(1))).canSaveInPlace, "setting \(id)")
+        }
+        for (id, blank, content): (UInt16, Data, Data) in [
+            (1008, Data([0]), Data([1, 65])), (1040, Data([0]), Data([1])),
+            (1051, words(0), words(1) + Data([0, 65])), (1070, empty, populated), (1074, empty, populated)
+        ] {
+            #expect(try read(resource(id, blank)).canSaveInPlace, "empty \(id)")
+            #expect(try !read(resource(id, content)).canSaveInPlace)
+            #expect(try !read(resource(id, Data())).canSaveInPlace)
+        }
+        for id: UInt16 in [1018, 1079, 1081, 7000, 7001, 8000] {
+            #expect(try !read(resource(id, words(1))).canSaveInPlace)
+        }
+        for (key, blank, content) in [("anFX", empty, populated), ("PxSc", empty, populated),
+                                      ("PxSD", words(0, 0), words(0, 4, 42)), ("sn2P", words(0), words(1))] {
+            for body in [blank, content] {
+                var section = words(0, 0)
+                try PSDStructure.appendTaggedBlock(key, body, to: &section, alignment: 4)
+                #expect(try read(Data(), in: file(section: section)).canSaveInPlace == (body == blank))
+            }
+        }
+    }
+
     private func words(_ fields: UInt32...) -> Data {
         var data = Data()
         for field in fields { data.appendBE(field) }
         return data
     }
 
-    private func file(resources: Data = Data(), section: Data = Data(), large: Bool = false) throws -> Data {
+    private func file(section: Data = Data(), large: Bool = false) throws -> Data {
         var bytes = Data("8BPS".utf8)
         bytes.appendBE(UInt16(large ? 2 : 1))
         bytes.append(Data(count: 6))
         bytes.appendBE(UInt16(3))
         bytes.append(words(4, 4, 0x00080003, 0))
-        try bytes.appendSized(resources)
+        bytes.appendBE(UInt32(0))
         if large { bytes.appendBE(UInt32(0)) }
         try bytes.appendSized(section)
         bytes.append(Data(count: 2 + 4 * 4 * 3))

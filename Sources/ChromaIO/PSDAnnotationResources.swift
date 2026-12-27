@@ -8,7 +8,7 @@ enum PSDAnnotationResources {
     static let legacySamplersID = 1038
     static let samplersID = 1073
 
-    static func readSamplers(_ body: inout ByteReader, legacy: Bool, canvas: CGRect) throws -> [ColorSampler] {
+    static func readSamplers(_ body: inout ByteReader, legacy: Bool, canvas: CGRect, onLoss: () -> Void) throws -> [ColorSampler] {
         let version = try body.u32()
         let count = try body.u32()
         let depth: Bool
@@ -23,6 +23,7 @@ enum PSDAnnotationResources {
         let stride = (version == 3 ? 14 : 10) + (depth ? 2 : 0)
         guard body.remaining == count * stride else { throw IOError.corrupt("invalid PSD color sampler length") }
 
+        if count > ColorSampler.limit { onLoss() }
         var samplers: [ColorSampler] = []
         for _ in 0..<count {
             let recordVersion = version == 3 ? try body.u32() : version

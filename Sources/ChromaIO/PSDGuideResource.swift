@@ -6,7 +6,7 @@ enum PSDGuideResource {
     static let id = 1032
     private static let recordBytes = 5
 
-    static func read(_ body: inout ByteReader) throws -> [Guide] {
+    static func read(_ body: inout ByteReader, onLoss: () -> Void) throws -> [Guide] {
         guard try body.u32() == 1 else { throw IOError.corrupt("unsupported PSD guides version") }
         try body.skip(8) // Grid cycles.
         let count = try body.u32()
@@ -20,7 +20,7 @@ enum PSDGuideResource {
             switch try body.u8() {
             case 0: guides.append(Guide(orientation: .vertical, position: position))
             case 1: guides.append(Guide(orientation: .horizontal, position: position))
-            default: break
+            default: onLoss()
             }
         }
         return guides

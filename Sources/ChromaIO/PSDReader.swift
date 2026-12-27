@@ -92,6 +92,8 @@ enum PSDReader {
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
+            var loss = PSDResourceLoss()
+            var hasGuideList = false
             // The writer leads with resolution, light angle and altitude, in that order.
             let prefix = [(1005, 16), (1037, 4), (1049, 4)]
             var position = 0
@@ -134,18 +136,31 @@ enum PSDReader {
                     if value.isValid { pixelAspectRatio = value }
                 case 0x040F:
                     profileData = Data(try body.bytes(count))
-                case PhotoMetadataIO.psdXMPResource where signature == "8BIM" && count <= PhotoMetadata.maximumByteCount:
-                    photoMetadata = PhotoMetadataIO.read(packet: body.data[body.offset..<body.end]) ?? photoMetadata
+                case PhotoMetadataIO.psdXMPResource where signature == "8BIM":
+                    let bytes = body.data[body.offset..<body.end]
+                    if let packet = PhotoMetadataIO.read(packet: bytes) {
+                        photoMetadata = packet
+                    } else if !PSDResourceLoss.onlyXMPIdentifiers(bytes) { skippedResource = true }
                 case 1041 where count >= 1:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
-                    guides = (try? PSDGuideResource.read(&body)) ?? guides
+                    if let list = try? PSDGuideResource.read(&body, onLoss: { skippedResource = true }) {
+                        // Each import assigns fresh guide IDs. Compare the records in file order.
+                        if hasGuideList, !guides.elementsEqual(list, by: {
+                            $0.orientation == $1.orientation && $0.position == $1.position
+                        }) { skippedResource = true }
+                        guides = list
+                        hasGuideList = true
+                    } else { skippedResource = true }
                 case PSDPathResources.workPathID where signature == "8BIM":
-                    workPath = (try? PSDPathResources.read(&body, name: "Work Path", size: size)) ?? workPath
+                    do { workPath = try PSDPathResources.read(&body, name: "Work Path", size: size) }
+                    catch { skippedResource = true }
                 case PSDPathResources.savedPathIDs where signature == "8BIM":
-                    guard savedPathIDs.insert(id).inserted else { break }
+                    guard savedPathIDs.insert(id).inserted else { skippedResource = true; break }
                     let decoded = PSDPathResources.readName(name.data[name.offset..<name.end])
-                    savedPaths.append(try? PSDPathResources.read(&body, name: decoded, size: size))
+                    let path = try? PSDPathResources.read(&body, name: decoded, size: size)
+                    if path == nil { skippedResource = true }
+                    savedPaths.append(path)
                 case PSDPathResources.selectionID where signature == "8BIM":
                     pathSelection = (try? PSDPathResources.Selection.read(&body)) ?? pathSelection
                 case PSDAnnotationResources.slicesID where signature == "8BIM":
@@ -153,14 +168,19 @@ enum PSDReader {
                         let group = try PSDAnnotationResources.readSlices(&body) { skippedResource = true }
                         slices.append(contentsOf: group)
                     } catch { skippedResource = true }
-                case PSDAnnotationResources.samplersID where signature == "8BIM":
-                    samplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: false, canvas: IntRect(size: size).cgRect)) ?? samplers
-                case PSDAnnotationResources.legacySamplersID where signature == "8BIM":
-                    legacySamplers = (try? PSDAnnotationResources.readSamplers(&body, legacy: true, canvas: IntRect(size: size).cgRect)) ?? legacySamplers
+                case PSDAnnotationResources.samplersID where signature == "8BIM",
+                     PSDAnnotationResources.legacySamplersID where signature == "8BIM":
+                    let legacy = id == PSDAnnotationResources.legacySamplersID
+                    if let points = try? PSDAnnotationResources.readSamplers(&body, legacy: legacy,
+                            canvas: IntRect(size: size).cgRect, onLoss: { skippedResource = true }) {
+                        if legacy { legacySamplers = points }
+                        else { samplers = points }
+                    } else { skippedResource = true }
                 default:
-                    if PSDResourceLoss.image(id, body: body) { skippedResource = true }
+                    if loss.image(id, body: body) { skippedResource = true }
                 }
             }
+            if loss.conflicts(guides: guides, light: globalLight, keepsXMP: photoMetadata != nil) { skippedResource = true }
         }
     }
 
