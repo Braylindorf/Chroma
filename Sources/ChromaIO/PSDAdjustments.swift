@@ -38,7 +38,13 @@ enum PSDAdjustments {
         case "levl":
             guard try data.u16() == 2 else { return nil }
             let records = try (0..<4).map { _ in try level(&data) }
-            for _ in 4..<29 where try !level(&data).isIdentity { return nil }
+            for _ in 4..<27 where try !level(&data).isIdentity { return nil }
+            // Sets 28 and 29 are reserved. Their values do not have to be valid channels.
+            var reserved = try data.section(20)
+            // The short Lab layout with two identity placeholders is also used for RGB
+            // edits in Chroma files. Recover those values without allowing replacement.
+            let legacyLab = context.mode == .lab && data.remaining == 0
+                && (try? level(&reserved)) == LevelsChannel() && (try? level(&reserved)) == LevelsChannel()
             if data.remaining >= 8 {
                 guard try data.tag() == "Lvls", try data.u16() == 3 else { return nil }
                 let count = try data.u16()
@@ -46,7 +52,9 @@ enum PSDAdjustments {
                 for _ in 29..<count where try !level(&data).isIdentity { return nil }
             }
             guard try readPadding(&data),
-                  let channels = modelChannels(records, mode: context.mode, identity: LevelsChannel()) else { return nil }
+                  let channels = modelChannels(records, mode: legacyLab ? .rgb : context.mode,
+                                               identity: LevelsChannel()) else { return nil }
+            if legacyLab && records.contains(where: { !$0.isIdentity }) { onLoss() }
             var p = LevelsParams()
             (p.rgb, p.red, p.green, p.blue) = (channels[0], channels[1], channels[2], channels[3])
             adjustment = .levels(p)
@@ -234,7 +242,7 @@ enum PSDAdjustments {
             key = "levl"
             body.appendBE(UInt16(2))
             guard let channels = fileChannels([p.rgb, p.red, p.green, p.blue], mode: mode, identity: LevelsChannel()) else { return [] }
-            for c in channels + Array(repeating: LevelsChannel(), count: 25) {
+            for c in channels + Array(repeating: LevelsChannel(), count: 23) {
                 guard (0.01...9.99).contains(c.gamma) else { return [] }
                 for v in [c.inputBlack, c.inputWhite, c.outputBlack, c.outputWhite] {
                     guard (0...1).contains(v) else { return [] }
@@ -242,6 +250,7 @@ enum PSDAdjustments {
                 }
                 body.appendBE(UInt16(clamp(integer(c.gamma * 100), 1, 999)))
             }
+            body.append(Data(count: 20)) // Reserved sets 28 and 29.
         case .curves(let p):
             key = "curv"
             body.append(0)

@@ -315,7 +315,11 @@ Save As because the editable filter writes device RGB and cannot preserve the or
 Levels and Curves map the Gray record to one shared transfer and write it in channel one. A lone master is
 also readable. Conflicting Gray transfers, edited Lab channels and extra nonidentity channels require
 Save As. The RGB adjustment model cannot apply them faithfully. The writer and save warning both
-check the destination color mode. Version 1 Curves uses a 32-bit bitmap and four-byte payload
+check the destination color mode. Levels writes zeros for reserved sets 28 and 29 and skips them
+on import. A 292-byte Lab Levels block with identity placeholders in both reserved sets can carry
+Chroma RGB edits. Import retains those values and protects the source with Save As.
+
+Version 1 Curves uses a 32-bit bitmap and four-byte payload
 alignment. An empty bitmap represents identity, with or without an empty indexed copy. The short
 16-bit mask is accepted only with all four complete RGB point lists. A shared curve in this layout
 can save in place in Gray when all three individual curves are identity.

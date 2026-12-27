@@ -177,7 +177,8 @@ import Testing
         let edit = Data([0, 0, 0, 255, 0, 0, 0, 120, 0, 100])
         func levels(_ channels: [Data]) -> Data {
             var body = Data([0, 2])
-            for i in 0..<29 { body.append(i < channels.count ? channels[i] : neutral) }
+            for i in 0..<27 { body.append(i < channels.count ? channels[i] : neutral) }
+            body.append(Data(count: 20))
             return body
         }
         let gray = levels([neutral, edit])
@@ -204,6 +205,48 @@ import Testing
         }
         #expect(throws: IOError.self) { try open("levl", gray, mode: 4) }
         try checkLoss(.levels(p), modes: [.grayscale, .lab])
+    }
+
+    @Test func levelsReservedSets() throws {
+        let neutral = Data([0, 0, 0, 255, 0, 0, 0, 255, 0, 100])
+        var prefix = Data([0, 2, 0, 8, 0, 241, 0, 0, 0, 255, 0, 125])
+        for _ in 1..<27 { prefix.append(neutral) }
+        let extra = Data("Lvls".utf8) + Data([0, 3, 0, 30]) + neutral
+        var p = LevelsParams()
+        p.rgb.inputBlack = 8.0 / 255
+        p.rgb.inputWhite = 241.0 / 255
+        p.rgb.gamma = 1.25
+        for reserved in [Data(count: 20), neutral + neutral, Data(repeating: 255, count: 20)] {
+            for tail in [Data(), extra] {
+                let input = try open("levl", prefix + reserved + tail)
+                #expect(input.adjustment == .levels(p))
+                #expect(input.canSave)
+            }
+        }
+        #expect(try !open("levl", prefix + Data(count: 19)).canSave)
+        #expect(try !open("levl", prefix.dropLast(10) + Data(count: 30)).canSave)
+        try checkWrite(.levels(p), "levl", prefix + Data(count: 20))
+    }
+
+    @Test func legacyLabLevels() throws {
+        let neutral = Data([0, 0, 0, 255, 0, 0, 0, 255, 0, 100])
+        let edit = Data([0, 0, 0, 255, 0, 0, 0, 120, 0, 140])
+        var legacy = Data([0, 2]) + edit + neutral + edit + neutral
+        for _ in 4..<29 { legacy.append(neutral) }
+        var p = LevelsParams()
+        p.rgb.gamma = 1.4
+        p.rgb.outputWhite = 120.0 / 255
+        p.green = p.rgb
+        for depth: UInt16 in [8, 16] {
+            let input = try open("levl", legacy, mode: 9, depth: depth)
+            #expect(input.adjustment == .levels(p))
+            #expect(!input.canSave)
+        }
+        try checkLoss(.levels(p), modes: [.lab])
+        let extended = legacy + Data("Lvls".utf8) + Data([0, 3, 0, 29])
+        let lab = try open("levl", extended, mode: 9)
+        #expect(lab.adjustment == nil)
+        #expect(!lab.canSave)
     }
 
     private func checkLoss(_ adjustment: Adjustment, modes: [ColorMode]) throws {
