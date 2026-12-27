@@ -202,8 +202,35 @@ that is the whole backdrop, so nothing jumps for such children as Fill reaches 1
 
 A layer whose effects draw something, `LayerStyle.drawsEffects`, fades its content by Fill in the style shader and blends the
 finished layer once. An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its
-pattern. Rendering and `Layer.fillIsNotOpacity` both ask that property. CMYK documents multiply
+pattern. Rendering, `Layer.fillIsNotOpacity` and `Layer.activeKnockout` all ask that property. CMYK documents multiply
 Fill into Opacity in every blend mode.
+
+### Knockout
+
+`Layer.knockout` lets a layer cut through what lies below it. There is no control for it. It arrives in PSD files. Within the
+layer's shape, its coverage times mask and opacity, the stack below is replaced by a deeper backdrop, and the layer's
+color blends with that backdrop using its Fill. At 0% Fill only the deeper backdrop shows.
+
+- `shallow` shows what is below the nearest group, or acts like `deep` outside a group.
+- `deep` shows the Background, which is the bottom layer of the document when it holds pixels and its position is locked, or
+  transparency without one.
+- A group that isn't composited with its backdrop ends both, because its children never see past it. `Layer.passesThrough`
+  is that rule for `CompositePass`, `CPUComposite` and `inputOfAdjustment`: a Pass Through group without an artboard, effects
+  that draw something, a knockout of its own or a visible clipped layer above it, even one at 0% opacity or with no pixels.
+- A group can cut too, with its composited children as the shape. A Pass Through group that cuts composites like a Normal one.
+- Adjustments, artboards and layers whose effects draw something ignore it, `Layer.activeKnockout`. So do clipped layers,
+  including everything inside a clipped Pass Through group, which still passes through if it has a knockout. A clipping base cuts with the colors of its whole chain. CMYK
+  documents refuse a knockout.
+
+[`BlendMath.knockOut`](../../Sources/ChromaCore/Blending/BlendMath.swift) is the reference and `chroma_composite_knockout`
+the kernel. `CompositePass` keeps a copy of the backdrop under a Pass Through group only when a direct child cuts to it.
+The Background is drawn as its own texture only when a visible layer reaches it, `Layer.revealsBackground`. A composite of
+some layers, as for Merge Down, still exposes a Background that isn't among them, `RenderLayer.isOnlyExposed`. The cached layer
+signatures record which layer is exposed, so locking or unlocking the Background redraws the canvas and previews. They also
+record `GroupContent.showsOnlyItself` and `isMeasuredClipped`, which only an `inputOfAdjustment` document sets, so that
+`HistogramReader` tells two inputs apart.
+Merging layers with a knockout that reaches below them can change the picture, because the merged pixels can't cut into
+layers outside the merge.
 
 ### Gradient Fill layers
 
@@ -446,7 +473,7 @@ RGB-backed precise readback and export render in chunks, including the halo each
 | Consumer | Entry point and result |
 | --- | --- |
 | Navigator, histogram or panel preview | [`Compositor.panelPreview`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads a coarse overview on a background executor. For RGB-backed documents it returns working and presentation samples, with a histogram of the working samples. For native CMYK, all three results come from the linear Display P3 proof. |
-| Histogram of the image going into an adjustment | [`HistogramReader.read`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads the same coarse working samples as `panelPreview`, with its own caches, for a document that isn't on screen. `Document.inputOfAdjustment` in [`AdjustmentInput.swift`](../../Sources/ChromaCore/Adjustments/AdjustmentInput.swift) builds that document following the compositor's clipping and group rules. A change to those rules changes both. |
+| Histogram of the image going into an adjustment | [`HistogramReader.read`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads the same coarse working samples as `panelPreview`, with its own caches, for a document that isn't on screen. `Document.inputOfAdjustment` in [`AdjustmentInput.swift`](../../Sources/ChromaCore/Adjustments/AdjustmentInput.swift) builds that document following the compositor's clipping and group rules. A change to those rules changes both. The artboards around the adjustment crop it, and masks on the groups around it don't. |
 | Tool sampling a rectangle | [`Compositor.sample`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a full-resolution working `PixelBuffer` clipped to document bounds. For native CMYK it returns the display proof. Use [`Document.mergedInks`](../../Sources/ChromaCore/CMYK/CMYKCompositeSample.swift) for process values. |
 | Eyedropper and Color Samplers | [`Compositor.samplePrecise`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a clipped rectangle of associated samples. Exact 16-bit and Float32 RGB-backed documents composite into a Float32 target. Other documents read through `sample`. `meanCompositeColor` averages in Double before unassociating. |
 | Foreground analysis | [`Compositor.foregroundAnalysisImage`](../../Sources/ChromaRender/Compositor/Compositor+Preview.swift) composites a bounded region. Managed conversion writes half-float and CoreGraphics produces an 8-bit sRGB image for analysis. Use `samplePrecise` for RGB-backed numeric sampling. The CMYK path returns the aligned display-grid rectangle so the mask lands on the same pixels. |
@@ -614,7 +641,8 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | [ProfilePresentationTests.swift](../../Tests/ChromaRenderTests/ProfilePresentationTests.swift) | Renders the canvas shader offscreen and compares managed output or CoreGraphics-tagged samples to the Double evaluator on ramps and patches, accounting for half-float rounding. Run it on both display backends when changing the plan, alpha binding or profile gate. |
 | [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
-| [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping and masks. |
+| [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift), [AdjustmentInputTableTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTableTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping, knockouts, effects, artboards, Fill and masks. The table reads the compositor's side off its pictures and holds `CPUComposite` to it too. `histogramReaderTellsInputsApart` catches a cached histogram for a changed input. |
+| [TrimKnockoutTests.swift](../../Tests/ChromaDocumentTests/TrimKnockoutTests.swift) | Trim cropping away what the canvas shows, where `CPUComposite` and Metal disagree on which groups are isolated. Also after reopening the file. |
 | [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |
 | [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) | `metal4ViewportMatchesLegacyBytes` and `queueResidencyRetainsAnEvictedTextureThroughSubmission` check backend agreement and lifetime. |
 | [CMYKCanvasTests.swift](../../Tests/ChromaRenderTests/CMYKCanvasTests.swift) | `fallbackPopulatesLinearP3Cache` and `cancelledDisplayBatchCannotPublishUnwrittenTiles` guard transform fallback and cache admission. |

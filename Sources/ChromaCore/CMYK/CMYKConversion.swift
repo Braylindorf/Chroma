@@ -28,7 +28,7 @@ public extension Document {
         func convertLayer(_ layer: inout Layer) throws {
             try Task.checkCancellation()
             if format == .cmyk8 { layer.mask?.narrowTo8Bit() }
-            guard layer.style?.isEmpty != false else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
+            guard layer.style?.isEmpty != false, layer.knockout == .none else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
             if layer.children != nil, [.normal, .passThrough].contains(layer.blendMode) { return }
             guard layer.blendMode == .normal else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
             let oldInk = layer.inkRaster

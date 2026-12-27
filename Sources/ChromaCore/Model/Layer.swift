@@ -638,6 +638,9 @@ public struct GroupContent: Sendable {
     /// Composites to the pixels of the group alone, which still blend with what is below. Only a document made to be
     /// measured has it (`Document.inputOfAdjustment`); files don't store it.
     package var showsOnlyItself = false
+    /// Composites over the straight colors of the stack below, where knockouts do nothing, as a clipped layer does. It stays
+    /// out of the stack itself, which would give it the coverage of its base. Set for measuring only, like `showsOnlyItself`.
+    package var isMeasuredClipped = false
     public init(children: [Layer] = [], isExpanded: Bool = true) { self.children = children; self.isExpanded = isExpanded }
 }
 
@@ -656,6 +659,15 @@ public enum LayerContent: Sendable {
 
 public enum LayerKind: String, Sendable, Codable { case pixels, text, shape, group, adjustment, solidColor, gradientFill, patternFill }
 
+/// How far a layer cuts through what lies below it, before it is drawn with its Fill.
+public enum LayerKnockout: String, Codable, Sendable {
+    case none
+    /// To whatever is below the group that holds the layer. Outside a group it reaches as far as `deep`.
+    case shallow
+    /// To the Background layer, or to transparency without one. A group that isn't Pass Through stops it at the group's bottom.
+    case deep
+}
+
 public struct Layer: Identifiable, Sendable {
     public var id: LayerID
     public var name: String
@@ -666,6 +678,8 @@ public struct Layer: Identifiable, Sendable {
     /// Fill opacity 0…1 (content only).
     public var fillOpacity: Float
     public var blendMode: BlendMode
+    /// Has no effect on clipped layers, adjustments, artboards and layers with visible effects.
+    public var knockout = LayerKnockout.none
     public var locks: LayerLocks
     public var mask: LayerMask?
     /// A document-space path that clips this layer independently of its pixel mask.
@@ -704,6 +718,25 @@ public struct Layer: Identifiable, Sendable {
         moveFillIntoOpacity()
     }
 
+    /// The knockout the renderers apply. A clipped layer keeps it for when it is released.
+    package var activeKnockout: LayerKnockout {
+        knockout == .none || kind == .adjustment || artboard != nil || style?.drawsEffects == true ? .none : knockout
+    }
+
+    /// Whether the bottom layer of a document is its Background: pixels locked in position, as File ▸ New and imports make it.
+    package var isBackgroundLayer: Bool { kind == .pixels && locks.contains(.position) }
+
+    /// Whether a visible knockout reaches the Background below `layers`, a document's own layers.
+    package static func revealsBackground(_ layers: [Layer], nested: Bool = false) -> Bool {
+        layers.contains { layer in
+            guard layer.isVisible else { return false }
+            let knockout = layer.activeKnockout
+            if knockout == .deep || (knockout == .shallow && !nested) { return true }
+            guard layer.passesThrough(), layer.fillOpacity >= 1, let children = layer.children else { return false }
+            return revealsBackground(children, nested: true)
+        }
+    }
+
     public static func pixels(_ name: String, buffer: PixelBuffer? = nil, at origin: IntPoint = .zero,
                               format: PixelFormat = .rgba16f) -> Layer {
         Layer(name: name, content: .pixels(buffer.map { RasterContent(buffer: $0, at: origin, format: format) }
@@ -726,9 +759,15 @@ public struct Layer: Identifiable, Sendable {
         }
     }
     package var showsOnlyItself: Bool { if case .group(let group) = content { group.showsOnlyItself } else { false } }
-    /// Whether the content of a group is composited with what is below it, if the group has no clipped layers.
-    package var passesThrough: Bool {
-        blendMode == .passThrough && isGroup && artboard == nil && style?.drawsEffects != true
+    package var isMeasuredClipped: Bool { if case .group(let group) = content { group.isMeasuredClipped } else { false } }
+    /// Whether the content of a group is composited with what is below the group, and not apart from it. Both renderers and
+    /// `Document.inputOfAdjustment` decide by this. Fill below 100% lets only part of what is below in, but isolates nothing.
+    /// - Parameters:
+    ///   - hasClips: A visible layer is clipped to the group, however little of it shows.
+    ///   - ignoringKnockout: The group is in a clipping stack, where a knockout does nothing.
+    package func passesThrough(hasClips: Bool = false, ignoringKnockout: Bool = false) -> Bool {
+        blendMode == .passThrough && isGroup && artboard == nil && style?.drawsEffects != true && !hasClips
+            && (ignoringKnockout || activeKnockout == .none)
     }
     public var isGroup: Bool { if case .group = content { true } else { false } }
 

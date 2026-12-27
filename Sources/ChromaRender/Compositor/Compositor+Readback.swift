@@ -235,7 +235,7 @@ extension Compositor {
             let pass = try CompositePass(context: context, command: .legacy(command), cache: cache, styles: styles,
                                          exactOutput: exactOutput, float32Readback: float32Readback)
             defer { pass.finish() }
-            try pass.encode(plan, into: output, region: rect, outputMode: outputMode)
+            try pass.encode(plan, into: output, region: rect, background: plan.first { $0.isExposed }, outputMode: outputMode)
         }
         try encodeMipmaps(mipLevels, dirty: mipDirty, command: .legacy(command))
     }

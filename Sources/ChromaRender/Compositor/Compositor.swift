@@ -166,11 +166,11 @@ public final class Compositor: @unchecked Sendable {
     }
 
     /// Compare in stack order and replace only the signatures that changed.
-    private func updateStructure(_ document: Document) -> Bool {
+    private func updateStructure(_ document: Document, exposesBackground: Bool) -> Bool {
         var changed = false
         var index = 0
         LayerTreeStack.visit(document.layers) { layer in
-            let signature = LayerSignature(layer, light: document.globalLight).compositeStructure
+            let signature = LayerSignature(layer, light: document.globalLight, isExposed: index == 0 && exposesBackground).compositeStructure
             if index == previousStructure.count {
                 previousStructure.append(signature)
                 changed = true
@@ -196,8 +196,8 @@ public final class Compositor: @unchecked Sendable {
 
         if lastCommand?.failed == true { purgeCaches() }
         do {
-            let structureChanged = updateStructure(document)
             let plan = RenderLayer.plan(document)
+            let structureChanged = updateStructure(document, exposesBackground: plan.first?.isExposed == true)
             let alignmentChanged = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight,
                                                        scopeChanged: false)
             // Effects reach beyond their layer's pixels: a changed tile repaints its halo.
@@ -247,21 +247,30 @@ public final class Compositor: @unchecked Sendable {
 }
 
 struct RenderLayer {
-    let layer: Layer
+    var layer: Layer
     let children: [RenderLayer]
     /// An unselected ancestor keeps its children in their sibling scope without styling them.
-    let includesLayer: Bool
+    var includesLayer: Bool
 
     var transform: TransformPreview? = nil
     var transformedVectorMask: VectorMask?
     var vectorMaskWords = false
     var adjustmentRange: AdjustmentMath.Range = .bounded
+    /// Set on a document's Background layer when a knockout above exposes it.
+    var isExposed = false
+    /// Set on a Background that a subset leaves out, and that is composited only for the knockouts that expose it.
+    var isOnlyExposed = false
 
     /// Adjustments in the plan are resolved for the document's profile, so caches compare what they will draw.
     static func plan(_ document: Document, only: Set<LayerID>? = nil, transform: TransformPreview? = nil) -> [RenderLayer] {
-        plan(document.layers, profile: document.colorProfile, only: only, transform: transform,
-             adjustmentRange: .init(pixelFormat: document.pixelFormat),
-             vectorMaskWords: document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo)
+        var result = plan(document.layers, profile: document.colorProfile, only: only, transform: transform,
+                          adjustmentRange: .init(pixelFormat: document.pixelFormat),
+                          vectorMaskWords: document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo)
+        if let bottom = result.first, bottom.layer.isBackgroundLayer, Layer.revealsBackground(document.layers) {
+            result[0].isExposed = true
+            (result[0].includesLayer, result[0].isOnlyExposed) = (true, !bottom.includesLayer)
+        }
+        return result
     }
 
     static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
@@ -317,9 +326,13 @@ struct LayerSignature: Equatable {
     var opacity: Float
     var fillOpacity: Float
     var mode: BlendMode
+    var knockout: LayerKnockout
+    /// Whether this is the Background that a knockout exposes, which its position lock decides.
+    var isExposed: Bool
     var rasterOffset: IntPoint?
     /// Set in a document made to be measured, `Document.inputOfAdjustment`.
     var showsOnlyItself: Bool
+    var isMeasuredClipped: Bool
     var adjustment: Adjustment?
     var color: RGBA?
     var gradientFill: GradientFill?
@@ -344,7 +357,7 @@ struct LayerSignature: Equatable {
         return result
     }
 
-    init(_ layer: Layer, light: GlobalLight? = nil) {
+    init(_ layer: Layer, light: GlobalLight? = nil, isExposed: Bool = false) {
         id = layer.id
         kind = layer.kind
         childCount = layer.children?.count ?? 0
@@ -354,7 +367,10 @@ struct LayerSignature: Equatable {
         opacity = layer.opacity
         fillOpacity = layer.fillOpacity
         mode = layer.blendMode
+        knockout = layer.activeKnockout
+        self.isExposed = isExposed
         showsOnlyItself = layer.showsOnlyItself
+        isMeasuredClipped = layer.isMeasuredClipped
         rasterOffset = layer.raster?.offset
         if case .adjustment(let value) = layer.content { adjustment = value }
         if case .solidColor(let value) = layer.content { color = value }

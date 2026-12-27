@@ -197,7 +197,8 @@ use the default settings in their normal base version and byte layout. Layer eff
 The writer omits false values. Missing fields decode as false. A layer whose [Fill](rendering.md#fill) isn't plain opacity
 declares `content-fill`. In a file without that declaration, Fill on such a layer means opacity, so the reader multiplies it
 into the layer's Opacity and sets Fill to 100%, which draws the layer as the file's author saw it. CMYK documents multiply Fill
-into Opacity and never declare it. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+into Opacity and never declare it. A layer's optional
+`knockout`, `shallow` or `deep`, requires `knockout` and is omitted when there is none. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. A fill or layer effect with a nondefault
 gradient interpolation method or nonzero smoothness requires `gradient-interpolation`. Absent fields
 select component interpolation and zero smoothness. Pattern Fill layers require `pattern-fills`
@@ -391,13 +392,16 @@ or a non-Classic method requires a two-color, axis-aligned linear gradient witho
 live import. Other such shapes keep cached coverage and placement and require Save As.
 
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
-number, version, name source, transform pivot and change time. A color label, knockout, the clipped or interior blending
+number, version, name source, transform pivot and change time. A color label, the clipped or interior blending
 options and Transparency Shapes Layer allow one at their default values.
 [`PSDResourceLoss`](../../Sources/ChromaIO/PSDResourceLoss.swift) classifies skipped image resources and global blocks.
 Layer links, layer comps, notes, animation and clipping path assignments require Save As. Empty lists, inactive
 timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
 at import because layer order, canvas positions and path names can change before the writer runs.
 [`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
+The reader and writer keep a layer's [knockout](rendering.md#knockout) in `knko`. A shallow one inside a group allows an in-place save.
+One that reaches the Background, or that is combined with clipping, effects or an adjustment, requires Save As, because the
+written file doesn't mark the Background and Chroma ignores the knockout of such layers or simplifies it.
 The writer adds Version Info, image resource 1057, after the resolution and light resources that every Chroma PSD and PSB
 starts with. A layer record is taken for Chroma's own when the file starts with those and the record has no blending ranges and a
 terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity, so

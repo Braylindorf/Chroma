@@ -61,6 +61,16 @@ public enum BlendMath {
         return SIMD4(rgb, source.w + dst.w * (1 - source.w))
     }
 
+    /// Cuts through `dst` to `backdrop`, draws the source there with its Fill and mixes the result back by the source's coverage.
+    static func knockOut(src: SIMD4<Float>, dst: SIMD4<Float>, to backdrop: SIMD4<Float>, mode: BlendMode,
+                         opacity: Float, fill: Float, dissolveNoise: Float) -> SIMD4<Float> {
+        var coverage = clamp(src.w * opacity, 0, 1)
+        if mode == .dissolve { coverage = coverage >= 1 || dissolveNoise < coverage ? 1 : 0 }
+        guard coverage > 0 else { return dst }
+        let cut = composite(src: src / src.w, dst: backdrop, mode: mode == .dissolve ? .normal : mode, fill: fill)
+        return dst * (1 - coverage) + cut * coverage
+    }
+
     /// What a Pass Through group with Fill below 100% lets its content blend with.
     struct GroupBackdrop: Sendable {
         /// The premultiplied composite below the group.

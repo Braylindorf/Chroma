@@ -145,6 +145,7 @@ nonisolated enum SelectAndMaskWork {
         layer.isClippingMask = false
         layer.opacity = 1
         layer.fillOpacity = 1
+        layer.knockout = .none
         layer.blendMode = .normal
         layer.mask = nil
         layer.style = nil

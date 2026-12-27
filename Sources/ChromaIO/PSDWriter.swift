@@ -411,7 +411,7 @@ enum PSDWriter {
                     bounds = fillBounds()
                     solid = color
                     // The descriptor has no transparency. Fill holds it unless Fill changes the color there.
-                    if layer.blendMode.fillNeutral != nil, layer.style?.drawsEffects != true { layer.opacity *= color.a }
+                    if layer.blendMode.fillNeutral != nil || layer.activeKnockout != .none, layer.style?.drawsEffects != true { layer.opacity *= color.a }
                     else { fillOpacity *= color.a }
                 } else if case .gradientFill(let fill) = layer.content {
                     bounds = fillBounds()
@@ -490,6 +490,9 @@ enum PSDWriter {
         let fill = PSDStructure.alphaByte(fillOpacity ?? layer.fillOpacity)
         if fill != 255 {
             try PSDStructure.appendTaggedBlock("iOpa", Data([fill, 0, 0, 0]), to: &extra)
+        }
+        if let value = PSDStructure.knockouts[layer.knockout], value != 0 {
+            try PSDStructure.appendTaggedBlock("knko", Data([value, 0, 0, 0]), to: &extra)
         }
         if !layer.locks.isEmpty {
             var locks = Data()

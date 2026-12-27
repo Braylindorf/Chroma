@@ -57,7 +57,7 @@ public extension Document {
             guard value.alpha <= format.maximum, value.ink.max() <= format.maximum else { throw CMYKDocumentError.mixedStorage }
         }
         for layer in allLayers {
-            guard layer.artboard == nil, layer.style?.isEmpty != false,
+            guard layer.artboard == nil, layer.style?.isEmpty != false, layer.knockout == .none,
                   layer.opacity.isFinite, (0...1).contains(layer.opacity),
                   layer.fillOpacity.isFinite, (0...1).contains(layer.fillOpacity)
             else { throw CMYKDocumentError.unsupportedLayer(layer.name) }

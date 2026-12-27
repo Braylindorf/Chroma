@@ -35,6 +35,7 @@ enum NativeDocument {
     fileprivate static let textCapsScaleSpacingFeature = "text-caps-scale-spacing"
     /// Declares that Fill isn't opacity on the layers where `Layer.fillIsNotOpacity` holds.
     fileprivate static let contentFillFeature = "content-fill"
+    fileprivate static let knockoutFeature = "knockout"
 
     fileprivate static func requirePathOperations(_ used: Bool, in features: Set<String>) throws {
         if used, !features.contains(pathOperationsFeature) {
@@ -55,7 +56,7 @@ enum NativeDocument {
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
                              NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
-                             NativeDocument.contentFillFeature]
+                             NativeDocument.contentFillFeature, NativeDocument.knockoutFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -177,6 +178,7 @@ enum NativeDocument {
         }
         // CMYK layers multiply Opacity by Fill.
         if document.colorMode != .cmyk, layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
+        if layers.contains(where: { $0.knockout != .none }) { features.append(knockoutFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         var hasInterpolation = false
         for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
@@ -412,7 +414,7 @@ private struct Manifest: Codable {
               storedDepth == .thirtyTwo, storedFormat == .rgba32f,
               workingICC?.graySpace == nil, selection == nil, patterns == nil,
               layers.count == 1, let layer = layers.first, case .pixels(let raster) = layer.content,
-              layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
+              layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal, layer.knockout == .none,
               !layer.isClippingMask, layer.mask == nil, layer.vectorMask == nil,
               layer.style == nil, layer.patternOverlay == nil, layer.artboard == nil,
               raster.format == .rgba32f, raster.offset == .zero, raster.declaredExtent == nil else {
@@ -668,6 +670,7 @@ private struct StoredLayer: Codable {
     let opacity: Float
     let fillOpacity: Float
     let blendMode: BlendMode
+    let knockout: LayerKnockout?
     let locks: LayerLocks
     let mask: StoredMask?
     let vectorMask: VectorMask?
@@ -686,6 +689,7 @@ private struct StoredLayer: Codable {
         opacity = layer.opacity
         fillOpacity = layer.fillOpacity
         blendMode = layer.blendMode
+        knockout = layer.knockout == .none ? nil : layer.knockout
         locks = layer.locks
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
@@ -710,6 +714,10 @@ private struct StoredLayer: Codable {
         layer.opacity = opacity
         layer.fillOpacity = fillOpacity
         layer.blendMode = blendMode
+        if let knockout {
+            guard features.contains(NativeDocument.knockoutFeature) else { throw IOError.corrupt("a knockout requires the knockout feature") }
+            layer.knockout = knockout
+        }
         layer.locks = locks
         if mask?.density != nil || mask?.feather != nil || (vectorMask?.adjustments ?? .standard) != .standard {
             guard features.contains(NativeDocument.maskAdjustmentsFeature) else {

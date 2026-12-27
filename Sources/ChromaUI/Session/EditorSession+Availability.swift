@@ -166,7 +166,7 @@ public extension EditorSession {
         private var isFlat: Bool {
             guard doc.layers.count == 1, let l = doc.layers.first else { return false }
             return l.kind == .pixels && l.locks.contains(.position) && l.isVisible && l.mask == nil && l.vectorMask?.affectsCoverage != true && l.style == nil
-                && l.opacity == 1 && l.fillOpacity == 1 && l.blendMode == .normal
+                && l.opacity == 1 && l.fillOpacity == 1 && l.blendMode == .normal && l.knockout == .none
         }
 
         public var rasterize: String? { rasterize(for: doc.activeLayerID) }

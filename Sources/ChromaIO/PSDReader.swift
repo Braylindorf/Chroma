@@ -274,6 +274,7 @@ enum PSDReader {
         let maskParameters: PSDMaskParameters
         var name: String
         var fillOpacity: Float = 1
+        var knockout = LayerKnockout.none
         var divider = 0
         var locks: LayerLocks = []
         var content: LayerContent?
@@ -364,9 +365,6 @@ enum PSDReader {
                                  "clbl", "infx", "knko", "shmd", "lnsr", "lmgm", "vmgm", "vmsk", "vsms"].contains(key) {
                     throw IOError.unsupportedFormat("editable CMYK layer feature “\(key)”")
                 }
-                if nativeInks, ["knko","infx"].contains(key), block.remaining > 0, try block.u8() != 0 {
-                    throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”")
-                }
                 defer { firstBlock = false }
                 if key == "GdFl" { hasGradientDescriptor = true }
                 if ["SoCo", "GdFl", "PtFl", "vscg"].contains(key) { hasFillDescriptor = true }
@@ -430,8 +428,16 @@ enum PSDReader {
                     else { skippedFeature = true }
                 case "lyid", "lyvr", "lnsr", "fxrp":
                     break // Photoshop's layer number, version, name source and transform pivot.
-                case "lclr", "infx", "knko":
-                    if try block.bytes(block.remaining).contains(where: { $0 != 0 }) { skippedFeature = true }
+                case "knko":
+                    let value = try block.bytes(block.remaining), first = value.first ?? 0
+                    if nativeInks, first != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
+                    if let stored = PSDStructure.knockouts.first(where: { $0.value == first })?.key { knockout = stored }
+                    else { skippedFeature = true }
+                    if value.dropFirst().contains(where: { $0 != 0 }) { skippedFeature = true }
+                case "lclr", "infx":
+                    let value = try block.bytes(block.remaining)
+                    if nativeInks, key == "infx", value.first ?? 0 != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
+                    if value.contains(where: { $0 != 0 }) { skippedFeature = true }
                 case "clbl", "tsly":
                     if block.remaining > 0, try block.u8() != 1 { skippedFeature = true }
                 case "shmd":
@@ -823,7 +829,7 @@ enum PSDReader {
             stack[stack.count - 1].append(contentsOf: children)
         }
         let skipped = records.contains { $0.requiresSaveAs(colorCount: header.mode.channels) }
-        return (stack[0], signedCount < 0, skipped)
+        return (stack[0], signedCount < 0, skipped || PSDStructure.approximatesKnockout(stack[0]))
     }
 
     private static func readLayer(_ record: Record, from source: inout ByteReader, header: Header,
@@ -897,6 +903,7 @@ enum PSDReader {
         layer.blendMode = record.blend
         layer.opacity = record.opacity
         layer.fillOpacity = record.fillOpacity
+        layer.knockout = record.knockout
         layer.isClippingMask = record.clipping
         layer.isVisible = record.flags & 2 == 0
         layer.locks = record.locks

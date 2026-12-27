@@ -397,6 +397,7 @@ public extension EditorSession {
                         layer.vectorMask = nil
                         layer.opacity = 1
                         layer.fillOpacity = 1
+                        layer.knockout = .none
                     }
                 }
                 if document.activeLayerID == id { paintTarget = .pixels }
@@ -694,7 +695,7 @@ public extension EditorSession {
             d.updateLayer(target) { l in
                 l.content = content
                 // Reset baked properties before the result is composited again.
-                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil
                 l.isClippingMask = keepsClippingMask
                 l.style = nil
             }

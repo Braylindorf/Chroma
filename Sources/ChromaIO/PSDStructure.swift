@@ -32,6 +32,20 @@ enum PSDStructure {
     ]
     static let blendModes = Dictionary(uniqueKeysWithValues: BlendMode.allCases.map { (key($0), $0) })
 
+    static let knockouts: [LayerKnockout: UInt8] = [.none: 0, .shallow: 1, .deep: 2]
+
+    /// Whether a layer cuts to the document's Background, whose standing a written PSD doesn't state, or combines a knockout
+    /// with clipping, effects or an adjustment, where the composite may differ from the one in the file.
+    static func approximatesKnockout(_ layers: [Layer], nested: Bool = false) -> Bool {
+        layers.indices.contains { index in
+            let layer = layers[index], isBase = index + 1 < layers.count && layers[index + 1].isClippingMask
+            if layer.knockout != .none, layer.knockout == .deep || !nested || layer.isClippingMask || isBase || layer.activeKnockout == .none {
+                return true
+            }
+            return approximatesKnockout(layer.children ?? [], nested: true)
+        }
+    }
+
     static func key(_ mode: BlendMode) -> String { keys[Int(mode.shaderIndex)] }
 
     static func rect(_ reader: inout ByteReader) throws -> IntRect {

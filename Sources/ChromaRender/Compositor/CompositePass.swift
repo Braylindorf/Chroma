@@ -10,14 +10,31 @@ struct CompositePlane {
     var tileFormat: PixelFormat? = nil
     var residency: Metal4Residency.Lease? = nil
     /// Set on the plane that collects the content of a Pass Through group with Fill below 100%.
-    var group: GroupBackdrop? = nil
+    var group: (below: Reference, fill: Float)? = nil
+    var knockouts = Knockouts.reach(group: nil, background: nil)
 
-    /// The composite below the group. Blend modes inside the group see part of it, in proportion to `fill`.
-    struct GroupBackdrop {
+    /// Pixels a blend reads besides its target.
+    struct Reference {
         let texture: any MTLTexture
         let origin: IntPoint
         let residency: Metal4Residency.Lease?
-        let fill: Float
+    }
+
+    /// What layers drawn on this plane expose by knocking out. Nil is transparent, as at the bottom of an isolated group.
+    enum Knockouts {
+        case reach(group: Reference?, background: Reference?)
+        /// The colors of a clipping stack.
+        case ignored
+    }
+
+    var reference: Reference { Reference(texture: texture, origin: origin, residency: residency) }
+
+    /// The plane as the children of a Pass Through group see it, with `below` the composite under the group.
+    func inside(groupOver below: Reference) -> CompositePlane {
+        guard case .reach(_, let background) = knockouts else { return self }
+        var plane = self
+        plane.knockouts = .reach(group: below, background: background)
+        return plane
     }
 }
 
@@ -64,7 +81,7 @@ final class CompositePass {
     }
 
     func encode(_ plan: [RenderLayer], into output: CompositePlane, region: IntRect,
-                backdrop: CompositePlane? = nil, outputMode: ColorMode = .rgb,
+                backdrop: CompositePlane? = nil, background: RenderLayer? = nil, outputMode: ColorMode = .rgb,
                 regionCache: LayerTextureCache? = nil) throws {
         if let regionCache { cache = regionCache }
         if output.texture.pixelFormat != scratchFormat {
@@ -76,7 +93,17 @@ final class CompositePass {
             for x in stride(from: region.minX, to: region.maxX, by: chunk) {
                 let rect = IntRect(x: x, y: y, width: min(chunk, region.maxX - x), height: min(chunk, region.maxY - y))
                 try apply(.replace, from: backdrop, to: output, region: rect)
-                try composite(plan, into: output, region: rect)
+                if let background, background.isDrawn {
+                    try withScratch(rect) { exposed in
+                        try apply(.replace, to: exposed, region: rect)
+                        try composite(background, into: exposed, region: rect)
+                        var output = output
+                        output.knockouts = .reach(group: exposed.reference, background: exposed.reference)
+                        try composite(plan, into: output, region: rect)
+                    }
+                } else {
+                    try composite(plan, into: output, region: rect)
+                }
                 if outputMode == .grayscale || outputMode == .bitmap {
                     try apply(outputMode == .bitmap ? .bitmap : .neutral, to: output, region: rect)
                 }
@@ -105,8 +132,21 @@ final class CompositePass {
             // The first sibling has no base below it, even if it retains a clipping flag.
             let firstClip = index
             while index < list.count && list[index].clipsToBase { index += 1 }
-            guard base.isDrawn else { continue }
+            guard base.isDrawn, !base.isOnlyExposed else { continue }
 
+            if !base.includesLayer, case .reach = target.knockouts {
+                // The layers of a group that a subset leaves out go straight onto the target. They still cut only as far as
+                // the group lets them.
+                let layer = base.layer, hasClips = list[firstClip..<index].contains(where: \.layer.isVisible)
+                var target = target
+                if layer.isClippingMask && firstClip > 1 {
+                    target.knockouts = .ignored
+                } else if !layer.passesThrough(hasClips: hasClips) || layer.fillOpacity < 1 {
+                    target.knockouts = .reach(group: nil, background: nil)
+                }
+                try composite(base, into: target, region: region)
+                continue
+            }
             // An adjustment modifies its backdrop and has no standalone content alpha.
             if firstClip == index || !base.includesLayer || base.layer.kind == .adjustment {
                 try composite(base, into: target, region: region)
@@ -134,7 +174,7 @@ final class CompositePass {
                     try apply(.blend, from: group, to: target, region: clip)
                 }
             } else {
-                try composite(node.children, into: target, region: region)
+                try compositeInPlace(node.children, into: target, region: region)
             }
             return
         }
@@ -145,12 +185,29 @@ final class CompositePass {
             return
         }
 
+        if layer.isMeasuredClipped, case .group(var group) = layer.content {
+            group.isMeasuredClipped = false
+            var node = node
+            node.layer.content = .group(group)
+            try withScratch(region) { scratch in
+                var colors = scratch
+                colors.knockouts = .ignored
+                try apply(.opaque, from: target, to: colors, region: region)
+                try composite(node, into: colors, region: region)
+                try apply(.replace, from: colors, to: target, region: region)
+            }
+            return
+        }
+
+        // The colors of a clipping stack keep a knockout from doing anything.
+        let ignoresKnockout = if case .ignored = target.knockouts { true } else { false }
+        let knocksOut = !ignoresKnockout && layer.activeKnockout != .none
         let opacity = layer.opacity * layer.fillOpacity
         if layer.showsOnlyItself {
             try drawOwnPixels(node, over: target, region: region) { try apply(.replace, from: $0, to: target, region: region) }
             return
         }
-        guard opacity > 0 else { return }
+        guard opacity > 0 || (knocksOut && layer.opacity > 0) else { return }
         let mask = cache.masks[layer.id]
         switch layer.content {
         case .group(let group) where group.artboard != nil:
@@ -161,9 +218,10 @@ final class CompositePass {
                 try drawContent(node, into: scratch, region: clip)
                 try apply(.blend, from: scratch, to: target, region: clip, layer: layer)
             }
-        case .group where layer.blendMode == .passThrough:
+        // Its clipped layers, if it had any, would have taken it to `compositeClippingChain`.
+        case .group where layer.passesThrough(ignoringKnockout: ignoresKnockout):
             if opacity >= 1 && mask == nil {
-                try composite(node.children, into: target, region: region)
+                try compositeInPlace(node.children, into: target, region: region)
             } else if layer.fillOpacity < 1 {
                 try drawOwnPixels(node, over: target, region: region) { pixels in
                     var appearance = layer
@@ -174,8 +232,9 @@ final class CompositePass {
                 try withScratch(region) { scratch in
                     var backdrop = scratch
                     backdrop.group = target.group
+                    backdrop.knockouts = target.knockouts
                     try apply(.replace, from: target, to: backdrop, region: region)
-                    try composite(node.children, into: backdrop, region: region)
+                    try composite(node.children, into: backdrop.inside(groupOver: target.reference), region: region)
                     try apply(.mix, from: backdrop, to: target, region: region, layer: layer)
                 }
             }
@@ -207,10 +266,21 @@ final class CompositePass {
                                _ body: (CompositePlane) throws -> Void) throws {
         try withScratch(region) { scratch in
             var group = scratch
-            group.group = .init(texture: target.texture, origin: target.origin, residency: target.residency,
-                                fill: node.layer.fillOpacity)
+            group.group = (target.reference, node.layer.fillOpacity)
+            if case .ignored = target.knockouts { group.knockouts = .ignored }
             try drawContent(node, into: group, region: region)
             try body(group)
+        }
+    }
+
+    /// Draws the children of a Pass Through group straight onto the backdrop, keeping a copy of it if one of them exposes it.
+    private func compositeInPlace(_ children: [RenderLayer], into target: CompositePlane, region: IntRect) throws {
+        guard case .reach = target.knockouts, children.contains(where: { $0.isDrawn && $0.layer.activeKnockout == .shallow }) else {
+            return try composite(children, into: target, region: region)
+        }
+        try withScratch(region) { below in
+            try apply(.replace, from: target, to: below, region: region)
+            try composite(children, into: target.inside(groupOver: below.reference), region: region)
         }
     }
 
@@ -229,10 +299,12 @@ final class CompositePass {
     private func compositeClippingChain(_ base: RenderLayer, clips: [RenderLayer],
                                         into target: CompositePlane, region: IntRect) throws {
         let style = styles.parameters[base.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
-        guard base.layer.opacity > 0, style != nil || base.layer.fillOpacity > 0 else { return }
+        guard base.layer.opacity > 0, style != nil || base.layer.fillOpacity > 0 || base.layer.activeKnockout != .none else { return }
         try withScratch(region) { coverage in
             try drawContent(base, into: coverage, region: region)
-            try withScratch(region) { colors in
+            try withScratch(region) { scratch in
+                var colors = scratch
+                colors.knockouts = .ignored
                 // Blend the clipped colors against the base's straight RGB, then apply its
                 // coverage, opacity, mask and blend mode once to the combined clipping stack.
                 try apply(.opaque, from: coverage, to: colors, region: region)
@@ -255,6 +327,7 @@ final class CompositePass {
         let pass = float32 && !preciseReadback ? floatStylePass : stylePass
         let format: MTLPixelFormat? = float32 ? .rgba32Float : nil
         var appearance = layer
+        appearance.knockout = .none
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
         let region = region.intersection(styles.domain)
         guard !region.isEmpty else { return }
@@ -444,6 +517,12 @@ final class CompositePass {
         let mask = explicitMask ?? layer.flatMap { cache.masks[$0.id] }
         let mode = layer?.blendMode ?? .normal
         let fill = clamp(layer?.fillOpacity ?? 1, 0, 1), neutral = fill < 1 ? mode.fillNeutral : nil
+        var knocksOut = false, exposed: CompositePlane.Reference?
+        if operation == .blend, let knockout = layer?.activeKnockout, knockout != .none,
+           case .reach(let group, let background) = target.knockouts {
+            knocksOut = true
+            exposed = knockout == .deep ? background : group
+        }
         let byteSource = source?.tileFormat == .rgba8
         let roundByteSource = byteSource && !preciseReadback
         let fullAssociation = source?.tileFormat == .rgba16u || (byteSource && !roundByteSource)
@@ -452,31 +531,31 @@ final class CompositePass {
             sourceOrigin: vector(source?.origin ?? .zero),
             maskOrigin: vector(mask?.texture == nil ? .zero : mask?.rect.origin ?? .zero),
             coverageOrigin: vector(coverage?.origin ?? .zero),
-            opacity: clamp((layer?.opacity ?? 1) * (neutral == nil ? fill : 1), 0, 1),
+            opacity: clamp((layer?.opacity ?? 1) * (neutral == nil && !knocksOut ? fill : 1), 0, 1),
             maskDefault: mask?.defaultValue ?? 1,
             blendMode: mode.shaderIndex, operation: operation.rawValue,
             flags: (source == nil ? 0 : 1) | (mask == nil ? 0 : 2) | (mask?.texture == nil ? 0 : 4)
                 | (coverage == nil ? 0 : 8) | (roundByteSource ? 16 : 0)
-                | (source?.isConstant == true ? 32 : 0) | (fullAssociation ? 64 : 0),
+                | (source?.isConstant == true ? 32 : 0) | (fullAssociation ? 64 : 0) | (exposed == nil ? 0 : 128),
             dissolveSeed: mode == .dissolve ? layer.map { BlendMath.dissolveSeed($0.id) } ?? 0 : 0,
             gridFactor: UInt32(cache.grid.factor),
-            fill: neutral == nil ? 1 : fill, fillNeutral: neutral ?? 0)
-        let group = operation == .blend && mode != .normal && mode != .passThrough && mode != .dissolve ? target.group : nil
-        if let group {
-            uniforms.backdropOrigin = vector(group.origin)
-            uniforms.groupFill = group.fill
-        }
+            fill: neutral == nil && !knocksOut ? 1 : fill, fillNeutral: neutral ?? (knocksOut ? -1 : 0))
+        let group = operation == .blend && !knocksOut && mode != .normal && mode != .passThrough && mode != .dissolve
+            ? target.group : nil
+        let below = knocksOut ? exposed : group?.below
+        if let below { uniforms.backdropOrigin = vector(below.origin) }
+        if let group { uniforms.groupFill = group.fill }
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
             && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix || operation == .multiplyCoverage)
-        let kernel = group != nil ? "chroma_composite_group_backdrop" : neutral != nil ? "chroma_composite_fill"
-            : floatMask ? "chroma_composite_float_mask" : nil
+        let kernel = knocksOut ? "chroma_composite_knockout" : group != nil ? "chroma_composite_group_backdrop"
+            : neutral != nil ? "chroma_composite_fill" : floatMask ? "chroma_composite_float_mask" : nil
         if let kernel {
             dispatchPipeline = try context.computePipeline(kernel)
             compute.setComputePipelineState(dispatchPipeline)
         }
-        if let group { compute.setTexture(group.texture, index: 4, residency: group.residency) }
+        if knocksOut || group != nil { compute.setTexture(below?.texture ?? dummy, index: 4, residency: below?.residency) }
         compute.setTexture(target.texture, index: 0, residency: target.residency)
         compute.setTexture(source?.texture ?? dummy, index: 1, residency: source?.residency)
         compute.setTexture(mask?.texture ?? dummy, index: 2, residency: mask?.residency)

@@ -89,7 +89,7 @@ public extension DocumentIO {
 
     /// Whether merging `layer` alone drops nothing but transparency, which a Bitmap file shows as white.
     private static func isPlainImage(_ layer: Layer, in canvas: IntRect) -> Bool {
-        guard layer.kind == .pixels, layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
+        guard layer.kind == .pixels, layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal, layer.knockout == .none,
               layer.mask == nil, layer.vectorMask == nil, layer.style?.isEmpty != false else { return false }
         guard let bounds = layer.raster.flatMap(PSDPixelRows.bounds) else { return true }
         return canvas.intersection(bounds) == bounds

@@ -185,13 +185,17 @@ extension ShaderSources {
         float groupFill;
     };
 
+    // What a blend reads besides its target: nothing, the backdrop of its Pass Through group, or the backdrop it knocks out to.
+    enum class ChromaReach { none, group, knockout };
+
     template<typename MaskSample>
     inline void chroma_composite_at(
         texture2d<float, access::read_write> target,
         texture2d<float, access::read> source,
         texture2d<MaskSample, access::read> mask,
         texture2d<float, access::read> coverage,
-        constant CompositeUniforms &u, uint2 tid, bool scalesFill = false, bool inGroup = false, float4 under = float4(0.0)) {
+        constant CompositeUniforms &u, uint2 tid, bool scalesFill = false,
+        ChromaReach reach = ChromaReach::none, float4 under = float4(0.0)) {
         const float fill = scalesFill ? u.fill : 1.0, neutral = u.fillNeutral;
         const int2 p = u.origin + int2(tid);
         const uint2 targetPixel = uint2(p - u.targetOrigin);
@@ -256,6 +260,15 @@ extension ShaderSources {
             s = float4(chroma_unpremultiply(s).rgb, 1.0) * float(coverage.read(uint2(p - u.coverageOrigin)).a);
         }
         if (s.a <= 0.0) return;
+        if (reach == ChromaReach::knockout) {
+            float covered = saturate(weight * s.a);
+            if (u.blendMode == 2) covered = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, covered);
+            bool scales = neutral >= 0.0;
+            float4 cut = chroma_composite_pixel(float4(s.rgb / s.a, 1.0), under, u.blendMode == 2 ? 1 : u.blendMode,
+                                                scales ? 1.0 : fill, 0.0, scales ? fill : 1.0, neutral);
+            target.write(d * (1.0 - covered) + cut * covered, targetPixel);
+            return;
+        }
         if (u.blendMode == 2 && u.gridFactor > 1) {
             // Integrate the dissolve pattern in document coordinates. Very large boxes
             // converge to expected coverage, avoiding a loop of thousands of hashes.
@@ -263,7 +276,7 @@ extension ShaderSources {
             target.write(float4(s.rgb / s.a, 1.0) * alpha + d * (1.0 - alpha), targetPixel);
             return;
         }
-        if (inGroup) {
+        if (reach == ChromaReach::group) {
             target.write(chroma_composite_in_group(s, d, under, u.groupFill, u.blendMode, weight, fill, neutral),
                          targetPixel);
             return;
@@ -313,7 +326,20 @@ extension ShaderSources {
         constant CompositeUniforms &u [[buffer(0)]],
         uint2 tid [[thread_position_in_grid]]) {
         float4 under = backdrop.read(uint2(u.origin + int2(tid) - u.backdropOrigin));
-        chroma_composite_at(target, source, mask, coverage, u, tid, true, true, under);
+        chroma_composite_at(target, source, mask, coverage, u, tid, true, ChromaReach::group, under);
+    }
+
+    // Layers that cut through the ones below. Flag 128 marks a backdrop to expose, which is otherwise transparent.
+    kernel void chroma_composite_knockout(
+        texture2d<float, access::read_write> target [[texture(0)]],
+        texture2d<float, access::read> source [[texture(1)]],
+        texture2d<float, access::read> mask [[texture(2)]],
+        texture2d<float, access::read> coverage [[texture(3)]],
+        texture2d<float, access::read> backdrop [[texture(4)]],
+        constant CompositeUniforms &u [[buffer(0)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        float4 under = (u.flags & 128) ? backdrop.read(uint2(u.origin + int2(tid) - u.backdropOrigin)) : float4(0.0);
+        chroma_composite_at(target, source, mask, coverage, u, tid, true, ChromaReach::knockout, under);
     }
 
     // Area-weighted box downsample, including odd texture dimensions. A destination

@@ -40,7 +40,7 @@ final class ViewportComposite {
                 let mask = layer.mask.flatMap {
                     $0.isEnabled && $0.effectiveBounds.intersects(region) ? $0.revision : nil
                 }
-                return [Self(signature: LayerSignature(layer, light: light), versions: versions,
+                return [Self(signature: LayerSignature(layer, light: light, isExposed: node.isExposed), versions: versions,
                              mask: mask, vectorMask: layer.vectorMask.flatMap { $0.affectsCoverage ? $0.revision : nil },
                              alignment: styles.fills[layer.id]?.bounds ?? styles.alignments[layer.id])]
                     + stack(node.children, within: region, styles: styles, light: light)
@@ -278,6 +278,7 @@ final class ViewportComposite {
         let dependencies = Array(next.prefix(split).joined())
         let lower = Array(plan.prefix(split))
         let upper = Array(plan.dropFirst(split))
+        let background = plan.first { $0.isExposed }
         // Reuse temporaries only within this submission. Each chunk keeps its own
         // source bindings, and ending its encoders orders the next use of scratch.
         var compositePass: CompositePass?
@@ -287,7 +288,7 @@ final class ViewportComposite {
                 try encode(upper, into: output, region: update, command: command, context: context,
                            grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
                            capture: compositor.benchmarkCapture, reusing: &compositePass,
-                           outputMode: document.colorMode)
+                           background: background, outputMode: document.colorMode)
                 return
             }
             try Self.forEachChunk(in: update, canvas: canvas, side: chunkSide) { chunk, damaged in
@@ -311,7 +312,8 @@ final class ViewportComposite {
                                                    residency: context.registerDisplayResource(texture))
                             try encode(lower, into: plane, region: chunk, command: command, context: context,
                                        grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
-                                       capture: compositor.benchmarkCapture, reusing: &compositePass)
+                                       capture: compositor.benchmarkCapture, reusing: &compositePass,
+                                       background: background)
                         }
                         checkpoints.store(Checkpoint(dependencies: dependencies, localDependencies: local, plane: plane),
                                           for: key, bytes: plane.texture.allocatedSize)
@@ -321,7 +323,7 @@ final class ViewportComposite {
                 try encode(upper, into: output, region: damaged, command: command, context: context,
                            grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
                            capture: compositor.benchmarkCapture, reusing: &compositePass,
-                           backdrop: backdrop, outputMode: document.colorMode)
+                           backdrop: backdrop, background: background, outputMode: document.colorMode)
             }
         }
         for update in updates where !update.isEmpty { try composite(update, chunkSide: side) }
@@ -424,15 +426,18 @@ final class ViewportComposite {
                         command: FrameCommand, context: MetalContext, grid: DisplayGrid,
                         pyramid: LayerPyramid, transformRenderer: TransformPreviewRenderer,
                         capture: ViewportFrameCapture?, reusing compositePass: inout CompositePass?,
-                        backdrop: CompositePlane? = nil, outputMode: ColorMode = .rgb) throws {
+                        backdrop: CompositePlane? = nil, background: RenderLayer? = nil,
+                        outputMode: ColorMode = .rgb) throws {
         let cache = LayerTextureCache(grid: grid)
+        // The layers above a checkpoint can still expose the Background it holds.
+        let sources = background.map { exposed in plan.first?.isExposed == true ? plan : [exposed] + plan } ?? plan
         if grid.factor > 1 {
             let reduction = try pyramid.begin(context: context, command: command)
             defer { reduction.finish() }
-            try cache.prepare(plan, region: region, context: context, pyramid: reduction,
+            try cache.prepare(sources, region: region, context: context, pyramid: reduction,
                               canvas: styles.documentBounds, styleBounds: styles)
         } else {
-            try cache.prepare(plan, region: region, context: context, styleBounds: styles)
+            try cache.prepare(sources, region: region, context: context, styleBounds: styles)
         }
         for request in cache.transformRequests {
             try transformRenderer.prepare(request.preview, layer: request.layer, content: request.content,
@@ -444,7 +449,8 @@ final class ViewportComposite {
                                                       styles: styles, capture: capture)
         compositePass = pass
         defer { pass.finish() }
-        try pass.encode(plan, into: output, region: region, backdrop: backdrop, outputMode: outputMode, regionCache: cache)
+        try pass.encode(plan, into: output, region: region, backdrop: backdrop, background: background,
+                        outputMode: outputMode, regionCache: cache)
     }
 
     private static func priority(_ rect: IntRect, in visible: IntRect) -> (Int, Double) {
@@ -539,7 +545,7 @@ struct DisplayLayerState: Equatable {
     static func stack(_ plan: [RenderLayer], light: GlobalLight) -> [[Self]] {
         plan.map { node in
             let layer = node.layer
-            return [Self(signature: LayerSignature(layer, light: light),
+            return [Self(signature: LayerSignature(layer, light: light, isExposed: node.isExposed),
                          adjustmentRange: layer.kind == .adjustment ? node.adjustmentRange : .bounded,
                          tiles: layer.raster?.surface.storageRevision, mask: layer.mask?.revision,
                          vectorMask: layer.vectorMask.flatMap { $0.affectsCoverage ? $0.revision : nil })]
