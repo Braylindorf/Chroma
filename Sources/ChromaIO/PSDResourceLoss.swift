@@ -9,6 +9,13 @@ struct PSDResourceLoss {
     private var animation: ByteReader?
     private var standaloneMetadata = false
 
+    // Only the first extra plane can supply merged opacity. A display record also
+    // describes a named transparency plane, so an explicit name takes priority.
+    private var pascalAlpha: Bool?
+    private var unicodeAlpha: Bool?
+    private var hasDisplay = false
+    var firstExtraIsSaved: Bool { unicodeAlpha ?? pascalAlpha ?? hasDisplay }
+
     func conflicts(guides: [Guide], light: GlobalLight, keepsXMP: Bool) -> Bool {
         if standaloneMetadata && !keepsXMP { return true }
         if var body = coloredGuides, (try? Self.guideLoss(&body, guides: guides)) != false { return true }
@@ -20,7 +27,26 @@ struct PSDResourceLoss {
         var body = body
         switch id {
         case 1000...1003, 1020, 1023, 1027: return false // Obsolete layout records and print preferences.
-        case 1006, 1007, 1045, 1053, 1077: return false // Alpha names, IDs and display. Extra planes are gated separately.
+        case 1006:
+            if let count = try? body.u8(), count > 0, let name = try? body.bytes(Int(count)) {
+                pascalAlpha = !name.elementsEqual("Transparency".utf8)
+            }
+            return false
+        case 1045:
+            if let count = try? body.u32(), count > 0, let name = try? body.bytes(count * 2) {
+                let length = name.suffix(2).elementsEqual([0, 0]) ? count - 1 : count
+                if length > 0 {
+                    unicodeAlpha = length != 12 || String(data: name.prefix(24), encoding: .utf16BigEndian) != "Transparency"
+                }
+            }
+            return false
+        case 1007:
+            if body.remaining >= 14 { hasDisplay = true }
+            return false
+        case 1077:
+            if (try? body.u32()) == 1, body.remaining >= 13 { hasDisplay = true }
+            return false
+        case 1053: return false // Channel IDs. Extra planes are gated separately.
         case 1008, 1040: return body.remaining != 1 || (try? body.u8()) != 0 // Pascal caption or watermark flag.
         case 1009...1017, 1019, 1021, 1043, 1062, 1071, 1082...1085, 10000: return false // Background and print settings.
         case 1022, 1024, 1069, 1076, 1078, 1097: return false // Selection, panel disclosure, onion skin and guide IDs.

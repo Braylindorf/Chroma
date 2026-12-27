@@ -45,6 +45,19 @@ struct PSDCorpusTests {
     }
 
     private func compareFlat(_ document: Document, to url: URL) throws {
+        // The system decoder presents the saved Alpha 1 selection as image alpha. Compare
+        // these flat files against their raw color planes and full opacity independently.
+        if url.pathExtension == "psd",
+           let colors = try PSDPlanes.flatWithSelection(Data(contentsOf: url), size: document.size) {
+            let raster = try #require(document.activeLayer?.raster)
+            let width = document.size.width
+            let mismatch = (0..<document.size.area).first { i in
+                let expected = SIMD4(colors[0][i], colors[colors.count / 2][i], colors[colors.count - 1][i], UInt16.max)
+                return raster.exact16Pixel(at: IntPoint(x: i % width, y: i / width)) != expected
+            }
+            #expect(mismatch == nil)
+            return
+        }
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         try #require(image.bitsPerComponent == 16)
@@ -164,6 +177,35 @@ private struct PSDPlanes: Equatable {
             }
             return words
         }
+    }
+
+    static func flatWithSelection(_ data: Data, size: IntSize) throws -> [[UInt16]]? {
+        var file = Cursor(bytes: data)
+        _ = try file.take(12)
+        let count = Int(try file.number(UInt16.self))
+        _ = try file.take(10)
+        let gray = try file.number(UInt16.self) == 1
+        guard count == (gray ? 2 : 4) else { return nil }
+        _ = try file.take(file.size())
+        var resources = Cursor(bytes: try file.take(file.size()))
+        var named = false
+        while resources.remaining >= 12 {
+            _ = try resources.take(4)
+            let id = try resources.number(UInt16.self)
+            let length = Int(try resources.number(UInt8.self))
+            _ = try resources.take(length + (length + 1) % 2)
+            let bytes = try resources.take(resources.size())
+            if id == 1006 && bytes == Data("\u{7}Alpha 1".utf8) { named = true }
+            _ = try resources.take(bytes.count % 2)
+        }
+        let section = try file.take(file.size())
+        guard named, !section.contains(Data("Mt16".utf8)), try file.number(UInt16.self) == 0 else { return nil }
+        let colors = try (1..<count).map { _ in
+            try file.take(2 * size.area).withUnsafeBytes { bytes in
+                (0..<size.area).map { UInt16(bigEndian: bytes.loadUnaligned(fromByteOffset: 2 * $0, as: UInt16.self)) }
+            }
+        }
+        return colors
     }
 
     static func read(_ data: Data) throws -> [Self]? {

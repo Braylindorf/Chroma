@@ -88,6 +88,7 @@ enum PSDReader {
         var legacySamplers: [ColorSampler]?
         var photoMetadata: PhotoMetadata?
         var skippedResource = false
+        var firstExtraIsSaved = false
         var hasWriterPrefix = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
@@ -180,6 +181,7 @@ enum PSDReader {
                     if loss.image(id, body: body) { skippedResource = true }
                 }
             }
+            firstExtraIsSaved = loss.firstExtraIsSaved
             if loss.conflicts(guides: guides, light: globalLight, keepsXMP: photoMetadata != nil) { skippedResource = true }
         }
     }
@@ -595,7 +597,7 @@ enum PSDReader {
             try labTransfer.checkStorage(header.size)
             var layerData = alternate ?? mainLayers
             let layerCount = try layerData?.i16() ?? 0
-            let useAlpha = header.channels > 3 && (markedTransparency || layerCount < 0 || layerData == nil)
+            let useAlpha = header.channels > 3 && (markedTransparency || layerCount < 0 || (layerData == nil && !settings.firstExtraIsSaved))
             let encoding = LabEncoding.psd
             let document = try PSDChannels.withCompositeRows(
                 &source, width: header.size.width, height: header.size.height,
@@ -649,7 +651,7 @@ enum PSDReader {
                 count: header.channels, depth: header.depth, large: header.large
             ) { read in
                 let colorCount = header.mode.channels
-                let hasAlpha = header.channels > colorCount
+                let hasAlpha = header.channels > colorCount && (mergedAlpha || !settings.firstExtraIsSaved)
                 if explicitEmptyTree, hasAlpha {
                     var empty = true
                     for first in stride(from: 0, to: header.size.height, by: Tile.size) {
@@ -707,8 +709,7 @@ enum PSDReader {
             document.cmykProfile = try settings.profileData.map { try CMYKProfile(bytes: $0, origin: .embedded) } ?? .generic()
             try document.validateInkStack()
         }
-        // Only a signed layer count or a transparency tag distinguishes merged alpha
-        // from a saved selection. Keep ambiguous files viewable without replacing them.
+        // Unmarked opacity is a viewing fallback. Protect the original just as for a known saved channel.
         let extraPlanes = header.channels > header.mode.channels + (mergedAlpha ? 1 : 0)
         return (document, !header.large && !extraPlanes && !skippedRecords)
     }
