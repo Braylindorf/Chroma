@@ -71,7 +71,14 @@ extension PSDDescriptor {
     }
 
     func gradient(onLoss: () -> Void) -> Gradient? {
-        guard let descriptor = object("Grad"), descriptor.enumeration("GrdF") != "ClNs" else { return nil }
+        guard let descriptor = object("Grad") else {
+            if itemCounts["Grad"] != nil { onLoss() }
+            return nil
+        }
+        if descriptor.itemCounts["GrdF"] != nil, descriptor.enumeration("GrdF") != "CstS" {
+            onLoss()
+            return nil
+        }
         let colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
             guard let color = stop.object("Clr ").flatMap(PSDAdjustments.rgb),
                   let location = stop.scalar("Lctn") else { return nil }
@@ -87,7 +94,7 @@ extension PSDDescriptor {
         // and stops missing a readable value or location disappear during decoding.
         let counts = descriptor.itemCounts
         if colors.count != counts["Clrs", default: 0] || alphas.count != counts["Trns", default: 0] { onLoss() }
-        guard !colors.isEmpty else { return nil }
+        guard !colors.isEmpty else { onLoss(); return nil }
         let name = descriptor.text("Nm  ") ?? "Custom"
         guard !alphas.isEmpty else { return Gradient(name: name, stops: colors) }
 

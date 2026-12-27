@@ -56,4 +56,20 @@ extension PSDLayerRecordTests {
         #expect(overlay.gradientOverlay?.reverse == true)
         #expect(overlay.gradientOverlay?.alignWithLayer == false)
     }
+
+    @Test func unsupportedGlowPaintRequiresACopy() throws {
+        let noise = PSDDescriptor(type: "Grdn", entries: [("GrdF", .enumeration("GrdF", "ClNs"))])
+        for key in ["OrGl", "IrGl"] {
+            for value in [PSDDescriptor.Value.object(noise), .boolean(false)] {
+                let (_, save) = try readEffect(key, [("Grad", value)])
+                #expect(!save)
+            }
+            let (style, save) = try readEffect(key, [("Grad", Gradient.blackWhite.descriptorValue)])
+            #expect(save)
+            #expect(try rewritten(style, key).object("Grad") != nil)
+            let (solid, editable) = try readEffect(key, [("Clr ", .object(PSDAdjustments.rgbDescriptor(.white)))])
+            #expect(editable)
+            #expect(try rewritten(solid, key).object("Clr ") != nil)
+        }
+    }
 }
