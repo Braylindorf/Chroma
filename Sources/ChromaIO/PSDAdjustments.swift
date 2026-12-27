@@ -51,20 +51,37 @@ enum PSDAdjustments {
             (p.rgb, p.red, p.green, p.blue) = (channels[0], channels[1], channels[2], channels[3])
             adjustment = .levels(p)
         case "curv":
-            // Layer data adds a reserved byte before the curves file version.
-            if try data.u8() != 0 { return nil }
-            guard try data.u16() == 1 else { return nil }
-            let channels = try data.u16()
-            var curves: [[CurvePoint]] = Array(repeating: CurvePoint.identity, count: 4)
-            for index in 0..<16 where channels & (1 << index) != 0 {
-                let count = try data.u16()
-                guard count >= 2, count <= data.remaining / 4 else { return nil }
-                let points = try (0..<count).map { _ in
-                    let y = try data.u16(), x = try data.u16()
-                    return CurvePoint(Float(x) / 255, Float(y) / 255)
-                }
-                if index < curves.count { curves[index] = points }
+            guard try data.u8() == 0, try data.u16() == 1 else { return nil }
+            var probe = data
+            // The short encoding has a 16-bit mask of 15 and exactly four complete RGB curves.
+            let legacy = try probe.u16() == 15
+            let mask = try legacy ? data.u16() : data.u32()
+            guard (1...15).contains(mask) else { return nil }
+            var records = Array(repeating: CurvePoint.identity, count: 4)
+            for index in records.indices where mask & (1 << index) != 0 {
+                guard let points = try curve(&data) else { return nil }
+                records[index] = points
             }
+            if legacy {
+                guard data.remaining == 0 else { return nil }
+                if context.mode != .rgb { onLoss() }
+            } else {
+                if data.remaining >= 10 {
+                    // The optional indexed copy must agree with the bitmap and point lists.
+                    guard try data.tag() == "Crv ", [3, 4].contains(try data.u16()) else { return nil }
+                    let count = try data.u32()
+                    guard count <= 4 else { return nil }
+                    var seen = Set<Int>()
+                    for _ in 0..<count {
+                        let index = try data.u16()
+                        guard index < 4, mask & (1 << index) != 0, seen.insert(index).inserted,
+                              try curve(&data) == records[index] else { return nil }
+                    }
+                }
+                guard try readPadding(&data) else { return nil }
+            }
+            guard let curves = modelChannels(records, mode: legacy ? .rgb : context.mode,
+                                             identity: CurvePoint.identity) else { return nil }
             var p = CurvesParams()
             (p.rgb, p.red, p.green, p.blue) = (curves[0], curves[1], curves[2], curves[3])
             adjustment = .curves(p)
@@ -227,16 +244,25 @@ enum PSDAdjustments {
             key = "curv"
             body.append(0)
             body.appendBE(UInt16(1))
-            body.appendBE(UInt16(15))
-            for curve in [p.rgb, p.red, p.green, p.blue] {
-                let points = curve.count >= 2 ? curve : CurvePoint.identity
-                guard points.count <= 19 else { return [] }
+            guard let channels = fileChannels([p.rgb, p.red, p.green, p.blue], mode: mode,
+                                              identity: CurvePoint.identity) else { return [] }
+            let mask = mode == .rgb ? 15 : 2
+            body.appendBE(UInt32(mask))
+            for index in channels.indices where mask & (1 << index) != 0 {
+                let points = channels[index]
+                guard (2...19).contains(points.count) else { return [] }
+                var previous = -1
                 body.appendBE(UInt16(points.count))
                 for point in points {
+                    guard (0...1).contains(point.x), (0...1).contains(point.y) else { return [] }
+                    let x = Int(PSDStructure.alphaByte(point.x))
+                    guard x > previous else { return [] }
+                    previous = x
                     body.appendBE(UInt16(PSDStructure.alphaByte(point.y)))
-                    body.appendBE(UInt16(PSDStructure.alphaByte(point.x)))
+                    body.appendBE(UInt16(x))
                 }
             }
+            body.append(Data(count: (4 - body.count % 4) % 4))
         case .exposure(let p):
             key = "expA"
             body.appendBE(UInt16(1))
@@ -342,6 +368,20 @@ enum PSDAdjustments {
     private static func readPadding(_ data: inout ByteReader) throws -> Bool {
         guard data.remaining <= 3 else { return false }
         return try data.bytes(data.remaining).allSatisfy { $0 == 0 }
+    }
+
+    private static func curve(_ data: inout ByteReader) throws -> [CurvePoint]? {
+        let count = try data.u16()
+        guard (2...19).contains(count), count <= data.remaining / 4 else { return nil }
+        var points: [CurvePoint] = []
+        var previous = -1
+        for _ in 0..<count {
+            let y = try data.u16(), x = try data.u16()
+            guard y <= 255, x <= 255, x > previous else { return nil }
+            previous = x
+            points.append(CurvePoint(Float(x) / 255, Float(y) / 255))
+        }
+        return points
     }
 
     private static func level(_ data: inout ByteReader) throws -> LevelsChannel {

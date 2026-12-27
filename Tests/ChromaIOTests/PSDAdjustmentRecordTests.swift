@@ -210,4 +210,49 @@ import Testing
             #expect(DocumentIO.psdSaveLosses(in: document) == [.adjustment(adjustment.kind)])
         }
     }
+
+    @Test func curvesBitmap() throws {
+        var inverted = Data([0, 0, 1, 0, 0, 0, 1, 0, 9])
+        var points: [CurvePoint] = []
+        for i in 0...8 {
+            let x = i * 255 / 8
+            inverted.append(contentsOf: [0, UInt8(255 - x), 0, UInt8(x)])
+            points.append(CurvePoint(Float(x) / 255, Float(255 - x) / 255))
+        }
+        var p = CurvesParams()
+        p.rgb = points
+        let input = try open("curv", inverted)
+        #expect(input.canSave)
+        #expect(input.adjustment == .curves(p))
+        let white = AdjustmentMath.apply(try #require(input.adjustment), to: SIMD4(repeating: 1))
+        #expect(white == SIMD4(0, 0, 0, 1))
+
+        let straight = Data([0, 2, 0, 0, 0, 0, 0, 255, 0, 255])
+        let bend = Data([0, 3, 0, 0, 0, 0, 0, 219, 0, 128, 0, 255, 0, 255])
+        let rows = straight + straight + bend + straight
+        let full = Data([0, 0, 1, 0, 0, 0, 15]) + rows + Data([0])
+        let legacy = Data([0, 0, 1, 0, 15]) + rows
+        p = CurvesParams()
+        p.green = [CurvePoint(0, 0), CurvePoint(128.0 / 255, 219.0 / 255), CurvePoint(1, 1)]
+        let green = Data([0, 0, 1, 0, 0, 0, 4]) + bend
+        let extra = Data("Crv ".utf8) + Data([0, 4, 0, 0, 0, 1, 0, 2])
+        for body in [legacy, full, green, green + extra + bend] {
+            let edit = try open("curv", body)
+            #expect(edit.adjustment == .curves(p))
+            #expect(edit.canSave)
+        }
+        try checkWrite(.curves(p), "curv", full)
+        try checkLoss(.curves(p), modes: [.grayscale, .lab])
+        for bad in [legacy + Data([1]), green + extra + straight, Data([0, 0, 1, 0, 0, 0, 0]),
+                    Data([0, 0, 1, 0, 0, 0, 16]) + bend, Data([0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]),
+                    Data([0, 0, 1, 0, 0, 0, 1, 0, 2, 1, 0, 0, 0, 0, 255, 0, 255])] {
+            #expect(try !open("curv", bad).canSave)
+        }
+        let gray = Data([0, 0, 1, 0, 0, 0, 2]) + bend + Data(count: 3)
+        p.rgb = p.green
+        p.green = CurvePoint.identity
+        #expect(try open("curv", gray, mode: 1).adjustment == .curves(p))
+        #expect(try !open("curv", gray, mode: 9).canSave)
+        try checkWrite(.curves(p), "curv", gray, mode: .grayscale)
+    }
 }
