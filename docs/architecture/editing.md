@@ -519,6 +519,15 @@ The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the sa
 always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
 Hidden ink under zero alpha does not count as a hit or extend snap bounds.
 
+The selected rows decide what a drag or a nudge moves, whichever of them is active. A pixel selection is lifted
+only from a single pixel layer. Any other row, and several rows together, move as whole layers and the selection stays
+where it is, as in the Free Transform box. `TransformLayers` checks them by the same rules (`TransformTarget.move`):
+a hidden row, or a pixel or position lock on a layer that would move, refuses the whole move. Layers with no place on
+the canvas, such as an adjustment without a linked mask, don't count. Two things differ. A board moves as a unit,
+whatever locks the layers in it have. Without a pixel selection, position-locked layers stay behind, hidden or not,
+while the others move, and pixel locks don't count. Hidden layers go along with their group, but nothing moves unless
+something on show does.
+
 Move drags and arrow-key nudges finish pending color matches before reading the selection.
 They share integral placement across modes. An integer translation copies only
 the visible rows within the shifted selection bounds. Other transforms resample coverage.
@@ -1230,6 +1239,7 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | `Tests/ChromaToolsTests/SelectionRefineTests.swift`, `Tests/ChromaPaintingTests/SelectAndMaskWorkflowTests.swift` | Select and Mask's refinement curve and order, each output as one undoable step, and the Free Transform checkbox state |
 | `Tests/ChromaToolsTests/ColorRangeTests.swift` | Color Range's coverage against a plain reference in 8, 16 and 32 bits: one color, several, removed, inverted; the limit on samples; the sampled average |
 | `Tests/ChromaGeometryTests/MoveTargetingTests.swift` | Layer and Group targets (nested groups, artboards, hidden, locked and empty layers), Expand Layer Group on Click, the hover outline matching the click |
+| `Tests/ChromaGeometryTests/MoveSelectedLayersTests.swift` | What a nudge or a drag moves with one or several rows selected, in every mode and depth: hidden and locked rows, groups, boards, one row's lifted pixels, the selection, Undo, and the same layers as the Free Transform box |
 | `Tests/ChromaGeometryTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
 | `Tests/ChromaGeometryTests/AnnotationToolTests.swift` | Color Sampler, Ruler, Slice and Slice Select steps, commands mid-drag, every mode, geometry carrying samplers and slices, sampler readings, Straighten Layer, Export Slices |
 | `Tests/ChromaCoreTests/HistorySnapshotTests.swift`, `Tests/ChromaPaintingTests/HistorySnapshotWorkflowTests.swift` | Snapshots and new documents from a state in every mode: unfinished edits, undo around a restore, pixels copied or kept, edits reaching the other document |

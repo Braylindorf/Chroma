@@ -401,12 +401,20 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
 
     private func makeMove(_ ctx: any ToolContext, from origin: CGPoint, snapping: Bool) -> MoveGesture? {
         let doc = ctx.document
-        // Moving a hidden target is refused rather than changing pixels nobody can see.
-        if let active = doc.activeLayerID, doc.selectedLayerIDs.count <= 1, !doc.isEffectivelyVisible(active) {
+        // The selected rows decide what moves, whichever of them is active. Moving a hidden target is refused rather
+        // than changing pixels nobody can see. Only a single pixel layer lifts its selected pixels, under its own locks.
+        let selected = TransformLayers.selected(in: doc)
+        let single = selected.count == 1 ? selected.first.flatMap(doc.layer) : nil
+        if let single, !doc.isEffectivelyVisible(single.id) {
             ctx.showMessage("The target layer is hidden.")
             return nil
         }
-        if let layer = doc.activeLayer, layer.kind == .pixels, let selection = doc.selection {
+        let lifts = single?.kind == .pixels && doc.selection != nil
+        if !lifts, let reason = TransformTarget.move.reason(in: doc) {
+            ctx.showMessage(reason)
+            return nil
+        }
+        if lifts, let layer = single, let selection = doc.selection {
             guard !layer.locks.contains(.position), !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
                 ctx.showMessage("The layer is locked.")
                 return nil
@@ -431,21 +439,26 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
             }
             return gesture
         }
-        let selected = TransformLayers.selected(in: doc)
         let movable = Self.movable(in: doc.layers, selected: selected)
         guard !movable.isEmpty else {
             if !selected.isEmpty { ctx.showMessage("There are no unlocked layers to move.") }
             return nil
         }
         // Nothing to move (only empty layers): no gesture, so no empty "Move" step.
-        guard movable.contains(where: { id in
+        func hasContent(_ id: LayerID) -> Bool {
             doc.layer(id).map {
-                $0.mask?.isLinked == true || $0.vectorMask?.isLinked == true || $0.raster?.declaredExtent != nil
+                ($0.mask.map { $0.isLinked && !$0.bounds.isEmpty } ?? false)
+                    || ($0.vectorMask.map { $0.isLinked && !$0.bounds.isEmpty } ?? false)
+                    || $0.raster?.declaredExtent != nil
                     || $0.inkRaster?.tiles.isEmpty == false
                     || ($0.raster?.surface.format == .rgba16u && $0.raster?.surface.isEmpty == false)
                     || SnapBoundsCache.bounds(of: $0, documentBounds: doc.bounds) != nil
             } ?? false
-        }) else { return nil }
+        }
+        guard movable.contains(where: { doc.isEffectivelyVisible($0) && hasContent($0) }) else {
+            if movable.contains(where: hasContent) { ctx.showMessage("The selected layers have no visible content to move.") }
+            return nil
+        }
         var gesture = MoveGesture(base: doc, start: origin, target: .layers(movable))
         for layer in doc.layers {
             if let rect = layer.artboard?.rect, movable.contains(layer.id) {
