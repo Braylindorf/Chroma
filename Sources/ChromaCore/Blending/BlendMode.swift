@@ -44,6 +44,17 @@ public enum BlendMode: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
+    /// The source color that leaves the backdrop alone, for the modes whose Fill moves the source toward it. Fill is
+    /// extra opacity in every other mode, where this is nil.
+    package var fillNeutral: Float? {
+        switch self {
+        case .colorBurn, .linearBurn: 1
+        case .colorDodge, .linearDodge: 0
+        case .vividLight: 0.5
+        default: nil
+        }
+    }
+
     public var displayName: String {
         switch self {
         case .passThrough: "Pass Through"

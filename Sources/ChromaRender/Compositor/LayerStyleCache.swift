@@ -162,7 +162,7 @@ final class LayerStyleCache {
                         activeFills.insert(id)
                     }
                 }
-                if node.includesLayer, layer.kind != .adjustment, var style = layer.style, style.hasVisibleEffects {
+                if node.includesLayer, layer.kind != .adjustment, var style = layer.style, style.drawsEffects {
                     if let overlay = style.patternOverlay, overlay.linkWithLayer,
                        let preview = node.transform, !preview.isIdentity, preview.source.selection == nil,
                        let affine = preview.vectorAffine {

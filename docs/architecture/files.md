@@ -194,7 +194,9 @@ projective mapping. A pixel or vector mask with nondefault `density` or `feather
 `mask-adjustments`. These optional fields are omitted at 100% and 0 px, leaving files that
 use the default settings in their normal base version and byte layout. Layer effect clipping uses optional
 `layerMaskHidesEffects` and `vectorMaskHidesEffects` fields and requires `mask-effect-clipping` when stored.
-The writer omits false values. Missing fields decode as false. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+The writer omits false values. Missing fields decode as false. A layer whose [Fill](rendering.md#fill) isn't plain opacity
+declares `content-fill`. In a file without that declaration, Fill on such a layer means opacity, so the reader multiplies it
+into the layer's Opacity and sets Fill to 100%, which draws the layer as the file's author saw it. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. A fill or layer effect with a nondefault
 gradient interpolation method or nonzero smoothness requires `gradient-interpolation`. Absent fields
 select component interpolation and zero smoothness. Pattern Fill layers require `pattern-fills`
@@ -395,6 +397,12 @@ Layer links, layer comps, notes, animation and clipping path assignments require
 timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
 at import because layer order, canvas positions and path names can change before the writer runs.
 [`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
+The writer adds Version Info, image resource 1057, after the resolution and light resources that every Chroma PSD and PSB
+starts with. A layer record is taken for Chroma's own when the file starts with those and the record has no blending ranges and a
+terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity, so
+the reader calls `Layer.keepEarlierLook` once a layer has its group and artboard settings. That moves Fill into Opacity, as in a
+`.chroma` file without the declaration. CMYK documents keep their Fill. The layers of any other file are read as they are. [`ReleasedPSDTests`](../../Tests/ChromaIOTests/ReleasedPSDTests.swift)
+checks all three kinds of file.
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses
 an RGB carrier with three copies of the Gray ICC tone curve. `PSDFloatGray` writes that curve
 back to a one-channel profile and preserves the untagged flag. A source profile that cannot

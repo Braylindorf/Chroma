@@ -125,12 +125,21 @@ extension ShaderSources {
         return float(hits) / float(factor * factor);
     }
 
-    inline float4 chroma_composite_pixel(float4 s, float4 d, int mode, float opacity, float noise) {
+    // Below 1, `fill` moves the source color toward `neutral`, which leaves the backdrop alone.
+    inline float4 chroma_composite_pixel(float4 s, float4 d, int mode, float opacity, float noise,
+                                         float fill = 1.0, float neutral = 0.0) {
         s *= opacity;
         if (s.a <= 0.0) return d;
         if (mode <= 1) return s + d * (1.0 - s.a);
         if (mode == 2) return s.a >= 1.0 || noise < s.a ? float4(s.rgb / s.a, 1.0) : d;
-        if (d.a <= 0.0) return s;
+        if (d.a <= 0.0) return s * fill;
+        if (fill < 1.0) {
+            float3 scaled = neutral + (s.rgb / s.a - neutral) * fill;
+            // Fill stays coverage for the part of the source with no backdrop to blend with.
+            float bare = fill * (1.0 - d.a);
+            return float4(s.rgb * bare + d.rgb * (1.0 - s.a) + (s.a * d.a) * chroma_blend_color(d.rgb / d.a, scaled, mode),
+                          s.a * bare + d.a);
+        }
         float3 blended = chroma_blend_color(d.rgb / d.a, s.rgb / s.a, mode);
         return float4(s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a) + (s.a * d.a) * blended,
                       s.a + d.a * (1.0 - s.a));
@@ -152,6 +161,8 @@ extension ShaderSources {
         uint flags;
         uint dissolveSeed;
         uint gridFactor;
+        float fill;
+        float fillNeutral;
     };
 
     template<typename MaskSample>
@@ -160,7 +171,8 @@ extension ShaderSources {
         texture2d<float, access::read> source,
         texture2d<MaskSample, access::read> mask,
         texture2d<float, access::read> coverage,
-        constant CompositeUniforms &u, uint2 tid) {
+        constant CompositeUniforms &u, uint2 tid, bool scalesFill = false) {
+        const float fill = scalesFill ? u.fill : 1.0, neutral = u.fillNeutral;
         const int2 p = u.origin + int2(tid);
         const uint2 targetPixel = uint2(p - u.targetOrigin);
         if (u.operation == 4 || u.operation == 5) {
@@ -204,7 +216,9 @@ extension ShaderSources {
                 if (u.blendMode == 2) {
                     weight = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, weight);
                 } else {
-                    s = float4(chroma_blend_color(d.rgb / d.a, s.rgb / d.a, u.blendMode) * d.a, d.a);
+                    float3 color = s.rgb / d.a;
+                    if (fill < 1.0) color = neutral + (color - neutral) * fill;
+                    s = float4(chroma_blend_color(d.rgb / d.a, color, u.blendMode) * d.a, d.a);
                 }
             }
             if (u.operation == 6) {
@@ -230,7 +244,7 @@ extension ShaderSources {
             return;
         }
         float noise = u.blendMode == 2 ? chroma_dissolve_noise(uint2(p), u.dissolveSeed) : 0.0;
-        target.write(chroma_composite_pixel(s, d, u.blendMode, weight, noise), targetPixel);
+        target.write(chroma_composite_pixel(s, d, u.blendMode, weight, noise, fill, neutral), targetPixel);
     }
 
     kernel void chroma_composite(
@@ -251,6 +265,17 @@ extension ShaderSources {
         constant CompositeUniforms &u [[buffer(0)]],
         uint2 tid [[thread_position_in_grid]]) {
         chroma_composite_at(target, source, mask, coverage, u, tid);
+    }
+
+    // Layers whose Fill scales the source color. Kept apart so other layers don't check for it at every pixel.
+    kernel void chroma_composite_fill(
+        texture2d<float, access::read_write> target [[texture(0)]],
+        texture2d<float, access::read> source [[texture(1)]],
+        texture2d<float, access::read> mask [[texture(2)]],
+        texture2d<float, access::read> coverage [[texture(3)]],
+        constant CompositeUniforms &u [[buffer(0)]],
+        uint2 tid [[thread_position_in_grid]]) {
+        chroma_composite_at(target, source, mask, coverage, u, tid, true);
     }
 
     // Area-weighted box downsample, including odd texture dimensions. A destination

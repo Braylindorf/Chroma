@@ -1,0 +1,112 @@
+import ChromaCore
+import Foundation
+import simd
+import Testing
+@testable import ChromaIO
+
+/// Fill in `.chroma` for the layers where it isn't plain opacity.
+@Suite struct NativeFillTests {
+    /// The same file as a writer without the `content-fill` declaration stores it.
+    private static func undeclared(_ file: Data) throws -> Data {
+        let offset = Int(file.beWord(12, as: UInt64.self)), end = offset + Int(file.beWord(20, as: UInt64.self))
+        var manifest = try #require(JSONSerialization.jsonObject(with: file[offset..<end]) as? [String: Any])
+        #expect(manifest.removeValue(forKey: "features") as? [String] == ["content-fill"])
+        let base = try #require(manifest.removeValue(forKey: "baseVersion") as? Int)
+        let json = try JSONSerialization.data(withJSONObject: manifest)
+        var result = Data(file.prefix(offset))
+        result.replaceBE(10, with: UInt16(base))
+        result.replaceBE(20, with: UInt64(json.count))
+        result.append(json)
+        result.append(file.suffix(from: end))
+        return result
+    }
+
+    private static func features(_ file: Data) throws -> [String]? {
+        let offset = Int(file.beWord(12, as: UInt64.self)), end = offset + Int(file.beWord(20, as: UInt64.self))
+        return try #require(JSONSerialization.jsonObject(with: file[offset..<end]) as? [String: Any])["features"] as? [String]
+    }
+
+    private static func document(_ layer: Layer) -> Document {
+        let backdrop = Layer(name: "Backdrop", content: .solidColor(RGBA(r: 0.9, g: 0.5, b: 0.2)))
+        return Document(size: IntSize(width: 2, height: 1), layers: [backdrop, layer])
+    }
+
+    private static func rewritten(_ document: Document, _ change: (Data) throws -> Data = { $0 }) throws -> Document {
+        var result = document
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("fill.chroma")
+            try NativeDocument.write(document, to: url)
+            result = try NativeDocument.read(change(Data(contentsOf: url)))
+        }
+        return result
+    }
+
+    @Test(arguments: [BlendMode.colorBurn, .linearBurn, .colorDodge, .linearDodge, .vividLight])
+    func fillSurvivesAndAnUndeclaredFileKeepsItsLook(_ mode: BlendMode) throws {
+        let color = RGBA(r: 0.3, g: 0.6, b: 0.8)
+        var layer = Layer(name: "Light", content: .solidColor(color))
+        (layer.blendMode, layer.opacity, layer.fillOpacity) = (mode, 0.8, 0.5)
+        let document = Self.document(layer)
+
+        let reopened = try #require(try Self.rewritten(document).layers.last)
+        #expect(reopened.opacity == 0.8 && reopened.fillOpacity == 0.5)
+
+        let old = try Self.rewritten(document, Self.undeclared)
+        let folded = try #require(old.layers.last)
+        #expect(folded.opacity == 0.8 * 0.5 && folded.fillOpacity == 1 && folded.blendMode == mode)
+        let expected = BlendMath.composite(src: color.premultiplied, dst: SIMD4(0.9, 0.5, 0.2, 1), mode: mode, opacity: 0.4)
+        let drawn = CPUComposite(old).pixel(at: .zero)
+        #expect(simd_reduce_max(simd_abs(drawn - expected)) < 1e-6)
+    }
+
+    /// Stroke Emboss shapes a stroke, so without one the layer is drawn as if it had no effects.
+    @Test(arguments: [false, true]) func effectsThatDrawNothingLeaveFillAlone(_ hasHiddenStroke: Bool) throws {
+        var style = LayerStyle(), bevel = BevelEmbossEffect()
+        bevel.style = .strokeEmboss
+        style.bevelEmboss = bevel
+        if hasHiddenStroke {
+            style.stroke = StrokeEffect()
+            style.stroke?.isEnabled = false
+        }
+        var burn = Layer(name: "Burn", content: .solidColor(RGBA(r: 0.5, g: 0.5, b: 0.5)))
+        (burn.blendMode, burn.fillOpacity, burn.style) = (.colorBurn, 0.5, style)
+        let document = Self.document(burn), old = try Self.rewritten(document, Self.undeclared)
+        #expect(old.layers.last?.opacity == 0.5 && old.layers.last?.fillOpacity == 1)
+        #expect(simd_reduce_max(simd_abs(CPUComposite(old).pixel(at: .zero) - SIMD4(0.85, 0.25, 0.1, 1))) < 1e-6)
+        let reopened = try Self.rewritten(document)
+        #expect(reopened.layers.last?.fillOpacity == 0.5)
+        // With the stroke the effects draw, and they apply Fill to the content before it blends.
+        burn.style?.stroke = StrokeEffect()
+        let drawn = try Self.rewritten(Self.document(burn)) { file in
+            let features = try Self.features(file)
+            #expect(features == nil)
+            return file
+        }
+        #expect(drawn.layers.last?.fillOpacity == 0.5)
+    }
+
+    /// PSD keeps a fill color without its transparency, so the writer moves that into the layer.
+    @Test(arguments: [BlendMode.normal, .multiply, .colorBurn, .linearBurn, .colorDodge, .linearDodge, .vividLight])
+    func aTranslucentSolidColorKeepsItsLookInAPSD(_ mode: BlendMode) throws {
+        var layer = Layer(name: "Light", content: .solidColor(RGBA(r: 0.2, g: 0.6, b: 0.8, a: 0.5)))
+        (layer.blendMode, layer.opacity, layer.fillOpacity) = (mode, 0.8, 0.6)
+        let document = Self.document(layer)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("fill.psd")
+            try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+            let difference = simd_abs(CPUComposite(try DocumentIO.read(from: url)).pixel(at: .zero) - CPUComposite(document).pixel(at: .zero))
+            #expect(simd_reduce_max(difference) <= 1.5 / 255, "\(mode): \(difference)")
+        }
+    }
+
+    @Test func fillThatIsOpacityNeedsNoDeclaration() throws {
+        var layer = Layer(name: "Shade", content: .solidColor(.black))
+        (layer.blendMode, layer.fillOpacity) = (.multiply, 0.5)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("plain.chroma")
+            try NativeDocument.write(Self.document(layer), to: url)
+            #expect(try NativeAnnotationsTests.manifest(url)["features"] == nil)
+            #expect(try NativeDocument.read(Data(contentsOf: url)).layers.last?.fillOpacity == 0.5)
+        }
+    }
+}

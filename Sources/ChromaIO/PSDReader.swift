@@ -91,6 +91,7 @@ enum PSDReader {
         var skippedResource = false
         var firstExtraIsSaved = false
         var hasWriterPrefix = false
+        var hasVersionInfo = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
@@ -117,6 +118,7 @@ enum PSDReader {
                         position = prefix.count
                     }
                 }
+                if signature == "8BIM", id == 1057 { hasVersionInfo = true }
                 var body = try source.section(count)
                 try source.skip(count % 2)
                 switch id {
@@ -284,6 +286,8 @@ enum PSDReader {
         var vectorMask: VectorMask?
         var layerMaskHidesEffects: Bool?
         var vectorMaskHidesEffects: Bool?
+        /// Set on a record in a Chroma file without version info.
+        var keepsEarlierLook = false
 
         /// A layer can still display its cached pixels after editable records or planes were dropped.
         func requiresSaveAs(colorCount: Int) -> Bool {
@@ -377,6 +381,7 @@ enum PSDReader {
                 case "luni":
                     let unicode = try block.unicode()
                     nativeName = settings.hasWriterPrefix && ranges.isEmpty && firstBlock && unicode.last == "\0"
+                    keepsEarlierLook = nativeName && !settings.hasVersionInfo
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
                     if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
@@ -765,7 +770,7 @@ enum PSDReader {
         // Earlier Chroma exports used the reverse order, detectable in files with groups.
         let firstDivider = records.first { (1...3).contains($0.divider) }?.divider
         let legacyOrder = firstDivider.map { $0 != 3 } ?? false
-        var decoded: [(divider: Int, layer: Layer, artboard: Artboard?)] = []
+        var decoded: [(record: Record, layer: Layer)] = []
         for var record in records {
             let start = source
             var layer: Layer
@@ -782,13 +787,17 @@ enum PSDReader {
                 layer = try readLayer(record, from: &source, header: header, lab: lab, legacyMaskCoordinates: legacyOrder)
             }
             if !settings.effectsVisible { layer.style?.isEnabled = false }
-            decoded.append((record.divider, layer, record.artboard))
+            decoded.append((record, layer))
         }
 
         if legacyOrder { decoded.reverse() }
         var stack: [[Layer]] = [[]]
-        for (divider, var layer, artboard) in decoded {
-            switch divider {
+        for (record, var layer) in decoded {
+            func add() {
+                if record.keepsEarlierLook, header.mode != .cmyk { layer.keepEarlierLook() }
+                stack[stack.count - 1].append(layer)
+            }
+            switch record.divider {
             case 3:
                 // The initial stack entry represents the document, outside any group.
                 guard stack.count - 1 < PSDStructure.maximumGroupDepth else {
@@ -800,13 +809,13 @@ enum PSDReader {
                     group.children = children
                     layer.content = .group(group)
                 }
-                if stack.count == 1, let artboard {
+                if stack.count == 1, let artboard = record.artboard {
                     layer.artboard = artboard
                     if layer.blendMode == .passThrough { layer.blendMode = .normal }
                 }
-                stack[stack.count - 1].append(layer)
+                add()
             default:
-                stack[stack.count - 1].append(layer)
+                add()
             }
         }
         // Retain layers after malformed, unmatched group terminators.

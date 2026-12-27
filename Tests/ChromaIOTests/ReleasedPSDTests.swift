@@ -1,0 +1,203 @@
+import ChromaCore
+import Foundation
+import simd
+import Testing
+@testable import ChromaIO
+
+/// Layered PSDs without version info that carry the writer's resource prefix keep the look they were saved with.
+@Suite struct ReleasedPSDTests {
+    struct Case: Sendable, CustomTestStringConvertible {
+        let name: String
+        let layer: Layer
+        /// The color in 8-bit codes that the file was drawn with, over (0.8, 0.3, 0.1).
+        let color: SIMD3<Float>
+        /// The same above 8 bits, where 0.1 doesn't round down to 25 / 255.
+        var deepColor: SIMD3<Float>? = nil
+        func color(_ format: PixelFormat) -> SIMD3<Float> { format == .rgba8 ? color : deepColor ?? color }
+        var testDescription: String { name }
+    }
+
+    private static let size = IntSize(width: 7, height: 3), point = IntPoint(x: 3, y: 1)
+    private static let formats: [PixelFormat] = [.rgba8, .rgba16u, .rgba32f]
+
+    private static func paint(_ name: String, _ color: RGBA, _ format: PixelFormat = .rgba8) -> Layer {
+        .pixels(name, buffer: PixelBuffer(width: size.width, height: size.height, fill: color), format: format)
+    }
+
+    private static func light(_ mode: BlendMode) -> Layer {
+        var layer = paint("Paint", RGBA(r: 0.2, g: 0.75, b: 0.95))
+        (layer.blendMode, layer.opacity, layer.fillOpacity) = (mode, 1, 0.4)
+        return layer
+    }
+
+    private static func adjustment(_ adjustment: Adjustment) -> Layer {
+        Layer(name: adjustment.kind.displayName, content: .adjustment(adjustment))
+    }
+
+    private static var fills: [Case] {
+        [
+            Case(name: "Color Burn", layer: light(.colorBurn), color: SIMD3(122, 53, 20)),
+            Case(name: "Color Dodge", layer: light(.colorDodge), color: SIMD3(224, 148, 117)),
+            Case(name: "Linear Dodge", layer: light(.linearDodge), color: SIMD3(224, 148, 117)),
+            Case(name: "Vivid Light", layer: light(.vividLight), color: SIMD3(173, 108, 113), deepColor: SIMD3(173, 107, 117)),
+        ]
+    }
+
+    /// The layer above its backdrop, on its own or in a group.
+    private static func document(_ layer: Layer, _ format: PixelFormat, grouped: Bool = false) -> Document {
+        var layer = layer
+        if let raster = layer.raster, raster.surface.format != format {
+            layer.content = paint("", RGBA(r: 0.2, g: 0.75, b: 0.95), format).content
+        }
+        var layers = [paint("Base", RGBA(r: 0.8, g: 0.3, b: 0.1), format), layer]
+        if grouped {
+            var group = Layer.group("Isolated", children: layers)
+            group.blendMode = .normal
+            layers = [group]
+        }
+        return Document(size: size, pixelFormat: format, layers: layers)
+    }
+
+    private static func edited(_ document: Document) throws -> Layer {
+        try #require((document.layers.last?.name == "Isolated" ? document.layers.last?.children : document.layers)?.last)
+    }
+
+    private static func written(_ document: Document, _ type: String, _ change: (Data) throws -> Data = { $0 }) throws
+        -> (document: Document, canSaveInPlace: Bool) {
+        var result: (Document, Bool)?
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("look." + type)
+            try DocumentIO.writePSD(document, flattened: PixelBuffer(size: size), to: url)
+            try change(Data(contentsOf: url)).write(to: url)
+            let opened = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            result = (opened.document, opened.canSaveInPlace)
+        }
+        return try #require(result)
+    }
+
+    /// `file` with its image resources, each a type and all its bytes, replaced.
+    private static func resources(of file: Data, _ change: ([(id: UInt16, bytes: Data)]) -> [Data]) -> Data {
+        let start = 30 + Int(file.beWord(26, as: UInt32.self)), end = start + 4 + Int(file.beWord(start, as: UInt32.self))
+        var list: [(UInt16, Data)] = [], offset = start + 4
+        while offset < end {
+            let data = offset + 6 + (Int(file[offset + 6]) + 2) / 2 * 2, count = Int(file.beWord(data, as: UInt32.self))
+            let next = data + 4 + (count + 1) / 2 * 2
+            list.append((file.beWord(offset + 4, as: UInt16.self), file[offset..<next]))
+            offset = next
+        }
+        let section = change(list).reduce(Data(), +)
+        var result = Data(file[..<start])
+        result.appendBE(UInt32(section.count))
+        return result + section + file[end...]
+    }
+
+    /// The same file as a writer without version info stores it.
+    private static func released(_ file: Data) -> Data {
+        resources(of: file) { list in list.filter { $0.id != 1057 }.map(\.bytes) }
+    }
+
+    /// The same file as another writer orders its resources, without version info.
+    private static func foreign(_ file: Data) -> Data {
+        resources(of: file) { list in list.filter { $0.id != 1057 }.map(\.bytes).reversed() }
+    }
+
+    private static func drawn(_ document: Document) -> SIMD3<Float> {
+        let color = CPUComposite(document).pixel(at: point)
+        return SIMD3(color.x, color.y, color.z) * 255
+    }
+
+    private static func same(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tolerance: Float = 1.1) -> Bool {
+        simd_reduce_max(simd_abs(a - b)) < tolerance
+    }
+
+    @Test(arguments: ["psd", "psb"], formats)
+    func fillBecomesOpacity(_ type: String, _ format: PixelFormat) throws {
+        for item in Self.fills {
+            for grouped in [false, true] {
+                let document = Self.document(item.layer, format, grouped: grouped)
+                let opened = try Self.written(document, type, Self.released), layer = try Self.edited(opened.document)
+                #expect(abs(layer.opacity - 0.4) < 1e-6 && layer.fillOpacity == 1 && layer.blendMode == item.layer.blendMode, "\(item.name)")
+                #expect(Self.same(Self.drawn(opened.document), item.color(format)), "\(item.name): \(Self.drawn(opened.document))")
+                #expect(opened.canSaveInPlace && DocumentIO.psdSaveLosses(in: opened.document).isEmpty)
+                let copy = try Self.written(opened.document, type).document
+                #expect(Self.same(Self.drawn(copy), item.color(format)), "\(item.name) saved: \(Self.drawn(copy))")
+            }
+        }
+    }
+
+    @Test(arguments: ["psd", "psb"], formats)
+    func otherFilesAreReadAsTheyAre(_ type: String, _ format: PixelFormat) throws {
+        for item in Self.fills {
+            let document = Self.document(item.layer, format)
+            for (writer, change) in [("current", { $0 }), ("another", Self.foreign)] as [(String, (Data) -> Data)] {
+                let opened = try Self.written(document, type, change).document, layer = try Self.edited(opened)
+                #expect(layer.opacity == item.layer.opacity && abs(layer.fillOpacity - item.layer.fillOpacity) < 1e-6, "\(writer) \(item.name)")
+                #expect(Self.same(Self.drawn(opened), Self.drawn(document)), "\(writer) \(item.name)")
+                #expect(!Self.same(Self.drawn(opened), item.color(format), 2), "\(writer) \(item.name)")
+            }
+        }
+    }
+
+    /// Files without version info whose look doesn't depend on it keep every setting.
+    @Test func versionInfoFollowsTheResourcesThatIdentifyTheWriter() throws {
+        var plain = Self.paint("Plain", .white), styled = Self.light(.colorBurn)
+        (plain.blendMode, plain.fillOpacity) = (.multiply, 0.4)
+        var style = LayerStyle()
+        style.colorOverlay = ColorOverlayEffect()
+        styled.style = style
+        for type in ["psd", "psb"] {
+            for layer in [plain, styled, Self.adjustment(.invert)] {
+                let opened = try Self.written(Self.document(layer, .rgba8), type) { file in
+                    _ = Self.resources(of: file) { list in
+                        #expect(list.prefix(4).map(\.id) == [1005, 1037, 1049, 1057])
+                        // Version 1, a merged image, the writer and the reader, and the version of the file.
+                        #expect(list[3].bytes.dropFirst(12) == Data([0, 0, 0, 1, 1]) + Self.name("Chroma") + Self.name("Chroma") + Data([0, 0, 0, 1, 0]))
+                        return []
+                    }
+                    return Self.released(file)
+                }
+                #expect(abs(try Self.edited(opened.document).fillOpacity - layer.fillOpacity) < 1e-6)
+                #expect(opened.canSaveInPlace)
+            }
+        }
+    }
+
+    /// Every byte of the file counts toward the limit of a PSD, and a PSB has none.
+    @Test func versionInfoCountsTowardTheSizeLimit() throws {
+        let document = Self.document(Self.paint("Plain", .white), .rgba8), flat = PixelBuffer(size: Self.size)
+        try withIOTestDirectory { directory in
+            let psd = directory.appendingPathComponent("limit.psd"), psb = directory.appendingPathComponent("limit.psb")
+            try DocumentIO.writePSD(document, flattened: flat, to: psd)
+            let file = try Data(contentsOf: psd), info = try #require(file.range(of: Data("8BIM".utf8) + [4, 33]))
+            try DocumentIO.$psdByteLimit.withValue(UInt64(file.count)) { try DocumentIO.writePSD(document, flattened: flat, to: psd) }
+            for limit in [file.count - 1, info.upperBound, info.lowerBound] {
+                try DocumentIO.$psdByteLimit.withValue(UInt64(limit)) {
+                    #expect(throws: PSDSizeLimit.bytes) { try DocumentIO.writePSD(document, flattened: flat, to: psd) }
+                    try DocumentIO.writePSD(document, flattened: flat, to: psb)
+                }
+                #expect(try Data(contentsOf: psd) == file)
+            }
+            #expect(try Data(contentsOf: psb).range(of: file[info.lowerBound..<(info.lowerBound + 54)]) != nil)
+        }
+    }
+
+    private static func name(_ text: String) -> Data {
+        var data = Data()
+        data.appendUnicode(text)
+        return data
+    }
+
+    /// CMYK documents use Fill as opacity on every layer.
+    @Test func aCMYKFileKeepsItsFill() throws {
+        var group = Layer.group("Group")
+        group.fillOpacity = 0.4
+        var document = Document(size: Self.size, inkFormat: .cmyk8, profile: try .generic())
+        document.layers.append(group)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("inks.psd")
+            try PSDWriter.writeCMYK(document, options: ExportOptions(), to: url)
+            let layer = try #require(try PSDReader.read(Self.released(Data(contentsOf: url))).layers.last)
+            #expect(layer.opacity == 1 && abs(layer.fillOpacity - 0.4) < 1e-6)
+        }
+    }
+}

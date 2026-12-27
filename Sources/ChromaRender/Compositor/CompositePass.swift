@@ -408,6 +408,7 @@ final class CompositePass {
                        barrier: Bool = true) throws {
         let mask = explicitMask ?? layer.flatMap { cache.masks[$0.id] }
         let mode = layer?.blendMode ?? .normal
+        let fill = clamp(layer?.fillOpacity ?? 1, 0, 1), neutral = fill < 1 ? mode.fillNeutral : nil
         let byteSource = source?.tileFormat == .rgba8
         let roundByteSource = byteSource && !preciseReadback
         let fullAssociation = source?.tileFormat == .rgba16u || (byteSource && !roundByteSource)
@@ -416,20 +417,22 @@ final class CompositePass {
             sourceOrigin: vector(source?.origin ?? .zero),
             maskOrigin: vector(mask?.texture == nil ? .zero : mask?.rect.origin ?? .zero),
             coverageOrigin: vector(coverage?.origin ?? .zero),
-            opacity: clamp(layer.map { $0.opacity * $0.fillOpacity } ?? 1, 0, 1),
+            opacity: clamp((layer?.opacity ?? 1) * (neutral == nil ? fill : 1), 0, 1),
             maskDefault: mask?.defaultValue ?? 1,
             blendMode: mode.shaderIndex, operation: operation.rawValue,
             flags: (source == nil ? 0 : 1) | (mask == nil ? 0 : 2) | (mask?.texture == nil ? 0 : 4)
                 | (coverage == nil ? 0 : 8) | (roundByteSource ? 16 : 0)
                 | (source?.isConstant == true ? 32 : 0) | (fullAssociation ? 64 : 0),
             dissolveSeed: mode == .dissolve ? layer.map { BlendMath.dissolveSeed($0.id) } ?? 0 : 0,
-            gridFactor: UInt32(cache.grid.factor))
+            gridFactor: UInt32(cache.grid.factor),
+            fill: neutral == nil ? 1 : fill, fillNeutral: neutral ?? 0)
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
             && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix || operation == .multiplyCoverage)
-        if floatMask {
-            dispatchPipeline = try context.computePipeline("chroma_composite_float_mask")
+        let kernel = neutral != nil ? "chroma_composite_fill" : floatMask ? "chroma_composite_float_mask" : nil
+        if let kernel {
+            dispatchPipeline = try context.computePipeline(kernel)
             compute.setComputePipelineState(dispatchPipeline)
         }
         compute.setTexture(target.texture, index: 0, residency: target.residency)
@@ -439,7 +442,7 @@ final class CompositePass {
         try compute.setBytes(&uniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
         dispatch(compute, pipeline: dispatchPipeline, size: region.size)
         if barrier { compute.textureBarrier() }
-        if floatMask { compute.setComputePipelineState(pipeline) }
+        if kernel != nil { compute.setComputePipelineState(pipeline) }
     }
 
     func updateMipmaps(_ levels: [any MTLTexture], dirty: IntRect) throws {
@@ -478,6 +481,8 @@ private struct CompositeUniforms {
     var flags: UInt32
     var dissolveSeed: UInt32
     var gridFactor: UInt32
+    var fill: Float
+    var fillNeutral: Float
 }
 
 private func vector(_ origin: IntPoint) -> SIMD2<Int32> { SIMD2(Int32(origin.x), Int32(origin.y)) }

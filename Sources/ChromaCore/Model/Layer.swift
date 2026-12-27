@@ -683,6 +683,23 @@ public struct Layer: Identifiable, Sendable {
         locks = []; mask = nil; isClippingMask = false; style = nil
     }
 
+    /// Whether Fill changes how the content meets the backdrop, so that the same amount of Opacity looks different.
+    package var fillIsNotOpacity: Bool {
+        fillOpacity < 1 && (kind == .adjustment || style?.drawsEffects != true) && blendMode.fillNeutral != nil
+    }
+
+    /// Moves Fill into Opacity where it isn't opacity, for a file that was drawn as if it were.
+    package mutating func moveFillIntoOpacity() {
+        guard fillIsNotOpacity else { return }
+        opacity *= fillOpacity
+        fillOpacity = 1
+    }
+
+    /// Keeps the look of a file that was drawn with Fill as opacity.
+    package mutating func keepEarlierLook() {
+        moveFillIntoOpacity()
+    }
+
     public static func pixels(_ name: String, buffer: PixelBuffer? = nil, at origin: IntPoint = .zero,
                               format: PixelFormat = .rgba16f) -> Layer {
         Layer(name: name, content: .pixels(buffer.map { RasterContent(buffer: $0, at: origin, format: format) }

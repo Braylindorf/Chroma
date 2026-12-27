@@ -102,7 +102,7 @@ struct LayerStyleParameters {
             add(fx, contour: g.contour, antialias: g.antiAliased, noise: g.noise, gradient: g.gradient)
         }
         // Inside the layer, from the bottom of the Layer Style dialog's list to its top.
-        if let overlay = style.patternOverlay, overlay.isEnabled, overlay.isValid {
+        if style.drawsPattern, let overlay = style.patternOverlay {
             pattern = overlay.fill
             add(StyleEffect(.patternOverlay, .clear, overlay.blendMode, overlay.opacity))
         }
@@ -137,7 +137,7 @@ struct LayerStyleParameters {
             fx.geometry = SIMD4(Self.pixels(d.size), Self.fraction(d.choke), 0, 0)
             add(fx, contour: d.contour, antialias: d.antiAliased, noise: d.noise)
         }
-        if let b = style.bevelEmboss, b.isEnabled, b.style != .strokeEmboss || style.stroke?.isEnabled == true {
+        if style.drawsBevel, let b = style.bevelEmboss {
             var fx = StyleEffect(.bevel, b.highlightColor, b.highlightMode, b.highlightOpacity)
             fx.shade = b.shadowColor.simd
             fx.shadeOpacity = clamp(b.shadowOpacity, 0, 1)

@@ -33,6 +33,8 @@ enum NativeDocument {
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
     fileprivate static let textCapsScaleSpacingFeature = "text-caps-scale-spacing"
+    /// Declares that Fill isn't opacity on the layers where `Layer.fillIsNotOpacity` holds.
+    fileprivate static let contentFillFeature = "content-fill"
 
     fileprivate static func requirePathOperations(_ used: Bool, in features: Set<String>) throws {
         if used, !features.contains(pathOperationsFeature) {
@@ -52,7 +54,8 @@ enum NativeDocument {
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
-                             NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature]
+                             NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
+                             NativeDocument.contentFillFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -172,6 +175,7 @@ enum NativeDocument {
         if layers.contains(where: { $0.layerMaskHidesEffects || $0.vectorMaskHidesEffects }) {
             features.append(maskEffectClippingFeature)
         }
+        if layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
         var hasInterpolation = false
         for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
@@ -739,6 +743,7 @@ private struct StoredLayer: Codable {
         if try layer.requiresGradientInterpolation(), !features.contains(NativeDocument.gradientInterpolationFeature) {
             throw IOError.corrupt("missing gradient-interpolation feature")
         }
+        if !features.contains(NativeDocument.contentFillFeature) { layer.moveFillIntoOpacity() }
         return layer
     }
 }

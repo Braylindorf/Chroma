@@ -243,6 +243,21 @@ public struct LayerStyle: Codable, Sendable, Equatable {
             || colorOverlay?.isEnabled == true || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || patternOverlay?.isEnabled == true
     }
 
+    /// Whether the bevel is drawn. Stroke Emboss shapes the stroke and has nothing to shape without one.
+    package var drawsBevel: Bool {
+        guard isEnabled, let bevelEmboss, bevelEmboss.isEnabled else { return false }
+        return bevelEmboss.style != .strokeEmboss || stroke?.isEnabled == true
+    }
+    package var drawsPattern: Bool { isEnabled && patternOverlay?.isEnabled == true && patternOverlay?.isValid == true }
+    /// Whether the renderers draw any effect. It decides whether the layer is composited with its effects, which apply Fill
+    /// to the content alone and keep a group and its knockout apart from what is below, or as if it had none.
+    package var drawsEffects: Bool {
+        guard isEnabled else { return false }
+        return dropShadow?.isEnabled == true || innerShadow?.isEnabled == true || outerGlow?.isEnabled == true
+            || innerGlow?.isEnabled == true || satin?.isEnabled == true || colorOverlay?.isEnabled == true
+            || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || drawsBevel || drawsPattern
+    }
+
     package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> LayerStyle {
         var style = self
         func apply<Effect, Value>(_ effect: inout Effect?, _ field: WritableKeyPath<Effect, Value>,

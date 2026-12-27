@@ -30,12 +30,14 @@ public enum BlendMath {
         }
     }
 
-    /// Composites premultiplied source over premultiplied backdrop with an extra source opacity.
+    /// Composites premultiplied source over premultiplied backdrop with an extra source opacity. Fill is more opacity,
+    /// except in the modes with a `fillNeutral` color: they blend with a weakened source at the full opacity.
     /// Dissolve uses a per-pixel threshold in 0…1, replacing surviving samples at full alpha.
     @inline(__always)
     public static func composite(src: SIMD4<Float>, dst: SIMD4<Float>, mode: BlendMode,
-                                 opacity: Float = 1, dissolveNoise: Float = 0) -> SIMD4<Float> {
-        let source = src * clamp(opacity, 0, 1)
+                                 opacity: Float = 1, fill: Float = 1, dissolveNoise: Float = 0) -> SIMD4<Float> {
+        let neutral = fill < 1 ? mode.fillNeutral : nil
+        let source = src * clamp(neutral == nil ? opacity * fill : opacity, 0, 1)
         guard source.w > 0 else { return dst }
         if mode == .normal || mode == .passThrough { return source + dst * (1 - source.w) }
         let sourceRGB = SIMD3(source.x, source.y, source.z)
@@ -43,11 +45,25 @@ public enum BlendMath {
             guard source.w >= 1 || dissolveNoise < source.w else { return dst }
             return SIMD4(sourceRGB / source.w, 1)
         }
-        guard dst.w > 0 else { return source }
+        guard dst.w > 0 else { return neutral == nil ? source : source * max(fill, 0) }
         let backdropRGB = SIMD3(dst.x, dst.y, dst.z)
+        if let neutral {
+            let fill = max(fill, 0)
+            let scaled = scaleFill(sourceRGB / source.w, fill, neutral: neutral)
+            let blended = blendColor(backdropRGB / dst.w, scaled, mode)
+            // Fill stays coverage for the part of the source with no backdrop to blend with.
+            let bare = fill * (1 - dst.w)
+            let rgb = sourceRGB * bare + backdropRGB * (1 - source.w) + (source.w * dst.w) * blended
+            return SIMD4(rgb, source.w * bare + dst.w)
+        }
         let blended = blendColor(backdropRGB / dst.w, sourceRGB / source.w, mode)
         let rgb = sourceRGB * (1 - dst.w) + backdropRGB * (1 - source.w) + (source.w * dst.w) * blended
         return SIMD4(rgb, source.w + dst.w * (1 - source.w))
+    }
+
+    @inline(__always)
+    static func scaleFill(_ source: SIMD3<Float>, _ fill: Float, neutral: Float) -> SIMD3<Float> {
+        neutral + (source - neutral) * fill
     }
 
     package static func dissolveSeed(_ id: LayerID) -> UInt32 {

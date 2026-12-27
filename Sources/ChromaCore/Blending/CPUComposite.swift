@@ -69,6 +69,8 @@ package struct CPUComposite: Sendable {
         let content: Content
         let overlay: Overlay?
         let opacity: Float
+        /// Below 1 only in a blend mode that scales the source color with Fill. `opacity` includes Fill in the others.
+        let fill: Float
         let coverage: LayerCoverage
         let wordMask: Bool
         let mode: BlendMode
@@ -77,15 +79,19 @@ package struct CPUComposite: Sendable {
 
         init?(_ layer: Layer, bounds: IntRect, profile: WorkingColorProfile, range: AdjustmentMath.Range, depth: BitDepth) {
             guard layer.isVisible, layer.opacity > 0 else { return nil }
-            if layer.kind != .adjustment, layer.style?.isEnabled == true,
-               let effect = layer.style?.patternOverlay, effect.isEnabled, effect.isValid {
+            if layer.kind != .adjustment, layer.style?.drawsPattern == true, let effect = layer.style?.patternOverlay {
                 overlay = Overlay(sampler: effect.fill.sampler(), mode: effect.blendMode, opacity: effect.opacity,
                                   fill: clamp(layer.fillOpacity, 0, 1),
                                   seed: effect.blendMode == .dissolve ? effect.dissolveSeed(for: layer.id) : 0)
             } else {
                 overlay = nil
             }
-            let opacity = clamp(overlay == nil ? layer.opacity * layer.fillOpacity : layer.opacity, 0, 1)
+            guard overlay != nil || layer.fillOpacity > 0 else { return nil }
+            // Effects take the content after Fill has faded it.
+            let hasEffects = layer.kind != .adjustment && layer.style?.drawsEffects == true
+            let scalesColor = !hasEffects && layer.blendMode.fillNeutral != nil
+            fill = scalesColor ? clamp(layer.fillOpacity, 0, 1) : 1
+            let opacity = clamp(overlay == nil && !scalesColor ? layer.opacity * layer.fillOpacity : layer.opacity, 0, 1)
             guard opacity > 0 else { return nil }
             switch layer.content {
             case .pixels(let raster), .text(_, let raster), .shape(_, let raster):
@@ -139,7 +145,7 @@ package struct CPUComposite: Sendable {
             let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
             let source = overlay?.paint(source, at: point) ?? source
             return BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: weight(at: point),
-                                       dissolveNoise: noise)
+                                       fill: fill, dissolveNoise: noise)
         }
 
         func composite(at point: IntPoint, over backdrop: SIMD4<Float>) -> SIMD4<Float> {
@@ -151,7 +157,8 @@ package struct CPUComposite: Sendable {
                 var color = SIMD3(backdrop.x, backdrop.y, backdrop.z) / backdrop.w
                 if range == .unbounded { color = AdjustmentMath.fitFloat32(color) }
                 let xy = SIMD2(UInt32(truncatingIfNeeded: point.x), UInt32(truncatingIfNeeded: point.y))
-                let corrected = adjust(color, xy)
+                var corrected = adjust(color, xy)
+                if fill < 1, let neutral = mode.fillNeutral { corrected = BlendMath.scaleFill(corrected, fill, neutral: neutral) }
                 let blended = BlendMath.blendColor(color, corrected, mode)
                 let mix = mode == .dissolve ? (BlendMath.dissolveNoise(at: point, seed: seed) < strength ? 1 : 0) : strength
                 let associated = SIMD4(blended * backdrop.w, backdrop.w)

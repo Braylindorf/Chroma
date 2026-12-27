@@ -184,6 +184,19 @@ unclipped and can serve as the base for the clips above it.
 samples for `TrimComposite` and the native PNG preview.
 Pattern Overlay samples its tile in the CPU composite. Effects with geometric masks and native inks use dedicated renderers.
 
+### Fill
+
+Fill is extra opacity in most blend modes. Color Burn, Linear Burn, Color Dodge, Linear Dodge (Add) and Vivid Light
+have a source color that leaves the backdrop alone, `BlendMode.fillNeutral`. There Fill moves the source toward that color
+before the blend, while opacity and masks still weight the result, so a half-filled layer burns or dodges
+less instead of fading a full-strength result. Where the backdrop is transparent there is nothing to blend with and Fill is
+coverage. Such layers use the kernel `chroma_composite_fill`, so the others don't check for it at every pixel. The rule covers layers, groups, clipping bases and adjustments in
+[`BlendMath.composite`](../../Sources/ChromaCore/Blending/BlendMath.swift), `CPUComposite` and `chroma_composite_at`.
+
+A layer whose effects draw something, `LayerStyle.drawsEffects`, fades its content by Fill in the style shader and blends the
+finished layer once. An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its
+pattern. Rendering and `Layer.fillIsNotOpacity` both ask that property.
+
 ### Gradient Fill layers
 
 [`GradientFill`](../../Sources/ChromaCore/Model/GradientFill.swift) fills the canvas. Center offset is a

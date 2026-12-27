@@ -410,7 +410,9 @@ enum PSDWriter {
                 } else if case .solidColor(let color) = layer.content {
                     bounds = fillBounds()
                     solid = color
-                    fillOpacity *= color.a
+                    // The descriptor has no transparency. Fill holds it unless Fill changes the color there.
+                    if layer.blendMode.fillNeutral != nil, layer.style?.drawsEffects != true { layer.opacity *= color.a }
+                    else { fillOpacity *= color.a }
                 } else if case .gradientFill(let fill) = layer.content {
                     bounds = fillBounds()
                     gradient = fill.sampler(in: canvas, for: original)
@@ -559,6 +561,14 @@ enum PSDWriter {
         var altitudeResource = Data()
         altitudeResource.appendBE(Int32(altitude.rounded()))
         try resource(1049, bytes: altitudeResource, to: &resources)
+        // Without it, the reader takes a file that starts with these three for one to open with `Layer.keepEarlierLook`.
+        var version = Data()
+        version.appendBE(UInt32(1))
+        version.append(1) // The merged image is always written.
+        version.appendUnicode("Chroma") // The writer.
+        version.appendUnicode("Chroma") // The reader.
+        version.appendBE(UInt32(1)) // The version of the file.
+        try resource(1057, bytes: version, to: &resources)
         if document.pixelAspectRatio.isValid && !document.pixelAspectRatio.isSquare {
             var pixelAspect = Data()
             pixelAspect.appendBE(UInt32(2))
