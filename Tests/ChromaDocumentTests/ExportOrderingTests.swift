@@ -124,7 +124,7 @@ import Testing
             let lookup = Task.detached { () -> [SaveDestination?] in gate.hold { [nil] } }
             let stuck = DocumentActions.inOrder(for: session, WriteClaim(), [folder.appending(path: "Server.psd")], isExport: true,
                                                 on: ["/Volumes/Server"], to: lookup, stopped: false, write: { _ in true },
-                                                replaced: { _, _ in }, settle: { _, _ in })
+                                                replaced: { _, _ in }, settle: { _, _ in false })
             export(session, to: folder.appending(path: "Local.psd"), log: log)
             let isDone = await eventually(within: 10) { log.finished == ["export"] }
             #expect(isDone, "waits for the server")

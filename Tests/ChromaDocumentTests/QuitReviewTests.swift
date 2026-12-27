@@ -327,4 +327,26 @@ import Testing
             #expect(window.window.sheets == [dialog])
         }
     }
+
+    /// The file the person expects would be missing, and nothing would have said so.
+    @Test(arguments: [false, true])
+    func anExportThatFailsCallsQuitOff(whileQuitWaitsForAnEdit: Bool) async throws {
+        try await withSaveFolder { folder in
+            let app = AppModel(), session = document(app), other = document(app), window = DocumentWindow(session)
+            let edit = WorkerGate(), write = WorkerGate()
+            defer { edit.open(); write.open(); window.close() }
+            if whileQuitWaitsForAnEdit { place(in: other, after: edit) }
+            export(session, to: folder.appending(path: "Copy.psd"), after: write, fails: true)
+            let quit = QuitRequest()
+            #expect(quit.ask(app) == .terminateLater)
+            write.open()
+            #expect(await eventually { window.question?.contains("the disk is full") == true })
+            edit.open()
+            #expect(await eventually { !quit.replies.isEmpty })
+            #expect(quit.replies == [false] && quit.reviewed.isEmpty)
+            window.answer(.alertFirstButtonReturn)
+            // Seen once, it doesn't hold up the next Quit.
+            if !whileQuitWaitsForAnEdit { #expect(quit.ask(app) == .terminateNow) }
+        }
+    }
 }

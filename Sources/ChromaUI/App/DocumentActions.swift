@@ -347,12 +347,12 @@ public enum DocumentActions {
     /// neither the queue nor anyone who waits depends on the worker.
     ///
     /// `replaced` tells the windows about each file that took its place, so what counts as saved follows the disk and not
-    /// how the write ended.
+    /// how the write ended. `settle` returns whether the write failed.
     static func inOrder<Value: Sendable>(_ id: UUID = UUID(), for s: EditorSession, _ claim: WriteClaim, _ files: [URL], isExport: Bool,
                                          on servers: Set<String?>? = nil, to destinations: Task<[SaveDestination?], Never>,
                                          after previous: UUID? = nil, stopped: Value, write: @escaping ([LeftFile]) async -> Value,
                                          replaced: @escaping (WriteClaim.Change, _ isLate: Bool) -> Void,
-                                         settle: @escaping (Value, [LeftFile]) -> Void) -> Task<Value, Never> {
+                                         settle: @escaping (Value, [LeftFile]) -> Bool) -> Task<Value, Never> {
         // A server that doesn't answer can't tell where a file is, but no file there is on another volume.
         let servers = servers ?? Set(files.map { SaveDestination.server(of: $0) })
         let predecessors = writes.filter { $0.key == previous || !servers.isDisjoint(with: $0.value.servers) }
@@ -384,7 +384,7 @@ public enum DocumentActions {
             if let doubtful = claim.doubtful {
                 for window in s.app.owners(of: doubtful.url, file: doubtful.file, or: s) { window.markNeverSaved() }
             }
-            settle(value, left)
+            if settle(value, left) { s.app.failedWrites += 1 }
             return (value, left)
         }
         // A worker that was stopped in the middle of a replacement can still complete it. Others can have written there since.
@@ -567,7 +567,7 @@ public enum DocumentActions {
             guard left.isEmpty else {
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
-                return
+                return false
             }
             switch outcome {
             case .elsewhere:
@@ -580,7 +580,9 @@ public enum DocumentActions {
                 s.showMessage("Couldn't save “\(url.lastPathComponent)”")
                 ShellAlerts.show(error, title: "Couldn't save “\(url.lastPathComponent)”", in: SessionWindows.shared.window(for: s))
                 completion?(false)
+                return true
             }
+            return false
         })
         sessionWrites[s.id] = PendingSave(id: id, url: url, format: format, destination: destination)
         // Save, chosen when closing, needs the same way out as a save that was already running.
@@ -719,7 +721,10 @@ public enum DocumentActions {
                     owner.showMessage("An export from another window replaced “\(change.url.lastPathComponent)”. Save this version to keep it.")
                 }
             }
-        }, settle: { _, _ in })
+        }, settle: { result, _ in
+            guard case .failure(let error) = result else { return false }
+            return !(error is WriteCancelled)
+        })
     }
 
     /// The person stopped it, or was asked about a file that changed and kept that one.

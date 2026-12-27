@@ -93,6 +93,8 @@ public final class AppModel {
     @ObservationIgnored var pendingFileOpens: [FileOpen] = []
     /// A file is being read or its page chooser is up. Files opened meanwhile wait in `pendingFileOpens`.
     @ObservationIgnored var isOpeningFile = false
+    /// How many saves and exports failed. Quit compares it, because a failure has to be seen before the app goes away.
+    @ObservationIgnored var failedWrites = 0
     /// Visible in Start or the active document for the duration of a slow read.
     var openingMessage: String?
 

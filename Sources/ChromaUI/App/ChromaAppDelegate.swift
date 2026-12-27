@@ -52,14 +52,17 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Goes over every document until none is left to ask about. A save, an edit that was still running or a window that
     /// lost its file can each bring up another one while the person answers. `discarded` holds the documents they chose
-    /// not to save, as they were then. Such a document comes up again only when it changed.
+    /// not to save, as they were then. Such a document comes up again only when it changed. A save or an export that
+    /// fails after `failures` were counted calls the quit off, so the person sees why.
     func terminationDecision(for app: AppModel,
                              review: @escaping ([EditorSession], @escaping (Bool) -> Void) -> NSApplication.TerminateReply,
-                             discarded: [UUID: EditorSession.EditState] = [:],
+                             discarded: [UUID: EditorSession.EditState] = [:], failures: Int? = nil,
                              reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         if isWaiting { return .terminateLater }
+        let failures = failures ?? app.failedWrites
+        guard failures == app.failedWrites else { return .terminateCancel }
         func goOn(discarding more: [UUID: EditorSession.EditState] = [:]) -> NSApplication.TerminateReply {
-            terminationDecision(for: app, review: review, discarded: discarded.merging(more) { $1 }, reply: reply)
+            terminationDecision(for: app, review: review, discarded: discarded.merging(more) { $1 }, failures: failures, reply: reply)
         }
         func finish(_ decision: NSApplication.TerminateReply) {
             if decision != .terminateLater { reply(decision == .terminateNow) }
