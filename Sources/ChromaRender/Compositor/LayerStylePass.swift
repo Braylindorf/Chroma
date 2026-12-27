@@ -165,7 +165,7 @@ final class LayerStylePass {
             gridY: turn == nil ? .zero : SIMD2<Int32>(sampler.axes.columns.1, rounding: .toNearestOrEven),
             turnSize: turn?.size ?? .zero, turnStart: turn?.start ?? .zero, quarters: turn?.quarters ?? 0,
             bounds: sampler.bounds.rawValue)
-        let reading = turn.map { $0.enlarges ? "enlarged_" : "turned_" } ?? ""
+        let reading = (sampler.averages ? "averaged_" : "") + (turn.map { $0.enlarges ? "enlarged_" : "turned_" } ?? "")
         return (args, buffers, reading)
     }
 

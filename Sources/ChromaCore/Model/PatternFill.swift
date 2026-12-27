@@ -82,8 +82,14 @@ public struct PatternFill: Hashable, Sendable {
 
     package func applying(_ transform: CGAffineTransform) -> Self {
         var result = self
-        let origin = CGPoint(x: offset.x, y: offset.y).applying(transform)
+        // Moves, flips and quarter turns must add up exactly. Any other transform keeps every bit, because a later one can
+        // enlarge what it loses.
+        let sides = [transform.a, transform.b, transform.c, transform.d].map(abs)
+        let exact = placement.usesPixelGrid == true && (sides == [1, 0, 0, 1] || sides == [0, 1, 1, 0])
+        let start = exact ? PatternFillGrid.kept(offset) : offset
+        let origin = CGPoint(x: start.x, y: start.y).applying(transform)
         result.offset = SIMD2(Double(origin.x), Double(origin.y))
+        if exact { result.offset = PatternFillGrid.kept(result.offset) }
         let b = placement.basis
         result.placement.basis = SIMD4(
             transform.a * b.x + transform.c * b.y, transform.b * b.x + transform.d * b.y,
@@ -110,6 +116,9 @@ public struct PatternFill: Hashable, Sendable {
 
     /// Whether scale or angle place the pattern differently from documents without `usesPixelGrid`.
     package var drawsOnPixelGrid: Bool { PatternFillGrid(self) != nil }
+
+    /// Whether another placement of the same pattern draws the same pixels on the grid, or both sample smoothly.
+    package func sharesGrid(with other: Self) -> Bool { PatternFillGrid(self) == PatternFillGrid(other) }
 
     package var inverse: simd_double2x2 {
         let radians = angle.truncatingRemainder(dividingBy: 360) * (.pi / 180)
@@ -258,10 +267,10 @@ package final class PatternFillPixels: Hashable, Sendable {
         case .pyramid: preconditionFailure()
         case .halved(let count):
             made = level(.halved(count - 1)).halved(rounds: bounds == .codes)
-        case .turned(let halvings, let scale, let quarters):
-            made = PatternFillResize.resized(level(.halved(halvings)), scale: scale, bounds: bounds).turned(quarters)
-        case .taps(let scale):
-            made = PatternFillLevel.taps(from: pattern.size, scale: scale)
+        case .turned(let halvings, let size, let scale, let quarters):
+            made = PatternFillResize.resized(level(.halved(halvings)), to: size, scale: scale, bounds: bounds).turned(quarters)
+        case .taps(let size, let scale):
+            made = PatternFillLevel.taps(from: pattern.size, to: size, scale: scale)
         }
         placed.withLock { cached in
             cached.append((source, made))
@@ -299,7 +308,7 @@ package struct PatternFillLevel: Sendable {
     }
 
     /// An odd side keeps its length and spans two repeats.
-    fileprivate static func halved(_ size: IntSize) -> IntSize {
+    static func halved(_ size: IntSize) -> IntSize {
         IntSize(width: size.width % 2 == 0 ? size.width / 2 : size.width,
                 height: size.height % 2 == 0 ? size.height / 2 : size.height)
     }
@@ -343,8 +352,7 @@ package struct PatternFillLevel: Sendable {
     }
 
     /// Two values per position, columns first: the first texel with weights 0–2, then weights 3–5.
-    fileprivate static func taps(from source: IntSize, scale: Double) -> Self {
-        let size = PatternFillResize.size(source, scale: scale)
+    fileprivate static func taps(from source: IntSize, to size: IntSize, scale: Double) -> Self {
         let pixels = [(source.width, size.width), (source.height, size.height)].flatMap { count, length in
             let taps = PatternFillResize.taps(from: count, to: length, scale: scale)
             return taps.starts.enumerated().flatMap { index, start in
@@ -421,17 +429,21 @@ package struct PatternFillSampler: Sendable {
     package let firstSource: PatternFillSource
     package let secondSource: PatternFillSource
     private let domain: [SIMD2<Double>]?
+    /// The side of the block of pixels that a cell averages.
+    private let block: Int
     package let mix: Float
     package let bounds: PatternFillBounds
     /// Set when copies of the repeat are turned and placed on whole pixels.
     package let turn: PatternFillTurn?
+    /// Whether a cell averages several pixels of the full view.
+    package var averages: Bool { block > 1 }
 
     fileprivate init(fill: PatternFill, footprint: Int, loadsPixels: Bool) {
         let pixels = fill.storage
         domain = fill.placement.domain
-        let grid = PatternFillGrid(fill)
-        if let grid, footprint == 1 {
-            let halved = (0..<grid.halvings).reduce(pixels.pattern.size) { size, _ in PatternFillLevel.halved(size) }
+        // Documents that sample every pattern smoothly also keep their single sample in a reduced view.
+        block = fill.placement.usesPixelGrid == true ? footprint : 1
+        if let grid = PatternFillGrid(fill) {
             func level(_ source: PatternFillSource, _ size: IntSize) -> PatternFillLevel {
                 loadsPixels ? pixels.level(source) : PatternFillLevel(size: size, pixels: [])
             }
@@ -445,20 +457,20 @@ package struct PatternFillSampler: Sendable {
                 shift = SIMD2(repeating: 0.5 - 0.5 / grid.scale)
                 firstSource = .halved(grid.halvings)
                 secondSource = firstSource
-                first = level(firstSource, halved)
+                first = level(firstSource, grid.halved)
                 second = first
             case .turned(let quarters, let rest):
                 axes = grid.frame
                 shift = SIMD2(repeating: -0.5)
-                let size = PatternFillResize.size(halved, scale: grid.scale)
+                let size = grid.size
                 // A large result is read through its weights instead of being stored.
                 let enlarges = grid.scale > 1 && size.width * size.height > 1 << 20
-                turn = PatternFillTurn(size: size, quarters: quarters, rest: rest, enlarges: enlarges)
+                turn = PatternFillTurn(grid, quarters: quarters, rest: rest, enlarges: enlarges)
                 firstSource = enlarges ? .halved(0)
-                    : .turned(halvings: grid.halvings, scale: grid.scale, quarters: quarters)
-                secondSource = enlarges ? .taps(scale: grid.scale) : firstSource
+                    : .turned(halvings: grid.halvings, size: size, scale: grid.scale, quarters: quarters)
+                secondSource = enlarges ? .taps(size: size, scale: grid.scale) : firstSource
                 let turned = quarters % 2 == 0 ? size : IntSize(width: size.height, height: size.width)
-                first = level(firstSource, enlarges ? halved : turned)
+                first = level(firstSource, enlarges ? grid.halved : turned)
                 second = enlarges ? pixels.level(secondSource) : first
             }
             period = SIMD2(Float(first.size.width), Float(first.size.height))
@@ -468,23 +480,16 @@ package struct PatternFillSampler: Sendable {
         let levels = pixels.levels
         period = SIMD2(Float(fill.pattern.width), Float(fill.pattern.height))
         axes = inverse
+        shift = .zero
+        offset = fill.offset
         turn = nil
         bounds = .float
-        if let grid, grid.method == .upright {
-            // A reduced view averages the pattern where the full view draws it.
-            offset = grid.offset
-            let texel = Double(1 << grid.halvings)
-            shift = SIMD2(repeating: 0.5 * texel * (1 - 1 / grid.scale))
-        } else {
-            offset = fill.offset
-            shift = .zero
-        }
 
-        // Use the longest axis of the mapped footprint for a conservative mip level.
+        // The longest axis of what one sample covers gives a conservative mip level.
         let a = simd_length_squared(inverse.columns.0), b = simd_length_squared(inverse.columns.1)
         let cross = simd_dot(inverse.columns.0, inverse.columns.1)
         let stretch = sqrt((a + b + hypot(a - b, 2 * cross)) * 0.5)
-        let lod = clamp(log2(Double(footprint) * stretch), 0, Double(levels.count - 1))
+        let lod = clamp(log2(max(1, Double(footprint) / Double(min(block, 8))) * stretch), 0, Double(levels.count - 1))
         let index = Int(lod)
         firstSource = .pyramid(index)
         secondSource = .pyramid(min(index + 1, levels.count - 1))
@@ -532,6 +537,24 @@ package struct PatternFillSampler: Sendable {
             }
             guard signs != 3 else { return .zero }
         }
+        guard block > 1 else { return drawn(at: center) }
+        // Matches pattern_pixel. A block of up to 8 × 8 pixels counts each one, and a larger one 64 that are spread evenly.
+        let corner = (center - Double(block) / 2).rounded(.down) + 0.5, side = min(block, 8)
+        func place(_ index: Int, _ jitter: Int) -> Double {
+            let start = index * block / side
+            return Double(start + ((jitter & 65535) * ((index + 1) * block / side - start)) >> 16)
+        }
+        var sum = SIMD4<Float>.zero
+        for j in 0..<side {
+            for i in 0..<side {
+                sum += drawn(at: corner + SIMD2(place(i, 49472 * i + 37345 * j), place(j, 37345 * i + 49472 * j)))
+            }
+        }
+        return sum / Float(side * side)
+    }
+
+    /// One pixel of the full view.
+    private func drawn(at center: SIMD2<Double>) -> SIMD4<Float> {
         if let turn {
             // Whole pixels only. A thumbnail can ask for a point between them.
             let pixel = gridPixel(at: center.rounded(.down) + 0.5)

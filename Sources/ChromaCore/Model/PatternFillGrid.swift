@@ -7,12 +7,23 @@ import simd
 /// An upright repeat is then read between its texels from the pixel's top left corner. A turned repeat is resized once,
 /// turned a row and then a column at a time, and placed on whole pixels.
 /// Aligned 100% repeats, enlarged repeats off the quarter turns and skewed ones keep the smooth sampler.
-struct PatternFillGrid {
+///
+/// Scales count in steps of 2⁻¹⁶ · 5⁻⁶, about a billionth, and angles in 0.00001°, so every choice compares whole numbers.
+/// Half a step moves a repeat by less than 0.03 pixels across the largest canvas. Equal grids draw equal pixels.
+struct PatternFillGrid: Equatable {
     enum Method: Equatable {
         case upright
         /// Quarter turns counterclockwise and the rest of the angle in radians, within an eighth of a turn.
         case turned(quarters: Int, rest: Double)
     }
+
+    /// Percentages with four decimals and the ratios of image sizes that halve evenly are whole steps. If one fell halfway
+    /// between two, the last bit of a resize would decide.
+    private static let whole = 1_024_000_000
+    private static let quarter = 9_000_000
+    /// The most columns and rows a resized repeat can have together. It also bounds the area and the weights of its texels.
+    /// The largest pattern at the largest scale has 166,400.
+    private static let longest = 262_144.0
 
     let method: Method
     /// Times the pattern's repeat is halved, and the scale that is left.
@@ -21,54 +32,82 @@ struct PatternFillGrid {
     /// Document pixels to the frame the pattern was authored in. Canvas flips and quarter turns only change this.
     let frame: simd_double2x2
     let offset: SIMD2<Double>
+    /// The size of the halved repeat, and of the resized one that a turn places.
+    let halved: IntSize
+    let size: IntSize
 
     init?(_ fill: PatternFill) {
         guard fill.placement.usesPixelGrid == true, simd_reduce_max(simd_abs(fill.offset)) < 1e8,
-              let (frame, authored, degrees) = Self.similarity(fill) else { return nil }
-        var halvings = 0, scale = authored
-        while scale <= 0.5 + 1e-9 { scale *= 2; halvings += 1 }
-        if abs(scale - 1) < 1e-9 { scale = 1 }
-        let quarters = (degrees / 90).rounded(.down)
-        let rest = degrees - quarters * 90
-        let turn = Int(quarters.truncatingRemainder(dividingBy: 4) + 4) % 4
-        if rest == 0, turn == 0 {
-            guard halvings > 0 || scale != 1 else { return nil }
+              var (frame, exact, angle) = Self.similarity(fill) else { return nil }
+        var units = Int((exact * Double(Self.whole)).rounded()), halvings = 0
+        guard units >= Self.whole / 10_000 else { return nil }
+        while units <= Self.whole / 2 { units *= 2; exact *= 2; halvings += 1 }
+        let scale = Double(units) / Double(Self.whole)
+        halved = (0..<halvings).reduce(fill.pattern.size) { size, _ in PatternFillLevel.halved(size) }
+        angle = Pattern.wrap(angle, 4 * Self.quarter)
+        if angle == 0 {
+            guard halvings > 0 || units != Self.whole else { return nil }
             method = .upright
+            size = halved
         } else {
-            guard rest == 0 || scale <= 1 else { return nil }
-            method = rest < 45 ? .turned(quarters: turn, rest: rest * .pi / 180)
-                : .turned(quarters: (turn + 1) % 4, rest: (rest - 90) * .pi / 180)
+            let quarters = angle / Self.quarter, rest = angle % Self.quarter
+            guard rest == 0 || units <= Self.whole, Double(halved.width + halved.height) * scale < Self.longest else { return nil }
+            let next = 2 * rest >= Self.quarter
+            method = .turned(quarters: (quarters + (next ? 1 : 0)) % 4,
+                             rest: Double(rest - (next ? Self.quarter : 0)) / Double(Self.quarter) * .pi / 2)
+            // Halves round up. The length takes the exact scale, because a rounded one is off by more the longer the side is.
+            // Its own step covers the last bits that a hundred edits can lose on the longest side.
+            func resized(_ length: Int) -> Int {
+                max(1, Int(((Double(length) * exact * 0x1p26).rounded() / 0x1p26 + 0.5).rounded(.down)))
+            }
+            size = IntSize(width: resized(halved.width), height: resized(halved.height))
         }
         self.halvings = halvings
         self.scale = scale
         self.frame = frame
-        // Copies are placed on whole pixels, and so is a repeat that needs no resizing.
-        offset = method == .upright && scale != 1 ? fill.offset : fill.offset.rounded(.toNearestOrAwayFromZero)
+        // Copies are placed on whole pixels, and so is a repeat that needs no resizing. The authored frame settles ties,
+        // because canvas edits move its whole pixels to whole pixels.
+        let origin = Self.settled(Self.kept(fill.offset), steps: 0x1p20)
+        offset = method == .upright && units != Self.whole ? origin : frame.transpose * (frame * origin + 0.5).rounded(.down)
+    }
+
+    /// An origin as whole-pixel edits keep it. Its steps are fine enough to be enlarged later, and coarse enough that moves,
+    /// flips and quarter turns are exact. Only the choice of texels counts in 2⁻²⁰ pixels.
+    static func kept(_ offset: SIMD2<Double>) -> SIMD2<Double> { settled(offset, steps: 0x1p32) }
+
+    private static func settled(_ offset: SIMD2<Double>, steps: Double) -> SIMD2<Double> {
+        (offset * steps).rounded(.toNearestOrEven) / steps
     }
 
     /// Splits the placement into whole-pixel flips and turns, one scale and one angle.
-    private static func similarity(_ fill: PatternFill) -> (frame: simd_double2x2, scale: Double, degrees: Double)? {
-        func snapped(_ degrees: Double) -> Double {
-            let quarter = (degrees / 90).rounded() * 90
-            return abs(degrees - quarter) < 1e-7 ? quarter : degrees
-        }
+    ///
+    /// The flips and turns are read off the signs and the order of the basis, never off an angle. The rest is then the
+    /// same to the last bit however often the canvas was flipped or turned by a quarter.
+    private static func similarity(_ fill: PatternFill) -> (frame: simd_double2x2, scale: Double, angle: Int)? {
         let b = fill.placement.basis
-        let basis = simd_double2x2(SIMD2(b.x, b.y), SIMD2(b.z, b.w))
-        let grow = simd_length(basis.columns.0)
-        let unit = basis * (1 / grow)
-        let whole = simd_double2x2(unit.columns.0.rounded(.toNearestOrEven), unit.columns.1.rounded(.toNearestOrEven))
-        if simd_equal(whole * whole.transpose, matrix_identity_double2x2), simd_almost_equal_elements(unit, whole, 1e-9) {
-            return (whole.transpose, fill.scale * grow, snapped(fill.angle.truncatingRemainder(dividingBy: 360)))
+        let x = SIMD2(b.x, b.y), y = SIMD2(b.z, b.w)
+        let mirror = b.x * b.w < b.y * b.z ? -1.0 : 1
+        var rest = SIMD2(x.x * mirror, x.y), quarters = 0
+        while !(rest.x > 0 && -rest.x <= rest.y && rest.y < rest.x) {
+            guard quarters < 3 else { return nil }
+            rest = SIMD2(-rest.y, rest.x)
+            quarters += 1
         }
-        let forward = fill.inverse.inverse
-        for frame in [matrix_identity_double2x2, simd_double2x2(diagonal: SIMD2(-1, 1))] {
-            let map = frame * forward
-            let x = map.columns.0, y = map.columns.1, scale = simd_length(x)
-            if simd_length(y - SIMD2(-x.y, x.x)) < 1e-8 * scale {
-                return (frame, scale, snapped(atan2(-x.y, x.x) * 180 / .pi))
-            }
+        let grow = simd_length(rest)
+        guard simd_length(y - SIMD2(-x.y, x.x) * mirror) < 1e-8 * grow else { return nil }
+        let steps = Double(quarter) / 90
+        var turned = atan2(-rest.y, rest.x) * 180 / .pi
+        // Rounding can leave a turn of 45° on either side.
+        if (turned * steps).rounded() == -45 * steps {
+            turned += 90
+            quarters += 3
         }
-        return nil
+        let scale = fill.scale * grow
+        guard scale * Double(whole) < 9e18 else { return nil }
+        let columns = [SIMD2(1.0, 0), SIMD2(0, -1), SIMD2(-1, 0), SIMD2(0, 1)]
+        let right = columns[quarters % 4], down = columns[(quarters + 3) % 4]
+        let frame = simd_double2x2(SIMD2(right.x * mirror, right.y), SIMD2(down.x * mirror, down.y)).transpose
+        return (frame, scale, Int(((fill.angle.truncatingRemainder(dividingBy: 360) + turned) * steps).rounded()))
     }
 }
 
@@ -79,9 +118,9 @@ package enum PatternFillSource: Hashable, Sendable {
     /// The repeat after a number of whole-code halvings.
     case halved(Int)
     /// That repeat resized and turned by quarter turns.
-    case turned(halvings: Int, scale: Double, quarters: Int)
+    case turned(halvings: Int, size: IntSize, scale: Double, quarters: Int)
     /// Six weights for every column and then every row of an enlarged repeat.
-    case taps(scale: Double)
+    case taps(size: IntSize, scale: Double)
 }
 
 /// Places copies of a turned repeat. Every coordinate is an integer, so the CPU and Metal choose the same texels.
@@ -98,15 +137,25 @@ package struct PatternFillTurn: Sendable {
     /// Whether texels come from an unresized repeat through `PatternFillSource.taps`.
     package let enlarges: Bool
 
-    init(size: IntSize, quarters: Int, rest: Double, enlarges: Bool) {
+    init(_ grid: PatternFillGrid, quarters: Int, rest: Double, enlarges: Bool) {
         let c = cos(rest), s = sin(rest)
         angle = SIMD4(Int64((c * Self.one).rounded()), Int64((s * Self.one).rounded()),
                       Int64((Self.one / c).rounded()), Int64((s / c * Self.one).rounded()))
         self.quarters = Int32(quarters)
-        let size = quarters % 2 == 0 ? size : IntSize(width: size.height, height: size.width)
-        self.size = SIMD2(Int32(size.width), Int32(size.height))
-        start = SIMD2(quarters >= 2 ? -Int32(size.width) : 0, quarters == 1 || quarters == 2 ? -Int32(size.height) : 0)
         self.enlarges = enlarges
+        let size = quarters % 2 == 0 ? grid.size : IntSize(width: grid.size.height, height: grid.size.width)
+        self.size = SIMD2(Int32(size.width), Int32(size.height))
+        guard rest == 0 else {
+            start = SIMD2(quarters >= 2 ? -self.size.x : 0, quarters == 1 || quarters == 2 ? -self.size.y : 0)
+            return
+        }
+        // On a quarter turn a copy keeps its own first texel. Stored pictures differ on one axis of each turn, if a resize
+        // changed the length of that side: its far row, or far column when turned clockwise, also covers the first one.
+        // The shortest side they show is 16 pixels.
+        func far(_ length: Int, of source: Int) -> Int32 { length != source && length >= 16 ? -Int32(length) : 0 }
+        start = SIMD2(quarters == 3 ? far(grid.size.height, of: grid.halved.height) : 0,
+                      quarters == 1 ? far(grid.size.width, of: grid.halved.width)
+                          : quarters == 2 ? far(grid.size.height, of: grid.halved.height) : 0)
     }
 
     /// The pixel's place in the copy that owns its top left corner.
@@ -157,11 +206,6 @@ package struct PatternFillTurn: Sendable {
 
 /// Resizes a repeat a row and then a column at a time, holding its edges.
 enum PatternFillResize {
-    static func size(_ size: IntSize, scale: Double) -> IntSize {
-        IntSize(width: max(1, Int((Double(size.width) * scale).rounded())),
-                height: max(1, Int((Double(size.height) * scale).rounded())))
-    }
-
     /// The first texel of each output position and its weights, `span` for every position.
     struct Taps {
         var starts: [Int] = []
@@ -170,20 +214,25 @@ enum PatternFillResize {
     }
 
     static func taps(from count: Int, to length: Int, scale: Double) -> Taps {
-        // Enlarging is softer and reducing is sharper than an interpolating cubic.
-        let lobe = scale > 1 ? 0.625 : 2.6 - 1.6 * scale
-        let stretch = scale > 1 ? 1.15 : 1.05 / scale
+        // Enlarging is softer than an interpolating cubic. Reducing to 75% and 80% is sharper. The kernel runs from there to
+        // the plain average at 50% and to the unchanged texel at 100%.
+        let (lobe, stretch) = switch scale {
+        case ..<0.75: (5.6 * (scale - 0.5), 1.7 - 0.4 * scale)
+        case ...0.8: (2.6 - 1.6 * scale, 1.05 / scale)
+        case ...1: (2.6 - 1.6 * scale, 2.5625 - 1.5625 * scale)
+        default: (0.625, 1.15)
+        }
         func cubic(_ distance: Double) -> Double {
             let x = abs(distance) / stretch
             return x < 1 ? ((2 - lobe) * x - (3 - lobe)) * x * x + 1
                 : x < 2 ? -lobe * (((x - 5) * x + 8) * x - 4) : 0
         }
-        let before = scale > 1 ? 2 : Int(ceil(2 * stretch))
-        var taps = Taps(span: 2 * before + 2)
+        // The table of an enlarged repeat holds six.
+        var taps = Taps(span: scale > 1 ? 6 : Int(ceil(4 * stretch)))
         for i in 0..<length {
             let center = clamp((Double(i) + 0.5) * Double(count) / Double(length) - 0.5, 0, Double(count - 1))
             let position = (center * 128 + 0.5).rounded(.down) / 128
-            let first = Int(position) - before
+            let first = scale > 1 ? Int(position) - 2 : Int((position - 2 * stretch).rounded(.down)) + 1
             let raw = (0..<taps.span).map { cubic(Double(first + $0) - position) }
             let total = raw.reduce(0, +)
             taps.starts.append(first)
@@ -192,9 +241,9 @@ enum PatternFillResize {
         return taps
     }
 
-    static func resized(_ level: PatternFillLevel, scale: Double, bounds: PatternFillBounds) -> PatternFillLevel {
+    static func resized(_ level: PatternFillLevel, to size: IntSize, scale: Double, bounds: PatternFillBounds) -> PatternFillLevel {
         guard scale != 1 else { return level }
-        let source = level.size, size = size(source, scale: scale)
+        let source = level.size
         let columns = taps(from: source.width, to: size.width, scale: scale)
         let rows = taps(from: source.height, to: size.height, scale: scale)
         let narrow = level.pixels.withUnsafeBufferPointer { pixels in
@@ -218,18 +267,21 @@ enum PatternFillResize {
             return filled(size.width * size.height, rows: size.height) { y, output in
                 for n in 0..<rows.span {
                     let row = clamp(rows.starts[y] + n, 0, source.height - 1) * size.width, weight = rows.weights[y * rows.span + n]
-                    for x in 0..<size.width { output[x] += narrow[row + x] * weight }
+                    if n == 0 {
+                        for x in 0..<size.width { output[x] = narrow[row + x] * weight }
+                    } else {
+                        for x in 0..<size.width { output[x] += narrow[row + x] * weight }
+                    }
                 }
                 for x in 0..<size.width { output[x] = bounds.apply(output[x]) }
             }
         })
     }
 
-    /// Fills a pixel array with rows drawn in parallel.
+    /// Fills a pixel array with rows drawn in parallel. `draw` sets every pixel of its row.
     static func filled(_ count: Int, rows: Int,
                        _ draw: @Sendable (Int, UnsafeMutableBufferPointer<SIMD4<Float>>) -> Void) -> [SIMD4<Float>] {
         [SIMD4<Float>](unsafeUninitializedCapacity: count) { buffer, initialized in
-            buffer.initialize(repeating: .zero)
             let width = count / rows
             nonisolated(unsafe) let base = buffer
             @Sendable func row(_ y: Int) { draw(y, UnsafeMutableBufferPointer(rebasing: base[(y * width)..<((y + 1) * width)])) }

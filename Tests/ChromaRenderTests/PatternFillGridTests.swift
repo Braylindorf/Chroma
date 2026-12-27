@@ -51,8 +51,8 @@ private let placed: [Placed] = [
            red: [61, 117, 129, 159, 101, 123, 107, 51, 114, 111, 98, 70, 98, 97, 143, 72, 181, 136, 139, 206],
            green: [138, 157, 54, 103, 161, 152, 131, 118, 108, 122, 125, 112, 86, 75, 110, 97, 180, 102, 126, 91]),
     Placed(scale: 0.77, angle: -90, x: 0, y: 0,
-           red: [87, 168, 109, 191, 97, 120, 139, 87, 87, 168, 109, 191, 97, 120, 139, 87, 87, 168, 109, 191],
-           green: [245, 81, 150, 172, 79, 113, 170, 245, 245, 81, 150, 172, 79, 113, 170, 245, 245, 81, 150, 172]),
+           red: [229, 168, 109, 191, 97, 120, 139, 87, 229, 168, 109, 191, 97, 120, 139, 87, 229, 168, 109, 191],
+           green: [35, 81, 150, 172, 79, 113, 170, 245, 35, 81, 150, 172, 79, 113, 170, 245, 35, 81, 150, 172]),
     Placed(scale: 0.4, angle: 65, x: 4, y: 1,
            red: [130, 170, 122, 164, 77, 101, 115, 103, 38, 139, 124, 144, 153, 128, 99, 122, 164, 116, 129, 126],
            green: [133, 130, 128, 59, 112, 99, 116, 106, 139, 145, 150, 121, 150, 125, 135, 97, 116, 124, 92, 90]),
@@ -60,8 +60,8 @@ private let placed: [Placed] = [
            red: [137, 108, 79, 78, 45, 55, 146, 197, 176, 131, 85, 52, 53, 136, 205, 137, 108, 79, 78, 45],
            green: [142, 170, 169, 112, 112, 112, 53, 36, 103, 171, 112, 46, 105, 167, 184, 142, 170, 169, 112, 112]),
     Placed(scale: 2, angle: 180, x: 3, y: 2,
-           red: [108, 161, 181, 181, 200, 196, 165, 115, 78, 76, 124, 167, 132, 44, 4, 48, 118, 168, 197, 196],
-           green: [95, 77, 72, 72, 71, 57, 94, 167, 206, 192, 162, 143, 126, 107, 90, 71, 41, 27, 66, 139]),
+           red: [108, 161, 181, 196, 200, 196, 165, 115, 78, 76, 124, 167, 132, 44, 4, 48, 118, 168, 197, 196],
+           green: [95, 77, 72, 83, 71, 57, 94, 167, 206, 192, 162, 143, 126, 107, 90, 71, 41, 27, 66, 139]),
     Placed(scale: 1, angle: -30, x: 1, y: 4,
            red: [159, 153, 111, 44, 13, 147, 210, 109, 80, 199, 72, 94, 105, 71, 134, 230, 69, 33, 36, 8],
            green: [1, 118, 35, 131, 152, 231, 158, 212, 94, 94, 197, 38, 172, 78, 36, 61, 147, 170, 100, 147])
@@ -124,7 +124,7 @@ func largeEnlargedPatternsMatchAStoredTile(overlay: Bool) throws {
     let fill = PatternFill(pattern: noise(alpha: true, width: 500, height: 420), scale: 2.5, angle: -90)
     let sampler = fill.sampler()
     #expect(sampler.turn?.enlarges == true)
-    let stored = fill.storage.level(.turned(halvings: 0, scale: 2.5, quarters: 3))
+    let stored = fill.storage.level(.turned(halvings: 0, size: IntSize(width: 1250, height: 1050), scale: 2.5, quarters: 3))
     #expect(stored.size == IntSize(width: 1050, height: 1250))
     let doc = document(fill, overlay: overlay, size: IntSize(width: 270, height: 40))
     let gpu = try Compositor().samplePrecise(doc, in: doc.bounds).colors
@@ -182,5 +182,119 @@ func largeEnlargedPatternsMatchAStoredTile(overlay: Bool) throws {
         #expect(!same.drawsOnPixelGrid)
         let a = same.sampler(), b = old.sampler()
         for y in 0..<14 { for x in 0..<20 { #expect(a.pixel(at: IntPoint(x: x, y: y)) == b.pixel(at: IntPoint(x: x, y: y))) } }
+    }
+}
+
+/// A transform can enlarge a tile far beyond what a panel sets. Repeats too large to place are sampled smoothly.
+@Test func hugePatternPlacementsDrawWithoutResizing() throws {
+    let huge = CGAffineTransform(scaleX: 1e8, y: 1e8)
+    for (side, overlay) in [(4, false), (4, true), (3, false), (1, false), (1, true)] {
+        let tile = Pattern(name: "White", width: side, height: side, rgba8: Data(repeating: 255, count: side * side * 4))
+        for angle in [90.0, 180, 0, 30] {
+            let fill = PatternFill(pattern: tile, scale: 10, angle: angle).applying(huge)
+            #expect(fill.isValid)
+            #expect(fill.sampler().turn == nil)
+            let doc = document(fill, overlay: overlay, size: IntSize(width: 2, height: 2)), cpu = CPUComposite(doc)
+            for (index, pixel) in try Compositor().samplePrecise(doc, in: doc.bounds).colors.enumerated() {
+                expectPixel(pixel, .one, tolerance: 0.0001)
+                expectPixel(cpu.pixel(at: IntPoint(x: index % 2, y: index / 2)), .one, tolerance: 0.0001)
+            }
+        }
+    }
+    // The longest tile a panel can enlarge still lands on whole pixels.
+    let long = Pattern(name: "Long", width: 16384, height: 256, rgba8: Data(repeating: 255, count: 16384 * 256 * 4))
+    let turn = PatternFill(pattern: long, scale: 10, angle: 90).sampler(loadsPixels: false).turn
+    #expect(turn?.size == SIMD2(2560, 163_840))
+}
+
+/// The zoomed-out canvas shows the averages of the pixels that a file or a full view gets, down to fine bars whose
+/// pixels form wide bands.
+@Test(arguments: [2, 4, 8], [false, true])
+func zoomedOutPatternsShowTheFullView(factor: Int, overlay: Bool) throws {
+    func bars(_ width: Int) -> Pattern {
+        var bytes = Data()
+        for x in 0..<width { bytes.append(contentsOf: x < width / 2 ? [0, 0, 0, 255] : [255, 255, 255, 255]) }
+        return Pattern(name: "Bars", width: width, height: 1, rgba8: bytes)
+    }
+    let rect = IntRect(x: 1040, y: 1040, width: 128, height: 128), compositor = Compositor()
+    for (width, scale, angle) in [(31, 0.75, 0.0), (31, 0.75, 90), (31, 0.75, 180), (31, 0.75, 30), (31, 0.25, 45), (31, 0.51, 270), (2, 0.51, 0), (400, 3, 90)] {
+        let doc = document(PatternFill(pattern: bars(width), scale: scale, angle: angle), overlay: overlay, size: IntSize(width: 1200, height: 1200))
+        let target = CanvasTarget(rect: rect, grid: DisplayGrid(factor: factor)), side = 128 / factor
+        let view = try readPrivateDrawable(try compositor.renderForDisplay(doc, dirty: nil, target: target), compositor: compositor)
+        let full = try compositor.samplePrecise(doc, in: rect).colors
+        var worst: Float = 0
+        for y in 0..<side {
+            for x in 0..<side {
+                var average: Float = 0
+                for j in 0..<factor { for i in 0..<factor { average += full[(factor * y + j) * 128 + factor * x + i].x } }
+                worst = max(worst, abs(average / Float(factor * factor) - view.pixel(x, y).x))
+            }
+        }
+        #expect(worst < 0.003, "\(width) \(scale) \(angle)")
+    }
+}
+
+private struct Reduced: Sendable {
+    let scale, angle, x, y: Double
+    /// Codes of red in row 2 of the view, for cells of 2, 4, 8 and 16 pixels.
+    let codes: [[Float]]
+}
+
+// Measured before patterns were placed on whole pixels.
+private let reduced = [
+    Reduced(scale: 1, angle: 0, x: 3.5, y: 2, codes: [
+        [141.00, 143.50, 97.00, 108.00, 103.00],
+        [140.61, 133.30, 88.58, 140.61, 133.30],
+        [121.15, 121.15, 121.15, 121.15, 121.15],
+        [121.15, 121.15, 121.15, 121.15, 121.15]
+    ]),
+    Reduced(scale: 0.33, angle: 0, x: 2.25, y: -1.5, codes: [
+        [121.03, 122.28, 121.52, 121.95, 122.00],
+        [121.15, 121.15, 121.15, 121.15, 121.15],
+        [121.15, 121.15, 121.15, 121.15, 121.15],
+        [121.15, 121.15, 121.15, 121.15, 121.15]
+    ]),
+    Reduced(scale: 0.85, angle: 30, x: -0.5, y: 3.75, codes: [
+        [95.12, 114.99, 121.28, 90.34, 177.82],
+        [136.40, 118.22, 127.59, 130.87, 123.39],
+        [121.15, 121.15, 121.15, 121.15, 121.15],
+        [121.15, 121.15, 121.15, 121.15, 121.15]
+    ]),
+    Reduced(scale: 0.75, angle: -90, x: 0, y: 0, codes: [
+        [75.38, 91.37, 136.38, 115.41, 75.96],
+        [134.07, 115.00, 131.13, 117.94, 128.20],
+        [121.15, 121.15, 121.15, 121.15, 121.15],
+        [121.15, 121.15, 121.15, 121.15, 121.15]
+    ]),
+    Reduced(scale: 2, angle: 90, x: 1, y: 2, codes: [
+        [164.50, 176.50, 173.50, 170.50, 167.50],
+        [104.75, 142.50, 111.50, 128.50, 97.50],
+        [111.85, 119.85, 119.85, 111.85, 127.85],
+        [121.15, 121.15, 121.15, 121.15, 121.15]
+    ]),
+    Reduced(scale: 6, angle: 20, x: 3, y: -2, codes: [
+        [117.19, 86.55, 72.79, 72.81, 88.00],
+        [132.07, 135.85, 162.45, 95.19, 56.03],
+        [173.70, 111.12, 58.80, 119.75, 162.38],
+        [152.88, 138.10, 146.31, 90.09, 112.87]
+    ])
+]
+
+/// Documents without the pixel grid keep their single smooth sample in every zoomed-out view.
+@Test(arguments: reduced.indices, [false, true])
+func earlierPatternsKeepTheirZoomedOutView(index: Int, overlay: Bool) throws {
+    let sample = reduced[index], compositor = Compositor()
+    var fill = PatternFill(pattern: noise(), scale: sample.scale, angle: sample.angle, offset: SIMD2(sample.x, sample.y))
+    fill.placement.usesPixelGrid = nil
+    let doc = document(fill, overlay: overlay, size: IntSize(width: 128, height: 128))
+    for (factor, codes) in zip([2, 4, 8, 16], sample.codes) {
+        let target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: factor))
+        let view = try readPrivateDrawable(try compositor.renderForDisplay(doc, dirty: nil, target: target), compositor: compositor)
+        let sampler = fill.sampler(footprint: factor)
+        for (x, code) in codes.enumerated() {
+            let center = SIMD2(Double(x) + 0.5, 2.5) * Double(factor)
+            #expect(abs(sampler.pixel(at: center).x * 255 - code) < 0.01, "CPU \(factor) \(x)")
+            #expect(abs(view.pixel(x, 2).x * 255 - code) < 0.2, "Metal \(factor) \(x)")
+        }
     }
 }

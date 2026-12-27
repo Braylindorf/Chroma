@@ -292,17 +292,57 @@ placement lands on document pixels:
   the columns. Neither step reads across the repeat.
 - **Placement.** Copies of a turned tile start on whole pixels, rounded up from the ideal lattice, so every
   copy is identical. The copy whose ideal area holds a pixel's top left corner draws it.
+- **The far edge.** On a quarter turn a copy keeps its first texel at its origin, with one exception on one axis.
+  At 90° and 180° the far row of a copy also covers its first row, and at −90° its far column covers its first
+  column. That takes a resize that changed the length of this side, and a new length of at least 16 pixels.
+
+The rule reproduces pictures that other software stored in PSD files. Few files cover some of its parts:
+
+| Part | What the files show |
+| --- | --- |
+| Reducing a turned tile | Two scales, 75% and 80%. The line between them is fixed by those two points alone. Below 75% the kernel runs to the plain average at 50%, and above 80% to the unchanged texel at 100%. No file shows those ranges. They are chosen so that the scale slider doesn't jump at either end. |
+| Enlarging a turned tile | 150% and 200% on quarter turns, from one file. |
+| Angles | 30° and quarter turns only. Other angles, among them 45°, where the tile moves to the next quarter turn, follow the same steps unchecked. |
+| The far edge of a copy | Sides of 16, 30, 60 and 80 pixels, each at one scale and one turn, and all with a changed length. Shorter sides and sides that keep their length, as at 99% and 101%, are not in any file. They keep every texel. One column of the 16-pixel copy differs from the rule. |
+| Tiles | Even sides for turned tiles, and opaque 8-bit color. |
+
+An upright tile and a turned one use different filters, and a level is dropped right above 50%. The files show both
+sides of these two steps, so the picture changes visibly there. The same goes for 100% and an enlargement at other
+angles than quarter turns.
+
+Whole choices must not hang on rounding, since transforms and other files return 45° as 44.99999999999999°. The
+grid therefore counts scales in 1/1,024,000,000 and angles in 0.00001°, and it compares whole numbers from there on.
+Percentages with four decimals and ratios such as 513/1024 are whole steps, so the last bit of a resize doesn't decide.
+Half a step moves a repeat by less than 0.03 pixels across 300,000. The size of a turned tile takes the exact scale
+instead, since a rounded one can lose a pixel on a long side. It counts in 2⁻²⁶ pixels, and halves round up.
+
+Stored values stay as they were authored. There is no tolerance around limits, so 49.9996% and 50% are different
+scales. Any turn off a quarter, however small, rounds copies up to the next pixel.
+
+Moving a canvas by whole pixels, flipping it or turning it by a quarter moves the pixels that are already there. Those
+edits only change the frame that pixels are counted in, which is read from the signs and the order of the basis. The
+rest of the angle keeps every bit. They round the stored origin to 2⁻³² pixels, so that they add up exactly. Every other
+transform keeps the origin as computed, because a later enlargement would magnify what it loses. Only the choice of
+texels counts origins in 2⁻²⁰ pixels. Ties are settled in the frame the pattern was authored in. That frame takes the
+quarter turns nearest to a free transform.
 
 Opaque byte tiles round to whole codes after every averaging and cubic pass. Other tiles only clamp the
 cubic's overshoot, and Float32 color stays unclamped. `PatternFillTurn` holds the angle in fixed point, so
 both sides choose the same copy, texels and phases. A tile that a quarter-turned enlargement would grow beyond
-2²⁰ texels is read through a table of weights instead of being stored. Turned and enlarged patterns have Metal
-kernels of their own, since their code slows down every other pattern in a shared one. Canvas flips and quarter
-turns only change the frame the pixels are counted in.
+2²⁰ texels is read through a table of weights instead of being stored. Transforms can ask for far larger tiles
+than the panels. If the sides of a resized tile add up to 2¹⁸ pixels or more, it is sampled smoothly. Turned and
+enlarged patterns have Metal kernels of their own, since their code slows down every other pattern in a shared
+one.
 
-Tiles enlarged at other angles, skewed or stretched tiles, reduced display cells, and placements whose
-`usesPixelGrid` is missing use a periodic pyramid instead. Its area-reduced levels and wrapped bilinear taps
+Tiles enlarged at other angles, skewed or stretched tiles, and placements whose `usesPixelGrid` is missing use a
+periodic pyramid instead. Its area-reduced levels and wrapped bilinear taps
 sample at pixel centers and handle minification without dark borders at the repeat.
+
+A display cell that covers several document pixels averages those pixels of the full view, for smooth placements too.
+Smooth levels alone would lose bands that whole pixels form, such as those of a fine checker at 51%. A cell of
+up to 8 × 8 pixels counts each one. A larger cell counts 64 that are spread over it with a fixed jitter, so it is an
+estimate. Smooth tiles read a level that covers the share of each sample. Only placements whose `usesPixelGrid` is
+missing keep one smooth sample per cell, at the level of the whole cell.
 
 `LayerStyleCache` retains the raw visible fill tiles
 and bounds GPU lookup buffers independently of the canvas size. Both Metal queues dispatch the fill

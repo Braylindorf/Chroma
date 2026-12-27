@@ -167,7 +167,8 @@ enum PSDPatterns {
             let forward = fill.inverse.inverse
             let x = forward.columns.0, y = forward.columns.1
             return !fill.hasFiniteDomain && (mode == .rgb || mode == .grayscale)
-                && (0.01...10).contains(simd_length(x)) && simd_length(y - SIMD2(-x.y, x.x)) < 1e-8
+                // With room for rounding, because the descriptor clamps the scale.
+                && (0.0099999...10.00001).contains(simd_length(x)) && simd_length(y - SIMD2(-x.y, x.x)) < 1e-8
                 && fill.pattern.rgba16 == nil && fill.pattern.rgba32f == nil
         }
 
@@ -176,8 +177,18 @@ enum PSDPatterns {
             let tile = fill.pattern
             guard overlay ? !fill.hasFiniteDomain && [.rgb, .grayscale, .lab].contains(layout.mode)
                     : Self.keepsEditable(fill, mode: layout.mode) else { return nil }
-            let x = fill.inverse.inverse.columns.0
-            let scale = simd_length(x)
+            // What the standard fields can hold, as a reader gets it back.
+            var flat = fill
+            if fill.placement.basis != SIMD4(1, 0, 0, 1) {
+                let x = fill.inverse.inverse.columns.0
+                flat.placement.basis = SIMD4(1, 0, 0, 1)
+                flat.scale = simd_length(x)
+                flat.angle = atan2(-x.y, x.x) * 180 / .pi
+            } else if abs(flat.angle) > 180 {
+                flat.angle.formRemainder(dividingBy: 360)
+            }
+            let percent = clamp(flat.scale, 0.01, 10) * 100
+            flat.scale = percent / 100
             let id: String
             if let existing = ids[fill.storage] {
                 id = existing
@@ -193,13 +204,14 @@ enum PSDPatterns {
                 ("Hrzn", .double(fill.offset.x)), ("Vrtc", .double(fill.offset.y))
             ])
             var fields: [PSDEffects.Entry] = [
-                ("Ptrn", .object(pattern)), ("Scl ", .unit("#Prc", clamp(scale, 0.01, 10) * 100)),
-                ("Angl", .unit("#Ang", atan2(-x.y, x.x) * 180 / .pi)),
+                ("Ptrn", .object(pattern)), ("Scl ", .unit("#Prc", percent)),
+                ("Angl", .unit("#Ang", flat.angle)),
                 ("Algn", .boolean(fill.linkWithLayer)), ("phase", .object(phase))
             ]
             let basis = fill.placement.basis
-            // The pixel grid turns with the canvas, so its fills keep the angle and the canvas edits apart.
-            if overlay || fill.drawsOnPixelGrid, basis != SIMD4(1, 0, 0, 1) || !(0...360).contains(fill.angle) {
+            // The exact placement, with the angle and the canvas edits apart, when the standard fields would draw another one.
+            let edited = basis != SIMD4(1, 0, 0, 1) || !(-180...360).contains(fill.angle)
+            if !fill.sharesGrid(with: flat) || edited && (overlay || fill.drawsOnPixelGrid) {
                 let geometry = PSDDescriptor(type: "null", entries: [
                     ("scale", .double(fill.scale)), ("angle", .double(fill.angle)),
                     ("xx", .double(basis.x)), ("xy", .double(basis.y)),

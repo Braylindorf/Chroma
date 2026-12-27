@@ -469,6 +469,8 @@ extension ShaderSources {
     constant int patternSmooth = 0;
     constant int patternTurned = 1;
     constant int patternEnlarged = 2;
+    // Added to one of these when a reduced cell averages the pixels of the full view.
+    constant int patternAveraged = 4;
 
     // The integer steps of PatternFillTurn.
     inline float4 pattern_turned(int2 local, constant PatternArguments &u,
@@ -503,6 +505,17 @@ extension ShaderSources {
         return pattern_bound(result, u.bounds);
     }
 
+    // One pixel of the full view, or one smooth sample. `local` is its center from the tile's origin.
+    inline float4 pattern_drawn(float2 local, constant PatternArguments &u,
+                                device const float4 *first, device const float4 *second, int reading) {
+        if (reading != patternSmooth) return pattern_turned(int2(floor(local)), u, first, second, reading);
+        float2 phase = u.phase + u.axisX * local.x + u.axisY * local.y;
+        phase -= floor(phase / u.period) * u.period;
+        float4 color = pattern_sample(first, phase, u.period, u.first);
+        if (u.levelMix > 0.0f) color = pattern_mix(color, pattern_sample(second, phase, u.period, u.second), u.levelMix);
+        return u.bounds == 2 ? pattern_bound(color, 2) : color;
+    }
+
     inline float4 pattern_pixel(int2 p, constant PatternArguments &u,
                                 device const float4 *first, device const float4 *second, int reading) {
         float2 position = style_gradient_position(p, u.factor, u.canvas);
@@ -517,12 +530,19 @@ extension ShaderSources {
             }
             if (signs == 3) return float4(0.0f);
         }
-        if (reading != patternSmooth) return pattern_turned(p - u.origin, u, first, second, reading);
-        float2 phase = u.phase + u.axisX * local.x + u.axisY * local.y;
-        phase -= floor(phase / u.period) * u.period;
-        float4 color = pattern_sample(first, phase, u.period, u.first);
-        if (u.levelMix > 0.0f) color = pattern_mix(color, pattern_sample(second, phase, u.period, u.second), u.levelMix);
-        return u.bounds == 2 ? pattern_bound(color, 2) : color;
+        if (reading < patternAveraged) return pattern_drawn(local, u, first, second, reading);
+        // Matches PatternFillSampler. Factors are powers of two, so every sample has the same share of the block.
+        int block = int(u.factor), side = min(block, 8), share = block / side;
+        float2 corner = floor(local - 0.5f * float(block)) + 0.5f;
+        float4 sum = 0.0f;
+        for (int j = 0; j < side; j++) {
+            for (int i = 0; i < side; i++) {
+                int2 jitter = int2(49472 * i + 37345 * j, 37345 * i + 49472 * j) & 65535;
+                int2 place = int2(i, j) * share + ((jitter * share) >> 16);
+                sum += pattern_drawn(corner + float2(place), u, first, second, reading - patternAveraged);
+            }
+        }
+        return sum / float(side * side);
     }
 
     template <int reading>
@@ -540,6 +560,12 @@ extension ShaderSources {
     decltype(pattern_fill<patternTurned>) pattern_fill<patternTurned>;
     template [[host_name("chroma_enlarged_pattern_fill")]] [[kernel]]
     decltype(pattern_fill<patternEnlarged>) pattern_fill<patternEnlarged>;
+    template [[host_name("chroma_averaged_pattern_fill")]] [[kernel]]
+    decltype(pattern_fill<patternAveraged>) pattern_fill<patternAveraged>;
+    template [[host_name("chroma_averaged_turned_pattern_fill")]] [[kernel]]
+    decltype(pattern_fill<patternAveraged + patternTurned>) pattern_fill<patternAveraged + patternTurned>;
+    template [[host_name("chroma_averaged_enlarged_pattern_fill")]] [[kernel]]
+    decltype(pattern_fill<patternAveraged + patternEnlarged>) pattern_fill<patternAveraged + patternEnlarged>;
 
     inline float4 style_over(float4 s, float4 d) { return s + d * (1.0 - s.a); }
 
@@ -714,6 +740,12 @@ extension ShaderSources {
     decltype(style_pattern_composite<patternTurned>) style_pattern_composite<patternTurned>;
     template [[host_name("chroma_style_enlarged_pattern_composite")]] [[kernel]]
     decltype(style_pattern_composite<patternEnlarged>) style_pattern_composite<patternEnlarged>;
+    template [[host_name("chroma_style_averaged_pattern_composite")]] [[kernel]]
+    decltype(style_pattern_composite<patternAveraged>) style_pattern_composite<patternAveraged>;
+    template [[host_name("chroma_style_averaged_turned_pattern_composite")]] [[kernel]]
+    decltype(style_pattern_composite<patternAveraged + patternTurned>) style_pattern_composite<patternAveraged + patternTurned>;
+    template [[host_name("chroma_style_averaged_enlarged_pattern_composite")]] [[kernel]]
+    decltype(style_pattern_composite<patternAveraged + patternEnlarged>) style_pattern_composite<patternAveraged + patternEnlarged>;
 
     """
 }

@@ -1,6 +1,7 @@
-import ChromaCore
+import CoreGraphics
 import Foundation
 import Testing
+@testable import ChromaCore
 @testable import ChromaTools
 
 @Test func patternFillKeepsPhaseThroughCanvasGeometry() throws {
@@ -149,4 +150,95 @@ func patternOverlayUsesCanvasPhaseWhenUnlinkedAndScalesWithImageSize(linked: Boo
     ArtboardTools.translate(&board, by: IntPoint(x: 7, y: -4))
     #expect(board.style?.patternOverlay?.offset == SIMD2(10, -2))
     #expect(board.children?.first?.style?.patternOverlay?.offset == SIMD2(10, -2))
+}
+
+private let stripes = Pattern(name: "Stripes", width: 4, height: 1, rgba8: Data([
+    0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255
+]))
+
+private func patterns(_ document: Document) throws -> [PatternFill] {
+    let layer = try #require(document.layers.first)
+    return [try #require(patternFill(layer)), try #require(layer.style?.patternOverlay?.fill)]
+}
+
+private func filled(_ fill: PatternFill, side: Int) -> Document {
+    var layer = Layer(name: "Pattern", content: .patternFill(fill))
+    layer.style = LayerStyle()
+    layer.style?.patternOverlay = PatternOverlayEffect(fill: fill)
+    return Document(size: IntSize(width: side, height: side), layers: [layer])
+}
+
+/// The first pixel of the canvas that two fills draw differently.
+private func difference(_ a: Document, _ b: Document) throws -> String? {
+    for (first, second) in zip(try patterns(a), try patterns(b)) {
+        let one = first.sampler(), two = second.sampler()
+        for y in stride(from: 0, to: a.size.height, by: max(1, a.size.height / 40)) {
+            for x in stride(from: 0, to: a.size.width, by: max(1, a.size.width / 200)) {
+                let point = IntPoint(x: x, y: y)
+                if one.pixel(at: point) != two.pixel(at: point) { return "\(point) \(first.placement.basis) \(second.placement.basis)" }
+            }
+        }
+    }
+    return nil
+}
+
+/// Image Size through another size gives the picture of the direct route, also when the last bits of a ratio differ.
+@Test func patternsSurviveImageSizeThroughAnotherSize() throws {
+    var bytes = Data()
+    for i in 0..<1536 { bytes.append(contentsOf: [UInt8(truncatingIfNeeded: i &* 157 ^ i >> 3), UInt8(truncatingIfNeeded: i &* 91), 0, 255]) }
+    let wide = Pattern(name: "Wide", width: 512, height: 3, rgba8: bytes)
+    func resized(_ document: Document, _ side: Int) -> Document {
+        ImageOps.resizeImage(document, to: IntSize(width: side, height: side), interpolation: .bicubic)
+    }
+    for (fill, side, targets) in [
+        (PatternFill(pattern: stripes, offset: SIMD2(3, 0)), 100, [50, 25, 75, 100, 150]),
+        (PatternFill(pattern: stripes, scale: 0.75, angle: 30, offset: SIMD2(3, -5)), 100, [50, 90, 100, 130]),
+        (PatternFill(pattern: wide, angle: 90, offset: SIMD2(512, 7)), 1024, [95, 219, 343, 512, 901, 963]),
+        (PatternFill(pattern: wide, angle: 30), 1024, [219, 343, 1024])
+    ] {
+        let start = filled(fill, side: side)
+        for target in targets {
+            let direct = resized(start, target)
+            for middle in [1, 3, 10, 15, 30, 77, 300, 700, 3000] {
+                let found = try difference(direct, resized(resized(start, middle), target))
+                #expect(found == nil, "\(fill.scale) \(fill.angle) \(side) to \(target) through \(middle): \(found ?? "")")
+            }
+        }
+    }
+}
+
+/// A free transform and its inverse, alone and around exact edits, give back the first picture.
+@Test func patternsSurviveAFreeTransformAndItsInverse() throws {
+    func free(_ document: Document, _ transform: CGAffineTransform) throws -> Document {
+        let layers = try TransformLayers(document, target: .interactive, selected: [document.layers[0].id])
+        let quad = document.bounds.cgRect.corners.map { $0.applying(transform) }
+        let mapping = try #require(ImageMapping(source: document.bounds, quad: quad))
+        let members = layers.members.map {
+            TransformContent($0, bounds: document.bounds, format: .rgba8, lifted: nil, preparePreview: false)
+        }
+        return try TransformCommit(base: document, members: members, mapping: mapping, quad: quad, surface: nil, lifted: nil,
+                                   interpolation: .bicubic, preferPermutation: false, selection: nil).finish().get().document
+    }
+    let shapes = [0.1, 0.3, 0.7, 1.7, 10].map { CGAffineTransform(scaleX: $0, y: $0) } + [
+        CGAffineTransform(translationX: 50, y: 50).scaledBy(x: 0.3, y: 0.3).translatedBy(x: -50, y: -50),
+        CGAffineTransform(rotationAngle: 0.3), CGAffineTransform(rotationAngle: -1.1).scaledBy(x: 0.2, y: 0.2),
+        CGAffineTransform(translationX: 0.37, y: -8.61)
+    ]
+    for fill in [PatternFill(pattern: stripes, scale: 0.5, offset: SIMD2(1.5, 0)), PatternFill(pattern: stripes, offset: SIMD2(0.5, 2.5)),
+                 PatternFill(pattern: stripes, scale: 0.75, angle: 30, offset: SIMD2(-2.5, 0.49999)),
+                 PatternFill(pattern: stripes, scale: 1.5, angle: 90, offset: SIMD2(7, -0.5))] {
+        let start = filled(fill, side: 100), id = start.layers[0].id
+        for shape in shapes {
+            let there = try free(start, shape)
+            #expect(try difference(start, free(there, shape.inverted())) == nil, "\(fill.scale) \(fill.angle) \(shape)")
+            // Flip and turn while it is transformed, and take both back on the way.
+            var edited = ImageOps.rotateCanvas(ImageOps.flipCanvas(there, horizontal: true), .clockwise90)
+            edited = ImageOps.flipCanvas(ImageOps.rotateCanvas(edited, .counterClockwise90), horizontal: true)
+            #expect(try difference(start, free(edited, shape.inverted())) == nil, "edited \(fill.scale) \(fill.angle) \(shape)")
+            // Or first there and back, and then the same edits as the picture that never moved.
+            let back = ImageOps.rotateLayer(try free(there, shape.inverted()), id, degrees: 90, interpolation: .bicubic)
+            #expect(try difference(ImageOps.rotateLayer(start, id, degrees: 90, interpolation: .bicubic), back) == nil,
+                    "turned \(fill.scale) \(fill.angle) \(shape)")
+        }
+    }
 }
