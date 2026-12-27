@@ -285,7 +285,7 @@ extension PSDLayerRecordTests {
     @Test func shapeCachesAndIndependentMasks() throws {
         let path = try rectangle() + Data(count: 2)
         let solid = ("SoCo", PSDAdjustments.solid(.black))
-        let gradient = ("GdFl", PSDEffects.writeGradientFill(GradientFill()))
+        let gradient = ("GdFl", try linearGradient())
         let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
         for fill in [solid, gradient] {
             let blocks = [fill, ("vmsk", path)]
@@ -445,14 +445,113 @@ extension PSDLayerRecordTests {
         ]).versionedBytes())
     }
 
+    private func linearGradient(extra: [PSDEffects.Entry] = []) throws -> Data {
+        var bytes = ByteReader(PSDEffects.writeGradientFill(GradientFill()))
+        let fill = try PSDDescriptor.readVersioned(&bytes)
+        let gradient = try #require(fill.object("Grad"))
+        let linear = PSDDescriptor(type: gradient.type, entries: gradient.entries.filter { $0.0 != "Intr" } + [("Intr", .number(0))])
+        return PSDDescriptor(type: fill.type, entries: fill.entries.filter { $0.0 != "Grad" }
+                             + [("Grad", .object(linear))] + extra).versionedBytes()
+    }
+
+    private func incompleteGradients() throws -> [Data] {
+        var bytes = ByteReader(try linearGradient())
+        let fill = try PSDDescriptor.readVersioned(&bytes)
+        let gradient = try #require(fill.object("Grad"))
+        func replacingFirst(_ track: String, with stop: PSDDescriptor.Value) -> Data {
+            let rest = gradient.objects(track).dropFirst().map(PSDDescriptor.Value.object)
+            let fields = gradient.entries.filter { $0.0 != track } + [(track, .list([stop] + rest))]
+            let edited = PSDDescriptor(type: gradient.type, entries: fields)
+            return PSDDescriptor(type: fill.type, entries: [("Grad", .object(edited))]).versionedBytes()
+        }
+        let colors = [
+            PSDDescriptor(type: "HSBC", entries: [("H   ", .number(0)), ("Strt", .number(100)), ("Brgh", .number(100))]),
+            PSDDescriptor(type: "CMYC", entries: [("Cyn ", .number(0)), ("Mgnt", .number(100)),
+                                                  ("Ylw ", .number(100)), ("Blck", .number(0))]),
+            PSDDescriptor(type: "Grsc", entries: [("Gry ", .number(50))])
+        ]
+        var damaged = colors.map { color in
+            replacingFirst("Clrs", with: .object(PSDDescriptor(type: "Clrt", entries: [
+                ("Lctn", .number(0)), ("Type", .enumeration("Clry", "UsrS")), ("Clr ", .object(color))
+            ])))
+        }
+        let opacity = PSDDescriptor(type: "TrnS", entries: [("Lctn", .number(0)), ("Opct", .boolean(false))])
+        damaged.append(replacingFirst("Trns", with: .object(opacity)))
+        damaged.append(replacingFirst("Trns", with: .boolean(false)))
+        return damaged
+    }
+
+    @Test func partialGradientTracksProtectLiveFillsAndEffects() throws {
+        let control = try linearGradient()
+        for data in try [control] + incompleteGradients() {
+            let complete = data == control
+            for large in [false, true] {
+                for path in [[], [("vmsk", try rectangle())]] {
+                    let input = try open(large: large, blocks: [("GdFl", data)] + path)
+                    #expect(input.document.layers.first?.kind == .gradientFill)
+                    #expect(input.canSaveInPlace == (complete && !large))
+                }
+                var bytes = ByteReader(data)
+                let effect = try PSDDescriptor.readVersioned(&bytes)
+                for key in ["GrFl", "FrFX", "IrGl", "OrGl"] {
+                    let root = PSDDescriptor(type: "null", entries: [(key, .object(effect))])
+                    let block = Data(count: 4) + root.versionedBytes()
+                    let input = try open(large: large, bottom: 16, channels: [(0, plane(255))], blocks: [("lfx2", block)])
+                    let style = try #require(input.document.layers.first?.style)
+                    #expect(style.gradientOverlay?.gradient != nil || style.stroke?.gradient != nil
+                            || style.innerGlow?.gradient != nil || style.outerGlow?.gradient != nil)
+                    #expect(input.canSaveInPlace == (complete && !large))
+                }
+            }
+        }
+    }
+
+    @Test func unsupportedShapePlacementAndInterpolationKeepPixels() throws {
+        var patterns = PSDPatterns.Writer()
+        let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())
+        let tile = Pattern(name: "Tile", buffer: PixelBuffer(width: 2, height: 2, fill: .white))
+        let linked = try #require(try patterns.descriptor(PatternFill(pattern: tile), layout: layout))
+        var bytes = ByteReader(linked)
+        let fill = try PSDDescriptor.readVersioned(&bytes)
+        let id = try #require(fill.object("Ptrn")?.text("Idnt"))
+        let tileID = PSDDescriptor(type: "Ptrn", entries: [("Idnt", .text(id))])
+        let implicit = PSDDescriptor(type: fill.type, entries: [("Ptrn", .object(tileID))]).versionedBytes()
+        let offset = PatternFill(pattern: tile, offset: SIMD2(0.5, 0), linkWithLayer: false)
+        let fractional = try #require(try patterns.descriptor(offset, layout: layout))
+        let fills: [(String, Data)] = [
+            ("GdFl", PSDEffects.writeGradientFill(GradientFill())),
+            ("GdFl", try linearGradient(extra: [("gradientsInterpolationMethod", .enumeration("GIMt", "Perc"))])),
+            ("GdFl", try linearGradient(extra: [("unknown", .boolean(true))])),
+            ("PtFl", linked), ("PtFl", implicit), ("PtFl", fractional)
+        ]
+        let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
+        let damaged = try incompleteGradients().map { ("GdFl", $0) }
+        for (key, data) in fills + damaged {
+            let path = try rectangle()
+            let live = try open(bottom: 14, channels: channels, blocks: [(key, data), ("vmsk", path)], patterns: patterns.block())
+            #expect(live.document.layers.first?.vectorMask != nil)
+            for blocks in [[(key, data), ("vmsk", path + Data(count: 2))],
+                           [("vscg", Data(key.utf8) + data), ("vsms", path)]] {
+                let input = try open(bottom: 14, channels: channels, blocks: blocks, patterns: patterns.block())
+                #expect(input.document.layers.first?.kind == .pixels)
+                #expect(input.document.layers.first?.vectorMask == nil)
+                #expect(!input.canSaveInPlace)
+                #expect(CPUComposite(input.document).pixel(at: .zero) == SIMD4<Float>(0, 0, 1, 1))
+                let empty = try open(blocks: blocks, patterns: patterns.block())
+                #expect(empty.document.layers.first?.vectorMask != nil)
+                #expect(!empty.canSaveInPlace)
+            }
+        }
+    }
+
     @Test func supportedBoundedFillsStayEditable() throws {
         var patterns = PSDPatterns.Writer()
         let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())
         let tile = Pattern(name: "Tile", buffer: PixelBuffer(width: 2, height: 2, fill: .white))
-        let descriptor = try patterns.descriptor(PatternFill(pattern: tile), layout: layout)
+        let descriptor = try patterns.descriptor(PatternFill(pattern: tile, linkWithLayer: false), layout: layout)
         let fills: [(String, Data, LayerKind)] = [
             ("SoCo", PSDAdjustments.solid(.black), .solidColor),
-            ("GdFl", PSDEffects.writeGradientFill(GradientFill()), .gradientFill),
+            ("GdFl", try linearGradient(), .gradientFill),
             ("PtFl", try #require(descriptor), .patternFill)
         ]
         let channels: [(Int16, Data)] = [(-1, plane(255)), (0, plane(0)), (1, plane(0)), (2, plane(255))]
@@ -562,5 +661,52 @@ extension PSDLayerRecordTests {
                              blocks: [("vmsk", path + Data(count: 2))])
         #expect(!input.canSaveInPlace)
         #expect(input.document.layers.first?.vectorMask?.path.subpaths.count == 1)
+    }
+}
+
+extension PSDLayerRecordTests {
+    @Test func fillChannelsFollowVisibleMaskBounds() throws {
+        var reader = ByteReader(try rectangle())
+        let original = try #require(try PSDPathResources.vectorMask(&reader, size: size))
+        let canvas = IntRect(origin: .zero, size: size)
+        var feathered = original, disabled = original, partial = original
+        feathered.adjustments = .init(feather: 2)
+        disabled.isEnabled = false
+        partial.adjustments = .init(density: 0.8)
+        var path = original.path
+        path.initialFill = true
+        path.subpaths[0].operation = .subtract
+        let inverted = try #require(VectorMask(path: path))
+        path.subpaths[0].operation = .combine
+        let full = try #require(VectorMask(path: path))
+        let moved = original.path.applying(CGAffineTransform(translationX: 20, y: 0))
+        let outside = try #require(VectorMask(path: moved))
+        let tile = Pattern(name: "Tile", buffer: PixelBuffer(width: 2, height: 2, fill: .white))
+        let fills: [LayerContent] = [.solidColor(.black), .gradientFill(GradientFill()), .patternFill(PatternFill(pattern: tile))]
+        for fill in fills {
+            for (mask, expected) in [(original, original.bounds), (feathered, feathered.effectiveBounds.intersection(canvas)),
+                                     (partial, canvas), (disabled, canvas), (inverted, canvas), (full, canvas), (outside, .zero)] {
+                var layer = Layer(name: "Fill", content: fill)
+                layer.vectorMask = mask
+                let document = Document(size: size, layers: [layer])
+                try withIOTestDirectory { directory in
+                    let url = directory.appendingPathComponent("shape.psd")
+                    try DocumentIO.writePSD(document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                    var data = ByteReader(try Data(contentsOf: url))
+                    try data.skip(26)
+                    for _ in 0..<2 { let length = try data.u32(); try data.skip(length) }
+                    try data.skip(10)
+                    #expect(try PSDStructure.rect(&data) == expected)
+                    let copy = try DocumentIO.read(from: url)
+                    #expect(copy.layers.first?.kind == layer.kind)
+                    #expect(copy.layers.first?.vectorMask != nil)
+                    let before = CPUComposite(document), after = CPUComposite(copy)
+                    for x in 0..<16 {
+                        let point = IntPoint(x: x, y: 8)
+                        #expect(before.pixel(at: point) == after.pixel(at: point))
+                    }
+                }
+            }
+        }
     }
 }

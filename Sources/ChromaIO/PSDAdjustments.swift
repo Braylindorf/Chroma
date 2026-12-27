@@ -21,7 +21,7 @@ enum PSDAdjustments {
         }
         if key == "GdFl" {
             let descriptor = try PSDDescriptor.readVersioned(&data)
-            return PSDEffects.gradientFill(descriptor).map(LayerContent.gradientFill)
+            return PSDEffects.gradientFill(descriptor, onLoss: onLoss).map(LayerContent.gradientFill)
         }
         let adjustment: Adjustment
         switch key {

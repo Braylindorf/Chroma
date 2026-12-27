@@ -48,7 +48,29 @@ extension PSDDescriptor {
         return EffectContour.allCases.min { error($0) < error($1) }
     }
 
-    var gradient: Gradient? {
+    /// Newly decoded shapes can have a more faithful raster than our fill sampler.
+    func canRenderShapeFill(bounds: IntRect, outline: IntRect) -> Bool {
+        if let gradient = object("Grad") {
+            // Linear interpolation only. Other methods, smoothness, noise and
+            // dynamic stop colors need the original pixels.
+            let fields = ["Grad", "Type", "Angl", "Scl ", "Algn", "Rvrs", "Dthr", "Ofst", "chromaReflectedAngle"]
+            return entries.allSatisfy { fields.contains($0.0) }
+                && gradient.entries.allSatisfy { ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"].contains($0.0) }
+                && gradient.scalar("Intr") == 0
+                && gradient.objects("Clrs").allSatisfy { ($0.enumeration("Type") ?? "UsrS") == "UsrS" }
+        }
+        // The sampler anchors the tile to the document. Linked placements
+        // are relative to the layer and fractional phases round differently.
+        guard entries.allSatisfy({ ["Ptrn", "Algn", "Scl ", "Angl", "phase"].contains($0.0) }),
+              boolean("Algn") == false || (bounds.origin == .zero && outline.origin == .zero) else { return false }
+        guard let phase = object("phase") else { return true }
+        return ["Hrzn", "Vrtc"].allSatisfy {
+            let value = phase.scalar($0) ?? 0
+            return value == value.rounded()
+        }
+    }
+
+    func gradient(onLoss: () -> Void) -> Gradient? {
         guard let descriptor = object("Grad"), descriptor.enumeration("GrdF") != "ClNs" else { return nil }
         let colors = descriptor.objects("Clrs").compactMap { stop -> Gradient.Stop? in
             guard let color = stop.object("Clr ").flatMap(PSDAdjustments.rgb),
@@ -56,12 +78,16 @@ extension PSDDescriptor {
             return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)), color: color,
                                  midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
         }.sorted { $0.location < $1.location }
-        guard !colors.isEmpty else { return nil }
         let alphas = descriptor.objects("Trns").compactMap { stop -> Gradient.Stop? in
             guard let location = stop.scalar("Lctn"), let opacity = stop.fraction("Opct") else { return nil }
             return Gradient.Stop(location: Float(clamp(location / 4096, 0, 1)),
                                  color: RGBA(white: 0, a: Float(opacity)), midpoint: Float(stop.fraction("Mdpn") ?? 0.5))
         }.sorted { $0.location < $1.location }
+        // Compare before merging the two tracks. Both non-object list items
+        // and stops missing a readable value or location disappear during decoding.
+        let counts = descriptor.itemCounts
+        if colors.count != counts["Clrs", default: 0] || alphas.count != counts["Trns", default: 0] { onLoss() }
+        guard !colors.isEmpty else { return nil }
         let name = descriptor.text("Nm  ") ?? "Custom"
         guard !alphas.isEmpty else { return Gradient(name: name, stops: colors) }
 

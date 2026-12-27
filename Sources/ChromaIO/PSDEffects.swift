@@ -80,14 +80,14 @@ enum PSDEffects {
         }
         if let d = effect("OrGl") {
             var fx = OuterGlowEffect()
-            readGlow(d, into: &fx)
+            readGlow(d, into: &fx, onLoss: onLoss)
             fx.size = length(d, "blur", fallback: fx.size)
             fx.spread = d.fraction("Ckmt") ?? fx.spread
             style.outerGlow = fx
         }
         if let d = effect("IrGl") {
             var fx = InnerGlowEffect()
-            readGlow(d, into: &fx)
+            readGlow(d, into: &fx, onLoss: onLoss)
             fx.size = length(d, "blur", fallback: fx.size)
             fx.choke = d.fraction("Ckmt") ?? fx.choke
             fx.source = d.enumeration("glwS") == "SrcC" ? .center : .edge
@@ -135,7 +135,7 @@ enum PSDEffects {
             style.colorOverlay = fx
         }
         let gradientEffect = effect("GrFl", multi: "gradientFillMulti")
-        if let d = gradientEffect, let gradient = d.gradient {
+        if let d = gradientEffect, let gradient = d.gradient(onLoss: onLoss) {
             var fx = GradientOverlayEffect()
             readPaint(d, into: &fx)
             fx.gradient = gradient
@@ -160,7 +160,7 @@ enum PSDEffects {
             readColor(d, into: &fx)
             fx.size = length(d, "Sz  ", fallback: fx.size)
             fx.position = choice(d.enumeration("Styl"), from: strokePositions) ?? fx.position
-            if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient }
+            if d.enumeration("PntT") != "SClr" { fx.gradient = d.gradient(onLoss: onLoss) }
             fx.gradientStyle = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.gradientStyle
             fx.gradientAngle = d.angle("Angl") ?? fx.gradientAngle
             if d.enumeration("PntT") != "GrFl" || fx.gradient != nil { style.stroke = fx }
@@ -294,10 +294,10 @@ enum PSDEffects {
         ]
     }
 
-    private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T) {
+    private static func readGlow<T: EffectGlow>(_ d: PSDDescriptor, into fx: inout T, onLoss: () -> Void) {
         readPaint(d, into: &fx)
         readColor(d, into: &fx)
-        fx.gradient = d.gradient
+        fx.gradient = d.gradient(onLoss: onLoss)
         fx.technique = d.enumeration("GlwT") == "PrBL" ? .precise : .softer
         fx.contour = d.contour("TrnS") ?? fx.contour
         fx.antiAliased = d.boolean("AntA") ?? fx.antiAliased
@@ -319,9 +319,9 @@ enum PSDEffects {
         return fields
     }
 
-    static func gradientFill(_ descriptor: PSDDescriptor) -> GradientFill? {
+    static func gradientFill(_ descriptor: PSDDescriptor, onLoss: () -> Void) -> GradientFill? {
         let form = descriptor.object("Grad")?.enumeration("GrdF")
-        guard form == nil || form == "CstS", let gradient = descriptor.gradient else { return nil }
+        guard form == nil || form == "CstS", let gradient = descriptor.gradient(onLoss: onLoss) else { return nil }
         let styleID = descriptor.enumeration("Type")
         guard styleID == nil || choice(styleID, from: gradientStyles) != nil else { return nil }
         let offset = descriptor.object("Ofst")

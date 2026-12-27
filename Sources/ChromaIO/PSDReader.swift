@@ -322,6 +322,8 @@ enum PSDReader {
             var explicitInitialFill = false
             var hasFillDescriptor = false
             var hasWrappedFill = false
+            var fillDescriptor: PSDDescriptor?
+            var lostGradientStops = false
             var hasShapeStroke = false
             var fillEnabled = true
             var hasGradientDescriptor = false
@@ -359,9 +361,22 @@ enum PSDReader {
                     let style = try? PSDDescriptor.readVersioned(&block)
                     if style?.boolean("strokeEnabled") != false { hasShapeStroke = true }
                     if style?.boolean("fillEnabled") == false { fillEnabled = false }
-                case "PtFl":
-                    if let fill = try? patterns.fill(&block, gray: gray) { content = .patternFill(fill) }
-                    else { skippedFeature = true }
+                case "GdFl", "PtFl":
+                    guard let descriptor = try? PSDDescriptor.readVersioned(&block) else {
+                        skippedFeature = true
+                        continue
+                    }
+                    fillDescriptor = descriptor
+                    if key == "PtFl", let fill = patterns.fill(descriptor, gray: gray) {
+                        content = .patternFill(fill)
+                    } else if key == "GdFl", let fill = PSDEffects.gradientFill(descriptor, onLoss: {
+                        lostGradientStops = true
+                        skippedFeature = true
+                    }) {
+                        content = .gradientFill(gray.map { fill.mappingColors($0.chromeColor) } ?? fill)
+                    } else {
+                        skippedFeature = true
+                    }
                 case "vmsk", "vsms":
                     vectorMaskBlock = block
                     explicitInitialFill = key == "vmsk" && nativeName && extra.remaining == 0
@@ -397,8 +412,6 @@ enum PSDReader {
                                                                    onLoss: { skippedFeature = true }) {
                                 if let gray, case .solidColor(let color) = value {
                                     content = .solidColor(gray.chromeColor(color))
-                                } else if let gray, case .gradientFill(let fill) = value {
-                                    content = .gradientFill(fill.mappingColors(gray.chromeColor))
                                 } else {
                                     content = value
                                 }
@@ -428,11 +441,19 @@ enum PSDReader {
                 content = .pixels(RasterContent(surface: TiledSurface(format: header.format)))
             }
             if var block = vectorMaskBlock {
+                var recovered = hasWrappedFill
                 vectorMask = try? PSDPathResources.vectorMask(&block, size: header.size,
-                    explicitInitialFill: explicitInitialFill) { skippedFeature = true }
-                // A bounded cache alone does not imply a baked stroke. Keep the
-                // live fill and path unless the cache holds additional appearance.
-                if hasCache && (hasShapeStroke || (hasFillDescriptor && content == nil)) {
+                    explicitInitialFill: explicitInitialFill, onRecovery: { recovered = true },
+                    onLoss: { skippedFeature = true })
+                // Keep existing live fills editable, including the writer's own
+                // gradients. Only promote a previously cached shape when supported.
+                var needsFillCache = hasFillDescriptor && content == nil
+                if recovered, fillEnabled, let fillDescriptor, let vectorMask,
+                   lostGradientStops || !fillDescriptor.canRenderShapeFill(bounds: bounds, outline: vectorMask.bounds) {
+                    skippedFeature = true
+                    needsFillCache = true
+                }
+                if hasCache && (hasShapeStroke || needsFillCache) {
                     if let content, var vector = vectorMask {
                         vector.adjustments = maskParameters.vector
                         uncachedFill = (content, vector)

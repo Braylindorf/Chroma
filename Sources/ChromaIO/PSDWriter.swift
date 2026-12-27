@@ -66,7 +66,7 @@ enum PSDWriter {
                             }
                         }
                     }
-                } else if gradient != nil || pattern != nil {
+                } else if !bounds.isEmpty, gradient != nil || pattern != nil {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, row, output in
                         layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
@@ -74,7 +74,7 @@ enum PSDWriter {
                             return pattern?.pixel(at: point) ?? gradient?.color(at: point).premultiplied ?? .zero
                         }
                     }
-                } else if let solid {
+                } else if let solid, !bounds.isEmpty {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, _, output in
                         layout.row(width: bounds.width, component: component, matte: false, opaque: true,
@@ -386,6 +386,14 @@ enum PSDWriter {
                 parents.append((remaining, opening))
                 remaining = group.children[...]
             } else {
+                // Keep the sampler in document coordinates. Only trim the cached
+                // channels when the exported mask hides everything beyond its halo.
+                func fillBounds() -> IntRect {
+                    guard vectorBlock != nil, let mask = layer.vectorMask, mask.affectsCoverage,
+                          mask.effectiveOutside == 0 else { return canvas }
+                    let crop = mask.effectiveBounds.intersection(canvas)
+                    return crop.isEmpty ? .zero : crop
+                }
                 let bounds: IntRect
                 var solid: RGBA?
                 var gradient: GradientFillSampler?
@@ -397,14 +405,14 @@ enum PSDWriter {
                 } else if let raster {
                     bounds = PSDPixelRows.bounds(raster) ?? IntRect(origin: raster.offset, size: .zero)
                 } else if case .solidColor(let color) = layer.content {
-                    bounds = canvas
+                    bounds = fillBounds()
                     solid = color
                     fillOpacity *= color.a
                 } else if case .gradientFill(let fill) = layer.content {
-                    bounds = canvas
+                    bounds = fillBounds()
                     gradient = fill.sampler(in: canvas, for: original)
                 } else if case .patternFill(let fill) = layer.content {
-                    bounds = canvas
+                    bounds = patternDescriptor == nil ? canvas : fillBounds()
                     pattern = fill.sampler()
                 } else {
                     bounds = .zero

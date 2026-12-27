@@ -99,7 +99,7 @@ enum PSDPathResources {
     /// The editable path of a layer's vector mask. An inverted mask, or records Chroma doesn't define,
     /// leave the file's cached coverage in use.
     static func vectorMask(_ body: inout ByteReader, size: IntSize, explicitInitialFill: Bool = false,
-                           onLoss: () -> Void = {}) throws -> VectorMask? {
+                           onRecovery: () -> Void = {}, onLoss: () -> Void = {}) throws -> VectorMask? {
         guard try body.u32() == 3 else { return nil }
         let flags = try body.u32()
         guard flags & ~6 == 0 else { return nil }
@@ -108,6 +108,7 @@ enum PSDPathResources {
         let remainder = body.remaining % recordBytes
         var records = try body.section(body.remaining - remainder)
         if remainder > 0 {
+            onRecovery()
             let tail = try body.bytes(remainder)
             if remainder != 2 || records.remaining.isMultiple(of: 4) || tail.contains(where: { $0 != 0 }) { onLoss() }
         }
@@ -130,12 +131,14 @@ enum PSDPathResources {
             case 1, 2, 4, 5: return nil // Detached knot.
             default:
                 guard started else { return nil }
+                onRecovery()
                 onLoss() // A future standalone record follows a complete contour.
             }
         }
         var path = try read(&records, name: "Vector Mask", size: size)
         // An initially filled path with no contours reveals the entire fill layer.
         guard started || path.startsFilled else { return nil }
+        if !started { onRecovery() }
         // Selector 8 describes the empty mask. Once drawn, the first component
         // establishes coverage. A leading Subtract cuts a hole, Intersect keeps
         // its interior, and Combine and Exclude both start on an empty plane.
