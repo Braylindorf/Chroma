@@ -306,6 +306,106 @@ import Testing
         }
     }
 
+    /// Holds a replacement that was granted until the writer may go on, as a server does that stopped responding.
+    private struct HeldGrant: ReplacementPolicy {
+        let policy: any ReplacementPolicy, gate: WorkerGate, isGranted: WorkerGate
+        func replacement(at destination: URL) -> Replacement? {
+            let answer = policy.replacement(at: destination)
+            isGranted.open()
+            isGranted.hold {}
+            return gate.hold { answer }
+        }
+        func didReplace(_ destination: URL, with file: stat) { policy.didReplace(destination, with: file) }
+    }
+
+    /// Nobody can take back a replacement that is underway. Only a later save to the same file waits for it, also when
+    /// the window that asked for it is gone.
+    @Test(arguments: [false, true])
+    func aStoppedSaveCannotLandOnALaterOne(closesTheWindow: Bool) async throws {
+        try await withSaveFolder { folder in
+            let app = AppModel(), file = folder.appending(path: "A.psd"), two = document(AppModel())
+            two.newLayer()
+            try DocumentActions.exportDocument(two.document, format: .psd, options: .init(), to: file)
+            var session = try app.open(file), window = DocumentWindow(session)
+            let gate = WorkerGate(), isGranted = WorkerGate()
+            defer { gate.open(); window.close() }
+            session.perform("Delete") { _ = $0.layers.removeLast() }
+            DocumentActions.write(session, to: file, format: .psd, inPlace: true, writer: { document, _, target in
+                let policy = HeldGrant(policy: try #require(DocumentIO.replacementPolicy), gate: gate, isGranted: isGranted)
+                try DocumentIO.$replacementPolicy.withValue(policy) {
+                    try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: target)
+                }
+            }, completion: nil)
+            try #require(await eventually { isGranted.hasEnded })
+            window.window.performClose(nil)
+            try #require(await eventually { question(window, about: "A.psd") != nil })
+            #expect(window.question?.contains("unless it is being replaced already") == true)
+            press("Stop", in: question(window, about: "A.psd"))
+            try #require(await eventually { window.asksToSave })
+            window.answer(closesTheWindow ? .alertThirdButtonReturn : .alertSecondButtonReturn)
+            if closesTheWindow {
+                #expect(await eventually { window.closes == 1 })
+                app.close(session)
+                window.close()
+                session = try app.open(file)
+                window = DocumentWindow(session)
+            } else {
+                session.undo()
+            }
+            #expect(!DocumentActions.hasPendingWrites(in: app))
+
+            let other = document(app), elsewhere = folder.appending(path: "B.psd")
+            var saved: Bool?, savedElsewhere: Bool?
+            session.newLayer()
+            DocumentActions.save(session) { saved = $0 }
+            DocumentActions.write(other, to: elsewhere, format: .psd) { savedElsewhere = $0 }
+            #expect(await eventually { savedElsewhere == true }, "another file waits as well")
+            // The later save can be stopped too, and asked for again.
+            window.window.performClose(nil)
+            try #require(await eventually { saved != nil || question(window, about: "A.psd") != nil })
+            #expect(try saved == nil && layerCount(file) == 2, "reported a save that the older one can still replace")
+            press("Stop", in: question(window, about: "A.psd"))
+            try #require(await eventually { window.asksToSave })
+            #expect(saved == false)
+            window.answer(.alertSecondButtonReturn)
+            saved = nil
+            DocumentActions.save(session) { saved = $0 }
+
+            gate.open()
+            try #require(await eventually { saved != nil || window.question != nil })
+            if closesTheWindow {
+                #expect(window.question?.contains("“A.psd” was changed") == true)
+                window.answer(.alertSecondButtonReturn)
+                try #require(await eventually { saved != nil })
+            }
+            #expect(saved == true && !session.isDirty && window.question == nil)
+            #expect(try layerCount(file) == 3)
+        }
+    }
+
+    /// The first of two saves can still change what is saved after the second one was stopped.
+    @Test func stoppingTheLastSaveKeepsCloseWaitingForTheOneBefore() async throws {
+        try await withSaveFolder { folder in
+            let app = AppModel(), session = document(app), window = DocumentWindow(session), file = folder.appending(path: "A.psd")
+            let gate = WorkerGate()
+            defer { gate.open(); window.close() }
+            save(session, to: file, after: gate)
+            session.newLayer()
+            var second: Bool?
+            DocumentActions.save(session) { second = $0 }
+            session.markSavedAtCurrentState()
+            window.window.performClose(nil)
+            try #require(await eventually { question(window, about: "A.psd") != nil })
+            press("Stop", in: question(window, about: "A.psd"))
+            #expect(await eventually { second == false })
+            #expect(window.closes == 0 && session.isSaving)
+            gate.open()
+            #expect(await eventually { window.asksToSave || window.closes > 0 })
+            #expect(window.asksToSave, "closed the version that isn't on the disk")
+            #expect(try layerCount(file) == 1)
+        }
+    }
+
     /// The Export dialog stays on the window until its export ends, and Quit waits for the edit before the export.
     @Test func aStuckEditBehindTheExportDialogCanBeStopped() async throws {
         try await withSaveFolder { folder in

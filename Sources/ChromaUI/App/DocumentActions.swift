@@ -246,7 +246,7 @@ public enum DocumentActions {
 
     /// `record` is what File ▸ Save knows about its file, which it also follows to where it was moved.
     private static func destination(for s: EditorSession, url: URL, resolved: Bool = false, knowing record: FileRecord? = nil) -> Task<Destination, Never> {
-        if let pending = sessionWrites[s.id], pending.url == url { return pending.destination }
+        if let pending = latestSave(of: s)?.value.save, pending.url == url { return pending.destination }
         let bound = resolved || s.fileURL?.path == url.path
         return Task.detached(priority: .userInitiated) {
             let target = record?.moved(from: url) ?? (bound ? url : DocumentFile(url).url)
@@ -269,13 +269,10 @@ public enum DocumentActions {
     }
 
     private struct PendingSave {
-        let id: UUID
         let url: URL
         let format: SaveFormat
         let destination: Task<Destination, Never>
     }
-    /// The last save each session asked for.
-    private static var sessionWrites: [UUID: PendingSave] = [:]
 
     /// A file that a finished write left, and the session it wrote.
     struct LeftFile {
@@ -295,9 +292,15 @@ public enum DocumentActions {
         /// Lets go of the write at once. The file stays as it was, or is the complete new one.
         let stop: () -> Void
         let destinations: Task<[SaveDestination?], Never>
-        let finish: () async -> [LeftFile]
+        /// Returns when the write ended or was stopped.
+        let end: () async -> Void
+        /// Returns the files it left, once it can't change any of the given destinations anymore.
+        let finish: ([SaveDestination?]) async -> [LeftFile]
+        var save: PendingSave?
+        /// It was stopped while its writer replaced a file. Only later writes to that file still wait for it.
+        var isStopped = false
     }
-    /// Every save and export that hasn't finished, whichever window or command asked for it.
+    /// Every save and export that can still change a file, whichever window or command asked for it.
     private static var writes: [UUID: PendingWrite] = [:]
     private static var writeCount = 0
     /// The writes that show a question about their own file.
@@ -309,16 +312,20 @@ public enum DocumentActions {
         withdrawQuestion(id)
     }
     /// Whether documents of `app` still write, also ones whose window is closed.
-    static func hasPendingWrites(in app: AppModel) -> Bool { writes.values.contains { $0.session.app === app } }
+    static func hasPendingWrites(in app: AppModel) -> Bool { writes.values.contains { $0.session.app === app && !$0.isStopped } }
 
     static func waitForWrites() async {
-        while let pending = writes.values.first { _ = await pending.finish() }
+        while let pending = writes.values.first { _ = await pending.finish([nil]) }
+    }
+
+    private static func latestSave(of s: EditorSession) -> (key: UUID, value: PendingWrite)? {
+        writes.filter { $1.session === s && $1.save != nil && !$1.isStopped }.max { $0.value.order < $1.value.order }
     }
 
     /// Waits for every write of `app` in turn. After half a second it asks, because a server that stopped responding can hold
     /// one for good. False means the person cancelled what waits for it.
     static func finishWrites(in app: AppModel) async -> Bool {
-        while let next = writes.filter({ $0.value.session.app === app }).min(by: { $0.value.order < $1.value.order }) {
+        while let next = writes.filter({ $0.value.session.app === app && !$0.value.isStopped }).min(by: { $0.value.order < $1.value.order }) {
             guard await finishWrite(next.key) else { return false }
         }
         return true
@@ -326,12 +333,12 @@ public enum DocumentActions {
 
     private static func finishWrite(_ id: UUID) async -> Bool {
         await sharedWait(id) {
-            while let write = writes[id] {
-                switch await offerToStop(id, write.message, write.detail, in: write.session, waits: write.isAsking, end: { _ = await write.finish() }) {
+            while let write = writes[id], !write.isStopped {
+                switch await offerToStop(id, write.message, write.detail, in: write.session, waits: write.isAsking, end: write.end) {
                 case .alertFirstButtonReturn: return false
                 case .alertSecondButtonReturn:
                     write.stop()
-                    _ = await write.finish()
+                    await write.end()
                 // It ended, or it has a question of its own and gets this one again after that.
                 default: break
                 }
@@ -344,7 +351,8 @@ public enum DocumentActions {
     /// `settle` with what it returned. `write` gets the files that those earlier writes left, the latest last. Two windows
     /// may name the same file, and Save As can change one window's target, so a session's save also follows its `previous`
     /// one. The order is fixed here, before the main actor yields. `claim` stops it, and `stopped` is its value then:
-    /// neither the queue nor anyone who waits depends on the worker.
+    /// nobody who waits for the write depends on the worker anymore. If that was replacing a file by then, it still can,
+    /// so a later write to that file has to wait for the worker.
     ///
     /// `replaced` tells the windows about each file that took its place, so what counts as saved follows the disk and not
     /// how the write ended. `settle` returns whether the write failed.
@@ -362,55 +370,66 @@ public enum DocumentActions {
             var left: [LeftFile] = []
             for (prior, pending) in predecessors {
                 let theirs = await pending.destinations.value
-                // If a provider cannot identify its volume, conservatively preserve submission order.
-                if prior == previous || mine.contains(nil) || theirs.contains(nil) || !Set(mine).isDisjoint(with: theirs) {
-                    left += await pending.finish()
-                }
+                if prior == previous || mayMeet(mine, theirs) { left += await pending.finish(mine) }
             }
             return claim.isStopped ? stopped : await write(left)
         }
         let (value, stopWork) = stoppable(work, stopped: stopped)
         // Looking up a place on a server can get stuck as well, and later writes there compare theirs with it.
         let (places, stopLookup) = stoppable(destinations, stopped: [])
-        let task = Task { () -> (value: Value, left: [LeftFile]) in
+        let task = Task { () -> (value: Value, left: [LeftFile], reserved: FileRecord?) in
             let value = await value.value
-            writes[id] = nil
+            let (changes, doubtful) = claim.takeChanges()
+            if doubtful == nil { writes[id] = nil } else { writes[id]?.isStopped = true }
             // `settle` can have an error to show on the same window.
             withdrawQuestion(id)
-            let left = claim.takeChanges().map { change in
+            let left = changes.map { change in
                 replaced(change, false)
                 return LeftFile(session: s.id, record: change.written)
             }
-            if let doubtful = claim.doubtful {
+            if let doubtful {
                 for window in s.app.owners(of: doubtful.url, file: doubtful.file, or: s) { window.markNeverSaved() }
             }
             if settle(value, left) { s.app.failedWrites += 1 }
-            return (value, left)
+            return (value, left, doubtful?.file)
         }
-        // A worker that was stopped in the middle of a replacement can still complete it. Others can have written there since.
-        Task {
+        // What a worker still did after it was stopped. Another program can have written there since.
+        let late = Task { () -> [LeftFile] in
+            guard await task.value.reserved != nil else { return [] }
             _ = await work.value
-            _ = await task.value
-            for change in claim.takeChanges() {
+            var left: [LeftFile] = []
+            for change in claim.takeChanges().done {
                 if await Task.detached(operation: { change.written.isStill(at: change.url) }).value { replaced(change, true) }
+                left.append(LeftFile(session: s.id, record: change.written))
             }
+            writes[id] = nil
+            return left
         }
         writeCount += 1
         writes[id] = PendingWrite(
             order: writeCount, session: s,
             message: (files.count == 1 ? "“\(files[0].lastPathComponent)” is" : "\(files.count) files are")
                 + " still being \(isExport ? "exported" : "saved").",
-            detail: "You can wait until it finishes. If you stop it, "
-                + (files.count > 1 ? "files that aren't finished stay as they were."
-                    : isExport ? "the file stays as it was." : "the file stays as it was and your changes stay unsaved."),
+            detail: "You can wait until it finishes. If you stop it, " + (isExport ? "" : "your changes stay unsaved, and ")
+                + (files.count > 1 ? "files that aren't finished stay as they were, except one that is being replaced already."
+                    : "the file stays as it was, unless it is being replaced already."),
             servers: servers, isAsking: { asking.contains(id) },
             stop: {
                 claim.stop()
                 stopWork()
                 stopLookup()
             },
-            destinations: places, finish: { await task.value.left })
+            destinations: places, end: { _ = await task.value }, finish: { theirs in
+                let (_, left, reserved) = await task.value
+                guard let reserved, mayMeet(theirs, [reserved.place]) else { return left }
+                return left + (await late.value)
+            })
         return Task { await task.value.value }
+    }
+
+    /// Whether two writes can reach the same file. A volume that can't be identified counts as any.
+    private static func mayMeet(_ a: [SaveDestination?], _ b: [SaveDestination?]) -> Bool {
+        a.contains(nil) || b.contains(nil) || !Set(a).isDisjoint(with: b)
     }
 
     /// `work`, or `stopped` as soon as `stop` is called.
@@ -430,7 +449,7 @@ public enum DocumentActions {
     }
 
     static func save(_ s: EditorSession, confirm: PSDSaveWarning.Confirm, completion: ((Bool) -> Void)?) {
-        if let pending = sessionWrites[s.id] {
+        if let pending = latestSave(of: s)?.value.save {
             write(s, to: pending.url, format: pending.format, inPlace: true, confirm: confirm, completion: completion)
             return
         }
@@ -526,7 +545,7 @@ public enum DocumentActions {
         let id = UUID()
         let claim = WriteClaim()
         _ = inOrder(id, for: s, claim, [url], isExport: false, to: Task { [await destination.value.key] },
-                           after: sessionWrites[s.id]?.id, stopped: SaveOutcome.cancelled, write: { left -> SaveOutcome in
+                           after: latestSave(of: s)?.key, stopped: SaveOutcome.cancelled, write: { left -> SaveOutcome in
             let place = await destination.value, target = place.url
             // The window knows what its own earlier writes left. Save As replaces whatever is there by its turn.
             claim.allow(left.last { $0.record.place == place.key && (!inPlace || $0.session == s.id) }?.record ?? place.file, at: target)
@@ -562,8 +581,7 @@ public enum DocumentActions {
             s.markSaved(to: change.url, record: change.written.rememberingContents(at: change.url), at: entry, pixelAspectRatio: doc.pixelAspectRatio)
             RecentDocuments.shared.add(change.url)
         }, settle: { outcome, left in
-            if sessionWrites[s.id]?.id == id { sessionWrites[s.id] = nil }
-            s.isSaving = sessionWrites[s.id] != nil
+            s.isSaving = latestSave(of: s) != nil
             guard left.isEmpty else {
                 s.showMessage("Saved “\(url.lastPathComponent)”")
                 completion?(true)
@@ -584,7 +602,7 @@ public enum DocumentActions {
             }
             return false
         })
-        sessionWrites[s.id] = PendingSave(id: id, url: url, format: format, destination: destination)
+        writes[id]?.save = PendingSave(url: url, format: format, destination: destination)
         // Save, chosen when closing, needs the same way out as a save that was already running.
         if let attempt = closeRequests[s.id]?.attempt {
             Task { if await !finishWrite(id) { settleClose(s, attempt, false) } }
@@ -905,9 +923,9 @@ public enum DocumentActions {
             return
         }
         // A running save decides what is left to ask about: it can cover every edit, or fail.
-        if let pending = sessionWrites[s.id] {
+        if let pending = latestSave(of: s) {
             Task {
-                if await finishWrite(pending.id) { reviewClose(s, in: window, attempt) } else { proceed(false) }
+                if await finishWrite(pending.key) { reviewClose(s, in: window, attempt) } else { proceed(false) }
             }
             return
         }

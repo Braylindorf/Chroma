@@ -25,20 +25,18 @@ nonisolated final class WriteClaim: ReplacementPolicy {
 
     func expected(at url: URL) -> FileRecord? { state.withLock { $0.expected[url.path] } }
 
-    /// From here on nothing more is replaced. A replacement that is underway still completes or fails.
+    /// From here on nothing more is granted. A replacement that was granted before can still complete.
     func stop() { state.withLock { $0.isStopped = true } }
     var isStopped: Bool { state.withLock { $0.isStopped } }
 
-    /// The replacements since the last call, oldest first.
-    func takeChanges() -> [Change] {
+    /// The replacements since the last call, oldest first, and where the write was stopped in the middle of replacing
+    /// `file`, so nobody knows yet which version is there.
+    func takeChanges() -> (done: [Change], doubtful: (url: URL, file: FileRecord)?) {
         state.withLock { state in
             defer { state.changes = [] }
-            return state.changes
+            return (state.changes, state.isStopped ? state.underway : nil)
         }
     }
-
-    /// Where the write was stopped in the middle of replacing `file`, so nobody knows yet which version is there.
-    var doubtful: (url: URL, file: FileRecord)? { state.withLock { $0.isStopped ? $0.underway : nil } }
 
     func replacement(at destination: URL) -> Replacement? {
         guard let expected = state.withLock({ $0.expected[destination.path] }) else {

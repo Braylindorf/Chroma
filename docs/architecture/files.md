@@ -776,8 +776,8 @@ only read from a file, such as pages of one multipage picture, stay as they are.
 On success [`EditorSession.markSaved`](../../Sources/ChromaUI/App/DocumentActions.swift) records the captured state. [`EditorSession.refreshSavedState`](../../Sources/ChromaUI/Session/EditorSession.swift)
 compares both history entry and pixel aspect, so newer edits or an Undo during a write can leave the
 window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/DocumentActions.swift) waits for the session's
-[running edit](editing.md#pending-state-and-the-command-boundary) and outstanding saves before it decides, then asks
-only about what they left unsaved. Requests to close the same session share one question and its answer.
+[running edit](editing.md#pending-state-and-the-command-boundary), and all its outstanding saves before it
+decides, then asks only about what they left unsaved. Requests to close the same session share one question and its answer.
 [`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
 edits are on a worker and while saves or exports are outstanding, then reevaluates dirty sessions before review.
 After each answer it starts over, because a document can become edited while Quit asks about another one. A document that
@@ -788,9 +788,12 @@ While Close or Quit waits for an edit (`finishRunningEdit`) or a write (`finishW
 to cancel or to stop the work, so a worker that never returns can't keep a window or the app open. The question never holds
 the main thread and goes away when the work ends or has a question of its own. It is a sheet, or a window of its own when
 the document's window is closed or shows another sheet, as the Export dialog does until its export ends.
-Stopping a write releases the queue at once and closes its `WriteClaim`, so nothing more is replaced. Windows follow each
-replacement that took place (`inOrder`'s `replaced`), also when it is reported after the stop. Until then the windows that
-save there count as unsaved. No local write waits for a server to say where an earlier write goes (`SaveDestination.server`).
+Stopping a write closes its `WriteClaim`, which decides under one lock whether the stop or the next replacement comes
+first. After the stop nothing more is granted, and Close, Quit and the queue go on at once. A replacement granted before
+can still take place, so the write stays in the queue for that one file until its worker returns, even without a window.
+Windows follow each replacement that took place (`inOrder`'s `replaced`), also when it is reported after the stop. Until
+then the windows that save there count as unsaved. No local write waits for a server to say where an earlier write goes
+(`SaveDestination.server`).
 
 ## Tests that guard this
 
@@ -807,6 +810,6 @@ save there count as unsaved. No local write waits for a server to say where an e
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
 | [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, volumes without stable file numbers, and two windows saving or exporting to one file. |
-| [QuitReviewTests.swift](../../Tests/ChromaDocumentTests/QuitReviewTests.swift) | Documents that become edited while Quit or Close asks, and discarded ones that aren't asked about twice. Saves, exports and edits that never end, with a free, a closed and a busy window, and what counts as saved after they were stopped. Exports that fail during Quit. |
+| [QuitReviewTests.swift](../../Tests/ChromaDocumentTests/QuitReviewTests.swift) | Documents that become edited while Quit or Close asks, and discarded ones that aren't asked about twice. Saves, exports and edits that never end, with a free, a closed and a busy window, and what counts as saved after they were stopped. A stopped save that still replaces its file, and two saves of which one is stopped. Exports that fail during Quit. |
 | [RunningEditTests.swift](../../Tests/ChromaDocumentTests/RunningEditTests.swift) | Closing and quitting during Place, Paste, profile and mode conversion and a CMYK Cut, with a pending save, a failure, and a worker that never returns. |
 | [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, unrelated files and a stuck server that nobody waits for, and quitting during an export. |
