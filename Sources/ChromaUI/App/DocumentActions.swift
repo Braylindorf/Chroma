@@ -491,24 +491,14 @@ public enum DocumentActions {
         }
         let bound = destination(for: s, url: url, resolved: true, inPlace: inPlace)
         var snapshot = SaveSnapshot(s)
-        let losses = format == .psd ? DocumentIO.psdSaveLosses(in: snapshot.document) : []
         func submit() {
             enqueueWrite(s, snapshot: snapshot, to: url, format: format, inPlace: inPlace, destination: bound, completion: completion)
         }
-        guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
-            submit()
-            return
-        }
-        confirm(s, url, losses) { choice in
+        guard format == .psd else { submit(); return }
+        PSDSaveWarning.approve(s, url: url, document: snapshot.document, confirm: confirm) { choice, document in
             switch choice {
             case .savePSD:
-                s.acceptedPSDLosses.formUnion(losses.filter {
-                    switch $0 {
-                    case .omittedVectorMasks, .replacedPixelMasks, .omittedPaths: false
-                    default: true
-                    }
-                })
-                snapshot.document = DocumentIO.withoutDistantPSDPaths(snapshot.document)
+                snapshot.document = document
                 submit()
             case .saveChroma: saveAs(s, format: .chroma, completion: completion)
             case .cancel: completion?(false)
@@ -537,7 +527,7 @@ public enum DocumentActions {
             panel.orderOut(nil) // The PSD warning can follow on the same window.
             write(s, to: url, format: picker.selected, confirm: PSDSaveWarning.present, completion: completion)
         }
-        if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: finish) }
+        if let w = SessionWindows.shared.window(for: s), w.attachedSheet == nil { panel.beginSheetModal(for: w, completionHandler: finish) }
         else { finish(panel.runModal()) }
     }
 
@@ -720,6 +710,32 @@ public enum DocumentActions {
             }
         }
         if let w = SessionWindows.shared.window(for: s) { panel.beginSheetModal(for: w, completionHandler: run) } else { run(panel.runModal()) }
+    }
+
+    /// Keep the panel's replacement approval while the person decides about the layers.
+    static func exportCopy(from s: EditorSession, document: Document, to url: URL, replacing file: FileRecord,
+                           format: ExportFormat, options: ExportOptions, confirm: PSDSaveWarning.Confirm = PSDSaveWarning.present,
+                           completion: @escaping (Result<URL, any Error>) -> Void) {
+        func submit(_ copy: Document) {
+            s.showMessage("Exporting “\(url.lastPathComponent)”…")
+            let task = export(from: s, to: [url], replacing: [file], format: format) {
+                try exportDocument(copy, format: format, options: options, to: url)
+                return url
+            }
+            Task { completion(await task.value) }
+        }
+        guard format == .psd else { submit(document); return }
+        do { try format.validateDestination(url) }
+        catch { completion(.failure(error)); return }
+        PSDSaveWarning.approve(s, url: url, document: document, confirm: confirm) { choice, copy in
+            switch choice {
+            case .savePSD: submit(copy)
+            case .saveChroma:
+                saveAs(s, format: .chroma, completion: nil)
+                completion(.failure(WriteCancelled()))
+            case .cancel: completion(.failure(WriteCancelled()))
+            }
+        }
     }
 
     /// Queues an export of a snapshot of `s` behind the saves and exports already asked for at `urls`. Call it when the

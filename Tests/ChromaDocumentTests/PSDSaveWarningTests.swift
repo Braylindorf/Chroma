@@ -42,6 +42,42 @@ import Testing
         try await body(directory)
     }
 
+    @Test func exportAndSaveShareTheGroupWarning() async throws {
+        _ = NSApplication.shared
+        try await withDirectory { directory in
+            var layer = Layer.pixels("Leaf")
+            for _ in 0..<11 { layer = .group("Group", children: [layer]) }
+            let session = session(directory, layers: [layer])
+            let url = directory.appending(path: "Copy.psd")
+            let original = Data("Original".utf8)
+            try original.write(to: url)
+            var asked: [[PSDSaveLoss]] = []
+            @MainActor func export(_ answer: PSDSaveWarning.Choice) async -> Result<URL, any Error> {
+                await withCheckedContinuation { done in
+                    DocumentActions.exportCopy(from: session, document: session.committedDocument, to: url,
+                                               replacing: FileRecord(url), format: .psd, options: .init(),
+                                               confirm: { _, _, losses, decide in
+                        asked.append(losses)
+                        decide(answer)
+                    }) { done.resume(returning: $0) }
+                }
+            }
+            if case .success = await export(.cancel) { Issue.record("Export ignored Cancel") }
+            #expect(asked == [[.groupDepth]])
+            #expect(try Data(contentsOf: url) == original)
+            _ = try await export(.savePSD).get()
+            #expect(asked == [[.groupDepth], [.groupDepth]])
+            #expect(session.isDirty)
+            let copy = try DocumentIO.read(from: url)
+            #expect(copy.layerTree.contains { $0.depth == 11 && $0.layer.name == "Leaf" })
+            let result = await save(session, choice: .cancel)
+            #expect(result.saved && result.asked.isEmpty)
+            let native = directory.appending(path: "Kept.chroma")
+            try DocumentIO.writeNative(copy, to: native)
+            #expect(try DocumentIO.read(from: native).allLayers.count == copy.allLayers.count)
+        }
+    }
+
     @Test func cancelWritesNothingAndKeepsTheDocumentUnsaved() async throws {
         try await withDirectory { directory in
             let session = session(directory, layers: [text])

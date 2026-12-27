@@ -2,6 +2,10 @@ import ChromaCore
 
 /// Something a person can edit in a document that a PSD made from it does not keep.
 public enum PSDSaveLoss: Hashable, Sendable {
+    /// Other readers may open only the composite above 8,000 layers and groups.
+    case layerCount
+    /// Other readers may move layers out of groups nested more than ten levels deep.
+    case groupDepth
     /// Bitmap files hold a single merged image, without layers or anything a layer carries.
     case layers
     /// Text layers are written as pixels.
@@ -36,7 +40,12 @@ public extension DocumentIO {
             return losses
         }
         func add(_ loss: PSDSaveLoss) { if !losses.contains(loss) { losses.append(loss) } }
-        for layer in document.allLayers {
+        // Count each group once, independent of the closing records in the file.
+        var count = 0
+        for (layer, depth) in document.layerTree {
+            count += 1
+            if count == 8_001 { add(.layerCount) }
+            if depth == 10, layer.children != nil { add(.groupDepth) }
             var keepsPattern = false
             switch layer.content {
             case .text: add(.text)

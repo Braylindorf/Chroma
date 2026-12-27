@@ -1,4 +1,4 @@
-// The question File ▸ Save and Save As ask before a PSD flattens or leaves out something editable.
+// The question Save, Save As and Export ask before writing a PSD with editing limitations.
 import AppKit
 import ChromaCore
 import ChromaIO
@@ -6,16 +6,30 @@ import ChromaIO
 @MainActor
 enum PSDSaveWarning {
     enum Choice { case saveChroma, savePSD, cancel }
-    typealias Confirm = (EditorSession, URL, [PSDSaveLoss], @escaping (Choice) -> Void) -> Void
+    typealias Confirm = @MainActor (EditorSession, URL, [PSDSaveLoss], @escaping (Choice) -> Void) -> Void
+
+    /// Save and Export share the decision for each kind of loss in this window.
+    static func approve(_ s: EditorSession, url: URL, document: Document, confirm: Confirm,
+                        decide: @escaping (Choice, Document) -> Void) {
+        let losses = DocumentIO.psdSaveLosses(in: document)
+        guard !s.acceptedPSDLosses.isSuperset(of: losses) else {
+            decide(.savePSD, document)
+            return
+        }
+        confirm(s, url, losses) { choice in
+            guard choice == .savePSD else { decide(choice, document); return }
+            s.acceptedPSDLosses.formUnion(losses.filter {
+                switch $0 {
+                case .omittedVectorMasks, .replacedPixelMasks, .omittedPaths: false
+                default: true
+                }
+            })
+            decide(choice, DocumentIO.withoutDistantPSDPaths(document))
+        }
+    }
 
     static func present(_ s: EditorSession, url: URL, losses: [PSDSaveLoss], decide: @escaping (Choice) -> Void) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "“\(url.lastPathComponent)” can't keep everything editable."
-        alert.informativeText = explanation(of: losses)
-        alert.addButton(withTitle: "Save as Chroma Document…")
-        alert.addButton(withTitle: "Save PSD Anyway")
-        alert.addButton(withTitle: "Cancel")
+        let alert = warning(url: url, losses: losses)
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             switch response {
             case .alertFirstButtonReturn: decide(.saveChroma)
@@ -23,15 +37,36 @@ enum PSDSaveWarning {
             default: decide(.cancel)
             }
         }
-        if let window = SessionWindows.shared.window(for: s) {
+        if let window = SessionWindows.shared.window(for: s), window.attachedSheet == nil {
             alert.beginSheetModal(for: window, completionHandler: finish)
         } else {
             finish(alert.runModal())
         }
     }
 
+    static func warning(url: URL, losses: [PSDSaveLoss]) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if losses.allSatisfy({ $0 == .layerCount || $0 == .groupDepth }) {
+            alert.messageText = "“\(url.lastPathComponent)” may open differently in other apps."
+        } else {
+            alert.messageText = "“\(url.lastPathComponent)” can't keep everything editable."
+        }
+        alert.informativeText = explanation(of: losses)
+        alert.addButton(withTitle: "Save as Chroma Document…")
+        alert.addButton(withTitle: "Save PSD Anyway")
+        alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
     static func explanation(of losses: [PSDSaveLoss]) -> String {
         var sentences: [String] = []
+        if losses.contains(.layerCount) {
+            sentences.append("With more than 8,000 layers and groups, other apps may open only the merged image.")
+        }
+        if losses.contains(.groupDepth) {
+            sentences.append("With more than 10 nested groups, other apps may move layers out of their groups.")
+        }
         if losses.contains(.layers) { sentences.append("A Bitmap PSD holds one image, so layers, masks, and effects will be merged.") }
         let layers = [(PSDSaveLoss.text, "text"), (.shapes, "shape"), (.patternFills, "pattern fill")]
             .filter { losses.contains($0.0) }.map(\.1)

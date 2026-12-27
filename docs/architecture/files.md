@@ -460,7 +460,7 @@ encoding, document paths too far from the canvas to encode and the layers of a B
 layer carries: a mask, effects, blending, hidden pixels or pixels past the canvas. It shares the writer's own checks for
 pattern fills (`PSDPatterns.Writer.keepsEditable`), vector masks (`PSDWriter.vectorMaskBlock`), adjustments and document
 paths (`PSDPathResources`).
-`DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save or Save As writes
+`DocumentActions` shows [`PSDSaveWarning`](../../Sources/ChromaUI/App/PSDSaveWarning.swift) before Save, Save As or Export writes
 such a file, with the choice of a Chroma document, the PSD or neither. Converting a vector mask and merging
 two enabled masks are distinct losses. Agreement covers each kind until the document closes
 (`EditorSession.acceptedPSDLosses`), except when a path cannot be stored and the PSD would omit it, omit a vector
@@ -468,7 +468,10 @@ mask or overwrite a disabled pixel mask. Those losses require approval on every 
 `DocumentIO.writePSD` refuses a distant document path and names it. After approval `DocumentActions` takes those paths out
 of the snapshot with `DocumentIO.withoutDistantPSDPaths`, so the `pths` names and active path still match and the open
 document keeps every path. Paths with nonfinite coordinates are refused, never offered as an omission.
-Export makes a copy and doesn't ask. When the writer
+More than 8,000 layers and groups combined or more than ten nested groups can prevent other readers
+from restoring the tree. Both warnings leave the hierarchy intact and are independent of the writer's
+record and depth limits. Export shares the session's answers and leaves the document unsaved.
+When the writer
 starts or stops keeping a kind of layer, update `psdSaveLosses` with it.
 
 | Feature | What survives |

@@ -182,17 +182,14 @@ struct ExportDialog: View {
         let options = opts
         isExporting = true
         error = nil
-        session.showMessage("Exporting “\(url.lastPathComponent)”…")
+        panel.orderOut(nil)
+        let file = FileRecord(url)
         session.afterPendingToolEdits {
-            let doc = session.document
-            let export = DocumentActions.export(from: session, to: [url], format: format) {
-                try DocumentActions.exportDocument(doc, format: format, options: options, to: url)
-            }
-            Task {
-                let result = await export.value
+            DocumentActions.exportCopy(from: session, document: session.document, to: url, replacing: file,
+                                       format: format, options: options) { result in
                 isExporting = false
                 switch result {
-                case .success:
+                case .success(let url):
                     session.showMessage("Exported “\(url.lastPathComponent)”")
                     close()
                 case .failure(is DocumentActions.WriteCancelled):

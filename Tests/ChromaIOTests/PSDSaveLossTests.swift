@@ -20,6 +20,23 @@ import Testing
         return try #require(reopened)
     }
 
+    @Test(arguments: [8_000, 8_001])
+    func layerCountIncludesGroupsOnce(count: Int) {
+        let layers = (1...count).map { Layer.pixels("Layer \($0)") }
+        let grouped = [Layer.group("Group", children: Array(layers.dropFirst()))]
+        for tree in [layers, grouped] {
+            #expect(DocumentIO.psdSaveLosses(in: document(tree)) == (count > 8_000 ? [.layerCount] : []))
+        }
+    }
+
+    @Test(arguments: [10, 11, 48])
+    func nestedGroupWarning(depth: Int) {
+        var tree = [Layer.pixels("Top")]
+        for index in 0..<depth { tree = [.group("Group \(index)", children: tree)] }
+        tree[0].isVisible = false
+        #expect(DocumentIO.psdSaveLosses(in: document(tree)) == (depth > 10 ? [.groupDepth] : []))
+    }
+
     @Test func layersThatReopenAsTheyAreLoseNothing() {
         let layers = [Layer.pixels("Pixels"), .group("Group", children: [.pixels("Inside")]),
                       Layer(name: "Color", content: .solidColor(.black)),
