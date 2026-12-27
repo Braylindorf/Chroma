@@ -251,7 +251,7 @@ final class LayerStylePass {
                 textures: [geometry.source.texture, target.texture, output.texture, masks,
                            clippedColors?.texture ?? geometry.source.texture]) { compute in
             try compute.setBytes(&args, length: MemoryLayout<CompositeArguments>.stride, index: 0)
-            try style.effects.withUnsafeBytes { data in
+            try style.alignedEffects(canvas: bounds, layer: alignment).withUnsafeBytes { data in
                 if let base = data.baseAddress { try compute.setBytes(base, length: data.count, index: 1) }
             }
             compute.setBuffer(curves, offset: 0, index: 2)

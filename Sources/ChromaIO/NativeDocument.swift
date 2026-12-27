@@ -559,6 +559,7 @@ private struct Manifest: Codable {
 private extension Layer {
     var requiresCoverageDrawing: Bool {
         guard let style, style.usesCoverageDrawing == true else { return false }
+        if let overlay = style.gradientOverlay, overlay.style != .linear { return true }
         return style.stroke != nil || style.dropShadow?.size ?? 0 > 0 || style.innerShadow?.size ?? 0 > 0
             || style.outerGlow != nil || style.innerGlow != nil
     }

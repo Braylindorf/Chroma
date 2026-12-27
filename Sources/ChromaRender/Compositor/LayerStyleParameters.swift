@@ -171,6 +171,18 @@ struct LayerStyleParameters {
         }
     }
 
+    func alignedEffects(canvas: IntRect, layer: IntRect) -> [StyleEffect] {
+        var result = effects
+        for (i, effect) in effects.enumerated() where effect.usesCoverage && effect.gradientIndex >= 0 && effect.gradientStyle != 0 {
+            let frame = effect.flags & 32 != 0 ? layer : canvas
+            let size = SIMD2(Float(frame.width), Float(frame.height))
+            let direction = SIMD2(effect.gradient.x, effect.gradient.y)
+            let axis = GradientFill.pixelAxis(size: size, direction: direction, scale: effect.gradient.z)
+            result[i].gradient = SIMD4(axis.x, axis.y, 1, 0)
+        }
+        return result
+    }
+
     static func extent(_ style: LayerStyle) -> Int {
         // Distance and size each cap at 2048. The extra spread and rounding
         // follow maxExtent, while the padded tile stays below Metal's limit.
@@ -182,8 +194,9 @@ struct LayerStyleParameters {
         var effect = effect
         if style.usesCoverageDrawing == true {
             switch effect.effect {
-            case .stroke, .dropShadow, .innerShadow, .outerGlow, .innerGlow:
+            case .stroke, .gradientOverlay, .dropShadow, .innerShadow, .outerGlow, .innerGlow:
                 effect.flags |= 256
+                if effect.gradientStyle == Self.index(GradientStyle.angle, in: GradientStyle.allCases) { effect.flags |= 128 }
             default: break
             }
         }

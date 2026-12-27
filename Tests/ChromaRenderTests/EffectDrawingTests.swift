@@ -64,6 +64,20 @@ private func sample(_ layer: Layer, width: Int = 160, height: Int = 160) -> Pixe
     }
 }
 
+@Test func effectDrawingScaledAngle() {
+    var layer = Layer.pixels("Overlay", buffer: PixelBuffer(width: 17, height: 17, fill: .white), at: .init(x: 87, y: 111))
+    layer.style = LayerStyle()
+    var overlay = GradientOverlayEffect()
+    overlay.style = .angle
+    overlay.angle = 17
+    overlay.scale = 0.75
+    layer.style?.gradientOverlay = overlay
+    let image = sample(layer)
+    #expect(image.pixel(101, 118).x < 0.01)
+    #expect(image.pixel(100, 118).x > 0.98)
+    #expect(abs(image.pixel(101, 119).x * 255 - 7) < 1)
+}
+
 @Test(arguments: [ColorMode.rgb, .grayscale, .lab])
 func effectDrawingMaskAtTileBoundary(mode: ColorMode) throws {
     let compositor = Compositor()

@@ -19,6 +19,20 @@ public struct GradientFill: Codable, Hashable, Sendable {
     /// Reflection changes the winding of an angle gradient.
     package var reflectedAngle = false
 
+    /// The axis meets the first edge of the frame. At full size its two pixel
+    /// indices are snapped separately. Scaling quantizes the displacement.
+    package static func pixelAxis(size: SIMD2<Float>, direction: SIMD2<Float>, scale: Float) -> SIMD2<Float> {
+        let half = simd_max(size * 0.5, SIMD2(repeating: 0.5))
+        let extent = half / simd_max(simd_abs(direction), SIMD2(repeating: 1e-12))
+        let vector = direction * (min(extent.x, extent.y) * scale)
+        let raw = scale == 1 ? half + vector : vector
+        // Suppress trigonometric roundoff at an exact pixel boundary.
+        let nearest = raw.rounded(.toNearestOrAwayFromZero)
+        let snapped = raw.replacing(with: nearest, where: simd_abs(raw - nearest) .<= half * (scale * 2 * Float.ulpOfOne))
+        let result = scale == 1 ? snapped.rounded(.down) - half.rounded(.down) : snapped.rounded(.towardZero)
+        return result == .zero ? vector : result
+    }
+
     public init(gradient: Gradient = .blackWhite, style: GradientStyle = .linear, angle: Double = 90,
                 scale: Double = 1, reverse: Bool = false, dither: Bool = false,
                 offset: SIMD2<Double> = .zero, alignWithLayer: Bool = true) {

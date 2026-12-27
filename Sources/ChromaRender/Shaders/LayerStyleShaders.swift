@@ -316,14 +316,27 @@ extension ShaderSources {
     inline float style_gradient_coordinate(float2 p, float4 bounds, float4 gradient, int style, uint flags, float2 offset) {
         float2 halfSize = max(bounds.zw * 0.5, 0.5);
         float2 d = p - (bounds.xy + bounds.zw * (0.5 + offset));
+        bool pixelAxis = (flags & 256) && style != 0;
+        if (pixelAxis) {
+            d = p - (bounds.xy + floor(halfSize) + 0.5 + bounds.zw * offset);
+            if (style == 2 && all(d == 0)) d = float2(1, 0);
+        }
         float2 axis = gradient.xy, perpendicular = float2(-axis.y, axis.x);
         float scale = gradient.z;
         float2 projected = float2(dot(d, axis), dot(d, perpendicular));
         float2 radius = max(float2(dot(abs(axis), halfSize), dot(abs(perpendicular), halfSize)) * scale, 0.001);
+        if (pixelAxis) radius = float2(dot(axis, axis));
         float t;
         switch (style) {
-            case 1: t = length(d) / (max(halfSize.x, halfSize.y) * scale); break;
-            case 2: t = fract(atan2((flags & 128) ? projected.y : -projected.y, projected.x) / (2.0 * M_PI_F) + 1.0) / scale; break;
+            case 1: t = length(d) / (pixelAxis ? length(axis) : max(halfSize.x, halfSize.y) * scale); break;
+            case 2: {
+                float y = (flags & 128) ? projected.y : -projected.y;
+                // A snapped axis can give a negative zero along an entire row or column.
+                // Metal atan2 can take the opposite turn there. Match the CPU's quarter turn.
+                if (pixelAxis && projected.x == 0.0) t = y > 0.0 ? 0.25 : 0.75;
+                else t = fract(atan2(y, projected.x) / (2.0 * M_PI_F) + 1.0) / scale;
+                break;
+            }
             case 3: t = abs(projected.x) / radius.x; break;
             case 4: t = (abs(projected.x) + abs(projected.y)) / max(radius.x, radius.y); break;
             default: t = 0.5 + 0.5 * projected.x / radius.x; break;
