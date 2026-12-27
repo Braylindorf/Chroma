@@ -150,3 +150,42 @@ extension PSDLayerRecordTests {
         #expect(throws: IOError.self) { try open(large: large, bottom: -1, channels: [(0, Data([0, 9]))], blocks: blocks) }
     }
 }
+
+extension PSDLayerRecordTests {
+    @Test(arguments: [72.0, 150, 300])
+    func effectLengthsAtPrintResolution(ppi: Double) throws {
+        var resources = Data("8BIM".utf8)
+        for word: UInt16 in [1005, 0, 0, 16, UInt16(ppi), 0, 1, 1, UInt16(ppi), 0, 1, 1] { resources.appendBE(word) }
+        let shadow = PSDDescriptor(type: "DrSh", entries: [
+            ("Dstn", .unit("#Pnt", 12)), ("blur", .unit("#Pxl", 9)), ("Ckmt", .unit("#Pxl", 25))
+        ])
+        let stroke = PSDDescriptor(type: "FrFX", entries: [("Sz  ", .unit("#Pxl", 6))])
+        for multiplier in [1.0, 1.5] {
+            let effects = PSDDescriptor(type: "null", entries: [
+                ("Scl ", .unit("#Prc", ppi / 72 * 100 * multiplier)),
+                ("FrFX", .object(stroke)), ("DrSh", .object(shadow))
+            ])
+            let input = try open(blocks: [("lfx2", Data(count: 4) + effects.versionedBytes())], resources: resources)
+            var document = input.document
+            try withIOTestDirectory { directory in
+                let url = directory.appendingPathComponent("style.psd")
+                for pass in 0...2 {
+                    let style = try #require(document.layers.first?.style)
+                    #expect(abs((style.stroke?.size ?? 0) - 6 * multiplier) < 1e-6)
+                    #expect(abs((style.dropShadow?.distance ?? 0) - ppi / 6 * multiplier) < 1e-6)
+                    #expect(abs((style.dropShadow?.size ?? 0) - 9 * multiplier) < 1e-6)
+                    #expect(style.dropShadow?.spread == 0.25)
+                    if pass == 2 { break }
+                    try DocumentIO.writePSD(document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                    let data = try Data(contentsOf: url)
+                    let tag = try #require(data.range(of: Data("8BIMlfx2".utf8)))
+                    var block = ByteReader(data[(tag.upperBound + 8)...])
+                    let root = try PSDDescriptor.readVersioned(&block)
+                    #expect(root.scalar("Scl ") == ppi / 72 * 100)
+                    #expect(root.object("FrFX")?.scalar("Sz  ") == 6 * multiplier)
+                    document = try PSDReader.read(data)
+                }
+            }
+        }
+    }
+}

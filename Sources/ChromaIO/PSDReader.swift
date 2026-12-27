@@ -242,7 +242,7 @@ enum PSDReader {
         }
 
         init(_ source: inout ByteReader, size: IntSize, large: Bool, nativeInks: Bool,
-             context: PSDAdjustments.Context, patterns: PSDPatterns.Reader) throws {
+             context: PSDAdjustments.Context, patterns: PSDPatterns.Reader, resolution: Double) throws {
             let gray = context.profile.graySpace
             // Some empty Gradient Fill caches use (top: 0, left: 0, bottom: -1, right: 0).
             // Defer accepting this one sentinel until the descriptor and channels are known.
@@ -386,7 +386,9 @@ enum PSDReader {
                     if key == "lrFX" {
                         style = try PSDLegacyEffects.read(&block, gray: gray)
                     } else {
-                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray) { skippedFeature = true }
+                        let decoded = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: resolution) {
+                            skippedFeature = true
+                        }
                         style = gray.map { decoded.mappingColors($0.chromeColor) } ?? decoded
                     }
                 } catch {
@@ -511,7 +513,7 @@ enum PSDReader {
             }
             let decoded = try readLayers(&layerData, header: header, lab: lab,
                                          context: .init(mode: header.documentMode, profile: profile, conversion: labConversion),
-                                         effectsVisible: settings.effectsVisible, patterns: patterns)
+                                         effectsVisible: settings.effectsVisible, patterns: patterns, resolution: settings.resolution)
             layers = decoded.layers
             mergedAlpha = decoded.mergedAlpha
             skippedRecords = skippedRecords || decoded.skipped
@@ -610,14 +612,14 @@ enum PSDReader {
     }
 
     private static func readLayers(_ source: inout ByteReader, header: Header, lab: LabConversion?,
-                                   context: PSDAdjustments.Context, effectsVisible: Bool, patterns: PSDPatterns.Reader)
+                                   context: PSDAdjustments.Context, effectsVisible: Bool, patterns: PSDPatterns.Reader, resolution: Double)
         throws -> (layers: [Layer], mergedAlpha: Bool, skipped: Bool) {
         let signedCount = try source.i16()
         let count = abs(signedCount)
         guard count <= source.remaining / 34 else { throw IOError.corrupt("truncated PSD layers") }
         let records = try (0..<count).map { _ in
             try Record(&source, size: header.size, large: header.large, nativeInks: header.mode == .cmyk,
-                       context: context, patterns: patterns)
+                       context: context, patterns: patterns, resolution: resolution)
         }
         // PSD uses bottom-to-top records with a group terminator before its children.
         // Earlier Chroma exports used the reverse order, detectable in files with groups.

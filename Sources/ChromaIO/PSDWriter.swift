@@ -497,7 +497,7 @@ enum PSDWriter {
             // PSD uses a separate tag for group effects.
             let key = divider == 1 || divider == 2 ? "lfxs" : large && stylePattern != nil ? "lmfx" : "lfx2"
             let encoded = layout.gray == nil ? style : style.mappingColors(layout.descriptorColor)
-            try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern), to: &extra)
+            try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern, resolution: layout.resolution), to: &extra)
         }
         if (layer.mask != nil && layer.style != nil) || layer.layerMaskHidesEffects {
             try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
@@ -532,11 +532,9 @@ enum PSDWriter {
     private static func makeResources(_ document: Document, layout: PSDColorLayout, embedProfile: Bool,
                                       xmpPacket: Data?) throws -> Data {
         var resources = Data()
-        let resolution = document.resolution.isFinite && document.resolution > 0 ? document.resolution : 72
-        let fixed = UInt32(clamp((resolution * 65536).rounded(), 1, Double(UInt32.max)))
         var dpi = Data()
         for _ in 0..<2 {
-            dpi.appendBE(fixed)
+            dpi.appendBE(layout.fixedResolution)
             dpi.appendBE(UInt16(1)) // Pixels per inch.
             dpi.appendBE(UInt16(1)) // Inches.
         }

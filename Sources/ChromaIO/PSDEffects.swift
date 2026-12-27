@@ -21,15 +21,20 @@ enum PSDEffects {
     private static let strokePositions: [StrokeAlignment: String] = [.inside: "InsF", .center: "CtrF", .outside: "OutF"]
 
     static func read(_ source: inout ByteReader, patterns: PSDPatterns.Reader = .init(), gray: GrayWorkingSpace? = nil,
-                     onLoss: () -> Void = {}) throws -> LayerStyle {
+                     resolution: Double = 72, onLoss: () -> Void = {}) throws -> LayerStyle {
         guard try source.u32() == 0 else { throw IOError.corrupt("unsupported PSD effects version") }
         let root = try PSDDescriptor.readVersioned(&source)
         var style = LayerStyle()
         style.isEnabled = root.boolean("masterFXSwitch") ?? true
-        // PSD stores a shared FX scale independently of the unscaled pixel dimensions.
-        let scale = root.scalar("Scl ").map { clamp($0 / 100, 0.01, 100) } ?? 1
+        // The master percentage includes the document's print scale. Legacy exports
+        // use 100% for pixel geometry at every resolution. Apply only a residual scale.
+        let percent = root.scalar("Scl ") ?? 100
+        let scale = percent == 100 ? 1 : clamp(percent / (resolution / 72 * 100), 0.01, 100)
         func length(_ descriptor: PSDDescriptor, _ key: String, fallback: Double) -> Double {
-            clamp((descriptor.pixels(key) ?? fallback) * scale, 0, 300_000)
+            let pixels = descriptor.pixels(key, resolution: resolution, onLoss: onLoss) ?? fallback
+            let value = pixels * scale
+            if !(0...300_000).contains(value) { onLoss() }
+            return clamp(value, 0, 300_000)
         }
         // LayerStyle has one slot per effect. Keep the first editable instance, but protect
         // the source when rewriting it would drop other instances or unsupported effects.
@@ -167,8 +172,8 @@ enum PSDEffects {
         return style
     }
 
-    static func write(_ style: LayerStyle, patternFields: [Entry]? = nil) -> Data {
-        var entries: [Entry] = [percent("Scl ", 1), ("masterFXSwitch", .boolean(style.isEnabled))]
+    static func write(_ style: LayerStyle, patternFields: [Entry]? = nil, resolution: Double = 72) -> Data {
+        var entries: [Entry] = [percent("Scl ", resolution / 72), ("masterFXSwitch", .boolean(style.isEnabled))]
         func append(_ key: String, _ fields: [Entry]) {
             entries.append((key, .object(PSDDescriptor(type: key, entries: fields))))
         }

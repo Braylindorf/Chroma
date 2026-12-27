@@ -3,7 +3,20 @@ import Foundation
 
 extension PSDDescriptor {
     func fraction(_ key: String) -> Double? { scalar(key).map { clamp($0 / 100, 0, 1) } }
-    func pixels(_ key: String) -> Double? { scalar(key).map { clamp($0, 0, 300_000) } }
+    func pixels(_ key: String, resolution: Double, onLoss: () -> Void) -> Double? {
+        guard let field = entries.first(where: { $0.0 == key }) else { return nil }
+        guard let value = scalar(key) else { onLoss(); return nil }
+        guard case .unit(let unit, _) = field.1 else { return value }
+        switch unit {
+        case "#Pxl": return value
+        case "#Pnt": return value * resolution / 72
+        case "#Mlm": return value * resolution / 25.4
+        case "RrCm": return value * resolution / 2.54
+        case "RrIn": return value * resolution
+        case "RrPi": return value * resolution / 6
+        default: onLoss(); return value
+        }
+    }
     func angle(_ key: String) -> Double? {
         scalar(key).map { abs($0) <= 360 ? $0 : $0.truncatingRemainder(dividingBy: 360) }
     }
