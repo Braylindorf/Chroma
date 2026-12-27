@@ -18,8 +18,11 @@ if (( ! $# )); then
 fi
 LOCK="${CHROMA_BUILD_LOCK:-/tmp/chroma-build.lock}"
 if [[ "${CHROMA_BUILD_LOCKED:-}" == 1 ]]; then exec "$@"; fi
+export CHROMA_BUILD_LOCKED=1
 if ! lockf -k -s -t 0 "$LOCK" true 2>/dev/null; then
   echo "build-lock: waiting for another integration build to finish ($LOCK)…" >&2
+  # Says how long it waited, so the wait can be told apart from the build.
+  exec lockf -k -t 7200 "$LOCK" /bin/zsh -fc \
+    'echo "build-lock: waited $(( $(date +%s) - $1 )) s." >&2; shift; exec "$@"' build-lock "$(date +%s)" "$@"
 fi
-export CHROMA_BUILD_LOCKED=1
 exec lockf -k -t 7200 "$LOCK" "$@"
