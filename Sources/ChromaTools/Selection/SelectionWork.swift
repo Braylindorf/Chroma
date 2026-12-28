@@ -159,6 +159,7 @@ final class SelectionEditQueue<Preview> {
     }
 
     func submit(_ edit: Edit, in ctx: any ToolContext) {
+        guard ctx.allowsNewSelection() else { ctx.invalidateOverlay(); return }
         queued.append(edit)
         if isRunning { ctx.invalidateOverlay() }
         else { startNext(in: ctx) }

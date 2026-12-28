@@ -73,6 +73,7 @@ extension EditorSession {
     func selectMaskPixels(_ id: LayerID) {
         endPendingToolEdits()
         guard let m = document.layer(id)?.mask else { return }
+        guard allowsNewSelection() else { return }
         setSelection(SelectionOps.fromMask(m, canvas: document.size), name: "Load Selection")
     }
 

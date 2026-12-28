@@ -94,6 +94,7 @@ public extension EditorSession {
 
     private func applyPathSelection(_ path: VectorPath, feather: Double, antiAlias: Bool, mode: SelectionMode) {
         guard !path.isEmpty else { showMessage("Draw a path first."); return }
+        guard allowsNewSelection() else { return }
         let result = PathOps.selection(from: path, canvas: document.size, feather: feather, antiAlias: antiAlias,
                                        combining: document.selection, mode: mode)
         if result?.mask != document.selection?.mask { perform("Make Selection") { $0.selection = result } }

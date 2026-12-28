@@ -75,24 +75,22 @@ public extension EditorSession {
 
     /// Adds an adjustment, optionally starting a clipping mask in the same history step.
     func addAdjustmentLayer(_ adjustment: Adjustment, clipToBelow: Bool = false) {
-        guard allows(.adjustmentLayer) else { return }
+        guard canCreateEffectLayer() else { return }
         var l = Layer(name: adjustment.kind.displayName + " 1", content: .adjustment(adjustment))
         l.mask = newEffectLayerMask()
         addLayer(l, name: "New \(adjustment.kind.displayName) Layer", generatedName: adjustment.kind.displayName, clipToBelow: clipToBelow)
     }
 
     func addSolidColorLayer(_ color: RGBA) {
-        guard allows(.adjustmentLayer) else { return }
+        guard canCreateEffectLayer() else { return }
         var l = Layer(name: "Color Fill 1", content: .solidColor(document.constrainColor(color)))
         l.mask = newEffectLayerMask()
-        endPendingToolEdits()
         recordingPaint(.color(document.constrainColor(color))) { addLayer(l, name: "New Fill Layer", generatedName: "Color Fill") }
     }
 
     /// Adds the Gradient tool's gradient as a live fill, running up the canvas.
     func addGradientFillLayer() {
-        guard allows(.adjustmentLayer) else { return }
-        endPendingToolEdits()
+        guard canCreateEffectLayer() else { return }
         let gradient = GradientPresetStore.currentToolGradient(for: app).mappingColors(document.constrainInterfaceColor)
         var l = Layer(name: "Gradient Fill 1", content: .gradientFill(GradientFill(gradient: gradient)))
         l.mask = newEffectLayerMask()
@@ -101,16 +99,22 @@ public extension EditorSession {
 
     /// Adds the pattern last chosen for the Pattern Stamp or Fill as a live fill, from the corner of the canvas.
     func addPatternFillLayer() {
-        guard allows(.adjustmentLayer) else { return }
+        guard canCreateEffectLayer() else { return }
         let pattern = patternStore.selectedPattern
         if let reason = Self.fillLayerReason(pattern) { showMessage(reason); return }
         guard let pattern else { return }
-        endPendingToolEdits()
         let fill = document.constrainPatternFill(PatternFill(pattern: pattern))
         guard fill.isValid else { showMessage(Self.unusableFillPattern(pattern)); return }
         var l = Layer(name: "Pattern Fill 1", content: .patternFill(fill))
         l.mask = newEffectLayerMask()
         addLayer(l, name: "New Fill Layer", generatedName: "Pattern Fill")
+    }
+
+    private func canCreateEffectLayer() -> Bool {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        if let reason = availability.newEffectLayer { showMessage(reason); return false }
+        return true
     }
 
     private func newEffectLayerMask() -> LayerMask {
@@ -512,9 +516,10 @@ public extension EditorSession {
     // MARK: Masks
 
     func addMask(_ id: LayerID, _ kind: MaskInit) {
+        endPreviewIfNeeded()
         endPendingToolEdits()
-        if kind == .revealSelection || kind == .hideSelection,
-           let reason = availability.canAddMask(for: id) ?? availability.needsSelection {
+        let needsSelection = kind == .revealSelection || kind == .hideSelection
+        if let reason = availability.canAddMask(for: id) ?? (needsSelection ? availability.needsSelection : nil) {
             showMessage(reason)
             return
         }
@@ -794,14 +799,22 @@ public extension EditorSession {
 
     // MARK: Selection
 
-    func selectAll() { perform("Select All") { d in d.selection = .all(d.size) } }
+    func selectAll() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard allowsNewSelection() else { return }
+        perform("Select All") { d in d.selection = .all(d.size) }
+    }
     func deselect() {
         endPendingToolEdits()
         guard document.selection != nil else { return }
         perform("Deselect") { d in d.selection = nil }
     }
     func invertSelection() {
-        perform("Inverse") { d in d.selection = (d.selection ?? Selection(size: d.size)).inverted() }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard allowsNewSelection() else { return }
+        perform("Inverse") { d in d.selection = d.selection?.inverted() ?? .all(d.size) }
     }
     func setSelection(_ s: Selection?, name: String) {
         perform(name) { d in d.selection = (s?.isEmpty ?? true) ? nil : s }

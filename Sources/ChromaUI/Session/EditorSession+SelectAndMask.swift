@@ -24,6 +24,8 @@ extension EditorSession {
     func selectAndMaskReason(_ output: SelectAndMaskOutput, in doc: Document) -> String? {
         guard doc.selection?.isEmpty == false else { return "Make a selection first." }
         let a = Availability(doc: doc, session: self)
+        if output == .layerMask || output == .newLayerWithMask,
+           let layer = doc.activeLayer, let reason = a.newLayerMask(for: layer) { return reason }
         switch output {
         case .selection:
             return nil

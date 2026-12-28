@@ -436,7 +436,7 @@ struct LayerCommands: Commands {
                         .disabledMenuItem(because: s?.newPatternFillReason)
                         .keepsHelpInMenuWithHelp()
                 }
-                .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
+                .disabledMenuItem(because: a?.newEffectLayer)
                 Menu("New Adjustment Layer") {
                     ForEach(Array(AdjustmentKind.menuSections.enumerated()), id: \.offset) { i, section in
                         if i > 0 { Divider() }
@@ -447,7 +447,7 @@ struct LayerCommands: Commands {
                         }
                     }
                 }
-                .disabledMenuItem(because: s?.inkReason(.adjustmentLayer))
+                .disabledMenuItem(because: a?.newEffectLayer)
                 Divider()
                 Menu("Layer Mask") {
                     Button("Reveal All") { if let id = activeID() { s?.addMask(id, .revealAll) } }.disabledMenuItem(because: a?.canAddMask)
@@ -553,15 +553,16 @@ struct SelectCommands: Commands {
         CommandMenu("Select") {
             Button("All") { if !TextResponder.send(#selector(NSText.selectAll(_:))) { s?.selectAll() } }
                 .keyboardShortcut("a")
-                .textEditingMenuItem(for: s)
+                .textEditingMenuItem(for: s, because: a?.makeSelection)
             DocumentItems(session: s) {
                 Button("Deselect") { s?.deselect() }.keyboardShortcut("d").disabledMenuItem(because: a?.needsSelectionAfterPendingEdits)
                 Button("Reselect") { s?.reselect() }.keyboardShortcut("d", modifiers: [.command, .shift]).disabledMenuItem(because: a?.reselectAfterPendingEdits)
                 Button("Inverse") { s?.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
-                Button("Subject") { s?.selectSubject() }
+                    .disabledMenuItem(because: a?.makeSelection)
+                Button("Subject") { s?.selectSubject() }.disabledMenuItem(because: a?.makeSelection)
                 Divider()
                 Button("Color Range…") { s?.activeDialog = .colorRange }
-                    .disabledMenuItem(because: s?.inkReason(.colorSelection))
+                    .disabledMenuItem(because: s?.inkReason(.colorSelection) ?? a?.makeSelection)
                 Button("Select and Mask…") { s?.activeDialog = .selectAndMask }
                     .keyboardShortcut("r", modifiers: [.command, .option])
                     .disabledMenuItem(because: a?.needsSelectionAfterPendingEdits)

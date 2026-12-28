@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaIO
 @testable import ChromaTestSupport
 @testable import ChromaTools
 @testable import ChromaUI
@@ -30,6 +31,95 @@ import Testing
             #expect(session.document.selection?.bounds == session.document.bounds)
             session.undo()
             #expect(session.document.selection == document.selection)
+        }
+    }
+
+    @Test func rotationWithoutSelectionStillBudgetsLaterSelectionsAndLayerMasks() throws {
+        let session = makeSession(Document(size: IntSize(width: 300, height: 1), background: nil))
+        try ImageOps.$selectionByteLimit.withValue(1024) {
+            session.rotateCanvas(.arbitrary(degrees: 45))
+            try #require(session.document.size == IntSize(width: 213, height: 213))
+            let id = try #require(session.document.activeLayerID)
+            session.newLayer()
+            session.undo()
+            try #require(session.history.canUndo && session.history.canRedo)
+            #expect(session.availability.makeSelection != nil)
+            #expect(session.availability.canAddMask != nil)
+            #expect(session.availability.newEffectLayer != nil)
+            let revision = session.historyRevision
+            let dirty = session.isDirty
+            let attempts: [() -> Void] = [
+                { session.selectAll() }, { session.invertSelection() },
+                { session.addMask(id, .revealAll) }, { session.addMask(id, .hideAll) },
+                { session.addMask(id, .revealSelectionOrAll) },
+                { session.addSolidColorLayer(.white) },
+            ]
+            for attempt in attempts {
+                session.statusMessage = nil
+                attempt()
+                #expect(session.statusMessage?.contains("too large for a selection or layer mask") == true)
+                #expect(session.document.selection == nil)
+                #expect(session.document.layer(id)?.mask == nil)
+                #expect(session.document.layers.count == 1)
+                #expect(session.historyRevision == revision && session.isDirty == dirty)
+                #expect(session.history.canUndo && session.history.canRedo)
+            }
+            session.redo()
+            #expect(session.document.layers.count == 2)
+            session.undo()
+            session.undo()
+            #expect(session.document.size == IntSize(width: 300, height: 1))
+            session.selectAll()
+            #expect(session.document.selection?.mask.data.count == 300)
+        }
+    }
+
+    @Test func freshLayerMaskBudgetCountsBytesAtTheTargetDepth() throws {
+        let session = makeSession(Document(size: IntSize(width: 32, height: 32), pixelFormat: .rgba16u, background: nil))
+        let id = try #require(session.document.activeLayerID)
+        ImageOps.$selectionByteLimit.withValue(1024) {
+            session.selectAll()
+            #expect(session.document.selection?.mask.data.count == 1024)
+            #expect(session.availability.canAddMask != nil)
+            #expect(session.availability.newEffectLayer != nil)
+            #expect(session.selectAndMaskReason(.layerMask, in: session.document) != nil)
+            #expect(session.selectAndMaskReason(.newLayerWithMask, in: session.document) != nil)
+            session.addMask(id, .revealSelection)
+            #expect(session.document.layer(id)?.mask == nil)
+            #expect(session.statusMessage?.contains("too large for a 16-bit layer mask") == true)
+        }
+        ImageOps.$selectionByteLimit.withValue(2048) {
+            #expect(session.availability.canAddMask == nil)
+            session.addMask(id, .revealSelection)
+            #expect(session.document.layer(id)?.mask != nil)
+        }
+    }
+
+    @Test func reopenedCanvasBudgetsSelectionSourcesBeforeSampling() throws {
+        let corners = [CGPoint(x: 1, y: 1), CGPoint(x: 8, y: 1), CGPoint(x: 8, y: 8)]
+        let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)])
+        var original = Document(size: IntSize(width: 33, height: 32))
+        original.layers[0].mask = LayerMask(size: IntSize(width: 4, height: 4))
+        original.layers[0].vectorMask = VectorMask(path: path)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentIO.writeNative(original, to: url)
+        try ImageOps.$selectionByteLimit.withValue(1024) {
+            let session = try makeSession(DocumentIO.read(from: url))
+            let id = try #require(session.document.activeLayerID)
+            #expect(session.availability.loadSelection != nil)
+            let attempts: [() -> Void] = [
+                { session.selectLayerPixels(id) }, { session.selectMaskPixels(id) },
+                { session.selectVectorMask(id) }, { session.makeSelection(fromPath: path) },
+                { _ = session.selectColorRange(.white, fuzziness: 0) }, { session.selectSubject() },
+            ]
+            for attempt in attempts {
+                session.statusMessage = nil
+                attempt()
+                #expect(session.statusMessage?.contains("too large for a selection or layer mask") == true)
+                #expect(session.document.selection == nil)
+                #expect(!session.history.canUndo && !session.isDirty)
+            }
         }
     }
 

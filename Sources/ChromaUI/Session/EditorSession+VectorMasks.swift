@@ -53,6 +53,7 @@ extension EditorSession {
     func selectVectorMask(_ id: LayerID) {
         endPreviewIfNeeded()
         endPendingToolEdits()
+        guard allowsNewSelection() else { return }
         guard let mask = document.layer(id)?.vectorMask else { return }
         do {
             let selection = try SelectionOps.fromVectorMask(mask, canvas: document.size)

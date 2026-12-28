@@ -7,7 +7,7 @@ extension EditorSession {
     var patternStore: PatternPresetStore { app.patternStore ?? .shared }
 
     /// Why a Pattern Fill layer can't be added (nil: it can).
-    var newPatternFillReason: String? { inkReason(.adjustmentLayer) ?? Self.fillLayerReason(patternStore.selectedPattern) }
+    var newPatternFillReason: String? { availability.newEffectLayer ?? Self.fillLayerReason(patternStore.selectedPattern) }
 
     /// The pattern a new Pattern Overlay gets: the preset its saved default names, then the selected one, then any. Nil
     /// when none can fill a layer.

@@ -34,6 +34,7 @@ public struct AdjustmentsPanel: View {
     public init() {}
     public var body: some View {
         let kinds = AdjustmentKind.menuSections.flatMap { $0 }.filter(\.supportsLayer)
+        let reason = session.availability.newEffectLayer
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: Theme.space1)],
                       alignment: .leading, spacing: Theme.space1) {
@@ -57,8 +58,8 @@ public struct AdjustmentsPanel: View {
                         .frame(maxWidth: .infinity, minHeight: 46)
                     }
                     .buttonStyle(AdjustmentTileStyle())
-                    .disabled(because: session.inkReason(.adjustmentLayer))
-                    .help(session.inkReason(.adjustmentLayer) ?? "Add \(k.displayName) adjustment layer. Option-click to clip it.")
+                    .disabled(because: reason)
+                    .help(reason ?? "Add \(k.displayName) adjustment layer. Option-click to clip it.")
                     .accessibilityLabel("Add \(k.displayName) adjustment layer")
                 }
             }

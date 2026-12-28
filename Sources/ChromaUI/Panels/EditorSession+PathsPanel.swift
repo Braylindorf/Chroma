@@ -15,6 +15,7 @@ struct PathAvailability {
     let summary: PathsSummary
     let paint: PathOps.PaintAvailability
     let selectionReason: String?
+    let newSelectionReason: String?
     /// Why the active layer can't take the path as its vector mask.
     let vectorMask: String?
     /// Why the active layer's vector mask can't be deleted.
@@ -39,7 +40,7 @@ struct PathAvailability {
     /// Stroke Path… before a tool is chosen.
     var strokeDialog: String? { stroke(with: .brush) }
 
-    var makeSelection: String? { needsPath }
+    var makeSelection: String? { needsPath ?? newSelectionReason }
     var makeWorkPath: String? { selectionReason.map { _ in "Make a selection to turn into a work path." } }
     var delete: String? {
         if summary.activeIsVectorMask { return vectorMaskEdit }
@@ -60,6 +61,7 @@ extension EditorSession {
     /// Reads the observed path summary, paint target facts and selection availability.
     var pathAvailability: PathAvailability {
         PathAvailability(summary: pathRows.summary, paint: pathPaintAvailability, selectionReason: availability.needsSelection,
+                         newSelectionReason: availability.makeSelection,
                          vectorMask: menuFacts.vectorMask.addFromPathReason, vectorMaskEdit: menuFacts.vectorMask.editReason)
     }
 
