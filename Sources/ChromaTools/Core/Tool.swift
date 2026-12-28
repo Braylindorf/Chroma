@@ -169,6 +169,10 @@ public protocol ToolContext: AnyObject {
     /// Changes at every write to a swatch, even of the same color, so that a late sample can tell the person has chosen
     /// a color since. The swatches are shared by every open document.
     func swatchRevision(background: Bool) -> Int
+    /// The swatch as the app keeps it. `foregroundColor` and `backgroundColor` convert to the document's color mode both ways,
+    /// so a tool that takes its own change back reads and writes the swatch here. Default: those colors.
+    func storedSwatch(background: Bool) -> RGBA
+    func restoreSwatch(_ color: RGBA, background: Bool)
     /// Captures a source for paint sampling. The returned work can run on the paint worker.
     func paintCompositeSource() -> @Sendable () -> PixelBuffer
     /// Captures a paint source for a caller-owned document snapshot.
@@ -239,6 +243,10 @@ public extension ToolContext {
     func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? { nil }
     func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)? { nil }
     func swatchRevision(background: Bool) -> Int { 0 }
+    func storedSwatch(background: Bool) -> RGBA { background ? backgroundColor : foregroundColor }
+    func restoreSwatch(_ color: RGBA, background: Bool) {
+        if background { backgroundColor = color } else { foregroundColor = color }
+    }
     func foregroundAnalysisSource() -> ForegroundAnalysisSource? { nil }
     func setForegroundAnalysisInProgress(_ inProgress: Bool) {}
     func setTransformPreview(_ preview: TransformPreview?) -> Bool { false }

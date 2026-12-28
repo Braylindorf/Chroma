@@ -270,25 +270,29 @@ public extension ToolContext {
         case .ink:
             previous = .ink(background ? ctx.document.backgroundInk ?? .paper(format)
                                        : ctx.document.foregroundInk ?? .black(format))
-        case .maskColor:
-            previous = .maskColor(background ? ctx.backgroundColor : ctx.foregroundColor)
+            guard swatch != previous else { return }
+        case .maskColor(let color):
+            previous = .maskColor(ctx.storedSwatch(background: background))
+            guard color != (background ? ctx.backgroundColor : ctx.foregroundColor) else { return }
         }
-        guard swatch != previous else { return }
         // Capture on the first publication, after earlier queued gestures have published.
         if let current, target.map({ $0 === current.foreground || $0 === current.background }) ?? true {
             if background {
                 if current.originalBackground == nil { current.originalBackground = previous }
             } else if current.originalForeground == nil { current.originalForeground = previous }
         }
-        apply(swatch, background: background, ctx)
-    }
-
-    private func apply(_ swatch: Swatch, background: Bool, _ ctx: any ToolContext) {
         switch swatch {
         case .ink(let ink): ctx.setSampledInk(ink, background: background)
         case .maskColor(let color):
             if background { ctx.backgroundColor = color }
             else { ctx.foregroundColor = color }
+        }
+    }
+
+    private func restore(_ swatch: Swatch, background: Bool, _ ctx: any ToolContext) {
+        switch swatch {
+        case .ink(let ink): ctx.setSampledInk(ink, background: background)
+        case .maskColor(let color): ctx.restoreSwatch(color, background: background)
         }
     }
 
@@ -302,8 +306,8 @@ public extension ToolContext {
         guard let gesture = current else { return }
         for target in [gesture.foreground, gesture.background] { target.cancel() }
         pending.removeAll { $0 === gesture.foreground || $0 === gesture.background }
-        if let foreground = gesture.originalForeground { apply(foreground, background: false, ctx) }
-        if let background = gesture.originalBackground { apply(background, background: true, ctx) }
+        if let foreground = gesture.originalForeground { restore(foreground, background: false, ctx) }
+        if let background = gesture.originalBackground { restore(background, background: true, ctx) }
         endGesture(ctx)
         publish(ctx)
     }

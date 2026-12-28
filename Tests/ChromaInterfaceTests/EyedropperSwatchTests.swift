@@ -436,6 +436,39 @@ import Testing
 
     // MARK: Escape
 
+    enum Sampled: CaseIterable { case layer, allLayers, mask }
+
+    /// The swatches belong to every open document. A document that shows them in its own mode, as gray or in a mask, puts
+    /// the colors themselves back.
+    @Test(arguments: [ColorMode.rgb, .grayscale, .lab, .cmyk], Sampled.allCases)
+    func escapeKeepsTheColorsOfTheApp(_ mode: ColorMode, _ sampled: Sampled) async throws {
+        var doc = mode == .cmyk ? ChromaCore.Document(size: Self.size, inkFormat: .cmyk8, profile: try .generic()) : document()
+        if mode != .cmyk { doc.colorMode = mode }
+        let id = try #require(mode == .cmyk ? doc.activeLayerID : doc.layers.first?.id)
+        doc.setActiveLayer(id)
+        doc.updateLayer(id) { $0.mask = LayerMask(size: Self.size, fill: 90) }
+        let app = AppModel()
+        let session = app.adopt(doc, name: "Escape")
+        session.paintTarget = sampled == .mask ? .mask : .pixels
+        session.options.paint.eyedropperSampleAllLayers = sampled == .allLayers
+        session.options.paint.eyedropperSampleSize = 3
+        let front = RGBA(r: 0.9, g: 0.2, b: 0.1), back = RGBA(r: 0.1, g: 0.3, b: 0.8)
+        for modifiers: ToolModifiers in [[], .option] {
+            app.foregroundColor = front
+            app.backgroundColor = back
+            let picker = session.tool(for: .eyedropper)
+            picker.mouseDown(event(self.sampled, modifiers), session)
+            picker.mouseDragged(event(painted, modifiers), session)
+            session.finishColorSamples()
+            if mode != .cmyk || sampled == .mask {
+                #expect((modifiers.isEmpty ? app.foregroundColor != front : app.backgroundColor != back), "the press sampled a color")
+            }
+            #expect(picker.keyDown(.escape, modifiers: [], session))
+            #expect(app.foregroundColor == front && app.backgroundColor == back, "\(modifiers)")
+            #expect(!picker.hasPendingState)
+        }
+    }
+
     /// Each swatch has its own latest sample in a press, whichever way ⌥ changes and whatever is still on its way.
     @Test(arguments: [false, true], [false, true])
     func optionDuringAnInkSampleKeepsBothSamples(startsWithOption: Bool, returns: Bool) throws {

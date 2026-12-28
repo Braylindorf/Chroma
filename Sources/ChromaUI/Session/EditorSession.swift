@@ -556,6 +556,10 @@ public final class EditorSession: Identifiable, ToolContext {
     func finishForegroundInkSample() { PaintTools.finishForegroundInkSample(in: self) }
 
     public func swatchRevision(background: Bool) -> Int { background ? app.backgroundRevision : app.foregroundRevision }
+    public func storedSwatch(background: Bool) -> RGBA { background ? app.backgroundColor : app.foregroundColor }
+    public func restoreSwatch(_ color: RGBA, background: Bool) {
+        if background { app.backgroundColor = color } else { app.foregroundColor = color }
+    }
 
     private func createCompositeCacheSources() {
         let expire: @Sendable () -> Void = { [weak self] in
