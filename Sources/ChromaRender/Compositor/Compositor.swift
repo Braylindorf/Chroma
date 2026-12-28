@@ -327,6 +327,7 @@ struct LayerSignature: Equatable {
     var fillOpacity: Float
     var mode: BlendMode
     var knockout: LayerKnockout
+    var transparencyShapesLayer: Bool
     var blendsClippedLayersAsGroup: Bool
     var blendsInteriorEffectsAsGroup: Bool
     /// Whether this is the Background that a knockout exposes, which its position lock decides.
@@ -371,6 +372,7 @@ struct LayerSignature: Equatable {
         fillOpacity = layer.fillOpacity
         mode = layer.blendMode
         knockout = layer.activeKnockout
+        transparencyShapesLayer = layer.transparencyShapesLayer
         blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup
         blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup
         self.isExposed = isExposed

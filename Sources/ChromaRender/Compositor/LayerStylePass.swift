@@ -326,6 +326,11 @@ final class LayerStylePass {
                 blend.startOrigin = Self.vector(colors.origin)
                 start = colors
             }
+            if start == nil, let paint = geometry.paint {
+                start = paint
+                blend.startOrigin = Self.vector(paint.origin)
+                blend.flags |= 16
+            }
             args.count = UInt32(effects.count)
             // The kernel reads as many effects as `count` says. The buffer needs contents even for none.
             if effects.isEmpty { effects = style.effects }

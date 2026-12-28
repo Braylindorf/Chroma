@@ -217,7 +217,7 @@ extension ShaderSources {
         texture2d<float, access::read> coverage,
         constant CompositeUniforms &u, uint2 tid, bool scalesFill = false,
         ChromaReach reach = ChromaReach::none, float4 under = float4(0.0)) {
-        const float fill = scalesFill ? u.fill : 1.0, neutral = u.fillNeutral;
+        float fill = scalesFill ? u.fill : 1.0, neutral = u.fillNeutral;
         const int2 p = u.origin + int2(tid);
         const uint2 targetPixel = uint2(p - u.targetOrigin);
         if (u.operation == 4 || u.operation == 5) {
@@ -281,6 +281,10 @@ extension ShaderSources {
             s = float4(chroma_unpremultiply(s).rgb, 1.0) * float(coverage.read(uint2(p - u.coverageOrigin)).a);
         }
         if (s.a <= 0.0) return;
+        if (scalesFill && (u.flags & 256)) { // Transparency is part of Fill before a nonlinear blend.
+            fill *= s.a;
+            s = float4(s.rgb / s.a, 1.0);
+        }
         if (reach == ChromaReach::knockout) {
             float covered = saturate(weight * s.a);
             if (u.blendMode == 2) covered = chroma_dissolve_coverage(uint2(p), u.gridFactor, u.dissolveSeed, covered);
@@ -384,11 +388,13 @@ extension ShaderSources {
             if (s.a <= 0.0) return;
             bool inGroup = u.flags & 128;
             float4 under = inGroup ? backdrop.read(uint2(p - u.backdropOrigin)) : float4(0.0);
-            target.write(chroma_content_pixel(s.rgb / s.a, s.a * weight, d, inGroup, under, u.groupFill, u.blendMode, u.fill,
+            // With Transparency Shapes Layer off, alpha applies to Fill before the clips, never again after them.
+            float shape = u.flags & 256 ? 1.0 : s.a, fill = u.flags & 256 ? u.fill * s.a : u.fill;
+            target.write(chroma_content_pixel(s.rgb / s.a, shape * weight, d, inGroup, under, u.groupFill, u.blendMode, fill,
                                               u.fillNeutral), pixel);
             return;
         }
-        const float content = coverage.read(uint2(p - u.coverageOrigin)).a;
+        const float content = u.flags & 256 ? 1.0 : coverage.read(uint2(p - u.coverageOrigin)).a;
         if (u.operation >= 10) { // The colors alone, for measuring. Without a backdrop there may be none.
             target.write(content <= 0.0 || s.a <= 0.0 ? float4(0.0) : u.operation == 10 ? s * (content / s.a) : s, pixel);
             return;

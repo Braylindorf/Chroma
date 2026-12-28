@@ -120,6 +120,115 @@ import Testing
         }
     }
 
+    /// Content alpha still limits paint. Independently blended clips and overlays use the mask instead.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+    func masksAloneShapeIndependentClipsAndEffects(_ format: PixelFormat) throws {
+        let compositor = Compositor()
+        for styled in [false, true] {
+            for grouped in [false, true] {
+                var bottom = base(.multiply, 0.5, (grouped, false), format)
+                bottom.transparencyShapesLayer = false
+                bottom.mask = LayerMask(size: Self.size, fill: 128)
+                bottom.opacity = 0.75
+                if styled { bottom.style = overlay(.screen, 0.6) }
+                let top = clip(.normal, opacity: 0.7, format)
+                let document = Document(size: Self.size, pixelFormat: format, layers: [fill(Self.ground, format), bottom, top])
+                let image = try compositor.sample(document, in: document.bounds), cpu = CPUComposite(document)
+                for (x, alpha) in [(4, Float(1)), (12, 0.4), (20, 0)] {
+                    let paint = grouped ? mix(Self.paint, Self.over, 0.7) : Self.paint
+                    var result = mix(Self.ground, Self.ground * paint, alpha * 0.5)
+                    if !grouped { result = mix(result, Self.over, 0.7) }
+                    if styled { result = mix(result, BlendMath.blendColor(result, Self.cover, .screen), 0.6) }
+                    let expected = mix(Self.ground, result, 0.75 * 128 / 255)
+                    let note = "grouped \\(grouped), styled \\(styled), column \\(x)"
+                    check(image.pixel(x, 2), expected, note)
+                    check(cpu.pixel(at: IntPoint(x: x, y: 2)), expected, note + " on the CPU")
+                }
+            }
+        }
+    }
+
+    /// On a grouped base, a clip still changes only the paint color. Its alpha goes into Fill before Color Burn.
+    @Test func transparencyCanWeakenTheColorBeforeTheBlend() {
+        let ground = SIMD3<Float>(repeating: 0.75), black = SIMD3<Float>.zero
+        for grouped in [false, true] {
+            for styled in [false, true] {
+                for fill in [Float(0.5), 1] {
+                    var bottom = layer(black)
+                    bottom.transparencyShapesLayer = false
+                    bottom.blendMode = .colorBurn
+                    bottom.fillOpacity = fill
+                    if styled { bottom.style = overlay(.normal, 0.25) }
+                    var layers = [self.fill(ground), bottom]
+                    if grouped {
+                        var clip = self.fill(black)
+                        clip.isClippingMask = true
+                        layers.append(clip)
+                    }
+                    let document = Document(size: Self.size, layers: layers)
+                    let image = Compositor().flatten(document), cpu = CPUComposite(document)
+                    let burned = content(black, over: ground, .colorBurn, 0.4 * fill)
+                    let expected = styled ? mix(burned, Self.cover, 0.25) : burned
+                    check(image.pixel(12, 2), expected, "on Metal")
+                    check(cpu.pixel(at: IntPoint(x: 12, y: 2)), expected, "on the CPU")
+                }
+            }
+        }
+    }
+
+    @Test(arguments: frameBackends)
+    func aGroupCanUseItsVectorMaskAsTheShape(_ backend: String) throws {
+        let context = try MetalContext(frameBackend: backend), compositor = Compositor(context: context)
+        var group = Layer.group("Base", children: [layer(Self.paint)])
+        let corners = [CGPoint(x: 17, y: 0), CGPoint(x: 22, y: 0), CGPoint(x: 22, y: 4), CGPoint(x: 17, y: 4)]
+        group.vectorMask = VectorMask(path: VectorPath(name: "Clip", subpaths: [Subpath(anchors: corners.map { PathAnchor($0) }, isClosed: true)]))
+        group.blendsClippedLayersAsGroup = false
+        var document = Document(size: Self.size, layers: [fill(Self.ground), group, clip()])
+        let target = CanvasTarget(rect: document.bounds, grid: .full)
+        for styled in [false, true] {
+            if styled { document.layers[1].style = overlay(.normal, 1) }
+            for shapes in [true, false, true] {
+                document.layers[1].transparencyShapesLayer = shapes
+                let image = try read(try compositor.renderForDisplay(document, dirty: nil, target: target), context)
+                let cpu = CPUComposite(document)
+                for x in [4, 20, 23] {
+                    let expected = x == 20 && !shapes ? (styled ? Self.cover : Self.over) : Self.ground
+                    check(image.pixel(x, 2), expected, backend)
+                    check(cpu.pixel(at: IntPoint(x: x, y: 2)), expected, "on the CPU")
+                }
+            }
+        }
+    }
+
+    @Test func anEmptyBaseCanStillHaveEffectsAndClips() throws {
+        let compositor = Compositor()
+        var bottom = Layer.pixels("Empty")
+        bottom.blendsClippedLayersAsGroup = false
+        bottom.transparencyShapesLayer = false
+        bottom.style = overlay(.normal, 1)
+        var document = Document(size: Self.size, layers: [bottom])
+        let point = IntPoint(x: 20, y: 2)
+        func checkImage(_ expected: SIMD3<Float>) throws {
+            check(try compositor.sample(document, in: document.bounds).pixel(20, 2), expected, "on Metal")
+            let cpu = CPUComposite(document)
+            check(cpu.pixel(at: point), expected, "on the CPU")
+            #expect(cpu.coveredBounds(in: document.bounds).contains(point))
+        }
+        try checkImage(Self.cover)
+        document.layers[0].transparencyShapesLayer = true
+        #expect(try compositor.sample(document, in: document.bounds).pixel(20, 2).w == 0)
+        document.layers[0].transparencyShapesLayer = false
+        document.layers[0].style = nil
+        document.layers.append(clip())
+        try checkImage(Self.over)
+        var invert = Layer(name: "Invert", content: .adjustment(.invert))
+        invert.isClippingMask = true
+        document.layers.append(invert)
+        try checkImage(1 - Self.over)
+        document = try #require(document.inputOfAdjustment(invert.id))
+        try checkImage(Self.over)
+    }
+
     @Test func aTransparentBackdropKeepsTheClips() {
         for mode in Self.blends {
             let document = Document(size: Self.size, layers: [base(mode, 0, (false, false)), clip()])

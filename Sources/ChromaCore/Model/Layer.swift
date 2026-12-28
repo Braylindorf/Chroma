@@ -705,6 +705,8 @@ public struct Layer: Identifiable, Sendable {
     public var blendMode: BlendMode
     /// Has no effect on clipped layers, adjustments, artboards and layers with visible effects.
     public var knockout = LayerKnockout.none
+    /// When off, masks alone shape effects and independently blended clips. Content still keeps its own alpha.
+    public var transparencyShapesLayer = true
     /// Applies the blend mode and Fill to the layers clipped to this one as well, as part of its content. Otherwise they blend
     /// with this layer as it looks on its backdrop.
     public var blendsClippedLayersAsGroup = true
@@ -746,14 +748,15 @@ public struct Layer: Identifiable, Sendable {
     /// where one of the two group settings matters. `hasClips` says that a layer clipped to this one is drawn.
     package func drawsEffectsOnComposite(hasClips: Bool = false) -> Bool {
         guard kind != .adjustment, let style, style.drawsEffects else { return false }
-        if hasClips && separatesClippedLayers { return true }
+        if !transparencyShapesLayer || (hasClips && separatesClippedLayers) { return true }
         if groupsInteriorEffects && (changesWithBackdrop || fillOpacity < 1) { return true }
         return style.usesCoverageDrawing == true && (changesWithBackdrop || (blendMode != .dissolve && fillOpacity < 1 && style.blendsInside))
     }
 
     /// Whether clipped layers look different for blending with this layer on its backdrop, instead of being part of its content.
     package var separatesClippedLayers: Bool {
-        !blendsClippedLayersAsGroup && kind != .adjustment && (changesWithBackdrop || fillOpacity < 1 || groupsInteriorEffects)
+        !blendsClippedLayersAsGroup && kind != .adjustment
+            && (!transparencyShapesLayer || changesWithBackdrop || fillOpacity < 1 || groupsInteriorEffects)
     }
 
     /// Whether the blend mode and Fill apply to an effect together with the content.

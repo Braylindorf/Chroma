@@ -65,6 +65,9 @@ public enum MoveTargeting {
                     var covered: [Layer] = []
                     var base = base
                     guard showsClippedLayers(base) else { return false }
+                    if !base.transparencyShapesLayer && !base.blendsClippedLayersAsGroup {
+                        return documentBounds?.contains(point) != false && LayerCoverage(base).revealsPixel(at: point)
+                    }
                     base.fillOpacity = 1
                     return hit(in: [base], at: point, path: &covered, documentBounds: documentBounds)
                 } ?? false
@@ -118,7 +121,7 @@ public enum MoveTargeting {
         if let children = layer.children {
             var result: CGRect?, clip: CGRect?
             for (i, child) in children.enumerated() {
-                // A clipped child draws only inside its base, whose bounds are already counted unless Fill hides its content.
+                // The base normally covers the clip's bounds, except where Fill hides it or its pixels don't shape the clip.
                 if i > 0, child.isClippingMask {
                     guard let area = clip, isDrawn(child), child.kind != .adjustment,
                           let bounds = contentBounds(of: child, documentBounds: documentBounds)?.intersection(area),
@@ -127,9 +130,16 @@ public enum MoveTargeting {
                     continue
                 }
                 clip = nil
+                if !child.transparencyShapesLayer && !child.blendsClippedLayersAsGroup && showsClippedLayers(child) {
+                    let masks = LayerCoverage(child)
+                    var area = documentBounds
+                    if let mask = masks.pixel, mask.effectiveOutside == 0 { area = area.intersection(mask.effectiveBounds) }
+                    if let mask = masks.vector, mask.effectiveOutside == 0 { area = area.intersection(mask.effectiveBounds) }
+                    clip = area.cgRect
+                }
                 guard isDrawn(child) || showsClippedLayers(child),
                       let bounds = contentBounds(of: child, documentBounds: documentBounds) else { continue }
-                if isDrawn(child) { result = result?.union(bounds) ?? bounds } else { clip = bounds }
+                if isDrawn(child) { result = result?.union(bounds) ?? bounds } else if clip == nil { clip = bounds }
             }
             return result
         }

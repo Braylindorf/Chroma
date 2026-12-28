@@ -28,11 +28,12 @@ package struct CPUComposite: Sendable {
         return SIMD4(luma, luma, luma, color.w)
     }
 
-    /// Where the composite can have coverage. Everything outside is transparent. Clipped layers and adjustments add none.
+    /// Where the composite can have coverage. Everything outside is transparent.
     package func coveredBounds(in canvas: IntRect) -> IntRect { Self.coveredBounds(stack, in: canvas) }
 
     private static func coveredBounds(_ stack: [Chain], in area: IntRect) -> IntRect {
         stack.reduce(nil as IntRect?) { result, chain in
+            if chain.base.maskDefinesShape { return area }
             let covered: IntRect = switch chain.base.content {
             case .raster(_, let bounds): bounds.intersection(area)
             case .solid, .gradient, .pattern: area
@@ -115,7 +116,7 @@ package struct CPUComposite: Sendable {
 
             /// Like the style renderer, align to the placed content and the masks that shape the effect.
             private static func frame(of layer: Layer, in canvas: IntRect) -> IntRect {
-                var bounds = layer.raster?.contentBounds() ?? canvas
+                var bounds = layer.transparencyShapesLayer ? layer.raster?.contentBounds() ?? canvas : canvas
                 if !layer.layerMaskHidesEffects, let mask = layer.mask, mask.isEnabled, mask.effectiveOutside == 0 {
                     bounds = bounds.intersection(mask.effectiveBounds)
                 }
@@ -145,6 +146,10 @@ package struct CPUComposite: Sendable {
         let finishes: Bool
         /// Whether clipped layers blend with this one on its backdrop, `Layer.separatesClippedLayers`.
         let separatesClips: Bool
+        /// The masks shape the stack, leaving source alpha to weight only the content.
+        let maskDefinesShape: Bool
+        /// For a plain blend, weighting Fill instead of coverage matters only in modes that scale color.
+        let alphaScalesFill: Bool
         /// Whether the overlay is part of the content when it meets the backdrop.
         let groupsOverlay: Bool
         let measuredStack: MeasuredStack?
@@ -182,6 +187,8 @@ package struct CPUComposite: Sendable {
             groupsOverlay = layer.groupsInteriorEffects
             guard overlay != nil || layer.fillOpacity > 0 || knockout != .none || showsOnlyItself || separatesClips else { return nil }
             finishes = layer.drawsEffectsOnComposite(hasClips: separatesClips)
+            alphaScalesFill = !layer.transparencyShapesLayer && layer.blendMode.fillNeutral != nil && knockout == .none
+            maskDefinesShape = !layer.transparencyShapesLayer && (finishes || (separatesClips && layer.separatesClippedLayers))
             // Other effects take the content after Fill has faded it.
             let hasEffects = !finishes && layer.kind != .adjustment && layer.style?.drawsEffects == true
             let separatesFill = !hasEffects && (finishes || separatesClips || layer.blendMode.fillNeutral != nil || knockout != .none)
@@ -194,7 +201,7 @@ package struct CPUComposite: Sendable {
             // A measured base without pixels still leaves nothing of what is below it.
             case .pixels(let raster), .text(_, let raster), .shape(_, let raster):
                 if let bounds = raster.surface.allocatedBounds { content = .raster(raster, bounds.offset(by: raster.offset)) }
-                else if isMeasured { content = .solid(.zero) } else { return nil }
+                else if isMeasured || maskDefinesShape { content = .solid(.zero) } else { return nil }
             case .solidColor(let color): content = .solid(color.premultiplied)
             case .gradientFill(let fill): content = .gradient(fill.sampler(in: bounds, for: layer), bounds)
             case .patternFill(let fill):
@@ -246,7 +253,12 @@ package struct CPUComposite: Sendable {
                    at point: IntPoint) -> SIMD4<Float> {
             if finishes { return finish(source, clips: [], over: backdrop, below: below, at: point) }
             let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
-            let source = overlay?.paint(source, at: point) ?? source
+            var source = overlay?.paint(source, at: point) ?? source
+            var fill = fill
+            if alphaScalesFill, source.w > 0 {
+                fill *= source.w
+                source /= source.w
+            }
             if knockout != .none {
                 return BlendMath.knockOut(src: source, dst: backdrop, to: knockout == .deep ? below.background : below.group,
                                           mode: mode, opacity: weight(at: point), fill: fill, dissolveNoise: noise)
@@ -262,7 +274,7 @@ package struct CPUComposite: Sendable {
         /// The content on the backdrop with its Fill, then `clips` and the overlay on that, then all of it mixed in by coverage
         /// and opacity.
         func finish(_ source: SIMD4<Float>, clips: [Node], over backdrop: SIMD4<Float>, below: Below, at point: IntPoint) -> SIMD4<Float> {
-            var coverage = source.w * weight(at: point)
+            var coverage = (maskDefinesShape ? 1 : source.w) * weight(at: point)
             if mode == .dissolve { coverage = coverage >= 1 || BlendMath.dissolveNoise(at: point, seed: seed) < coverage ? 1 : 0 }
             guard coverage > 0 else { return backdrop }
             var color = colors(source, clips: clips, over: backdrop, below: below, coverage: coverage, at: point)
@@ -273,15 +285,17 @@ package struct CPUComposite: Sendable {
         /// The content on the backdrop with its Fill and `clips` on that, at full coverage.
         func colors(_ source: SIMD4<Float>, clips: [Node], over backdrop: SIMD4<Float>, below: Below, coverage: Float,
                     at point: IntPoint) -> SIMD4<Float> {
-            var content = SIMD4(SIMD3(source.x, source.y, source.z) / source.w, 1)
+            var content = maskDefinesShape ? source : SIMD4(SIMD3(source.x, source.y, source.z) / source.w, 1)
             if groupsOverlay { content = overlay?.paint(over: content, at: point) ?? content }
             let exposed = switch knockout {
             case .none: backdrop
             case .shallow: below.group
             case .deep: below.background
             }
-            let color = BlendMath.opaque(SIMD3(content.x, content.y, content.z), over: exposed, in: knockout == .none ? below.passing : nil,
-                                         mode: mode, fill: fill, coverage: coverage)
+            let rgb = SIMD3(content.x, content.y, content.z)
+            let alpha: Float = maskDefinesShape ? content.w : 1
+            let color = alpha > 0 ? BlendMath.opaque(rgb / alpha, over: exposed, in: knockout == .none ? below.passing : nil,
+                                                     mode: mode, fill: fill * alpha, coverage: coverage) : exposed
             return clips.reduce(color) { $1.composite(at: point, over: $0, below: Below()) }
         }
 
@@ -348,18 +362,19 @@ package struct CPUComposite: Sendable {
             }
             let base = chain.base.raw(at: point, over: result)
             if let measured = chain.base.measuredStack {
-                guard base.w > 0 else { result = .zero; continue }
+                guard base.w > 0 || chain.base.maskDefinesShape else { result = .zero; continue }
                 let color = chain.base.colors(base, clips: chain.clips, over: result, below: below,
-                                              coverage: base.w * chain.base.weight(at: point), at: point)
+                                              coverage: (chain.base.maskDefinesShape ? 1 : base.w) * chain.base.weight(at: point), at: point)
+                if chain.base.maskDefinesShape { result = color; continue }
                 result = color.w <= 0 ? .zero : measured == .withCoverage ? color * (base.w / color.w) : color
                 continue
             }
-            guard base.w > 0 else { continue }
             if chain.base.separatesClips {
                 result = chain.base.finish(base, clips: chain.clips, over: result, below: below, at: point)
                 continue
             }
-            var colors = SIMD4(SIMD3(base.x, base.y, base.z) / base.w, 1)
+            guard base.w > 0 || chain.base.maskDefinesShape else { continue }
+            var colors = base.w > 0 ? SIMD4(SIMD3(base.x, base.y, base.z) / base.w, 1) : .zero
             for clip in chain.clips { colors = clip.composite(at: point, over: colors, below: Below()) }
             result = chain.base.blend(colors * base.w, over: result, below: below, at: point)
         }
