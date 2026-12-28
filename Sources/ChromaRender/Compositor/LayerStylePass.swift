@@ -302,7 +302,7 @@ final class LayerStylePass {
         var textures = [geometry.source.texture, target.texture, output.texture, masks,
                         clippedColors?.texture ?? geometry.source.texture]
         var effects = style.alignedEffects(canvas: bounds, layer: alignment)
-        let group = layer.blendMode == .normal || layer.blendMode == .passThrough || layer.blendMode == .dissolve ? nil : target.group
+        let group = target.group
         var blend = BlendArguments(maskOrigin: Self.vector(mask?.rect.origin ?? .zero), groupOrigin: Self.vector(group?.below.origin ?? .zero),
                                    startOrigin: .zero, opacity: clamp(layer.opacity, 0, 1), maskDefault: mask?.defaultValue ?? 1,
                                    neutral: layer.blendMode.fillNeutral ?? -1, groupFill: group?.fill ?? 1,

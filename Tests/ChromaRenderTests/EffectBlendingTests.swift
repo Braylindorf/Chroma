@@ -140,6 +140,40 @@ import Testing
         }
     }
 
+    /// Outside the shape the effect is a child of the group in its own blend mode.
+    @Test(arguments: [BlendMode.normal, .screen])
+    func exteriorEffectsSeeThroughReducedGroupFill(_ mode: BlendMode) {
+        var shadow = DropShadowEffect(), glow = OuterGlowEffect(), stroke = StrokeEffect()
+        (shadow.useGlobalLight, shadow.angle, shadow.distance, shadow.size) = (false, 180, 4, 0)
+        (shadow.color, shadow.opacity) = (Self.cover, 0.8)
+        (glow.color, glow.opacity, glow.blendMode) = (Self.cover, 0.8, .multiply)
+        (stroke.color, stroke.opacity, stroke.blendMode) = (Self.cover, 0.8, .multiply)
+        for kind in ["shadow", "glow", "stroke"] {
+            var top = Layer.pixels("Paint", buffer: PixelBuffer(width: 8, height: 4, fill: Self.paint))
+            top.blendMode = mode
+            top.style = LayerStyle()
+            if kind == "shadow" { top.style?.dropShadow = shadow }
+            if kind == "glow" { top.style?.outerGlow = glow }
+            if kind == "stroke" { top.style?.stroke = stroke }
+            let compositor = Compositor()
+            let alpha = compositor.flatten(Document(size: Self.size, layers: [top])).pixel(9, 2).w
+            #expect(alpha > 0)
+            for opacity in [Float(1), 0.4] {
+                top.opacity = opacity
+                var group = Layer.group("Group", children: [top])
+                group.fillOpacity = 0.5
+                let image = compositor.flatten(Document(size: Self.size, layers: [bottom(), group]))
+                var reference = Layer(name: "Paint", content: .solidColor(Self.cover))
+                reference.blendMode = .multiply
+                reference.opacity = alpha * opacity
+                group = .group("Group", children: [reference])
+                group.fillOpacity = 0.5
+                let expected = compositor.flatten(Document(size: Self.size, layers: [bottom(), group])).pixel(9, 2)
+                check(image.pixel(9, 2), SIMD3(expected.x, expected.y, expected.z), "\(kind) on \(mode) at \(opacity)")
+            }
+        }
+    }
+
     /// A shadow shows under content that lets it through, unless the layer knocks it out.
     @Test func contentBlendsWithAShadowThatIsNotKnockedOut() {
         var shadow = DropShadowEffect()

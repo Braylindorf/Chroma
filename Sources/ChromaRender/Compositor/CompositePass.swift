@@ -394,7 +394,11 @@ final class CompositePass {
         var appearance = layer
         appearance.knockout = .none
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
-        let stage = requested ?? (layer.drawsEffectsOnComposite() ? .finished : .appearance)
+        // Even a Normal layer needs the group's backdrop when an exterior effect blends with it.
+        let blendsOutside = target.group != nil && layer.blendMode != .dissolve && style.style.usesCoverageDrawing == true
+            && style.effects.contains { ($0.isBelowContent || $0.effect == .stroke || $0.effect == .bevel)
+                && ($0.mode > BlendMode.dissolve.shaderIndex || $0.shadeMode > BlendMode.dissolve.shaderIndex) }
+        let stage = requested ?? (layer.drawsEffectsOnComposite() || blendsOutside ? .finished : .appearance)
         let region = region.intersection(styles.domain)
         guard !region.isEmpty else { return }
         let paintingShape = styles.usesPaintRegion(for: layer.id, region: region)

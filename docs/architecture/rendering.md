@@ -203,6 +203,9 @@ An adjustment inside the group then changes only the group's pixels. A child in 
 backdrop. `CompositePlane.group` hands it to
 `chroma_composite_group_backdrop`, which weights it by `(Fill + a) / (1 + a)` for a child of coverage `a`. At 100% Fill
 that is the whole backdrop, so nothing jumps for such children as Fill reaches 100%.
+Exterior effects use the same backdrop even on a Normal child. Their own coverage, including the
+layer opacity and mask, determines how much shows through. A shadow that also lies under the content
+uses its full coverage on both sides of the edge.
 
 A layer whose effects draw something, `LayerStyle.drawsEffects`, takes Fill in the style shader, which draws the
 [effects on the content](#effects-on-the-composite). An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its

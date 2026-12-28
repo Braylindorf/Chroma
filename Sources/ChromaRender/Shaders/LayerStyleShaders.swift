@@ -606,6 +606,16 @@ extension ShaderSources {
     // Flags of StyleBlend: 1 has a mask texture, 2 is in a Pass Through group with Fill below 1, 4 continues on the colors in
     // `start`, 8 stops at those colors for layers to be drawn on them.
 
+    // The final mix applies shape coverage, mask and opacity. They influence how much of the
+    // group's backdrop shows through here, but must not attenuate the paint a second time.
+    inline float4 style_outer_pixel(float4 paint, float4 current, int mode, float noise, float weight,
+                                    constant StyleBlend &blend, float4 group) {
+        if (!(blend.flags & 2) || mode <= 2 || paint.a <= 0.0)
+            return chroma_composite_pixel(paint, current, mode, 1.0, noise);
+        float4 color = chroma_group_color(paint.rgb / paint.a, paint.a * weight, current, group, blend.groupFill, mode, 1.0, -1.0);
+        return mix(current, color, paint.a);
+    }
+
     // `finishes` draws the content and the effects one after the other on the backdrop, and mixes the result into it by `weight`.
     // The shadows and the outer glow come first in `effects`. Otherwise the output is the layer's appearance on its own.
     template<bool finishes>
@@ -644,7 +654,7 @@ extension ShaderSources {
         for (uint i = 0; ; ++i) {
             if (finishes && i == blend->content) {
                 inside = blend->flags & 4 ? start
-                    : chroma_content_pixel(inside.rgb, a * weight, under, blend->flags & 2, group, blend->groupFill, blend->mode,
+                    : chroma_content_pixel(inside.rgb, a * weight, under, (blend->flags & 2) && blend->mode > 2, group, blend->groupFill, blend->mode,
                                            u.fill, blend->neutral);
             }
             if (i >= u.count) break;
@@ -676,7 +686,7 @@ extension ShaderSources {
                     float4 paint = style_paint(light ? e.color : e.shade, opacity);
                     if (side == 0) inside = chroma_composite_pixel(paint, inside, mode, 1.0, noise);
                     else if (finishes) {
-                        outside = chroma_composite_pixel(paint, outside, mode, 1.0, noise);
+                        outside = style_outer_pixel(paint, outside, mode, noise, weight * (1 - a), *blend, group);
                         outer = paint.a + outer * (1.0 - paint.a);
                     }
                     else if (a < 1.0) outside = style_exterior(paint, outside, style_over(below, background), mode, noise);
@@ -718,7 +728,7 @@ extension ShaderSources {
                 }
                 if (a < 1.0 && coverage.y > 0.0) {
                     float4 outline = style_paint(color, e.opacity * coverage.y / (1.0 - a));
-                    outside = finishes ? chroma_composite_pixel(outline, outside, e.mode, 1.0, noise)
+                    outside = finishes ? style_outer_pixel(outline, outside, e.mode, noise, weight * (1 - a), *blend, group)
                                        : style_exterior(outline, outside, style_over(below, background), e.mode, noise);
                     outer = outline.a + outer * (1.0 - outline.a);
                 }
@@ -739,9 +749,10 @@ extension ShaderSources {
             }
             float4 paint = style_paint(color, e.opacity * strength);
             if (finishes && e.kind <= outerGlow) {
-                outside = chroma_composite_pixel(paint, outside, e.mode, 1.0, noise);
+                bool behind = e.kind == dropShadow && !(e.flags & 2);
+                outside = style_outer_pixel(paint, outside, e.mode, noise, behind ? weight : weight * (1 - a), *blend, group);
                 outer = paint.a + outer * (1.0 - paint.a);
-                if (e.kind == dropShadow && !(e.flags & 2)) under = chroma_composite_pixel(paint, under, e.mode, 1.0, noise);
+                if (behind) under = style_outer_pixel(paint, under, e.mode, noise, weight, *blend, group);
             } else if (e.kind <= outerGlow) below = style_exterior(paint, below, background, e.mode, noise);
             else inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
         }
