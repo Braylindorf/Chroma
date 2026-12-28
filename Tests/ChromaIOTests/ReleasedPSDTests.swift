@@ -132,6 +132,54 @@ import Testing
         simd_reduce_max(simd_abs(a - b)) < tolerance
     }
 
+    @Test(arguments: ["chroma", "psd", "psb"], [false, true])
+    func updatedDrawingSurvivesSave(_ type: String, reflected: Bool) throws {
+        var angle = GradientFill(style: .angle, angle: 0)
+        angle.reflectedAngle = reflected
+        angle.usesCoverageDrawing = nil
+        var pattern = PatternFill(pattern: Pattern.builtInPresets[0], scale: 1.5)
+        pattern.placement.usesPixelGrid = nil
+        var layer = Layer(name: "Tile", content: .patternFill(pattern))
+        layer.style = LayerStyle()
+        layer.style?.usesCoverageDrawing = nil
+        layer.style?.gradientOverlay = GradientOverlayEffect()
+        layer.style?.gradientOverlay?.style = .angle
+        layer.style?.stroke = StrokeEffect()
+        layer.style?.stroke?.gradientStyle = .angle
+        layer.style?.stroke?.gradient = .blackWhite
+        layer.style?.patternOverlay = PatternOverlayEffect(fill: pattern)
+        let top = Layer(name: "Angle", content: .gradientFill(angle))
+        var doc = Document(size: Self.size, layers: [layer, top])
+        let changed = doc.updateEffectsAndFills()
+        try #require(changed)
+
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("updated." + type)
+            if type == "chroma" {
+                try DocumentIO.writeNative(doc, to: url)
+                let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String]
+                #expect(features?.contains("layer-effect-drawing") == true)
+            } else {
+                try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: Self.size), to: url)
+            }
+            #expect(try Data(contentsOf: url).range(of: Data("chromaEarlierDrawing".utf8)) == nil)
+            let opened = try DocumentIO.read(from: url)
+            let tile = try #require(opened.layers.first)
+            guard case .patternFill(let fill) = tile.content, case .gradientFill(let saved)? = opened.layers.last?.content else {
+                Issue.record("Expected editable pattern and gradient fills")
+                return
+            }
+            #expect(fill.placement.usesPixelGrid == true)
+            #expect(tile.style?.patternOverlay?.fill.placement.usesPixelGrid == true)
+            #expect(tile.style?.usesCoverageDrawing == true)
+            #expect(tile.style?.gradientOverlay?.reverse == true)
+            #expect(tile.style?.stroke?.gradient?.color(at: 0) == .white)
+            #expect(saved.usesCoverageDrawing == true && saved.reflectedAngle == reflected && !saved.reverse)
+            let image = CPUComposite(opened)
+            #expect((image.pixel(at: .init(x: 3, y: 0)).x > image.pixel(at: .init(x: 3, y: 2)).x) == reflected)
+        }
+    }
+
     @Test(arguments: ["psd", "psb"])
     func mixedEffectAndFillDrawing(_ type: String) throws {
         var layer = Layer(name: "New", content: .gradientFill(GradientFill(style: .reflected, angle: 0)))

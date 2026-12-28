@@ -337,6 +337,13 @@ Pattern Fill and Pattern Overlay placements carry the optional `usesPixelGrid` f
 turned tiles on whole pixels. A placement that draws differently for it requires the same feature. A missing
 field keeps smooth sampling at pixel centers.
 
+Layer ▸ Update Effects and Fills sets both fields throughout the document in one undo step, including on
+hidden and locked layers. `Document.updateEffectsAndFills()` checks the fields even where the two drawings
+look alike. Gradient Overlay and gradient Stroke share the style's field. To keep Angle gradients turning
+the same way, the command toggles Reverse on an overlay and reverses the stops and segment midpoints on a
+stroke. A Gradient Fill keeps `reflectedAngle` and `reverse`. `PSDEffects.writeGradientFill` accounts for the
+axis when it writes them. Adjustment formulas are independent.
+
 ### Compatibility names and numbers
 
 Keep existing wire values when adding a case. Old manifests, projects, templates, preferences, shaders

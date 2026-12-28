@@ -439,6 +439,17 @@ public extension EditorSession {
 
     // MARK: Layer styles
 
+    /// Layer ▸ Update Effects and Fills. The colors already belong to the document's color mode.
+    func updateEffectsAndFills() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard allows(.layerEffects), menuFacts.style.hasEarlierDrawing else { return }
+        var updated = document
+        guard updated.updateEffectsAndFills() else { return }
+        performImmediately("Update Effects and Fills", constrainingEdits: false) { $0 = updated }
+        showMessage("Effects and fills updated.")
+    }
+
     /// Live style edit (Layer Style dialog). `commit` records one history step.
     func setLayerStyle(_ id: LayerID, _ style: LayerStyle?, commit name: String?) {
         guard allows(.layerEffects), style?.patternOverlay?.isValid != false else { return }

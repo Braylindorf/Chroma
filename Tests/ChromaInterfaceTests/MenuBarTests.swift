@@ -11,6 +11,30 @@ import Testing
 /// the refresh a shortcut gets. SwiftUI builds command menus only for an app it launched, so each test runs one
 /// in a child process (an exit test) with no Dock icon, no focus and nothing on screen.
 @Suite(.serialized) struct MenuBarTests {
+    @Test func updatingEffectsAndFillsFollowsTheDrawingMarks() async {
+        await #expect(processExitsWith: .success) {
+            await MenuBarApp.run { bar in
+                let s = bar.openDocument(), title = "Update Effects and Fills"
+                await bar.expect("a new document needs no update") {
+                    bar.item("Layer", title)?.toolTip == "No effects or fills need updating."
+                }
+                #expect(!bar.isEnabled("Layer", title))
+                s.perform("Add Overlay") { doc in
+                    doc.layers[0].style = LayerStyle()
+                    doc.layers[0].style?.colorOverlay = ColorOverlayEffect()
+                    doc.layers[0].style?.usesCoverageDrawing = nil
+                }
+                await bar.expect("an earlier overlay enables the update") { bar.isEnabled("Layer", title) }
+                #expect(bar.item("Layer", title)?.toolTip == "The picture may change. Earlier versions of Chroma may not open the saved file.")
+                bar.choose("Layer", title)
+                await bar.expect("the update turns off its own command") { !bar.isEnabled("Layer", title) }
+                #expect(s.history.undoName == title)
+                s.undo()
+                await bar.expect("Undo restores the earlier drawing") { bar.isEnabled("Layer", title) }
+            }
+        }
+    }
+
     @Test func projectiveTransformMenuAcceptsShapesAndExplainsTypeLayers() async {
         await #expect(processExitsWith: .success) {
             await MenuBarApp.run { bar in

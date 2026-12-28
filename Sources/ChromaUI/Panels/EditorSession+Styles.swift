@@ -366,17 +366,23 @@ extension ChromaDocument {
 
     /// Layer count and styled-layer counts in one walk, without copying the tree (menu facts run this on every
     /// structural change).
-    var styleCensus: (layers: Int, styled: Int, enabled: Int) {
-        var n = 0, styled = 0, enabled = 0
+    var styleCensus: (layers: Int, styled: Int, enabled: Int, earlier: Bool) {
+        var n = 0, styled = 0, enabled = 0, earlier = false
         func walk(_ list: [Layer]) {
             for l in list {
                 n += 1
-                if let s = l.style { styled += 1; if s.isEnabled { enabled += 1 } }
+                if let s = l.style {
+                    styled += 1
+                    if s.isEnabled { enabled += 1 }
+                    if !earlier { earlier = l.usesEarlierDrawing }
+                } else if !earlier, l.kind == .gradientFill || l.kind == .patternFill {
+                    earlier = l.usesEarlierDrawing
+                }
                 if case .group(let g) = l.content { walk(g.children) }
             }
         }
         walk(layers)
-        return (n, styled, enabled)
+        return (n, styled, enabled, earlier)
     }
 
     /// The selected layers (or the active one) include one with a style: what Clear Layer Style acts on.

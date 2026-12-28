@@ -321,3 +321,58 @@ func strokeWidthCountsOnceInMaskPadding(position: StrokeAlignment) {
         #expect(parameters.padding == 40 / factor + 4)
     }
 }
+
+@Test(arguments: frameBackends)
+func updatedDrawingRefreshesTheCanvas(backend: String) throws {
+    let context = try MetalContext(frameBackend: backend)
+    let size = IntSize(width: 40, height: 30)
+    func layers(earlier: Bool) -> [Layer] {
+        var angle = GradientFill(style: .angle, angle: 0)
+        angle.reflectedAngle = false
+        var tile = PatternFill(pattern: Pattern.builtInPresets[0], scale: 0.75, angle: 37)
+        var style = LayerStyle()
+        if earlier {
+            angle.usesCoverageDrawing = nil
+            tile.placement.usesPixelGrid = nil
+            style.usesCoverageDrawing = nil
+        }
+        var overlay = Layer.pixels("Overlay and Stroke", buffer: PixelBuffer(width: 34, height: 24, fill: .white),
+                                   at: .init(x: 3, y: 3))
+        style.gradientOverlay = GradientOverlayEffect()
+        style.gradientOverlay?.style = .angle
+        style.gradientOverlay?.angle = 0
+        style.gradientOverlay?.reverse = !earlier
+        style.stroke = StrokeEffect()
+        style.stroke?.gradientStyle = .angle
+        style.stroke?.gradientAngle = 0
+        style.stroke?.gradient = earlier ? .blackWhite : .twoColor(.white, .black)
+        overlay.style = style
+        var pattern = Layer(name: "Overlay", content: .solidColor(.white))
+        pattern.style = LayerStyle()
+        pattern.style?.patternOverlay = PatternOverlayEffect(fill: tile)
+        return [overlay, Layer(name: "Angle", content: .gradientFill(angle)),
+                Layer(name: "Tile", content: .patternFill(tile)), pattern]
+    }
+    func display(_ doc: Document, on compositor: Compositor) throws -> PixelBuffer {
+        let target = CanvasTarget(rect: doc.bounds, grid: .full)
+        let texture = try compositor.renderForDisplay(doc, dirty: nil, target: target)
+        return try readPrivateDrawable(texture, compositor: compositor)
+    }
+    for (old, current) in zip(layers(earlier: true), layers(earlier: false)) {
+        let canvas = Compositor(context: context)
+        var doc = Document(size: size, layers: [old])
+        let before = try display(doc, on: canvas)
+        let changed = doc.updateEffectsAndFills()
+        try #require(changed)
+        let after = try display(doc, on: canvas)
+        let fresh = try display(Document(size: size, layers: [current]), on: Compositor(context: context))
+        #expect(after == fresh, "\(old.name)")
+        #expect(before != after, "\(old.name)")
+        if old.kind == .gradientFill || old.style?.gradientOverlay != nil {
+            for image in [before, after] {
+                #expect(image.pixel(20, 6).x < image.pixel(20, 24).x)
+                #expect(image.pixel(20, 1).x < image.pixel(20, 28).x)
+            }
+        }
+    }
+}

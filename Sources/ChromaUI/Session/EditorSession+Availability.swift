@@ -334,6 +334,10 @@ public extension EditorSession {
 extension EditorSession {
     var quickPNGReason: String? { menuFacts.quickPNGReason }
 
+    var updateEffectsAndFillsReason: String? {
+        inkReason(.layerEffects) ?? (menuFacts.style.hasEarlierDrawing ? nil : "No effects or fills need updating.")
+    }
+
     /// Why File ▸ Print and Page Setup can't open, or nil.
     var printReason: String? {
         if isPrinting { return "Printing is already open for this document." }
@@ -451,6 +455,7 @@ public struct MenuFacts: Equatable, Sendable {
         public var selectionHasStyle = false
         public var hasStyledLayers = false
         public var allEffectsHidden = false
+        var hasEarlierDrawing = false
     }
 
     @MainActor init() {}
@@ -500,6 +505,6 @@ public struct MenuFacts: Equatable, Sendable {
         let census = doc.styleCensus
         style = StyleFacts(hasActiveLayer: active != nil, problem: session.styleProblem(active), activeHasStyle: active?.style != nil,
                            activeHasPatternOverlay: active?.style?.patternOverlay != nil, selectionHasStyle: doc.selectionHasStyle, hasStyledLayers: census.styled > 0,
-                           allEffectsHidden: census.styled > 0 && census.enabled == 0)
+                           allEffectsHidden: census.styled > 0 && census.enabled == 0, hasEarlierDrawing: census.earlier)
     }
 }

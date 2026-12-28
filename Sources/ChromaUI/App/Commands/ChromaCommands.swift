@@ -512,6 +512,9 @@ struct LayerCommands: Commands {
                 }
                 Divider()
                 Button("Rasterize") { if let id = activeID() { s?.rasterizeLayer(id) } }.disabledMenuItem(because: a?.rasterize)
+                Button("Update Effects and Fills") { s?.updateEffectsAndFills() }
+                    .disabledMenuItem(because: s?.updateEffectsAndFillsReason,
+                                      help: "The picture may change. Earlier versions of Chroma may not open the saved file.")
                 Divider()
                 Button("Merge Down") { s?.mergeDown() }.keyboardShortcut("e").disabledMenuItem(because: a?.mergeDown)
                 Button("Merge Visible") { s?.mergeVisible() }.keyboardShortcut("e", modifiers: [.command, .shift])
