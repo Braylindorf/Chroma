@@ -183,15 +183,24 @@ public extension EditorSession {
         // with its layer, and a refused delete leaves it alone.
         endPendingToolEdits(sparing: .move)
         guard aimsAtPixels || document.selection != nil else { return deleteSelectedLayers() }
+        if document.selection != nil, let reason = reasonToKeepSelectedPixels {
+            showMessage(reason)
+            return true
+        }
 
         endPendingToolEdits()
         guard document.selection != nil else {
             showMessage("No selection is left on the canvas, so nothing was deleted.")
             return true
         }
-        guard paintTarget == .mask || document.activeLayer?.kind == .pixels else { return false }
         clearSelectedPixels()
         return true
+    }
+
+    /// Why Delete can't clear the selected part of the paint target (nil: it can).
+    private var reasonToKeepSelectedPixels: String? {
+        if paintTarget == .pixels, document.activeLayer?.kind != .pixels { return availability.needsPixelLayer }
+        return availability.clearPixels
     }
 
     // MARK: Filters

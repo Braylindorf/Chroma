@@ -431,7 +431,8 @@ Rules that follow:
   Pressed while a selection is being made or selected pixels are being dragged (`SelectionTools.isWorkingOnSelection`),
   Delete is about pixels in every color mode and leaves the layer in place even if finishing leaves no selection.
   Delete finishes a selection that another tool is still making before it chooses between pixels and layers. With no
-  selection, a transform or move that Move holds is dropped with its layer, as in the Layers panel.
+  selection, a transform or move that Move holds is dropped with its layer, as in the Layers panel. With a selection that
+  the layer can't lose pixels to, Delete says why and leaves what Move holds open.
   Both Layers panel actions pass `.revealSelectionOrAll` to `addMask`, which reveals
   the whole layer if no selection remains. Reveal Selection and Hide Selection require
   a selection after pending edits finish. Free Transform calls `SelectionTools.finishMatches` before

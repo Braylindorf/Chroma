@@ -436,6 +436,40 @@ import Testing
         #expect(s.document.layers.count == 1)
     }
 
+    enum Unclearable: CaseIterable { case shape, text, group }
+
+    /// Only pixel layers can lose selected pixels. A refused Delete leaves the open box as it is.
+    @Test(arguments: Unclearable.allCases, [false, true])
+    func canvasDeleteOnALayerWithoutPixelsLeavesTheTransformOpen(_ kind: Unclearable, scaled: Bool) throws {
+        let space = ColorProfile.sRGB.cgColorSpace
+        let layer: Layer
+        switch kind {
+        case .shape:
+            let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 8, y: 8, width: 16, height: 16), fill: .black)
+            layer = Layer(name: "Subject", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space, format: .rgba8)))
+        case .text:
+            let text = TextContent(string: "Type", fontName: "Helvetica", fontSize: 20, color: .black, origin: CGPoint(x: 8, y: 30))
+            layer = Layer(name: "Subject", content: .text(text, rendered: TextRenderer.render(text, colorSpace: space, format: .rgba8)))
+        case .group: layer = .group("Subject", children: [paintedLayer()])
+        }
+        var d = Document(size: size, layers: [.pixels("Under"), layer])
+        d.setActiveLayer(layer.id)
+        d.selection = Selection(rect: IntRect(x: 4, y: 4, width: 8, height: 8), canvas: size)
+        let s = session(d), before = DocPrint(s.document)
+        s.setActiveTool(.move)
+        s.beginLayerTransform()
+        let readout = try #require(SelectionTools.transformReadout(s)), box = try #require(readout.box)
+        if scaled { SelectionTools.enterTransformNumber(150, for: .width, box: box, in: s) }
+        let numbers = readout.numbers
+        try #require(s.isFreeTransforming && (s.transformPreview != nil) == scaled)
+
+        let handled = try pressCanvasDelete(s)
+        #expect(handled, "the key was answered")
+        #expect(s.history.entries.count == 1 && s.isFreeTransforming && readout.box == box && readout.numbers == numbers)
+        #expect(DocPrint(s.document) == before && (s.transformPreview != nil) == scaled)
+        #expect(s.statusMessage == "“Subject” isn't a pixel layer. Rasterize it first.")
+    }
+
     /// A guard for the order in which Delete finishes pending tools, which was already right: a released marquee becomes
     /// the selection before Delete looks for one, also with a Move press under way. The canvas doesn't let the two
     /// overlap, so this drives the tools directly.
