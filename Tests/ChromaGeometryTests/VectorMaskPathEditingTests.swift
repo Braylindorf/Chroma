@@ -513,6 +513,28 @@ struct VectorMaskBench {
         try b.check([B.square(10, 10)], "\(interruption)")
     }
 
+    /// A step that is recorded without ending the drag holds the mask on show, and folding a group records nothing. Either
+    /// way the layer ends as the current step has it.
+    @Test(arguments: [true, false]) func aDragEndedByAnotherChangeLeavesTheCurrentStep(commits: Bool) async throws {
+        let b = try B([B.square(10, 10)]), f = b.f, s = b.s, first = b.mask
+        s.newGroup()
+        let group = try #require(s.document.activeLayerID)
+        s.selectLayer(b.id)
+        try b.choose()
+        f.down(50, 50)
+        f.drag(110, 100)
+        #expect(await eventually { b.mask?.revision != first?.revision })
+        let shown = b.mask
+        if commits {
+            s.document.updateLayer(b.id) { $0.opacity = 0.5 }
+            s.commit("Elsewhere")
+        } else { s.setGroupDisclosure(group, expanded: false) }
+        f.up(100, 100)
+        #expect(b.mask == (commits ? shown : first))
+        #expect((s.history.current.name == "Elsewhere") == commits)
+        b.checkSettled()
+    }
+
     /// No pointer event builds the mask: with combined contours that takes a while and grows with the path.
     @Test func dragEventsLeaveTheMaskToTheWorker() async throws {
         var contours: [Subpath] = []

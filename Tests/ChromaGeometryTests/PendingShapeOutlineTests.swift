@@ -304,6 +304,33 @@ import Testing
         f.checkSettled()
     }
 
+    enum Elsewhere: CaseIterable { case step, disclosure }
+
+    /// Bypasses the command boundary while the drag shows its preview. A step records what is on show, and folding a group
+    /// records nothing. Either way the layer ends as the current step has it.
+    @Test(arguments: Elsewhere.allCases) func aDragEndedByAnotherChangeLeavesTheCurrentStep(_ change: Elsewhere) async throws {
+        let f = try fixture(), s = f.session, id = try #require(f.active?.id)
+        s.newGroup()
+        let group = try #require(s.document.activeLayerID)
+        s.selectLayer(id)
+        let step = f.step
+        f.down(Self.corner.x, Self.corner.y)
+        f.drag(530, 400)
+        let shown = CGPoint(x: 530, y: 400)
+        #expect(await eventually { f.outline?[0].anchors[2].point == shown })
+        switch change {
+        case .step:
+            s.document.updateLayer(id) { $0.name = "Replaced" }
+            s.commit("Replacement")
+        case .disclosure: s.setGroupDisclosure(group, expanded: false)
+        }
+        f.up(Self.end.x, Self.end.y)
+        #expect(f.step == (change == .step ? step + 1 : step))
+        #expect(f.outline?[0].anchors[2].point == (change == .step ? shown : Self.corner))
+        f.checkSettled("\(change)")
+        try checkBytes(f, "\(change)")
+    }
+
     /// Whether its pixels fit takes drawing the outline, so the worker finds out.
     @Test(arguments: [true, false]) func aShapeTooLargeIsRefusedOnceTheWorkerKnows(delivered: Bool) async throws {
         let f = try fixture(), s = f.session, before = DocPrint(s.document)

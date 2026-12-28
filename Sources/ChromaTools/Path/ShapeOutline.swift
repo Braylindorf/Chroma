@@ -253,13 +253,16 @@ final class ShapeOutlineEditor {
         return false
     }
 
-    /// Puts back the layer the edit began with.
+    /// Puts back the layer the edit began with, or as the current step has it when that changed during the edit: a step
+    /// recorded meanwhile holds the outline on show.
     func cancel(_ ctx: any ToolContext) {
         stopPreview()
         guard let edit else { return }
         defer { self.edit = nil }
         guard edit.shown != edit.outline.shape, holdsEdit(edit, ctx) else { return }
-        ctx.document.updateLayer(edit.outline.layer) { $0.content = edit.original }
+        let content = edit.revision == ctx.structureRevision ? edit.original
+            : ctx.committedDocument.layer(edit.outline.layer)?.content ?? edit.original
+        ctx.document.updateLayer(edit.outline.layer) { $0.content = content }
         if let dirty = edit.dirty { ctx.invalidate(dirty) }
     }
 
