@@ -284,8 +284,14 @@ import Testing
                 return pow(light, 1 / (1.375 * 2.2))
             }
         case .vibrance:
-            let amount = 0.72 * (1 - 0.75 * max(0, 1 - abs(hue - 0.08) / 0.12))
-            return hsl(hue, unit((saturation + amount * saturation * (1 - saturation)) * 0.77), light)
+            let rgb = SIMD3(pow(c.x, 2.2), pow(c.y, 2.2), pow(c.z, 2.2))
+            let peak = rgb.max(), span = peak - rgb.min()
+            guard span > 0 else { return c }
+            let gray = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114
+            let ratio = rgb.min() / peak, pivot = peak * (1 - ratio) + gray * ratio
+            let boost = 0.72 * 0.77 * ratio / (1 + ratio) * (1 - 0.42 * max(0, (rgb.x - rgb.y) / span))
+            let adjusted = rgb * (0.77 + boost) + (0.23 * gray - boost * pivot)
+            return SIMD3(pow(unit(adjusted.x), 1 / 2.2), pow(unit(adjusted.y), 1 / 2.2), pow(unit(adjusted.z), 1 / 2.2))
         case .hueSaturation:
             let lit = light + (1 - light) * 0.21
             return hsl(hue + 64.0 / 360, chroma * 0.79 / (1 - abs(2 * lit - 1)) * 0.93, lit)

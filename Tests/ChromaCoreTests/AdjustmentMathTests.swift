@@ -94,6 +94,24 @@ import Testing
         }
     }
 
+    /// Matching interior swatches in a pair of PSDs with and without the clipped adjustment.
+    @Test func vibranceKeepsTheMeasuredHighlights() {
+        var p = VibranceParams()
+        p.vibrance = 25
+        for (before, after) in [(SIMD3<Float>(232, 137, 108), SIMD3<Float>(232, 134, 103)),
+                                (SIMD3(134, 105, 108), SIMD3(135, 104, 108)),
+                                (SIMD3(206, 89, 120), SIMD3(206, 84, 117)),
+                                (SIMD3(216, 91, 120), SIMD3(216, 86, 117))] {
+            check(.vibrance(p), before / 255, after / 255, tolerance: 1.5 / 255)
+        }
+        p.vibrance = 20
+        p.saturation = -10
+        check(.vibrance(p), SIMD3(121, 160, 203) / 255, SIMD3(120, 157, 199) / 255, tolerance: 2 / 255)
+        p.vibrance = 64
+        p.saturation = 36
+        check(.vibrance(p), SIMD3(140, 120, 95) / 255, SIMD3(148, 117, 70) / 255, tolerance: 3 / 255)
+    }
+
     @Test func hueVibranceAndColorBalance() {
         var hue = HueSaturationParams()
         hue.hue = 120
@@ -105,7 +123,10 @@ import Testing
         check(.hueSaturation(hue), SIMD3(repeating: 0.5), SIMD3(0, 1, 0))
 
         var vibrance = VibranceParams()
+        vibrance.vibrance = -50
+        check(.vibrance(vibrance), SIMD3(0.25, 0.75, 0.75), SIMD3(0.3125, 0.6875, 0.6875))
         vibrance.vibrance = 100
+        vibrance.usesEarlierFormula = true
         check(.vibrance(vibrance), SIMD3(0.25, 0.75, 0.75), SIMD3(0.125, 0.875, 0.875))
         let orange = AdjustmentMath.apply(.vibrance(vibrance), to: SIMD4(0.75, 0.49, 0.25, 1))
         #expect(orange.x < 0.8)

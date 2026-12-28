@@ -467,7 +467,7 @@ The Hue/Saturation editor in Properties and the destructive dialog selects Maste
 range above the three sliders. The picker marks edited ranges and is disabled during Colorize,
 when the sliders edit Master. Reset restores the entire adjustment.
 
-A Hue/Saturation, Brightness/Contrast or Selective Color layer that keeps an [earlier formula](files.md#adjustment-formulas)
+A Vibrance, Hue/Saturation, Brightness/Contrast or Selective Color layer that keeps an [earlier formula](files.md#adjustment-formulas)
 also shows a switch that turns it off. Reset gives such a layer default settings with the current formula, as its help says,
 and Undo brings the earlier one back.
 

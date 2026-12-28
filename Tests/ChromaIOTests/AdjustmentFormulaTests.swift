@@ -123,6 +123,19 @@ import Testing
         #expect(Self.adjustments(try NativeDocument.read(Self.file(old).data)).map(\.usesEarlierFormula) == [true])
     }
 
+    @Test func vibranceKeepsItsOwnFormulaAlongsideOtherAdjustments() throws {
+        var earlier = try JSONDecoder().decode(VibranceParams.self, from: Data(#"{"vibrance":25,"saturation":0}"#.utf8))
+        #expect(earlier.usesEarlierFormula)
+        var current = earlier
+        current.usesEarlierFormula = false
+        let doc = Self.document([.vibrance(earlier), Self.inked, .vibrance(current)])
+        let reopened = try NativeDocument.read(Self.file(doc).data)
+        #expect(Self.adjustments(reopened) == Self.adjustments(doc))
+        #expect(DocumentIO.psdSaveLosses(in: reopened) == [.earlierFormulas])
+        earlier.vibrance = -25
+        #expect(DocumentIO.psdSaveLosses(in: Self.document([.vibrance(earlier)])).isEmpty)
+    }
+
     @Test func settingsThatLookTheSameNeedNoDeclaration() throws {
         var shifted = HueSaturationParams(), colorize = HueSaturationParams()
         (shifted.hue, shifted.saturation, shifted[.blues].hue) = (40, -20, 12)

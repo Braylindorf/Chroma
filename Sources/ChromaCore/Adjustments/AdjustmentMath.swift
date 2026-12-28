@@ -113,7 +113,29 @@ public enum AdjustmentMath {
                       expose(c.z, gain, p.offset, tone, power))
             }
         case .vibrance(let p):
+            let strength = clamp(p.vibrance / 100, -1, 1), saturation = clamp(p.saturation / 100, -1, 1)
+            let gain = saturation * (1 + 0.8 * max(0, saturation))
             return { c, _ in
+                if !p.usesEarlierFormula {
+                    var input = c
+                    if strength < 0 {
+                        var hsl = toHSL(c)
+                        let skin = max(0, 1 - abs(hsl.x - 0.08) / 0.12)
+                        hsl.y += strength * (1 - 0.75 * skin) * hsl.y * hsl.y
+                        input = fromHSL(hsl)
+                    }
+                    if strength <= 0 && saturation == 0 { return input }
+                    // Fit to measured RGB patches. In light, the channels move along one line.
+                    // As the weakest channel vanishes, protect the peak and taper the gain.
+                    let light = pow(unit(input), SIMD3(repeating: 2.2))
+                    let peak = light.max(), span = peak - light.min()
+                    guard span > 0 else { return input }
+                    let ratio = light.min() / peak, red = max(0, (light.x - light.y) / span)
+                    let amount = max(0, strength) * (1 - abs(saturation)) * ratio / (1 + ratio) * (1 - 0.42 * red)
+                    let gray = luma(light), pivot = peak + (gray - peak) * ratio
+                    let adjusted = light + (light - gray) * gain + (light - pivot) * amount
+                    return pow(unit(adjusted), SIMD3(repeating: 1 / 2.2))
+                }
                 var hsl = toHSL(c)
                 let skin = max(0, 1 - abs(hsl.x - 0.08) / 0.12)
                 let vibrance = p.vibrance / 100 * (1 - 0.75 * skin)

@@ -152,7 +152,7 @@ public final class AdjustmentGPU: @unchecked Sendable {
             }
             return (3, [row])
         case .vibrance(let p):
-            return (4, [SIMD4(p.vibrance / 100, p.saturation / 100, 0, 0)])
+            return (4, [SIMD4(p.vibrance / 100, p.saturation / 100, p.usesEarlierFormula ? 1 : 0, 0)])
         case .hueSaturation(let p):
             let ranges = p.activeRanges
             if !ranges.isEmpty {

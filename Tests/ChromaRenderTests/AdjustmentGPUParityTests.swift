@@ -474,6 +474,10 @@ import Testing
         var vibrance = VibranceParams()
         vibrance.vibrance = 82
         vibrance.saturation = -19
+        var oldVibrance = vibrance, muted = vibrance
+        oldVibrance.usesEarlierFormula = true
+        muted.vibrance = -67
+        muted.saturation = 25
         var hue = HueSaturationParams()
         hue.hue = 132
         hue.saturation = 72
@@ -510,7 +514,7 @@ import Testing
         gradient.reverse = true
         gradient.dither = true
         return [.brightnessContrast(brightness), .brightnessContrast(legacy), .levels(levels), .curves(curves),
-                .exposure(exposure), .exposure(film), .vibrance(vibrance), .hueSaturation(hue), .hueSaturation(colorize),
+                .exposure(exposure), .exposure(film), .vibrance(vibrance), .vibrance(oldVibrance), .vibrance(muted), .hueSaturation(hue), .hueSaturation(colorize),
                 .colorBalance(balance), .blackAndWhite(blackWhite), .photoFilter(photo), .channelMixer(mixer),
                 .selectiveColor(selective), .selectiveColor(absolute), .gradientMap(gradient), .posterize(levels: 255)]
     }

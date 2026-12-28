@@ -764,11 +764,18 @@ add up the weighted shifts, skipping them for neutral pixels. Lightness comes fi
 ±100, moves every channel toward the color's own largest channel, or its smallest when negative, so a dark color never gets
 brighter than its brightest channel. Master Lightness then mixes in white or black. The summed hue and saturation shifts
 turn and scale the result. A positive saturation shift `a` divides the saturation by `1 − a`, up to full strength, and a
-negative one multiplies it by `1 + a`. Vibrance multiplies in both directions. Colorize sets hue and saturation and applies Lightness to the L of HSL.
+negative one multiplies it by `1 + a`. Colorize sets hue and saturation and applies Lightness to the L of HSL.
 Colorize and Master-only settings use a single parameter row. Other settings add two rows per active range.
 For Hue/Saturation, `usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
 The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned
 with the CPU evaluator.
+
+Vibrance uses an approximation fitted to RGB patches with Vibrance alone and with positive and negative
+Saturation. It works in light using a 2.2 power. Positive Vibrance increases the channel differences around
+a value between the brightest channel and luma. The ratio of the darkest to brightest channel tapers that
+increase near full saturation, and red above green reduces it further. Saturation expands or contracts the
+channels around luma. Negative Vibrance first reduces HSL saturation, as it does in the earlier formula.
+With `usesEarlierFormula` both controls work entirely in HSL.
 
 Selective Color changes a channel by `(−1 − a) × k − a`, where `a` is the amount of its ink and `k` the amount of Black.
 Relative multiplies that by `1 − c` for the channel's value `c`. The change is limited to what keeps the channel between 0 and 1

@@ -124,7 +124,10 @@ private struct VibranceEditor: View {
         NumericSliderRow(label: "Vibrance", float: $p.vibrance, range: -100...100, onCommit: onCommit)
         NumericSliderRow(label: "Saturation", float: $p.saturation, range: -100...100,
                          track: [RGBA(white: 0.5).opaqueColor, RGBA(r: 1, g: 0.2, b: 0.2).opaqueColor], onCommit: onCommit)
-        ResetRow(isDefault: p == VibranceParams()) { p = VibranceParams(); onCommit() }
+        if p.usesEarlierFormula {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: { p.usesEarlierFormula = $0; onCommit() }))
+        }
+        ResetRow(isDefault: p == VibranceParams(), usesEarlierFormula: p.usesEarlierFormula) { p = VibranceParams(); onCommit() }
     }
 }
 

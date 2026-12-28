@@ -60,7 +60,16 @@ public struct ExposureParams: Codable, Sendable, Equatable {
 public struct VibranceParams: Codable, Sendable, Equatable {
     public var vibrance: Float = 0      // −100…100
     public var saturation: Float = 0    // −100…100
+    // Older native documents can already declare adjustment-formulas for a different layer.
+    // A missing per-layer marker must still select HSL in those files.
+    private var linearLight: Bool? = true
     public init() {}
+
+    /// Keeps HSL saturation on layers saved with the earlier drawing.
+    public var usesEarlierFormula: Bool {
+        get { linearLight != true }
+        set { linearLight = newValue ? nil : true }
+    }
 }
 
 public struct HueSaturationParams: Codable, Sendable, Equatable {
@@ -225,6 +234,7 @@ extension Adjustment {
     /// Whether the settings look different under the earlier formula of their kind.
     package var dependsOnFormula: Bool {
         switch self {
+        case .vibrance(let p): p.vibrance > 0 || p.saturation != 0
         case .brightnessContrast(let p): !p.useLegacy && (p.brightness != 0 || p.contrast != 0)
         case .hueSaturation(let p):
             !p.colorize && (p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 })
@@ -236,6 +246,7 @@ extension Adjustment {
     package var usesEarlierFormula: Bool {
         get {
             switch self {
+            case .vibrance(let p): p.usesEarlierFormula
             case .brightnessContrast(let p): p.usesEarlierFormula
             case .hueSaturation(let p): p.usesEarlierFormula
             case .selectiveColor(let p): p.usesEarlierFormula
@@ -244,6 +255,9 @@ extension Adjustment {
         }
         set {
             switch self {
+            case .vibrance(var p):
+                p.usesEarlierFormula = newValue
+                self = .vibrance(p)
             case .brightnessContrast(var p):
                 p.usesEarlierFormula = newValue
                 self = .brightnessContrast(p)

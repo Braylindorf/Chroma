@@ -180,6 +180,25 @@ extension ShaderSources {
         case 3:
             return float3(adj_expose(c.x, p[0]), adj_expose(c.y, p[0]), adj_expose(c.z, p[0]));
         case 4: {
+            if (!p[0].z) {
+                float v = clamp(p[0].x, -1.0f, 1.0f), s = clamp(p[0].y, -1.0f, 1.0f);
+                if (v < 0.0f) {
+                    float3 hsl = adj_hsl(c);
+                    float skin = max(0.0f, 1 - abs(hsl.x - 0.08f) / 0.12f);
+                    hsl.y += v * (1 - 0.75f * skin) * hsl.y * hsl.y;
+                    c = adj_rgb(hsl);
+                }
+                if (v <= 0.0f && s == 0.0f) return c;
+                float3 light = powr(saturate(c), float3(2.2f));
+                float peak = adj_max(light), span = peak - adj_min(light);
+                if (span <= 0.0f) return c;
+                float ratio = adj_min(light) / peak, red = max(0.0f, (light.r - light.g) / span);
+                float amount = max(0.0f, v) * (1 - abs(s)) * ratio / (1 + ratio) * (1 - 0.42f * red);
+                float gray = chroma_luma(light), pivot = mix(peak, gray, ratio);
+                float gain = s * (1 + 0.8f * max(0.0f, s));
+                float3 adjusted = light + (light - gray) * gain + (light - pivot) * amount;
+                return powr(saturate(adjusted), float3(1.0f / 2.2f));
+            }
             float3 hsl = adj_hsl(c);
             float skin = max(0.0f, 1 - abs(hsl.x - 0.08f) / 0.12f);
             float vibrance = p[0].x * (1 - 0.75f * skin);
