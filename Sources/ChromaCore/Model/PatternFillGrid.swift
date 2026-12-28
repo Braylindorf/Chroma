@@ -246,36 +246,60 @@ enum PatternFillResize {
         let source = level.size
         let columns = taps(from: source.width, to: size.width, scale: scale)
         let rows = taps(from: source.height, to: size.height, scale: scale)
-        let narrow = level.pixels.withUnsafeBufferPointer { pixels in
-            nonisolated(unsafe) let pixels = pixels
-            return filled(size.width * source.height, rows: source.height) { y, output in
-                let row = y * source.width
-                columns.weights.withUnsafeBufferPointer { weights in
-                    for x in 0..<size.width {
-                        var sum = SIMD4<Float>.zero
-                        let start = columns.starts[x], first = x * columns.span
-                        for n in 0..<columns.span {
-                            sum += pixels[row + min(max(start + n, 0), source.width - 1)] * weights[first + n]
+        // Bands of rows keep the narrowed rows they still need in a small ring instead of storing all of them.
+        let band = max(64, (size.height + 15) / 16), width = size.width
+        return PatternFillLevel(size: size, pixels: [SIMD4<Float>](unsafeUninitializedCapacity: width * size.height) { output, initialized in
+            nonisolated(unsafe) let output = output
+            level.pixels.withUnsafeBufferPointer { pixels in
+                nonisolated(unsafe) let pixels = pixels
+                @Sendable func draw(_ index: Int) {
+                    withUnsafeTemporaryAllocation(of: SIMD4<Float>.self, capacity: width * rows.span) { ring in
+                        var held = [Int](repeating: -1, count: rows.span)
+                        for y in (index * band)..<min((index + 1) * band, size.height) {
+                            let target = UnsafeMutableBufferPointer(rebasing: output[(y * width)..<((y + 1) * width)])
+                            for n in 0..<rows.span {
+                                let row = clamp(rows.starts[y] + n, 0, source.height - 1), slot = row % rows.span
+                                let narrow = UnsafeMutableBufferPointer(rebasing: ring[(slot * width)..<((slot + 1) * width)])
+                                if held[slot] != row {
+                                    held[slot] = row
+                                    narrowed(UnsafeBufferPointer(rebasing: pixels[(row * source.width)..<((row + 1) * source.width)]),
+                                             columns, bounds, into: narrow)
+                                }
+                                let weight = rows.weights[y * rows.span + n]
+                                if n == 0 {
+                                    for x in 0..<width { target[x] = narrow[x] * weight }
+                                } else {
+                                    for x in 0..<width { target[x] += narrow[x] * weight }
+                                }
+                            }
+                            for x in 0..<width { target[x] = bounds.apply(target[x]) }
                         }
-                        output[x] = bounds.apply(sum)
                     }
+                }
+                let bands = (size.height + band - 1) / band
+                if width * size.height < 16384 { (0..<bands).forEach(draw) } else { DispatchQueue.concurrentPerform(iterations: bands, execute: draw) }
+            }
+            initialized = width * size.height
+        })
+    }
+
+    private static func narrowed(_ row: UnsafeBufferPointer<SIMD4<Float>>, _ columns: Taps, _ bounds: PatternFillBounds,
+                                 into output: UnsafeMutableBufferPointer<SIMD4<Float>>) {
+        let span = columns.span, last = row.count - 1
+        columns.weights.withUnsafeBufferPointer { weights in
+            columns.starts.withUnsafeBufferPointer { starts in
+                for x in output.indices {
+                    var sum = SIMD4<Float>.zero
+                    let start = starts[x], first = x * span
+                    if start >= 0, start + span <= row.count {
+                        for n in 0..<span { sum += row[start + n] * weights[first + n] }
+                    } else {
+                        for n in 0..<span { sum += row[min(max(start + n, 0), last)] * weights[first + n] }
+                    }
+                    output[x] = bounds.apply(sum)
                 }
             }
         }
-        return PatternFillLevel(size: size, pixels: narrow.withUnsafeBufferPointer { narrow in
-            nonisolated(unsafe) let narrow = narrow
-            return filled(size.width * size.height, rows: size.height) { y, output in
-                for n in 0..<rows.span {
-                    let row = clamp(rows.starts[y] + n, 0, source.height - 1) * size.width, weight = rows.weights[y * rows.span + n]
-                    if n == 0 {
-                        for x in 0..<size.width { output[x] = narrow[row + x] * weight }
-                    } else {
-                        for x in 0..<size.width { output[x] += narrow[row + x] * weight }
-                    }
-                }
-                for x in 0..<size.width { output[x] = bounds.apply(output[x]) }
-            }
-        })
     }
 
     /// Fills a pixel array with rows drawn in parallel. `draw` sets every pixel of its row.

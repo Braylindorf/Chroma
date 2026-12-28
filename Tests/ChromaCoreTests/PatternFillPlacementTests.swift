@@ -237,3 +237,40 @@ func reducedPatternsStayInStepWithTheFullView(footprint: Int) {
     #expect(halves > 100)
     #expect(wrong.isEmpty, "\(wrong.count): \(wrong.prefix(8))")
 }
+
+/// Resizing in bands gives every bit that resizing all rows and then all columns does.
+@Test(arguments: [PatternFillBounds.float, .unit, .codes])
+func resizedRepeatsMatchTwoWholePasses(bounds: PatternFillBounds) {
+    func level(_ width: Int, _ height: Int) -> PatternFillLevel {
+        var state: UInt32 = 5
+        return PatternFillLevel(size: IntSize(width: width, height: height), pixels: (0..<(width * height)).map { _ in
+            var color = SIMD4<Float>(0, 0, 0, 1)
+            for channel in 0..<(bounds == .codes ? 3 : 4) {
+                state = state &* 1664525 &+ 1013904223
+                color[channel] = bounds == .codes ? Float(state >> 24) / 255 : Float(state >> 8) / 0x1p24 * (bounds == .float ? 3 : 1)
+            }
+            return color
+        })
+    }
+    func reference(_ level: PatternFillLevel, _ size: IntSize, _ scale: Double) -> [SIMD4<Float>] {
+        func pass(_ count: Int, _ lines: Int, to length: Int, _ read: (Int, Int) -> SIMD4<Float>) -> [[SIMD4<Float>]] {
+            let taps = PatternFillResize.taps(from: count, to: length, scale: scale)
+            return (0..<lines).map { line in
+                (0..<length).map { i in
+                    bounds.apply((0..<taps.span).reduce(.zero) {
+                        $0 + read(clamp(taps.starts[i] + $1, 0, count - 1), line) * taps.weights[i * taps.span + $1]
+                    })
+                }
+            }
+        }
+        let across = pass(level.size.width, level.size.height, to: size.width) { level.pixels[$1 * level.size.width + $0] }
+        let down = pass(level.size.height, size.width, to: size.height) { across[$0][$1] }
+        return (0..<size.height).flatMap { y in (0..<size.width).map { down[$0][y] } }
+    }
+    for (width, height, scale) in [(40, 700, 0.51), (211, 1300, 0.74), (90, 260, 0.78), (130, 420, 0.97), (3, 2, 0.6), (1, 900, 0.83), (17, 140, 2.6)] {
+        let source = level(width, height)
+        let size = IntSize(width: max(1, Int(Double(width) * scale + 0.5)), height: max(1, Int(Double(height) * scale + 0.5)))
+        let resized = PatternFillResize.resized(source, to: size, scale: scale, bounds: bounds)
+        #expect(resized.size == size && resized.pixels == reference(source, size, scale), "\(width) × \(height) at \(scale)")
+    }
+}
