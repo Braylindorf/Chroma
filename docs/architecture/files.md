@@ -386,6 +386,9 @@ placeholders can carry Chroma RGB edits in Gray or Lab. When the document's chan
 represent these edits, the reader keeps all four transfers and requires Save As. An unreadable
 extension also requires Save As and leaves the first four valid transfers editable.
 
+Layer tags include any final zero byte in the declared length so a reader can advance by the length alone.
+The reader also accepts older odd lengths with an external pad. Global tags align to four bytes outside the length.
+
 The declared lengths of Exposure (16 bytes), Color Balance (20 bytes), Vibrance, Black & White and
 modern Brightness/Contrast include the padding to a multiple of four bytes. The reader also accepts
 the unpadded forms.

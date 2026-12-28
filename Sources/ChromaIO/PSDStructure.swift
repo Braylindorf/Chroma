@@ -145,8 +145,10 @@ enum PSDStructure {
                                   large: Bool = false) throws {
         data.appendTag(large ? "8B64" : "8BIM")
         data.appendTag(key)
-        try appendLength(body.count, large: large, to: &data)
+        // Layer records count the final even-byte pad. Global records align outside the declared length.
+        let padding = (alignment - body.count % alignment) % alignment
+        try appendLength(body.count + (alignment == 2 ? padding : 0), large: large, to: &data)
         data.append(body)
-        data.append(contentsOf: repeatElement(0, count: (alignment - body.count % alignment) % alignment))
+        data.append(contentsOf: repeatElement(0, count: padding))
     }
 }
