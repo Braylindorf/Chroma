@@ -88,7 +88,7 @@ enum PSDReader {
         var samplers: [ColorSampler]?
         var legacySamplers: [ColorSampler]?
         var photoMetadata: PhotoMetadata?
-        var skippedResource = false
+        var losses: Set<PSDImportLoss> = []
         var firstExtraIsSaved = false
         var hasWriterPrefix = false
         var hasVersionInfo = false
@@ -143,49 +143,50 @@ enum PSDReader {
                 case PhotoMetadataIO.psdXMPResource where signature == "8BIM":
                     let bytes = body.data[body.offset..<body.end]
                     if let packet = PhotoMetadataIO.read(packet: bytes) {
+                        if photoMetadata != nil { losses.insert(.photoMetadata) }
                         photoMetadata = packet
-                    } else if !PSDResourceLoss.onlyXMPIdentifiers(bytes) { skippedResource = true }
+                    } else if !PSDResourceLoss.onlyXMPIdentifiers(bytes) { losses.insert(.photoMetadata) }
                 case 1041 where count >= 1:
                     intentionallyUntagged = try body.u8() != 0
                 case PSDGuideResource.id where signature == "8BIM":
-                    if let list = try? PSDGuideResource.read(&body, onLoss: { skippedResource = true }) {
+                    if let list = try? PSDGuideResource.read(&body, onLoss: { losses.insert(.guides) }) {
                         // Each import assigns fresh guide IDs. Compare the records in file order.
                         if hasGuideList, !guides.elementsEqual(list, by: {
                             $0.orientation == $1.orientation && $0.position == $1.position
-                        }) { skippedResource = true }
+                        }) { losses.insert(.guides) }
                         guides = list
                         hasGuideList = true
-                    } else { skippedResource = true }
+                    } else { losses.insert(.guides) }
                 case PSDPathResources.workPathID where signature == "8BIM":
                     do { workPath = try PSDPathResources.read(&body, name: "Work Path", size: size) }
-                    catch { skippedResource = true }
+                    catch { losses.insert(.paths) }
                 case PSDPathResources.savedPathIDs where signature == "8BIM":
-                    guard savedPathIDs.insert(id).inserted else { skippedResource = true; break }
+                    guard savedPathIDs.insert(id).inserted else { losses.insert(.paths); break }
                     let decoded = PSDPathResources.readName(name.data[name.offset..<name.end])
                     let path = try? PSDPathResources.read(&body, name: decoded, size: size)
-                    if path == nil { skippedResource = true }
+                    if path == nil { losses.insert(.paths) }
                     savedPaths.append(path)
                 case PSDPathResources.selectionID where signature == "8BIM":
                     pathSelection = (try? PSDPathResources.Selection.read(&body)) ?? pathSelection
                 case PSDAnnotationResources.slicesID where signature == "8BIM":
                     do {
-                        let group = try PSDAnnotationResources.readSlices(&body) { skippedResource = true }
+                        let group = try PSDAnnotationResources.readSlices(&body) { losses.insert(.slices) }
                         slices.append(contentsOf: group)
-                    } catch { skippedResource = true }
+                    } catch { losses.insert(.slices) }
                 case PSDAnnotationResources.samplersID where signature == "8BIM",
                      PSDAnnotationResources.legacySamplersID where signature == "8BIM":
                     let legacy = id == PSDAnnotationResources.legacySamplersID
                     if let points = try? PSDAnnotationResources.readSamplers(&body, legacy: legacy,
-                            canvas: IntRect(size: size).cgRect, onLoss: { skippedResource = true }) {
+                            canvas: IntRect(size: size).cgRect, onLoss: { losses.insert(.samplers) }) {
                         if legacy { legacySamplers = points }
                         else { samplers = points }
-                    } else { skippedResource = true }
+                    } else { losses.insert(.samplers) }
                 default:
-                    if loss.image(id, body: body) { skippedResource = true }
+                    if loss.image(id, body: body) { losses.insert(.resource(id)) }
                 }
             }
             firstExtraIsSaved = loss.firstExtraIsSaved
-            if loss.conflicts(guides: guides, light: globalLight) { skippedResource = true }
+            if loss.conflicts(guides: guides, light: globalLight) { losses.insert(.documentSettings) }
         }
     }
 
@@ -569,7 +570,8 @@ enum PSDReader {
 
     static func readForEditing(_ data: Data, largeDocument: Bool = false, labTransfer: LabImageTransfer? = nil,
                                labProfile: (BitDepth) -> WorkingColorProfile,
-                               labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
+                               labConversion: InkConversionSettings,
+                               report: (Set<PSDImportLoss>) -> Void = { _ in }) throws -> (document: Document, canSaveInPlace: Bool) {
         var source = ByteReader(data)
         let header = try Header(&source)
         let modeData = try source.section(source.u32())
@@ -605,15 +607,17 @@ enum PSDReader {
         var alternate: ByteReader?
         var unicodePathNames: [String?] = []
         var markedTransparency = false
-        var skippedRecords = settings.skippedResource || lostGrayProfile
-            || (header.depth == 32 && (try? PSDHDRToning.isDefault(modeData)) != true)
-            || (header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty)
+        var losses = settings.losses
+        if lostGrayProfile || (header.depth == 32 && (try? PSDHDRToning.isDefault(modeData)) != true) {
+            losses.insert(.color)
+        }
+        if header.mode == .bitmap && section.remaining > 0 && settings.savedPaths.isEmpty { losses.insert(.layers) }
         var patterns = PSDPatterns.Reader()
         // Bitmap PSD stores a single packed image. The layer channel reader expects byte-aligned samples.
         if section.remaining > 0, header.mode != .bitmap || !settings.savedPaths.isEmpty {
             let layerInfo = try section.section(header.length(&section))
             if layerInfo.remaining > 0 {
-                if header.mode == .bitmap { skippedRecords = true }
+                if header.mode == .bitmap { losses.insert(.layers) }
                 else { mainLayers = layerInfo }
             }
             if section.remaining > 0 {
@@ -622,7 +626,7 @@ enum PSDReader {
                 try section.skip(section.u32())
             }
             while let (key, block) = try PSDStructure.nextTaggedBlock(&section, large: header.large, alignment: 4) {
-                if PSDResourceLoss.global(key, block: block) { skippedRecords = true }
+                if PSDResourceLoss.global(key, block: block) { losses.insert(key == "Anno" ? .notes : .documentSettings) }
                 if key == "pths", !settings.savedPaths.isEmpty {
                     var body = block
                     unicodePathNames = (try? PSDPathResources.unicodeNames(&body)) ?? unicodePathNames
@@ -687,7 +691,7 @@ enum PSDReader {
                                          patterns: patterns, settings: settings)
             layers = decoded.layers
             mergedAlpha = decoded.mergedAlpha
-            skippedRecords = skippedRecords || decoded.skipped
+            if decoded.skipped { losses.insert(.layers) }
         }
         mergedAlpha = mergedAlpha || markedTransparency
         if header.mode == .cmyk, header.channels > 4 + (mergedAlpha ? 1 : 0) {
@@ -753,14 +757,17 @@ enum PSDReader {
         document.colorSamplers = settings.samplers ?? settings.legacySamplers ?? []
         document.slices = settings.slices
         if !document.colorSamplers.isEmpty || !document.slices.isEmpty { document.validateAnnotations() }
-        if document.slices != settings.slices { skippedRecords = true }
+        if document.slices != settings.slices { losses.insert(.slices) }
         if header.mode == .cmyk {
             document.cmykProfile = try settings.profileData.map { try CMYKProfile(bytes: $0, origin: .embedded) } ?? .generic()
             try document.validateInkStack()
         }
         // Unmarked opacity is a viewing fallback. Protect the original just as for a known saved channel.
         let extraPlanes = header.channels > header.mode.channels + (mergedAlpha ? 1 : 0)
-        return (document, header.large == largeDocument && !extraPlanes && !skippedRecords && lab?.requiresSaveAs != true)
+        if extraPlanes { losses.insert(.channels) }
+        if lab?.requiresSaveAs == true { losses.insert(.color) }
+        report(losses)
+        return (document, header.large == largeDocument && losses.isEmpty)
     }
 
     private static func validateComposite(_ source: inout ByteReader, header: Header) throws {

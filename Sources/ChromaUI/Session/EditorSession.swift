@@ -33,6 +33,8 @@ public final class EditorSession: Identifiable, ToolContext {
     }
     /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
     var requiresSaveAs = false
+    /// Source-only data is absent from the document and cannot be recovered from a save snapshot.
+    @ObservationIgnored var psdImportLosses: Set<PSDImportLoss> = []
     /// Unsaved changes since the last save/open (undoing back to the saved state clears it). Stored and
     /// written only when it flips, so the window's edited dot doesn't re-render on every commit.
     public private(set) var isDirty = false
@@ -942,6 +944,7 @@ public final class EditorSession: Identifiable, ToolContext {
         guard let lost = fileURL else { return }
         fileURL = nil
         fileRecord = nil
+        psdImportLosses.removeAll()
         markNeverSaved()
         showMessage("Another window saved over “\(lost.lastPathComponent)”. Save this version under a new name to keep it.")
     }

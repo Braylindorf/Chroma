@@ -239,7 +239,8 @@ import Testing
     }
 
     @Test func protectSourceSettingsAndPreviews() throws {
-        for id: UInt16 in [1009, 1011, 1024, 1033, 1036, 1062, 1069, 1071, 1082] {
+        for id: UInt16 in [1001, 1009, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1019, 1024, 1033, 1036,
+                           1043, 1062, 1069, 1071, 1082, 1083, 1084, 1085, 10000] {
             #expect(try !read(resource(id, words(1))).canSaveInPlace)
         }
     }
@@ -302,6 +303,8 @@ import Testing
             """.utf8)
         let xmp = resource(1060, packet)
         #expect(try read(xmp).canSaveInPlace)
+        let other = resource(1060, Data(String(decoding: packet, as: UTF8.self).replacingOccurrences(of: "Camera", with: "Other").utf8))
+        #expect(try !read(xmp + other).canSaveInPlace)
         // A big-endian TIFF with a single camera make field.
         let exif = Data([77, 77, 0, 42]) + words(8) + Data([0, 1, 1, 15, 0, 2]) + words(7, 26, 0) + Data("Other!\0".utf8)
         for copy in [resource(1028, Data([0x1c, 2, 5, 0, 1, 65])), resource(1034, Data([1])),
@@ -389,7 +392,7 @@ import Testing
     @Test func standardResourceDefaults() throws {
         let empty = PSDDescriptor(type: "null", entries: []).versionedBytes()
         let populated = PSDDescriptor(type: "null", entries: [("amount", .number(2))]).versionedBytes()
-        for id: UInt16 in [1000, 1001, 1002, 1003, 1019, 1020, 1021, 1022, 1023, 1027, 1029,
+        for id: UInt16 in [1000, 1002, 1003, 1010, 1020, 1021, 1022, 1023, 1027, 1029,
                            1030, 1052, 1086, 1087, 7002, 7003, 7004, 7005, 7006] {
             #expect(try read(resource(id, words(1))).canSaveInPlace, "setting \(id)")
         }

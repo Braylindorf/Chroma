@@ -1,6 +1,26 @@
 import ChromaCore
 import Foundation
 
+/// Source data absent from the editable document. A copy cannot restore it.
+package enum PSDImportLoss: CaseIterable, Sendable {
+    case notes, layerComps, layerLinks, layers, channels, paths, guides, slices, samplers
+    case photoMetadata, preview, layerSelection, printSettings, color, documentSettings
+
+    static func resource(_ id: Int) -> Self {
+        switch id {
+        case 1065: .layerComps
+        case 1026, 1072: .layerLinks
+        case 1028, 1034, 1035, 1058, 1059, 1060: .photoMetadata
+        case 1033, 1036: .preview
+        case 1024, 1069: .layerSelection
+        case 1001, 1009, 1011...1017, 1019, 1043, 1062, 1071, 1082...1085, 10000: .printSettings
+        case 1054: .slices
+        case 2999, 3000: .paths
+        default: .documentSettings
+        }
+    }
+}
+
 /// Save policy for document records the writer omits. Supported resources go through
 /// PSDReader.Resources first. Only known defaults, caches and preferences are safe to discard.
 struct PSDResourceLoss {
@@ -24,7 +44,7 @@ struct PSDResourceLoss {
     mutating func image(_ id: Int, body: ByteReader) -> Bool {
         var body = body
         switch id {
-        case 1000...1003, 1020, 1023, 1027: return false // Obsolete layout records.
+        case 1000, 1002, 1003, 1020, 1023, 1027: return false // Obsolete layout records.
         case 1006:
             if let count = try? body.u8(), count > 0, let name = try? body.bytes(Int(count)) {
                 pascalAlpha = !name.elementsEqual("Transparency".utf8)
@@ -47,12 +67,9 @@ struct PSDResourceLoss {
             return false
         case 1007, 1077: return false // Display settings also describe merged transparency.
         case 1008, 1040: return body.remaining != 1 || (try? body.u8()) != 0 // Pascal caption or watermark flag.
-        case 1009...1013, 1016, 1017, 1062, 1071, 1082...1085, 10000: return true // Print settings.
-        case 1014, 1015, 1019, 1021, 1043: return false // File information, background and display settings.
-        case 1024, 1069: return true // Selected layer index or IDs.
+        case 1010, 1021: return false // Background color and EPS options.
         case 1022, 1076, 1078, 1097: return false // Panel disclosure, onion skin and guide IDs.
         case 1029, 1030, 1052, 1086, 1087, 7002...7006: return false // Output, synchronization and autosave settings.
-        case 1033, 1036: return true // Embedded thumbnails may show an earlier version.
         case 1044, 1046, 1047, 1057, 1061, 1066, 1067: return false // ID seed, palette, version and digest.
         case 1026:
             // One 16-bit link ID per layer record, including group dividers. Even disabled links
@@ -61,7 +78,6 @@ struct PSDResourceLoss {
         case 1072:
             // A valid enabled flag alone cannot link a layer with ID zero.
             return body.data[body.offset..<body.end].contains { $0 > 1 }
-        case 1058, 1059: return true // A retained XMP packet need not include the standalone EXIF fields.
         case 1028: return (try? Self.emptyIPTC(&body)) != true
         case 1034: return body.remaining != 1 || (try? body.u8()) != 0 // Copyright flag.
         case 1035: return body.remaining > 0 // Copyright URL.
@@ -95,6 +111,8 @@ struct PSDResourceLoss {
                 return false
             }
             return (try? Self.settingsOnly(key, &body)) != true
+        // Includes previews, print settings, layer selections and standalone EXIF. XMP
+        // cannot establish that every independent camera field has a copy in the packet.
         default: return true
         }
     }

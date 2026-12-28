@@ -526,6 +526,9 @@ public enum DocumentActions {
         panel.isExtensionHidden = false
         panel.nameFieldStringValue = s.displayName
         if let dir = s.fileURL?.deletingLastPathComponent() { panel.directoryURL = dir }
+        if let omitted = s.omittedPSDData {
+            panel.message = "Chroma couldn’t import \(omitted). Save a copy to keep the original file intact."
+        }
         let picker = FormatPicker(panel: panel, selected: initial)
         panel.accessoryView = picker.view
 
@@ -651,14 +654,17 @@ public enum DocumentActions {
         guard let expected = claim.expected(at: url) else { return .cancel }
         let current = await prepare(url, for: s)
         let isTaken = inPlace && s.app.owners(of: url, file: current).contains { $0 !== s }
-        guard let difference = isTaken ? .changed : await expected.difference(at: url, isApproval: !inPlace) else {
+        let difference = isTaken ? .changed : await expected.difference(at: url, isApproval: !inPlace)
+        // Check the actual replacement, including a PSB retry and exports under another spelling of the name.
+        let omitted = current.exists ? s.omissionsIfReplacing(url, file: current) : nil
+        guard difference != nil || omitted != nil else {
             claim.allow(expected.updated(to: current), at: url)
             return .replace
         }
         guard !claim.isStopped else { return .cancel }
         beginAsking(id)
         defer { asking.remove(id) }
-        let choice = await FileChangeWarning.ask(s, about: url, difference, isSave: isSave)
+        let choice = await FileChangeWarning.ask(s, about: url, difference, omitted: omitted, isSave: isSave)
         if choice == .replace { claim.allow(current, at: url) }
         return choice
     }
@@ -1118,6 +1124,7 @@ extension EditorSession {
     func markSaved(to url: URL, record: FileRecord?, at entry: UUID, pixelAspectRatio: PixelAspectRatio) {
         setFile(url, record: record)
         requiresSaveAs = false
+        psdImportLosses.removeAll()
         setSavedEntry(entry, pixelAspectRatio: pixelAspectRatio)
     }
 }

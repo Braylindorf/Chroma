@@ -299,7 +299,8 @@ public final class AppModel {
         let file = DocumentFile(url)
         if let existing = reopen(file) { return existing }
         let input = try Self.read(file.url, with: openingColors)
-        return presentOpened(input.document, from: file.url, record: file.record, canSaveInPlace: input.canSaveInPlace)
+        return presentOpened(input.document, from: file.url, record: file.record, canSaveInPlace: input.canSaveInPlace,
+                             losses: input.losses)
     }
 
     /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
@@ -312,18 +313,29 @@ public final class AppModel {
         if let existing = reopen(file) { return existing }
         let input = try await Task.detached(priority: .userInitiated) { try Self.read(file.url, with: colors) }.value
         if let existing = reopen(file) { return existing }
-        return presentOpened(input.document, from: file.url, record: file.record, canSaveInPlace: input.canSaveInPlace)
+        return presentOpened(input.document, from: file.url, record: file.record, canSaveInPlace: input.canSaveInPlace,
+                             losses: input.losses)
     }
 
     /// The color settings also give a file a profile where it had none.
-    nonisolated private static func read(_ url: URL, with colors: OpeningColors) throws -> (document: Document, canSaveInPlace: Bool) {
-        let input = try DocumentIO.readForEditing(from: url, labProfile: colors.labProfile, labConversion: colors.conversion)
-        return (colors.assumed.applied(to: input.document), input.canSaveInPlace)
+    nonisolated private static func read(_ url: URL, with colors: OpeningColors)
+        throws -> (document: Document, canSaveInPlace: Bool, losses: Set<PSDImportLoss>) {
+        var losses: Set<PSDImportLoss> = []
+        let input = try DocumentIO.readForEditing(from: url, labProfile: colors.labProfile, labConversion: colors.conversion) {
+            losses = $0
+        }
+        return (colors.assumed.applied(to: input.document), input.canSaveInPlace, losses)
     }
 
     /// Opens a window for a document that was read from `url`.
     func presentOpened(_ document: Document, from url: URL, record: FileRecord? = nil, canSaveInPlace: Bool) -> EditorSession {
+        presentOpened(document, from: url, record: record, canSaveInPlace: canSaveInPlace, losses: [])
+    }
+
+    private func presentOpened(_ document: Document, from url: URL, record: FileRecord?, canSaveInPlace: Bool,
+                               losses: Set<PSDImportLoss>) -> EditorSession {
         let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
+        session.psdImportLosses = losses
         session.setFile(url, record: canSaveInPlace ? record?.rememberingContents(at: url) : record)
         session.requiresSaveAs = !canSaveInPlace
         return present(session)

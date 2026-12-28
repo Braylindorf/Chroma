@@ -451,6 +451,10 @@ Shapes Layer allow one at their default values.
 Layer links, layer comps, notes, animation and clipping path assignments require Save As. Empty lists, inactive
 timelines and known settings allow Save. Unknown kinds and unreadable content require Save As. Keep this decision
 at import because layer order, canvas positions and path names can change before the writer runs.
+The window keeps the kinds of data left behind in `psdImportLosses`, separately from the document and undo history.
+Save As names them in the panel. A save or export that would replace that source asks again, including when
+the source was renamed. Saving a new copy clears the warning for that window. A different destination never
+gets the original's preview or unsupported records.
 [`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
 The layer number, `lyid`, also places a layer's Dissolve speckles and gradient dither, `LayerID.patternSeed`, so they
 stay where they are each time a file opens. `PSDStructure.layerNumbers` gives records without a number, or with one an

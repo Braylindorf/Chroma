@@ -216,6 +216,12 @@ public enum DocumentIO {
     /// A recognized file may have a misleading extension. Only replace it in its original container.
     package static func readForEditing(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
                                        labConversion: InkConversionSettings) throws -> (document: Document, canSaveInPlace: Bool) {
+        try readForEditing(from: url, labProfile: labProfile, labConversion: labConversion, report: { _ in })
+    }
+
+    package static func readForEditing(from url: URL, labProfile: (BitDepth) -> WorkingColorProfile,
+                                       labConversion: InkConversionSettings, report: (Set<PSDImportLoss>) -> Void)
+        throws -> (document: Document, canSaveInPlace: Bool) {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let signature = try file.read(upToCount: 8) ?? Data()
@@ -225,7 +231,8 @@ public enum DocumentIO {
         }
         if ext == "psd" || ext == "psb" || signature.starts(with: "8BPS".utf8) {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let input = try PSDReader.readForEditing(data, largeDocument: ext == "psb", labProfile: labProfile, labConversion: labConversion)
+            let input = try PSDReader.readForEditing(data, largeDocument: ext == "psb", labProfile: labProfile,
+                                                     labConversion: labConversion, report: report)
             return (input.document, (ext == "psd" || ext == "psb") && input.canSaveInPlace)
         }
         return (try RasterIO.read(url, labProfile: labProfile, labConversion: labConversion), false)
