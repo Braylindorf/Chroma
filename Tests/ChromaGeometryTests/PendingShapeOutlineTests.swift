@@ -327,6 +327,31 @@ import Testing
         f.checkSettled()
     }
 
+    /// Without antialiasing a stroke is at least a pixel wide on average. Stretched like this, that is 7,071 pixels
+    /// across, which takes a shape 29,000 pixels wide past what a layer holds.
+    @Test func aThinHardStrokeCountsAsWideAsItIsDrawn() throws {
+        let stretch = CGAffineTransform(a: 100, b: 0, c: 0, d: 0.000002, tx: 0, ty: 0), back = stretch.inverted()
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: 400, y: 0), CGPoint(x: 400, y: 100), CGPoint(x: 0, y: 100)]
+        let f = try fixture(.rgba8, Subpath(anchors: corners.map { PathAnchor($0.applying(back)) }, isClosed: true)) {
+            $0.transform = stretch
+            $0.stroke = RGBA(r: 1, g: 0, b: 0)
+            $0.strokeWidth = 1
+            $0.antialiased = false
+        }
+        let s = f.session, before = DocPrint(s.document)
+        try #require(f.raster?.surface.tiles.isEmpty == false)
+        f.dragged(corners[2], CGPoint(x: 29_000, y: 100))
+        s.endPendingToolEdits()
+        #expect(s.statusMessage == ShapeOutlineEditor.unsupported)
+        #expect(DocPrint(s.document) == before && f.step == 1)
+        f.checkSettled()
+        // Narrower, the same drag is an ordinary step.
+        f.dragged(corners[2], CGPoint(x: 20_000, y: 100))
+        s.endPendingToolEdits()
+        #expect(f.step == 2 && f.raster?.surface.tiles.isEmpty == false)
+        f.checkSettled()
+    }
+
     /// Drawing a large shape point by point, each point its own step.
     @Test func thePenGoesOnFromAnAnchorThatIsStillBeingDrawn() throws {
         let f = try fixture(tool: .pen), s = f.session

@@ -46,6 +46,12 @@ public enum ShapeRenderer {
         return drawing.rasterizing(in: r, colorSpace: space, format: format)
     }
 
+    /// Whether `render` leaves the shape empty because what it paints, with the stroke as wide as it is drawn, doesn't fit
+    /// a layer.
+    package static func isTooLarge(_ shape: ShapeContent, colorSpace: CGColorSpace) -> Bool {
+        drawing(shape, colorSpace: colorSpace).map { $0.rasterBounds(padding: 1) == nil } ?? false
+    }
+
     static func drawing(_ shape: ShapeContent, colorSpace: CGColorSpace, previewScale: CGFloat = 1) -> VectorDrawing? {
         var shape = shape
         shape.strokeWidth = drawnStrokeWidth(shape, previewScale: previewScale)

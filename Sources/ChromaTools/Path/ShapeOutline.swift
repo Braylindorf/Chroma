@@ -239,7 +239,8 @@ final class ShapeOutlineEditor {
             put(shape, raster, edit, ctx)
         }
         // The preview can have drawn it, so look at what the layer holds.
-        if Self.drawn(ctx.document.layer(edit.outline.layer)?.content)?.surface.tiles.isEmpty == true, Self.isTooLarge(shape) {
+        if Self.drawn(ctx.document.layer(edit.outline.layer)?.content)?.surface.tiles.isEmpty == true,
+           ShapeRenderer.isTooLarge(shape, colorSpace: ctx.document.colorSpace) {
             return refuse(ctx)
         }
         self.edit = nil
@@ -282,7 +283,10 @@ final class ShapeOutlineEditor {
         let shape = ctx.options.vector.styledShape(.cubicPath(outline), rect: .zero, document: ctx.document,
                                                    foreground: ctx.foregroundColor)
         let raster = path.hasSegments ? Self.render(shape, format: ctx.document.pixelFormat, ctx) : ctx.document.makeRaster()
-        if raster.surface.tiles.isEmpty, Self.isTooLarge(shape) { ctx.showMessage(Self.unsupported); return nil }
+        if raster.surface.tiles.isEmpty, ShapeRenderer.isTooLarge(shape, colorSpace: ctx.document.colorSpace) {
+            ctx.showMessage(Self.unsupported)
+            return nil
+        }
         let layer = PathOps.insertShape(shape, raster, in: &ctx.document)
         ctx.document.activePathID = nil
         if let bounds = Self.bounds(layer) { ctx.invalidate(bounds) }
@@ -308,10 +312,5 @@ final class ShapeOutlineEditor {
     private static func render(_ shape: ShapeContent, format: PixelFormat, retaining original: LayerContent? = nil,
                                _ ctx: any ToolContext) -> RasterContent {
         ShapeRenderer.render(shape, colorSpace: ctx.document.colorSpace, format: format, retaining: drawn(original))
-    }
-
-    /// Whether the shape draws nothing because its pixels would not fit a layer.
-    private static func isTooLarge(_ shape: ShapeContent) -> Bool {
-        ShapeRenderer.inkBounds(of: shape).map { max($0.width, $0.height) > ShapeContent.maxFrameSide } ?? false
     }
 }
