@@ -170,6 +170,12 @@ public final class EditorSession: Identifiable, ToolContext {
             } else if case .adjustment(let kind) = newValue, paintTarget == .mask {
                 if let reason = adjustmentReason(kind) { showMessage(reason); return }
             } else if let op = newValue?.inkOperation, !allows(op) { return }
+            if newValue == .colorRange {
+                // The dialog reads the picture, so an edit of it is finished by then. A selection being outlined changes none
+                // of it and can go on after the dialog.
+                let outlines = [ToolID.Group.marquee, .lasso, .wand].contains(activeToolID.group)
+                endPendingToolEdits(sparing: outlines ? activeToolID : nil)
+            }
             // A dialog reads the colors before the command it runs finishes them.
             if newValue != nil { finishColorSamples() }
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {

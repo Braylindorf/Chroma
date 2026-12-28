@@ -154,6 +154,61 @@ import Testing
         #expect(ink.activeDialog == nil && ink.statusMessage == ink.inkReason(.layerEffects) && ink.statusMessage != nil)
     }
 
+    /// Color Range reads the picture as it opens, so an open box is finished by then, also one being applied on a worker.
+    @Test(arguments: [(PixelFormat.rgba8, ColorMode.rgb), (.rgba16u, .rgb), (.rgba32f, .rgb), (.rgba8, .grayscale), (.rgba8, .lab)], Opening.allCases)
+    func colorRangeOpensOnTheFinishedTransform(_ kind: (format: PixelFormat, mode: ColorMode), _ opening: Opening) throws {
+        let side = opening == .applying ? 700 : 40, size = IntSize(width: 800, height: 800)
+        let box = Layer.pixels("Box", buffer: PixelBuffer(width: side, height: side, fill: .black), at: IntPoint(x: 10, y: 10), format: kind.format)
+        let ground = Layer.pixels("Ground", buffer: PixelBuffer(width: size.width, height: size.height, fill: .white), format: kind.format)
+        var document = Document(size: size, pixelFormat: kind.format, layers: [ground, box])
+        document.colorMode = kind.mode
+        document.setActiveLayer(box.id)
+        let s = EditorSession(document: document, name: "Color Range", app: app, viewDefaults: TestDefaults.make("tests.styles.range"))
+        SelectionTools.beginFreeTransform(s)
+        let corner = CGPoint(x: 10 + side, y: 10 + side), end = corner - CGPoint(x: 20, y: 20)
+        s.activeTool.mouseDown(ToolEvent(location: corner, modifiers: .control), s)
+        s.activeTool.mouseDragged(ToolEvent(location: end, modifiers: .control), s)
+        s.activeTool.mouseUp(ToolEvent(location: end, modifiers: .control), s)
+        try #require(s.isFreeTransforming)
+        if opening == .applying {
+            #expect(s.activeTool.keyDown(.return, modifiers: [], s))
+            try #require(SelectionTools.isApplyingTransform(in: s))
+        }
+        s.activeDialog = .colorRange
+        #expect(s.activeDialog == .colorRange)
+        #expect(s.history.entries.map(\.name) == ["Open", "Free Transform"] && !s.activeTool.hasPendingState)
+
+        let samples = ColorRangeSamples(.black), shown = try s.colorRangeSource()().selection(samples, fuzziness: 0)
+        s.activeDialog = nil
+        #expect(s.selectColorRange(samples, fuzziness: 0, inverted: false))
+        let selection = try #require(s.document.selection)
+        #expect(shown.mask == selection.mask && shown.bounds == selection.bounds, "OK selects what the dialog showed")
+        #expect(shown.bounds?.isEmpty == false)
+        #expect(s.history.entries.map(\.name) == ["Open", "Free Transform", "Color Range"])
+        s.undo()
+        #expect(s.document.selection == nil && s.history.current.name == "Free Transform")
+        s.undo()
+        #expect(s.history.current.name == "Open")
+    }
+
+    /// Where Color Range is refused, the edit under the pointer goes on. With nothing pending it opens without a step.
+    @Test func aRefusedColorRangeLeavesTheEditOpen() throws {
+        let size = IntSize(width: 32, height: 32)
+        let ink = EditorSession(document: Document(size: size, inkFormat: .cmyk8, profile: try .generic()), name: "Ink", app: app,
+                                viewDefaults: TestDefaults.make("tests.styles.ink-range"))
+        ink.selectTool(.rectangularMarquee)
+        ink.activeTool.mouseDown(ToolEvent(location: CGPoint(x: 4, y: 4)), ink)
+        ink.activeTool.mouseDragged(ToolEvent(location: CGPoint(x: 20, y: 20)), ink)
+        try #require(ink.activeTool.hasPendingState)
+        ink.activeDialog = .colorRange
+        #expect(ink.activeDialog == nil && ink.statusMessage == ink.inkReason(.colorSelection) && ink.statusMessage != nil)
+        #expect(ink.activeTool.hasPendingState && ink.history.entries.count == 1)
+
+        let s = makeSession(), steps = s.history.entries.count
+        s.activeDialog = .colorRange
+        #expect(s.activeDialog == .colorRange && s.history.entries.count == steps)
+    }
+
     @Test func okWithoutChangesRecordsNothing() throws {
         let s = makeSession()
         let id = try #require(s.document.activeLayerID)

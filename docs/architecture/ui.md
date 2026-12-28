@@ -512,7 +512,8 @@ is why the picker watches the dialog itself.
 ### Color Range
 
 [`ColorRangeDialog`](../../Sources/ChromaUI/Dialogs/ColorRangeDialog.swift) reads the composite once, when it opens or
-the document changes (`EditorSession.colorRangeSource`). Samples, the pictures and OK all use the same codes. The
+the document changes (`EditorSession.colorRangeSource`). Opening it finishes pending tool edits once nothing refuses it,
+except a selection being outlined, which changes nothing it reads. Samples, the pictures and OK all use the same codes. The
 matching rule is in [Selection tools](editing.md#selection-tools).
 
 - Three eyedroppers use `CanvasPicker`: one replaces the colors, one adds and one removes. With the first, Shift adds and
