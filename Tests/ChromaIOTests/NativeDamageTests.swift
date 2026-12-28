@@ -89,6 +89,60 @@ import Testing
         })
     }
 
+    /// The manifest stores numbers that aren't finite as text. Mask density has the same limits.
+    @Test(arguments: [("1.125", 1), ("-0.25", 0), ("\"NaN\"", 1), ("\"+Inf\"", 1), ("\"-Inf\"", 0), ("0.25", 0.25)] as [(String, Float)])
+    func opacityOutOfRangeIsLimited(_ stored: String, _ expected: Float) throws {
+        let value = try JSONSerialization.jsonObject(with: Data(stored.utf8), options: .fragmentsAllowed)
+        var original = document()
+        original.layers[0].mask?.adjustments = .init(density: 0.5)
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 20)].map { PathAnchor($0) }
+        let path = VectorPath(name: "Clip", subpaths: [Subpath(anchors: corners, isClosed: true)])
+        original.layers[0].vectorMask = try #require(VectorMask(path: path))
+        original.layers[0].vectorMask?.adjustments = .init(density: 0.5)
+        original.layers.append(.group("Group", children: [.pixels("Child")]))
+
+        func damage(_ layer: inout [String: Any]) {
+            layer["opacity"] = value
+            layer["fillOpacity"] = value
+            for key in ["mask", "vectorMask"] {
+                guard var mask = layer[key] as? [String: Any] else { continue }
+                #expect(mask["density"] != nil)
+                mask["density"] = value
+                layer[key] = mask
+            }
+        }
+        let read = try reading(from: original) { manifest in
+            var layers = try #require(manifest["layers"] as? [[String: Any]])
+            damage(&layers[0])
+            var content = try #require(layers[1]["content"] as? [String: Any])
+            var group = try #require(content["group"] as? [String: Any])
+            var children = try #require(group["_0"] as? [[String: Any]])
+            damage(&children[0])
+            group["_0"] = children
+            content["group"] = group
+            layers[1]["content"] = content
+            manifest["layers"] = layers
+        }
+        for layer in [read.layers[0], try #require(read.layers[1].children?.first)] {
+            #expect(layer.opacity == expected && layer.fillOpacity == expected)
+        }
+        #expect(read.layers[0].mask?.adjustments.density == Double(expected))
+        #expect(read.layers[0].vectorMask?.adjustments.density == Double(expected))
+    }
+
+    /// Without a declaration, Fill moves into Opacity in this mode. The value above 1 must be limited first.
+    @Test func opacityIsLimitedBeforeFillMovesIntoIt() throws {
+        var original = document()
+        original.layers[0].blendMode = .colorBurn
+        let read = try reading(from: original) { manifest in
+            var layers = try #require(manifest["layers"] as? [[String: Any]])
+            layers[0]["opacity"] = 4
+            layers[0]["fillOpacity"] = 0.5
+            manifest["layers"] = layers
+        }
+        #expect(read.layers[0].opacity == 0.5 && read.layers[0].fillOpacity == 1)
+    }
+
     @Test func duplicateLayerIDsAreRefusedAcrossGroupsBeforeOpeningOrReplacingAFile() throws {
         let child = Layer.pixels("Child")
         let group = Layer.group("Group", children: [child])

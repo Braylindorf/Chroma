@@ -739,11 +739,14 @@ private struct StoredLayer: Codable {
         artboard = layer.artboard
     }
 
+    /// The limits that `MaskAdjustments` sets for density. One damaged number doesn't keep the layers from opening.
+    private static func limited(_ opacity: Float) -> Float { opacity.isNaN ? 1 : clamp(opacity, 0, 1) }
+
     func layer(read: NativeChunks.Reader, features: Set<String>) throws -> Layer {
         var layer = Layer(id: id, name: name, content: try content.content(read: read, features: features))
         layer.isVisible = isVisible
-        layer.opacity = opacity
-        layer.fillOpacity = fillOpacity
+        layer.opacity = Self.limited(opacity)
+        layer.fillOpacity = Self.limited(fillOpacity)
         layer.blendMode = blendMode
         if let knockout {
             guard features.contains(NativeDocument.knockoutFeature) else { throw IOError.corrupt("a knockout requires the knockout feature") }

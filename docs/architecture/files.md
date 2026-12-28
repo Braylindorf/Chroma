@@ -303,7 +303,7 @@ including hidden groups, because editing and rendering index all layers by ID.
 
 The manifest has no checksum, so the reader checks every number that later code does arithmetic with. A canvas or mask
 position out of range fails the open. The writer applies the same limits to canvas sizes and layer mask origins
-before replacing the file. A slice out of range, a selection of another canvas size and an unusable
+before replacing the file. Layer opacity, Fill and mask density are limited to 0…1. A slice out of range, a selection of another canvas size and an unusable
 resolution are left out, because the artwork is intact without them.
 
 ### Adjustment formulas
