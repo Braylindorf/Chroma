@@ -144,6 +144,14 @@ struct BrushPath {
         appendFiltered(sample, into: &dabs)
     }
 
+    /// Bound temporary dab generation before expanding a long jump or very tight spacing.
+    func canPreviewTail(to sample: BrushSample) -> Bool {
+        guard let pending, !sample.constrainsLine else { return false }
+        let length = start.position.distance(to: pending.position) + pending.position.distance(to: sample.position)
+        let spacing = min(Self.spacing(settings, start), Self.spacing(settings, pending), Self.spacing(settings, sample))
+        return length <= min(512, 512 * spacing)
+    }
+
     mutating func finish(at sample: BrushSample, into dabs: inout [BrushSample]) {
         appendFiltered(sample, into: &dabs)
         if let end = pending {

@@ -330,12 +330,31 @@ public final class EditorSession: Identifiable, ToolContext {
     // MARK: Rendering hooks (set by the canvas view)
     @ObservationIgnored public internal(set) var transformPreview: TransformPreview?
     @ObservationIgnored var onTransformPreview: ((TransformPreview?) -> Void)?
-    @ObservationIgnored private var patternDraft: Document?
+    @ObservationIgnored private var canvasDraft: Document?
+    @ObservationIgnored private(set) var canvasPaintTimestamp: Double?
     @ObservationIgnored private var patternRefinement: Task<Void, Never>?
 
-    /// Only the canvas gets a cheaper snapshot, only during this invalidation. History, tools,
-    /// sampling and file commands always read the actual placement from the live document.
-    var canvasDocument: Document { patternDraft ?? document }
+    /// Only the canvas gets a draft during invalidation. History, tools, sampling and file
+    /// commands always read the live document.
+    var canvasDocument: Document { canvasDraft ?? document }
+
+    public var supportsBrushPreview: Bool { onInvalidate != nil }
+
+    public func invalidatePaint(_ rect: IntRect, timestamp: Double) {
+        canvasPaintTimestamp = timestamp
+        defer { canvasPaintTimestamp = nil }
+        invalidate(rect)
+    }
+
+    public func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double) {
+        guard let onInvalidate else { return }
+        var draft = document
+        draft.updateLayer(layer) { $0.content = .pixels(raster) }
+        canvasDraft = draft
+        canvasPaintTimestamp = timestamp
+        defer { canvasDraft = nil; canvasPaintTimestamp = nil }
+        onInvalidate(dirty)
+    }
 
     func redrawPattern(_ id: LayerID, live fill: PatternFill?, overlay: Bool) {
         patternRefinement?.cancel()
@@ -348,8 +367,8 @@ public final class EditorSession: Identifiable, ToolContext {
                     if overlay { $0.style?.patternOverlay?.fill = draft }
                     else { $0.content = .patternFill(draft) }
                 }
-                patternDraft = copy
-                defer { patternDraft = nil }
+                canvasDraft = copy
+                defer { canvasDraft = nil }
                 // A pause or interrupted gesture must also restore the current, exact picture.
                 patternRefinement = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(150))
@@ -542,6 +561,10 @@ public final class EditorSession: Identifiable, ToolContext {
         refreshSelectedContours()
         refreshPathTransform()
         onOverlayInvalidate?()
+    }
+
+    public func invalidateBrushOutline(for tool: ToolID) {
+        if (canvasHost as? CanvasNSView)?.updateBrushOutline(for: tool) != true { invalidateOverlay() }
     }
 
     func refreshPathTransform() {

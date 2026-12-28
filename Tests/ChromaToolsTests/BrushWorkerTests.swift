@@ -35,6 +35,49 @@ import Testing
         try expectSameTiles(main, worker)
     }
 
+    @Test(arguments: [false, true])
+    func brushFeedbackTracksProductiveSamples(_ worker: Bool) async throws {
+        let ctx = MockToolContext(width: 140)
+        ctx.options.paint.brush = BrushSettings(diameter: 8, hardness: 1)
+        ctx.options.paint.brush.smoothing = 0
+        ctx.supportsBrushPreview = true
+        let tool = BrushTool(id: .brush, rasterization: worker ? .worker : .synchronous)
+        func event(_ x: Double, _ time: Double) -> ToolEvent {
+            ToolEvent(location: CGPoint(x: x, y: 30.5), timestamp: time)
+        }
+
+        tool.mouseDown(event(10, 1), ctx)
+        tool.mouseDragged(event(30, 2), ctx)
+        try await waitForPaint { !ctx.previewTimestamps.isEmpty }
+        #expect(ctx.paintTimestamps == [1])
+        #expect(ctx.previewTimestamps == [2])
+        // The worker must publish the newest productive event when several batches merge.
+        tool.mouseDragged(event(50, 3), ctx)
+        tool.mouseDragged(event(70, 4), ctx)
+        tool.mouseUp(event(90, 5), ctx)
+        #expect(ctx.paintTimestamps == (worker ? [1, 5] : [1, 3, 4, 5]))
+        #expect(ctx.previewTimestamps == [2])
+    }
+
+    @Test func oversizedTailSkipsPreviewAndKeepsRealDabs() throws {
+        let ctx = MockToolContext(width: 1024)
+        let destination = try #require(PaintDestination(ctx))
+        var layer = try #require(ctx.document.activeLayer)
+        var settings = BrushSettings(diameter: 12, hardness: 1)
+        settings.smoothing = 0
+        let start = BrushSample(paintEvent(16.5, 32.5))
+        let end = BrushSample(paintEvent(720.5, 32.5))
+        let stroke = BrushStroke(destination: destination, settings: settings, start: start,
+                                 shape: .ellipse, ink: .fixed(.paint(RGBA.black.premultiplied)))
+        stroke.accept(.start(lineTo: nil))
+        _ = stroke.apply(to: &layer)
+        stroke.accept(.drag(end))
+        #expect(stroke.previewTail(to: end, in: layer) == nil)
+        stroke.accept(.finish(end, usePreviousPressure: false))
+        _ = stroke.apply(to: &layer)
+        #expect(layer.raster?.pixel(atDocument: IntPoint(x: 719, y: 32)).w == 1)
+    }
+
     @Test func maskMatchesSynchronousWithOffsetAndFeathering() throws {
         let document = fixture(.rgba8)
         let main = context(document)

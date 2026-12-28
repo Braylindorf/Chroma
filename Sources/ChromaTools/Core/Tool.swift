@@ -152,10 +152,17 @@ public protocol ToolContext: AnyObject {
     func revert()
     /// Pixels changed in this document rect (nil = all). Schedules a redraw.
     func invalidate(_ documentRect: IntRect?)
+    /// The event that produced these pixels, in seconds of system uptime. Zero for generated paint.
+    func invalidatePaint(_ rect: IntRect, timestamp: Double)
+    /// Shows a provisional stroke segment in the canvas without updating the document.
+    var supportsBrushPreview: Bool { get }
+    func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double)
     /// Sends a display-only transform sample. Returns false for contexts without a preview renderer.
     func setTransformPreview(_ preview: TransformPreview?) -> Bool
     /// Overlay items changed; the canvas asks the active tool for `overlay(_:)` again.
     func invalidateOverlay()
+    /// Only the brush footprint moved or changed shape. Other overlay items remain valid.
+    func invalidateBrushOutline(for tool: ToolID)
     /// Publish completed paint gestures before a tool takes a pixel snapshot.
     func finishReleasedPaint()
     /// Flattened visible image for "sample all layers" (cached by the session between edits).
@@ -233,12 +240,17 @@ public enum UsedPaint: Sendable, Equatable {
 }
 
 public extension ToolContext {
+    func invalidateBrushOutline(for tool: ToolID) { invalidateOverlay() }
+
     func commitTransform(_ actionName: String, repeating transform: TransformRepeat, exact: Bool) { commit(actionName) }
 
     func commit(_ actionName: String, painting paint: UsedPaint) { commit(actionName) }
     func takeBackStep(adding layer: LayerID) -> Bool { false }
     var canvasBackingScale: Double { 1 }
     var supportsDeferredBrushCommit: Bool { false }
+    func invalidatePaint(_ rect: IntRect, timestamp: Double) { invalidate(rect) }
+    var supportsBrushPreview: Bool { false }
+    func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double) {}
     func finishReleasedPaint() {}
     func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? { nil }
     func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)? { nil }

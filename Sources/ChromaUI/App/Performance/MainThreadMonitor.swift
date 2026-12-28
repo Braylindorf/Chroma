@@ -19,18 +19,52 @@ final class MainThreadMonitor {
     /// Busy periods in the last `window` seconds (for the HUD).
     private var recent: [Busy] = []
     private let window = 1.0
-    /// Every busy period since `startRecording()` (probe), nil when not recording.
-    private var recording: [Busy]?
+    /// A recording belongs to one probe scenario. A dropped drawable has no display time.
+    struct Recording {
+        struct Frame {
+            let time: Double
+            let input: Double?
+            let viewportChangedAt: Double
+        }
 
-    /// Present timestamps (canvas frames committed) and input→present latencies.
+        let start: Double
+        var busy: [Busy] = []
+        var frames: [Frame] = []
+        var droppedInputs: [Double?] = []
+        var dropped: Int { droppedInputs.count }
+
+        /// Frames are sorted by display time when recording stops. A retry or later
+        /// preview of the same event must not count twice in the input distribution.
+        func latencies(from begin: Double = 0, to end: Double = .infinity) -> [Double] {
+            var seen: Set<Double> = []
+            return frames.compactMap { frame in
+                guard let t = frame.input, t >= max(start, begin), t < end, t <= frame.time,
+                      seen.insert(t).inserted else { return nil }
+                return frame.time - t
+            }
+        }
+
+        /// Match only the exact event sent to the window. A later drag can carry the
+        /// press in its composite without establishing when the press first appeared.
+        func samples(for inputs: [Double]) -> (latencies: [Double], dropped: Int, missing: Int) {
+            var latencies: [Double] = []
+            var dropped = 0
+            for t in inputs {
+                if t >= start, let frame = frames.first(where: { $0.input == t && $0.time >= t }) {
+                    latencies.append(frame.time - t)
+                } else if droppedInputs.contains(t) {
+                    dropped += 1
+                }
+            }
+            return (latencies, dropped, inputs.count - latencies.count - dropped)
+        }
+    }
+    private var recording: Recording?
+
+    /// Drawable display timestamps and input-to-display latencies, in seconds.
     private(set) var presents: [Double] = []
     private(set) var lastLatency: Double?
-    private var pendingInput: Double?
-    private var latencies: [Double]?
-    /// Present timestamps since `startRecording()` (probe), nil when not recording.
-    private var recordedPresents: [Double]?
-    /// Presents of the last finished recording.
-    private(set) var lastRecordedPresents: [Double] = []
+    private var latestInputFrame = 0.0
 
     private init() {}
 
@@ -57,6 +91,8 @@ final class MainThreadMonitor {
         observer = nil
         recent.removeAll()
         presents.removeAll()
+        lastLatency = nil
+        latestInputFrame = 0
         turnStart = nil
     }
 
@@ -71,7 +107,7 @@ final class MainThreadMonitor {
             let b = Busy(start: s, end: now)
             turnStart = activity == .exit ? now : nil
             recent.append(b)
-            recording?.append(b)
+            recording?.busy.append(b)
             prune(now)
         }
     }
@@ -103,39 +139,36 @@ final class MainThreadMonitor {
 
     // MARK: Frames and latency (fed by the canvas)
 
-    /// The canvas received input at `time` (an event timestamp on the CACurrentMediaTime clock).
-    func noteInput(at time: Double) {
-        guard observer != nil, pendingInput == nil else { return }
-        pendingInput = time
-    }
-
-    /// The canvas committed a frame.
-    func notePresent() {
-        guard observer != nil else { return }
-        let now = CACurrentMediaTime()
-        presents.append(now)
-        recordedPresents?.append(now)
-        if let t = pendingInput {
-            lastLatency = now - t
-            latencies?.append(now - t)
-            pendingInput = nil
+    /// The sample travels with its frame. Unrelated redraws contribute to FPS only.
+    func notePresent(at time: Double, input: Double?, viewportChangedAt: Double) {
+        guard observer != nil, time.isFinite else { return }
+        guard time > 0 else {
+            if let start = recording?.start, max(input ?? 0, viewportChangedAt) >= start {
+                recording?.droppedInputs.append(input)
+            }
+            return
         }
+        if let last = presents.last, last > time {
+            presents.insert(time, at: presents.firstIndex { $0 > time } ?? presents.endIndex)
+        } else { presents.append(time) }
+        if let start = recording?.start, time >= start {
+            recording?.frames.append(.init(time: time, input: input, viewportChangedAt: viewportChangedAt))
+        }
+        guard let input, input > 0, input <= time, time >= latestInputFrame else { return }
+        latestInputFrame = time
+        lastLatency = time - input
     }
 
     // MARK: Recording (probe)
 
-    func startRecording() {
-        recording = []
-        latencies = []
-        recordedPresents = []
-    }
+    func startRecording() { recording = Recording(start: CACurrentMediaTime()) }
 
-    /// Ends a recording and returns its busy periods and latencies.
-    func stopRecording() -> (busy: [Busy], latencies: [Double]) {
-        defer { recording = nil; latencies = nil; lastRecordedPresents = recordedPresents ?? []; recordedPresents = nil }
-        var r = recording ?? []
-        if let s = turnStart { r.append(Busy(start: s, end: CACurrentMediaTime())) }
-        return (r, latencies ?? [])
+    func stopRecording() -> Recording {
+        var result = recording ?? Recording(start: CACurrentMediaTime())
+        recording = nil
+        if let s = turnStart { result.busy.append(Busy(start: s, end: CACurrentMediaTime())) }
+        result.frames.sort { $0.time < $1.time }
+        return result
     }
 }
 

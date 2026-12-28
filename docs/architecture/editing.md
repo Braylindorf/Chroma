@@ -620,6 +620,16 @@ commit support, it also sends mask strokes, Spot Healing and destinations of at 
 an RGBA16F mask stays synchronous. The remaining diameter checks use ≥ 200 px for masks or selections,
 ≥ 120 px for Smudge, Blur, Sharpen, Spot Healing or Clone Stamp and > 200 px for ordinary tips.
 
+The freehand curve waits for the next distinct point to shape its last segment. After 18 ms
+without a new point, the ordinary RGB Brush can show that segment as if released. One task
+tracks the pause per burst. A copy of the path, touched coverage and raster goes through the
+same brush and layer stack, on the stroke's usual queue. This draft exists only for canvas
+invalidation. The next paint update also redraws the previous draft region, and cancelling or
+finishing clears any remaining draft. History, sampling and the next real dab see only the
+ordered stroke. Airbrush, masks, constrained lines, tips over 256 px and segments exceeding
+the distance, spacing or pixel work limits skip the draft. Each published paint batch carries
+the timestamp of its latest productive input, and the draft carries the held drag's timestamp.
+
 RGB, mask and native-ink strokes share `BrushRasterWorker`. The RGB brush reserves parallel tile edits for
 the finish drain to protect frame delivery. A synchronous drain of a bounded exact stroke accumulates
 dirty regions and publishes the changed tiles with the terminal update. Exact pixel dabs that fit
@@ -695,7 +705,9 @@ the error on the main actor, including when a worker prepared the edit.
 | Magic Eraser | `MagicEraser.erase` matches the clicked color in the active layer or merged image. It removes alpha or darkens the mask by opacity and selection coverage. Contiguous uses `ConnectedPaintRegion`, shared with Paint Bucket. |
 
 Both eraser variants require unlocked transparency to erase pixels. Bounds, visibility, pixel locks, selections
-and mask revisions use `PaintDestination` for these paint tools.
+and mask revisions use `PaintDestination` for these paint tools. During a stroke the tool checks
+the layer at its original index path, including the visibility of each parent. If the path no longer
+leads to the original layer ID, the tool looks up the layer by ID in the current document.
 
 ### 32-bit RGB paint and sampling
 

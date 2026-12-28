@@ -198,6 +198,17 @@ final class CanvasOverlayView: NSView {
         else { pointerMark.hide() }
     }
 
+    /// For a brush with a single footprint the only other item is an optional path prepended by
+    /// the canvas. Keep it in place and change just the pressure-sensitive outline.
+    func setBrushOutline(_ outline: OverlayItem) {
+        if case .brushOutline? = content.items.last {
+            content.items[content.items.count - 1] = outline
+        } else {
+            content.items.append(outline)
+        }
+        updateItemMarks()
+    }
+
     /// Places tool outline items (document space) on mark layers.
     private func updateItemMarks() {
         var i = 0
@@ -624,6 +635,8 @@ final class MarkLayer {
     enum Shape: Equatable { case circle(CGFloat), ellipse(CGFloat, CGAffineTransform), square(CGFloat, CGAffineTransform), crosshair }
     private let halo = CAShapeLayer(), line = CAShapeLayer()
     private var shape: Shape?
+    /// Both layers share this rounded position. Nil while hidden.
+    private var shownAt: CGPoint?
 
     init(in parent: CALayer?) {
         for l in [halo, line] {
@@ -645,6 +658,9 @@ final class MarkLayer {
     var path: CGPath? { line.isHidden ? nil : line.path }
 
     func show(_ s: Shape, at center: CGPoint) {
+        // Whole points keep the 1-pt line crisp. Repeated samples need no Core Animation reads or writes.
+        let p = CGPoint(x: center.x.rounded(), y: center.y.rounded())
+        guard s != shape || p != shownAt else { return }
         if s != shape {
             shape = s
             let path: CGPath
@@ -664,14 +680,14 @@ final class MarkLayer {
             }
             halo.path = path; line.path = path
         }
-        // Whole points keep the 1-pt line crisp, as the drawn version did.
-        let p = CGPoint(x: center.x.rounded(), y: center.y.rounded())
-        if halo.position != p { halo.position = p; line.position = p }
-        if halo.isHidden { halo.isHidden = false; line.isHidden = false }
+        if shownAt != p { halo.position = p; line.position = p }
+        if shownAt == nil { halo.isHidden = false; line.isHidden = false }
+        shownAt = p
     }
 
     func hide() {
-        guard !halo.isHidden else { return }
+        guard shownAt != nil else { return }
+        shownAt = nil
         halo.isHidden = true; line.isHidden = true
     }
 }

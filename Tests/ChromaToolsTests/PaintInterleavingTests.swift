@@ -31,6 +31,31 @@ import Testing
         case hide, hideGroup, lockPixels, lockAlpha, move, delete, convert, changeFormat, resize, selectLayer, selectMask
     }
 
+    @Test func paintDestinationFollowsTheLayerWhenItsPathChanges() throws {
+        let target = Layer.pixels("Paint")
+        let group = Layer.group("Group", children: [target])
+        let root = Layer.group("Root", children: [group])
+        var document = Document(size: IntSize(width: 64, height: 64), layers: [root])
+        document.setActiveLayer(target.id)
+        let ctx = MockToolContext(document)
+        let destination = try #require(PaintDestination(ctx))
+        func valid() -> Bool { destination.isCurrent(ctx, revision: destination.initialRevision) }
+        #expect(valid())
+        ctx.document.updateLayer(group.id) { $0.isVisible = false }
+        #expect(!valid())
+        ctx.document.updateLayer(group.id) { $0.isVisible = true }
+        // A different layer now occupies the original path. Only the original ID can accept paint.
+        let other = Layer.group("Other", children: [Layer.group("Nested", children: [Layer.pixels("Empty")])])
+        ctx.document.layers.insert(other, at: 0)
+        #expect(valid())
+        ctx.document.updateLayer(root.id) { $0.isVisible = false }
+        #expect(!valid())
+        ctx.document.layers = [target]
+        #expect(valid())
+        ctx.document.layers = []
+        #expect(!valid())
+    }
+
     @Test(arguments: Edit.allCases)
     func queuedBrushBatchesRejectChangedDestination(_ edit: Edit) throws {
         let size = IntSize(width: 180, height: 130)

@@ -185,6 +185,7 @@ func drawCanvas(_ frame: CanvasFrame, viewport: Viewport, viewSize: CGSize, draw
     #expect(layer.colorspace == document.colorSpace)
     renderer.setColorSpace(ColorProfile.adobeRGB.cgColorSpace)
     #expect(layer.colorspace == ColorProfile.adobeRGB.cgColorSpace)
+    #expect(layer.maximumDrawableCount == 2)
     #expect(view.isPaused)
     #expect(!view.enableSetNeedsDisplay)
 }

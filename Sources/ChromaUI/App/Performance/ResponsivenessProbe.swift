@@ -51,6 +51,13 @@ final class ResponsivenessProbe {
         report(key, String(format: "n=%d median=%.3fms p90=%.3fms p99=%.3fms max=%.3fms mean=%.3fms", s.count, q(0.5), q(0.9), q(0.99), q(1), mean))
     }
 
+    private func reportInputs(_ key: String, _ inputs: [Double], in recording: MainThreadMonitor.Recording) {
+        let samples = recording.samples(for: inputs)
+        report(key + "_latency", ms: samples.latencies)
+        report(key + "_dropped", "\(samples.dropped)")
+        report(key + "_missing", "\(samples.missing)")
+    }
+
     private func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
 
     /// CPU time the main thread has used (seconds). Unlike run-loop busy time it doesn't count blocking
@@ -108,6 +115,7 @@ final class ResponsivenessProbe {
         window.setFrame(NSRect(x: 40, y: 40, width: 1440, height: 900), display: true)
         await wait(4)   // first composite, thumbnails, panel layout
         monitor.retain()
+        canvas.measuresPresentations = true
         session.selectTool(.brush)
         // CHROMA_PROBE_BRUSH=<px> sets the stroke scenario's brush diameter (default 80; dab cost scales with area).
         let brushDiameter = Double(ProcessInfo.processInfo.environment["CHROMA_PROBE_BRUSH"] ?? "") ?? 80
@@ -125,6 +133,8 @@ final class ResponsivenessProbe {
             if on("idle") { await idle(session, seconds: 30, key: "idle_no_selection") }
             if on("hover") { await hover(canvas, window) }
             if on("stroke") { await stroke(session, canvas, window) }
+            if only.contains("edges") { await strokeEdges(session, canvas, window) }
+            if only.contains("hold") { await heldDrag(canvas, window) }
             if on("commits") { await commits(session) }
             if on("select") { await selects(session) }
             if on("slider") { await slider(session) }
@@ -136,6 +146,7 @@ final class ResponsivenessProbe {
             if only.contains("colors") { await colors() }
         }
         report("done", "1")
+        canvas.measuresPresentations = false
         monitor.release()
         finish()
     }
@@ -205,12 +216,15 @@ final class ResponsivenessProbe {
         }
     }
 
-    private func mouse(_ type: NSEvent.EventType, _ viewPoint: CGPoint, canvas: NSView, window: NSWindow, pressure: Float = 1) {
+    @discardableResult
+    private func mouse(_ type: NSEvent.EventType, _ viewPoint: CGPoint, canvas: NSView, window: NSWindow,
+                       pressure: Float = 1) -> Double? {
         let p = canvas.convert(viewPoint, to: nil)
         guard let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                                         pressure: pressure) else { return }
+                                         pressure: pressure) else { return nil }
         if type == .mouseMoved { canvas.mouseMoved(with: e) } else { window.sendEvent(e) }
+        return e.timestamp
     }
 
     // MARK: Scenarios
@@ -262,7 +276,7 @@ final class ResponsivenessProbe {
         }
         let history0 = session.history.entries.count
         monitor.startRecording()
-        mouse(.leftMouseDown, path(0), canvas: canvas, window: window)
+        let press = mouse(.leftMouseDown, path(0), canvas: canvas, window: window)
         await wait(0.2)
         let e0 = EnergySample.now()
         let stamps = await pump(count: n, hz: 120) { i in self.mouse(.leftMouseDragged, path(i), canvas: canvas, window: window) }
@@ -270,7 +284,10 @@ final class ResponsivenessProbe {
         let strokeEnergy = e0.flatMap { a in EnergySample.now().map { EnergyReading(from: a, to: $0) } }
         // Let the stroke's last frames drain so the mouse-up window holds the commit, not rendering backlog.
         await wait(1.5)
-        let upStamps = await pump(count: 1, hz: 120) { _ in self.mouse(.leftMouseUp, path(n - 1), canvas: canvas, window: window) }
+        var release: Double?
+        let upStamps = await pump(count: 1, hz: 120) { _ in
+            release = self.mouse(.leftMouseUp, path(n - 1), canvas: canvas, window: window)
+        }
         let upHandler = lastHandlers.first ?? 0
         let e1 = EnergySample.now()
         let cpuUp = Self.mainThreadCPU()
@@ -288,7 +305,15 @@ final class ResponsivenessProbe {
             report("stroke_commit_ms", String(format: "%.3f", rec.busy.busy(from: up, to: up + 1.5) * 1000))
         }
         report("stroke_commit_cpu_ms", String(format: "%.3f", (commitCPU + upHandler) * 1000))
-        report("stroke_latency", ms: rec.latencies)
+        if let press, let release {
+            reportInputs("stroke_first_dab", [press], in: rec)
+            report("stroke_latency", ms: rec.latencies(from: press.nextUp, to: release))
+            reportInputs("stroke_release", [release], in: rec)
+        } else {
+            report("error", "Failed to create a stroke event")
+        }
+        report("stroke_presents", "\(rec.frames.count)")
+        report("stroke_dropped", "\(rec.dropped)")
 
         // Steady state: later strokes (the first one above is also the document's first edit, which flips
         // the edited dot and the Undo title). Short strokes, each commit measured like the one above.
@@ -441,19 +466,97 @@ final class ResponsivenessProbe {
         }
     }
 
+    /// Isolate the press, then alternate a stationary lift with one that paints
+    /// beyond the last drag. Each stroke has its own position on the poster.
+    private func strokeEdges(_ session: EditorSession, _ canvas: CanvasNSView, _ window: NSWindow) async {
+        let b = canvas.bounds
+        let rows = 12
+        var presses: [Double] = [], stationary: [Double] = [], moving: [Double] = []
+        var commits = 0
+        // Time the handoff to the canvas separately so a missing display callback
+        // cannot be mistaken for slow rasterization or an unproductive release.
+        var published: [Double: Double] = [:]
+        let invalidate = session.onInvalidate
+        session.onInvalidate = { [weak session] rect in
+            if let t = session?.canvasPaintTimestamp, published[t] == nil {
+                published[t] = CACurrentMediaTime() - t
+            }
+            invalidate?(rect)
+        }
+        defer { if session.canvasHost === canvas { session.onInvalidate = invalidate } }
+        monitor.startRecording()
+        for i in 0..<(2 * rows) {
+            guard window.isKeyWindow else { break }
+            let before = session.history.current.id
+            let still = i.isMultiple(of: 2)
+            let offset = CGFloat(i / 2) - CGFloat(rows - 1) * 0.5
+            let y = b.midY + offset * b.height / 20
+            let x = b.midX + (still ? -0.18 : 0.18) * b.width
+            let press = mouse(.leftMouseDown, CGPoint(x: x, y: y), canvas: canvas, window: window)
+            await wait(0.12)
+            let drag = mouse(.leftMouseDragged, CGPoint(x: x + 12, y: y), canvas: canvas, window: window)
+            await wait(still ? 0.05 : 1.0 / 120)
+            let end = CGPoint(x: x + (still ? 12 : 24), y: y)
+            let release = mouse(.leftMouseUp, end, canvas: canvas, window: window)
+            await wait(0.18)
+            guard window.isKeyWindow, let press, drag != nil, let release else { break }
+            presses.append(press)
+            if still { stationary.append(release) } else { moving.append(release) }
+            if session.history.current.id != before { commits += 1 }
+        }
+        let recording = monitor.stopRecording()
+        report("edges_committed", "\(commits)")
+        guard commits == 2 * rows else {
+            report("error", "Incomplete stroke edges scenario")
+            return
+        }
+        for (name, times) in [("edges_first_dab", presses), ("edges_stationary_release", stationary),
+                              ("edges_moving_release", moving)] {
+            report(name + "_to_canvas", ms: times.compactMap { published[$0] })
+            reportInputs(name, times, in: recording)
+        }
+    }
+
+    /// Give the lookahead curve a single new point, then keep the pen down and stationary.
+    private func heldDrag(_ canvas: CanvasNSView, _ window: NSWindow) async {
+        let start = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        let end = CGPoint(x: start.x + 64 * canvas.session.viewport.zoom, y: start.y)
+        mouse(.leftMouseDown, start, canvas: canvas, window: window)
+        await wait(0.2)
+        monitor.startRecording()
+        mouse(.leftMouseDragged, end, canvas: canvas, window: window)
+        await wait(0.35)
+        let rec = monitor.stopRecording()
+        mouse(.leftMouseUp, end, canvas: canvas, window: window)
+        await wait(0.5)
+        report("hold_latency", ms: rec.latencies())
+        report("hold_presents", "\(rec.frames.count)")
+        report("hold_dropped", "\(rec.dropped)")
+    }
+
+    static func scrollEvent(_ dy: Int32) -> NSEvent? {
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                  wheel1: dy, wheel2: dy / 2, wheel3: 0) else { return nil }
+        // These synthetic events go directly to the canvas. The event system never stamps them.
+        event.timestamp = DispatchTime.now().uptimeNanoseconds
+        return NSEvent(cgEvent: event)
+    }
+
     private func pan(_ canvas: CanvasNSView, _ window: NSWindow) async {
         let n = 300
         let e0 = EnergySample.now()
         monitor.startRecording()
         let stamps = await pump(count: n, hz: 120) { i in
             let dy: Int32 = (i / 60) % 2 == 0 ? 6 : -6
-            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dy / 2, wheel3: 0),
-                  let e = NSEvent(cgEvent: cg) else { return }
+            guard let e = Self.scrollEvent(dy) else { return }
             canvas.scrollWheel(with: e)
         }
         await wait(0.5)
         let rec = monitor.stopRecording()
         reportEnergy("pan", since: e0)
+        report("pan_latency", ms: rec.latencies())
+        report("pan_presents", "\(rec.frames.count)")
+        report("pan_dropped", "\(rec.dropped)")
         reportEvents("pan", stamps, rec.busy, interval: 1 / 120, tail: 0.5)
     }
 
@@ -493,8 +596,7 @@ final class ResponsivenessProbe {
             case .zoomOut: session.zoomOut()
             case .fit: session.fitOnScreen()
             case .pan(let dy):
-                guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dy / 2, wheel3: 0),
-                      let e = NSEvent(cgEvent: cg) else { return }
+                guard let e = Self.scrollEvent(dy) else { return }
                 canvas.scrollWheel(with: e)
             }
         }
@@ -504,7 +606,7 @@ final class ResponsivenessProbe {
         let zoomCPU = Self.mainThreadCPU() - cpu0
         reportEnergy("zoom", since: e0)
         report("zoom_main_cpu_ms", String(format: "%.1f", zoomCPU * 1000))
-        let presents = monitor.lastRecordedPresents
+        let presents = rec.frames
         guard stamps.count == events.count else { report("zoom", "n/a"); return }
         var stepHandlers: [Double] = [], stepWindows: [Double] = [], firstFrame: [Double] = [], lastFrame: [Double] = []
         var panHandlers: [Double] = [], panWindows: [Double] = []
@@ -515,9 +617,9 @@ final class ResponsivenessProbe {
                 panHandlers.append(handlers[safe: i] ?? 0); panWindows.append(busy)
             } else {
                 stepHandlers.append(handlers[safe: i] ?? 0); stepWindows.append(busy)
-                let mine = presents.filter { $0 > stamps[i] && $0 <= end }
-                if let f = mine.first { firstFrame.append(f - stamps[i]) }
-                if let l = mine.last { lastFrame.append(l - stamps[i]) }
+                let mine = presents.filter { $0.viewportChangedAt >= stamps[i] && $0.time <= end }
+                if let f = mine.first { firstFrame.append(f.time - stamps[i]) }
+                if let l = mine.last { lastFrame.append(l.time - stamps[i]) }
             }
         }
         report("zoom_steps", "\(stepWindows.count)")

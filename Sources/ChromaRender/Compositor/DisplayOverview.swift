@@ -20,6 +20,18 @@ final class DisplayOverview: @unchecked Sendable {
         let mode: ColorMode
         let format: PixelFormat
         let layers: [[DisplayLayerState]]
+
+        /// A changed raster or mask rules out a hit before building a second render
+        /// plan for a brush dab. The full state comparison still decides every hit.
+        func mayMatch(_ document: Document) -> Bool {
+            guard mode == document.colorMode, format == document.pixelFormat,
+                  layers.count == document.layers.count else { return false }
+            guard let id = document.activeLayerID,
+                  let i = document.layers.lastIndex(where: { $0.id == id }) else { return true }
+            guard let root = layers[i].first, root.signature.id == id else { return false }
+            let layer = document.layers[i]
+            return root.tiles == layer.raster?.surface.storageRevision && root.mask == layer.mask?.revision
+        }
     }
     private struct Snapshot {
         let state: State
@@ -34,12 +46,10 @@ final class DisplayOverview: @unchecked Sendable {
     }
 
     private func cachedStack(for document: Document) -> DisplayPreviewSource? {
-        let state = State(mode: document.colorMode, format: document.pixelFormat,
-                          layers: DisplayLayerState.stack(RenderLayer.plan(document), light: document.globalLight))
-        return snapshot.withLock { item in
-            guard let item, item.source.target.rect == document.bounds, item.state == state else { return nil }
-            return item.source
-        }
+        guard let item = snapshot.withLock({ $0 }), item.source.target.rect == document.bounds,
+              item.state.mayMatch(document) else { return nil }
+        let layers = DisplayLayerState.stack(RenderLayer.plan(document), light: document.globalLight)
+        return item.state.layers == layers ? item.source : nil
     }
 
     func image(_ document: Document, compositor: Compositor) throws -> DisplayPreviewSource {

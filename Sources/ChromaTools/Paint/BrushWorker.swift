@@ -10,12 +10,14 @@ final class BrushWorker: Sendable {
 
     struct Batch: Sendable {
         var dirty: IntRect
+        var timestamp: Double = 0
         var tiles: [TileCoord: Tile] = [:]
         var removed: Set<TileCoord> = []
         var mask: LayerMask?
 
         mutating func merge(_ newer: Self) {
             dirty = dirty.union(newer.dirty)
+            timestamp = newer.timestamp
             for coord in newer.removed { tiles[coord] = nil }
             removed.formUnion(newer.removed)
             removed.subtract(newer.tiles.keys)
@@ -78,7 +80,8 @@ final class BrushWorker: Sendable {
         }
     }
 
-    private struct Update: Sendable {
+    struct Update: Sendable {
+        var tail: (deadline: ContinuousClock.Instant, pixels: BrushStroke.Tail)?
         var batch: Batch?
         var finishedAt: BrushSample?
         var failure: String?
@@ -89,6 +92,7 @@ final class BrushWorker: Sendable {
     private let state: Mutex<State>
     private let draining = Atomic<Bool>(false)
     private let worker = BrushRasterWorker<Update> { pending, next in
+        pending.tail = next.tail
         if let batch = next.batch {
             if pending.batch == nil { pending.batch = batch } else { pending.batch?.merge(batch) }
         }
@@ -106,8 +110,21 @@ final class BrushWorker: Sendable {
         state = Mutex(State(stroke: stroke, layer: layer))
     }
 
-    func submit(_ input: BrushStroke.Input, notify: @escaping @MainActor @Sendable () -> Void) {
-        worker.submit({ [self] in render(input) }, notify: notify)
+    func submit(_ input: BrushStroke.Input, timestamp: Double, notify: @escaping @MainActor @Sendable () -> Void) {
+        worker.submit({ [self] in
+            var update = render(input)
+            update?.batch?.timestamp = timestamp
+            return update
+        }, notify: notify)
+    }
+
+    func previewTail(to sample: BrushSample, deadline: ContinuousClock.Instant,
+                     notify: @escaping @MainActor @Sendable () -> Void) {
+        worker.submit({ [self] in
+            guard !draining.load(ordering: .relaxed),
+                  let tail = state.withLock({ $0.stroke.previewTail(to: sample, in: $0.layer) }) else { return nil }
+            return Update(tail: (deadline, tail))
+        }, notify: notify)
     }
 
     private func render(_ input: BrushStroke.Input) -> Update? {
@@ -131,10 +148,7 @@ final class BrushWorker: Sendable {
     /// Used by the synchronous commit boundary. Only queue work can rasterize.
     func drain() { worker.drain() }
 
-    func takeUpdates() -> (batch: Batch?, finishedAt: BrushSample?, failure: String?, exactDidChange: Bool?) {
-        let update = worker.take()
-        return (update?.batch, update?.finishedAt, update?.failure, update?.exactDidChange)
-    }
+    func takeUpdates() -> Update { worker.take() ?? Update() }
 
     /// A Mixer Brush reads its reservoirs after the terminal update. Other strokes keep the ordinary mailbox.
     func mixerResidue() -> MixerBrushInk.Residue? { state.withLock { $0.stroke.mixerResidue } }

@@ -13,6 +13,9 @@ their buffering behavior are covered in [Files](files.md).
    or leaves CMYK or Float32 presentation. The renderer configures the drawable's color-space tag.
    See [RGB and Grayscale presentation](#rgb-and-grayscale-presentation).
 2. [`CanvasRenderer.schedulePreparation`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) coalesces setters from the same input event.
+   After a 100 ms pause, paint at a settled viewport can send its snapshot to a free worker
+   during the input handler. The view supplies selection changes first. Continuous strokes keep
+   coalescing, with one pending snapshot and accumulated damage during preparation or submission.
    The main actor owns view and layer geometry, visibility, viewport, selection, frame scheduling and
    in-flight presentation state. It captures the inputs for a slice of work on its serial preparation
    queue. [`CanvasTarget.covering`](../../Sources/ChromaRender/Canvas/CanvasTarget.swift) maps the visible view back into document pixels and
@@ -25,17 +28,23 @@ their buffering behavior are covered in [Files](files.md).
    retries once with full damage. A coarse preview during that retry can still need refinement.
    A second failure waits for new input even if an intermediate frame succeeded. See
    [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
+   [`DisplayOverview`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) can reject a stale preview
+   from the active top-level layer’s raster and mask revisions before constructing a render plan. A cache hit still
+   requires the complete layer state, including nested content and blend settings.
 4. [`CanvasRenderer.draw(in:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pairs the captured view size with its drawable size,
    viewport and prepared frame. Panning can reproject available pixels while new coverage is prepared.
-   The main actor schedules the draw on the same serial queue as preparation, ordering reads of the
-   current frame ahead of writes for the next revision.
+   The first viewport change after a pause can reproject immediately. Continued changes follow
+   the display link. The main actor schedules the draw on the same serial queue as preparation,
+   ordering reads of the current frame ahead of writes for the next revision.
 5. [`CanvasPresentation.submit`](../../Sources/ChromaRender/Canvas/CanvasPresentation.swift) acquires the drawable directly from the CAMetalLayer,
    checks visibility and checks that its dimensions still match the captured geometry. A stale resize
    drawable is dropped. [`encodeCanvasFrame`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) maps the document into the drawable.
    The transparency checkerboard follows the document origin and axes. Its squares stay eight points
    wide and tall on screen at every zoom and pixel aspect ratio.
-   The worker encodes any eligible ants overlay, presents and commits. Completion frees the presentation
-   slot. A drawable’s presented handler is the evidence that a sampled frame reached the display.
+   The layer has two drawables to limit the queue of older frames. By default, while the worker waits
+   for a drawable, new edits accumulate damage on the main actor. After submission, the next preparation
+   takes the newest snapshot, including those edits. GPU completion frees the presentation slot.
+   A positive drawable presentation time is evidence that a sampled frame reached the display.
 
 A new window starts drawing after its first occlusion notification, so its first frame reaches the screen
 after the window does. Until then (`CanvasRenderer.onNextPresent`), [`CanvasNSView`](../../Sources/ChromaUI/Canvas/CanvasNSView.swift)
@@ -120,6 +129,11 @@ A dirty rectangle is a hint from an editor. An undo can reinstate an
 old tile, a mask can move, and a layer property can change without writing any pixels. The following
 state lets two compositors use the same immutable uploads while updating their own frames.
 
+[`RenderTextureLRU`](../../Sources/ChromaRender/Compositor/RenderTextureLRU.swift) keeps keys linked in
+order of use. Reads and replacements move a key to the newest end. After submission, trimming
+visits only the entries it evicts, even when a single dab changes a few tiles in a large pyramid.
+The cache charges each binding's byte cost and ignores inserts larger than the budget.
+
 | State | What determines reuse |
 | --- | --- |
 | [`CompositeDamage`](../../Sources/ChromaRender/Compositor/Compositor+Damage.swift) | Each compositor tracks per-layer surface revisions, coordinate-to-version maps and enabled mask revisions. Added, edited and removed tiles damage their placed bounds. [`ViewportComposite.update`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift) also compares canvas, render plan, transform, style extent and target. |
@@ -167,6 +181,12 @@ target follows its normal display format.
 handling consistent in downsampling and presentation. [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift)
 discards incremental state after a failed frame. A pending provisional region still needs refinement
 even if the next edit supplies an empty dirty hint.
+
+At reduced zoom, progressive refinement builds smaller backdrop checkpoints than a settled
+viewport uses. On a cache miss, the settled compositor can assemble a larger checkpoint with
+one GPU blit pass if the smaller pieces cover it exactly and every lower layer still matches.
+Otherwise it composites the lower layers as usual. The assembled texture uses the existing
+checkpoint budget and follows the same invalidation rules.
 
 RGBA16U uses a shader-read `rgba16Unorm` texture over the tile allocation, with an upload in
 the same format if the linear binding fails. `CompositePlane.tileFormat` identifies raw tiles and
@@ -822,9 +842,21 @@ CHROMA_METAL_BACKEND=legacy swift test --filter CanvasPresentationTests
 ## Display pacing and power
 
 [`CanvasRenderer.presentationTick`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pauses the display link while waiting for preparation
-or completion and when no frame, viewport settling or overlay work remains. The completion path can
-present a ready small edit immediately. `setWindowVisible` suspends hidden or detached canvases.
+or completion and when no frame, viewport settling or overlay work remains. On a settled viewport the
+completion path can present small edits and ready brush batches immediately. Large brush batches keep
+the normal compositing and refinement rules. `setWindowVisible` suspends hidden or detached canvases.
 `updateAnimationState` gives ants their own cadence and observes reduced motion.
+
+The opt-in `CHROMA_PAINT_OVERLAP=1` experiment changes when a backlogged stroke takes its next
+snapshot. After two consecutive submissions leave paint queued, the renderer compares the age
+of the newest input with the time it took to prepare the previous paint frame. If the edit is
+fresher than that, preparation starts immediately. Otherwise a small update on a settled,
+full-detail canvas can request one drawable on a separate serial queue. The next edit or
+the drawable's arrival starts preparation, whichever happens first. The main actor owns the request
+through preparation and any previous GPU completion. Only the submission worker waits for its result.
+Changes to visibility, display encoding, size or viewport discard the request. A failed acquisition
+uses the ordinary redraw retry. First paint after idle, selections, transforms and reduced quality
+keep the default scheduling. The experiment uses the same damage, compositor and two synchronized buffers.
 
 [`CanvasRenderer.updatePowerPolicy`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) selects reduced quality under Low Power Mode or
 serious/critical thermal pressure. The policy affects viewport refinement and ants cadence. The
@@ -836,6 +868,7 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | --- | --- |
 | [ProfilePresentationTests.swift](../../Tests/ChromaRenderTests/ProfilePresentationTests.swift) | Renders the canvas shader offscreen and compares managed output or CoreGraphics-tagged samples to the Double evaluator on ramps and patches, accounting for half-float rounding. Run it on both display backends when changing the plan, alpha binding or profile gate. |
 | [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
+| [CanvasPaintSchedulingTests.swift](../../Tests/ChromaRenderTests/CanvasPaintSchedulingTests.swift) | Holds a drawable request open while edits arrive and checks the presented input sequence, stopped input, retry and window hiding. |
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
 | [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift), [AdjustmentInputTableTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTableTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping, knockouts, effects, artboards, Fill and masks. The table reads the compositor's side off its pictures and holds `CPUComposite` to it too. `histogramReaderTellsInputsApart` catches a cached histogram for a changed input. |
 | [EffectBlendingTests.swift](../../Tests/ChromaRenderTests/EffectBlendingTests.swift) | An effect taking on its layer's blend mode or Fill, in every mode and depth, at soft edges, under masks and in groups. A document from an earlier version changing its look, `CPUComposite` differing from Metal, and an edit leaving old pixels behind |

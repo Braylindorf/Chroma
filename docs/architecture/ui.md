@@ -127,6 +127,11 @@ pointer; the rule is to keep event-rate state out of *unrelated* view bodies. Fo
 every event, use an AppKit view or layer fed outside observation, as the status-bar readout, the canvas
 overlay (`session.onOverlayInvalidate`) and the grid do.
 
+For a tool with a single brush outline, `CanvasNSView.updateBrushOutline` updates just the
+pointer and pressure marks. A change of tool, a sampling crosshair or another overlay item
+requires the full refresh. Gestures apply their viewport synchronously. The queued observation
+callback skips a viewport already applied to the renderer, overlay, text editor and rulers.
+
 **Canvas view aids.** View ▸ Extras (⌘H) gates the grid, guides, smart guides, slice and sampler marks,
 artboard outlines, selection edges, passive path geometry, and hovered bounds for one window. The individual
 show settings keep their values. Turning a show setting on also enables Extras in that window. Rulers, the
@@ -149,6 +154,11 @@ tokens to stay visually identical.
 Wrap new main-thread work in the `PerfSignpost` categories (`input`, `commit`, `panels`, `overlay`) and check
 it with View ▸ Show Performance HUD. `CommitObservationTests` and `ResponsivenessTests` assert which models a
 commit writes.
+
+The HUD and responsiveness probe install a drawable presentation callback only while measuring.
+Paint timestamps travel with the published pixels through preparation. Pan timestamps follow the
+viewport used for the draw. The HUD counts displayed frames, including refinement frames, and
+updates latency only when the frame carries an input. See [the probe](../testing-and-diagnostics.md#responsiveness-probe-scriptsprobesh-passes-keyvalue-arguments-through).
 
 ## Menus, commands and dialogs
 

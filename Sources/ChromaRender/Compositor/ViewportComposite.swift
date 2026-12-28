@@ -211,7 +211,8 @@ final class ViewportComposite {
         let progressive = !transformFrame && refinement != nil && (!sameTarget || previous?.pending.isEmpty == false)
         // Refinement bounds cold pyramid work in source pixels. Established viewports keep
         // the ordinary checkpoint size so a bulk adjustment can batch its rebuild.
-        let side = progressive ? max(32, 512 / grid.factor) : 512
+        let refinementSide = max(32, 512 / grid.factor)
+        let side = progressive ? refinementSide : 512
         var pending: [IntRect] = []
         var updates: [IntRect]
         if progressive {
@@ -310,10 +311,16 @@ final class ViewportComposite {
                                                                           forDisplay: command.usesMetal4)
                             plane = CompositePlane(texture: texture, origin: chunk.origin,
                                                    residency: context.registerDisplayResource(texture))
-                            try encode(lower, into: plane, region: chunk, command: command, context: context,
-                                       grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
-                                       capture: compositor.benchmarkCapture, reusing: &compositePass,
-                                       background: background)
+                            let assembled = try sameTarget && !transformFrame && chunkSide > refinementSide
+                                && assembleCheckpoint(key, dependencies: dependencies, canvas: canvas,
+                                                      side: refinementSide, into: plane, command: command)
+                            if !assembled {
+                                compositor.benchmarkCapture?.checkpointRebuilds += 1
+                                try encode(lower, into: plane, region: chunk, command: command, context: context,
+                                           grid: grid, pyramid: pyramid, transformRenderer: compositor.transformRenderer,
+                                           capture: compositor.benchmarkCapture, reusing: &compositePass,
+                                           background: background)
+                            }
                         }
                         checkpoints.store(Checkpoint(dependencies: dependencies, localDependencies: local, plane: plane),
                                           for: key, bytes: plane.texture.allocatedSize)
@@ -389,6 +396,34 @@ final class ViewportComposite {
                       overview: overview ?? (sameCanvas ? previous?.overview : nil), pending: pending,
                       viewport: refinement?.viewport, didRefine: drawsRefinement)
         return (texture, pending.isEmpty)
+    }
+
+    /// A settled, zoomed-out canvas uses larger checkpoints than progressive refinement.
+    /// Reuse the exact lower stack under a new dab only when every piece is still current.
+    private func assembleCheckpoint(_ key: CheckpointKey, dependencies: [DisplayLayerState], canvas: IntRect,
+                                    side: Int, into plane: CompositePlane, command: FrameCommand) throws -> Bool {
+        var pieces: [CompositePlane] = []
+        var complete = true
+        Self.forEachChunk(in: key.chunk, canvas: canvas, side: side) { rect, slice in
+            guard complete else { return }
+            let part = CheckpointKey(canvas: key.canvas, format: key.format, chunk: rect,
+                                     grid: key.grid, layerCount: key.layerCount)
+            guard rect == slice, let cached = checkpoints.value(for: part), cached.dependencies == dependencies else {
+                complete = false
+                return
+            }
+            pieces.append(cached.plane)
+        }
+        guard complete else { return false }
+        guard let blit = command.makeBlitCommandEncoder() else { throw RenderError.commandFailure(nil) }
+        for piece in pieces {
+            let offset = piece.origin - plane.origin
+            blit.copy(from: piece.texture, origin: .init(),
+                      size: MTLSize(width: piece.texture.width, height: piece.texture.height, depth: 1),
+                      to: plane.texture, origin: MTLOrigin(x: offset.x, y: offset.y, z: 0))
+        }
+        blit.endEncoding()
+        return true
     }
 
     private static func encodeOverview(from texture: any MTLTexture, target: CanvasTarget, dirty: IntRect,

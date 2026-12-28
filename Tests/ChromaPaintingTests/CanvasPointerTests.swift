@@ -1,8 +1,10 @@
 import AppKit
 import ChromaCore
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
+import Observation
 import Testing
 
 @MainActor
@@ -86,6 +88,54 @@ import Testing
             let raster = try #require(session.document.activeLayer?.raster)
             #expect(raster.pixel(atDocument: IntPoint(x: 32, y: 32)).w > 0)
         }
+    }
+
+    @Test func brushSamplesUpdateOnlyThePointerAndPressureMarks() throws {
+        try withBrush { canvas, _, session in
+            session.addGuide(.horizontal, at: 48)
+            session.options.paint.brush.diameter = 32
+            session.options.paint.brush.tiltControlsRoundness = true
+            canvas.refreshOverlay()
+            let revision = session.overlayRevision
+            let point = CGPoint(x: 18, y: 23)
+            canvas.pointerHovered(at: point)
+            let brush = session.activeTool
+            brush.mouseMoved(ToolEvent(location: point), session)
+            #expect(canvas.overlay.brushOutlinePaths.count == 2)
+            // A stationary pen still changes both the pose and the inner outline.
+            let pen = ToolEvent(location: point, pressure: 0.5, tilt: CGPoint(x: 0.5, y: 0), isTablet: true)
+            brush.mouseMoved(pen, session)
+            let paths = canvas.overlay.brushOutlinePaths.map(\.boundingBoxOfPath)
+            #expect(paths.map(\.width) == [32, 16])
+            #expect(paths.allSatisfy { $0.height < $0.width })
+            #expect(canvas.overlay.content.guides == session.document.guides)
+            #expect(session.overlayRevision == revision)
+
+            session.showGuides = false
+            #expect(canvas.overlay.content.guides.isEmpty)
+            #expect(canvas.overlay.brushOutlinePaths.map(\.boundingBoxOfPath) == paths)
+        }
+    }
+
+    @Test func identicalViewportSkipsOverlayWorkAndExternalChangesStillApply() async {
+        let session = EditorSession(document: Document(size: IntSize(width: 64, height: 64)),
+                                    name: "Viewport", app: AppModel())
+        let canvas = CanvasNSView(session: session)
+        let first = Viewport(zoom: 2, center: CGPoint(x: 32, y: 32))
+        canvas.setViewport(first, animated: false)
+        #expect(canvas.overlay.content.transform == first.transform(viewSize: canvas.bounds.size))
+        // The queued observer must pick up a newer change even after synchronous navigation.
+        var next = first
+        next.rotation = .pi / 4
+        session.viewport = next
+        #expect(await eventually { canvas.renderer.viewport == next })
+        #expect(canvas.overlay.content.transform == next.transform(viewSize: canvas.bounds.size))
+        withObservationTracking {
+            canvas.setViewport(next, animated: false)
+        } onChange: {
+            Issue.record("An unchanged viewport read overlay preferences again")
+        }
+        session.showExtras.toggle()
     }
 
     @Test func toolStateCannotRedrawAnOutlineWhenPointerIsOutside() {

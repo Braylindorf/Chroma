@@ -239,17 +239,36 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_BUNDLE_JOBS=<N>` | Caps `swift build --jobs` inside `scripts/bundle.sh` (default `2` when `scripts/ci-test.sh` overlaps `app` with a test shard). |
 | `CHROMA_BUNDLE_SCRATCH_PATH=<dir>` | Passes `--scratch-path <dir>` to `swift build` inside `scripts/bundle.sh` (CI sets `.build-release` so release packaging keeps its own incremental build state separate from `.build`). |
 | `CHROMA_CANVAS_REDUCED_QUALITY` | `1` forces the reduced-quality preview policy on; any other value forces it off; unset follows thermal state and Low Power Mode. |
+| `CHROMA_PAINT_OVERLAP=1` | Opt in to [overlapping drawable acquisition with queued paint](architecture/rendering.md#display-pacing-and-power). Unset by default. Compare with `scripts/probe.sh /tmp/chroma-paint overlap CHROMA_PAINT_OVERLAP=1 CHROMA_PROBE_ONLY=stroke,edges,pan` and the same command with a different label and the flag set to `0`. |
 | `CHROMA_SELFTEST=<dir>` | Debug builds: runs the shell walkthrough and logs `PASS`/`FAIL` to `<dir>/selftest.log`. |
 
 ### Responsiveness probe (`scripts/probe.sh` passes `KEY=VALUE` arguments through)
 
+The stroke and pan scenarios measure from each batch's latest productive input to the first
+matching positive drawable display time. `stroke_latency` covers dragging. The first dab and
+release have separate readings. Curve smoothing can leave the newest finalized vertex one
+event behind the drag that produced it. A redraw without input counts toward displayed frames
+only. `stroke_dropped` and `pan_dropped` count tagged drawables with zero presentation time.
+Earlier probe versions measured command submission, so their latency readings are not comparable.
+
+The opt-in `hold` scenario sends one drag and records the 350 ms before release, including any
+provisional segment. For endpoint timing use `CHROMA_PROBE_ONLY=edges`. Check for
+`edges_committed=24`. Each press stands alone for 120 ms. Twelve strokes lift at the last
+drag position after 50 ms, alternating with twelve that move 12 more points on release after
+one 120 Hz input interval. `edges_first_dab`, `edges_stationary_release` and `edges_moving_release`
+each report `_to_canvas` from the event to its first paint invalidation, `_latency` from
+the event to its first matching display, `_dropped` for events with only zero-time callbacks
+and `_missing` for events without matching callbacks. An event can share
+a batch with later input or leave the displayed pixels unchanged. Neither a later drag nor
+a history commit supplies a missing display time.
+
 | Variable | Effect |
 | --- | --- |
 | `CHROMA_PROBE=<dir>`, `CHROMA_PROBE_LABEL` | Set by the script: output directory and label (default `run`). |
-| `CHROMA_PROBE_ONLY=a,b` | Scenarios to run: `idle` `hover` `stroke` `commits` `select` `slider` `pan` `zoom` `ants` `hud`; `snap` and `colors` run only when named. |
+| `CHROMA_PROBE_ONLY=a,b` | Selects `idle`, `hover`, `stroke`, `commits`, `select`, `slider`, `pan`, `zoom`, `ants` or `hud`. The `hold`, `edges`, `snap` and `colors` scenarios run only when named. |
 | `CHROMA_PROBE_COLORS=a,b` | Catalog profile IDs for `colors` (default `rgb.1998,rgb.prophoto,gray.gain-20`): one document each with a saturated color painted beside a shape filled with it, holding the Rectangle and Gradient tools while it reports `colors_snap_<id>_<tool>=<window number>` for `screencapture -l`. Compare the chips, wells, picker and gradient preview with the painted canvas in light and dark (`CHROMA_APPEARANCE`). |
 | `CHROMA_PROBE_REPEAT=N` | Repeats the scenario set (default 1). |
-| `CHROMA_PROBE_BRUSH=<px>` | Brush diameter for `stroke` (default 80). |
+| `CHROMA_PROBE_BRUSH=<px>` | Brush diameter for `stroke`, `hold` and `edges` (default 80). |
 | `CHROMA_PROBE_DELAY`, `CHROMA_PROBE_EARLY_DELAY` | Seconds to wait before the scenarios, or before the document is created (time to attach a profiler). |
 | `CHROMA_PROBE_RUNLOOP`, `CHROMA_PROBE_BISECT`, `CHROMA_PROBE_SNAP_LAYERS` | *Presence.* Idle run-loop dump, panel bisection, populated Layers snapshot. `CHROMA_PROBE_SNAP_WAIT` is the snapshot hold in seconds (default 8, also each `colors` hold). |
 

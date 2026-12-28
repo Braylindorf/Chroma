@@ -16,6 +16,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         get { currentDocument }
         set {
             replaceDocument(newValue)
+            pendingPaint = nil
             requestRedraw()
         }
     }
@@ -35,6 +36,8 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var viewport = Viewport() {
         didSet {
             guard viewport != oldValue else { return }
+            resetPaintBuffers()
+            viewportInput = nil
             lastViewportChange = CACurrentMediaTime()
             updateTarget(drawableSize: view?.drawableSize)
             requestRedraw()
@@ -44,6 +47,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var selection: Selection? {
         didSet {
             guard oldValue?.revision != selection?.revision else { return }
+            resetPaintBuffers()
             invalidatePreparation()
             if selection?.isEmpty != false {
                 ants?.hide()
@@ -62,6 +66,14 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     /// Called after each frame is committed (for FPS meters / tests).
     public var onFrameRendered: (() -> Void)?
 
+    /// Display time (zero if dropped), productive input and viewport change, on the uptime clock.
+    /// Only installed while the HUD or responsiveness probe is measuring this canvas.
+    package var onPresentationResult: (@MainActor @Sendable (Double, Double?, Double) -> Void)?
+    private var viewportInput: Double?
+    private var pendingPaint: Double?
+    private var preparedPaint: Double?
+    private var lastPaintInput = -Double.infinity
+
     /// Called once the drawable containing this sample reaches the display.
     public var onTransformPresented: ((TransformPreview) -> Void)?
     /// Called once, when the next drawable this renderer submits reaches the display. A dropped
@@ -73,6 +85,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     public var transformPreview: TransformPreview? {
         didSet {
             guard oldValue?.revision != transformPreview?.revision else { return }
+            resetPaintBuffers()
             invalidatePreparation()
             requestRedraw()
         }
@@ -82,6 +95,13 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     private let worker: CanvasPreparation
     private let workQueue = DispatchQueue(label: "Chroma canvas preparation", qos: .userInteractive)
     private let presentation = CanvasPresentation()
+    // Opt-in until frame pacing and power have been checked on more displays.
+    var overlapsPaint = ProcessInfo.processInfo.environment["CHROMA_PAINT_OVERLAP"] == "1"
+    private lazy var acquisitionQueue = DispatchQueue(label: "Chroma paint drawable", qos: .userInteractive)
+    private var paintWasQueued = false
+    private var lastPaintPreparation: CFTimeInterval = 0
+    private var waitingBuffer: CanvasPaintBuffer?
+    private var paintBuffer: CanvasPaintBuffer?
     private var memoryPressure: DispatchSourceMemoryPressure?
     private var prepared = PreparedCanvas()
     private var frame: CanvasFrame? { prepared.frame }
@@ -94,7 +114,8 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     private var needsPreparation = false
     private var preparationScheduled = false
     private var needsPresentation = false
-    private var preparing = false
+    private(set) var preparing = false
+    private var submitting = false
     private var presenting = false
     private var ants: CanvasAntsOverlay?
     var antsLayer: CALayer? { ants?.layer }
@@ -136,6 +157,8 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         view.isPaused = true
         view.delegate = self
         if let layer = view.layer as? CAMetalLayer {
+            // Keep one back buffer. A third queued image can put the pen another refresh behind.
+            layer.maximumDrawableCount = 2
             layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
             layer.wantsExtendedDynamicRangeContent = false
             ants = CanvasAntsOverlay(device: compositor.context.device, parent: layer)
@@ -190,6 +213,11 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         } else {
             presentationLink?.invalidate()
             presentationLink = nil
+            resetPaintBuffers()
+            viewportInput = nil
+            preparedPaint = nil
+            pendingPaint = nil
+            lastPaintInput = -Double.infinity
             ants?.hide()
             antsFrame = nil
             antsGeometry = nil
@@ -200,8 +228,23 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
 
     /// Supplies the document snapshot and damage from the same edit in one update.
     public func updateDocument(_ document: Document, dirty: IntRect?) {
+        updateDocument(document, dirty: dirty, paintTimestamp: nil)
+    }
+
+    package func updateDocument(_ document: Document, dirty: IntRect?, paintTimestamp: Double?) {
         replaceDocument(document)
+        pendingPaint = paintTimestamp
         invalidate(dirty)
+    }
+
+    package func updateViewport(_ next: Viewport, timestamp: Double?) {
+        guard next != viewport else { return }
+        let wasIdle = CACurrentMediaTime() - lastViewportChange >= Self.settleDelay
+        viewport = next
+        viewportInput = timestamp
+        // Reproject the first pan or zoom step from the existing texture. Continued motion
+        // stays display-paced, including any refinement needed for the new zoom level.
+        if wasIdle, !preparing, !hasPendingDirty, frame != nil, let view { draw(in: view) }
     }
 
     private func replaceDocument(_ document: Document?) {
@@ -214,9 +257,11 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         if previous?.bounds != document?.bounds { updateTarget(drawableSize: view?.drawableSize) }
         if rangeChanged || Self.changesDisplayEncoding(from: previous, to: document) {
             // A queued frame belongs to the previous display encoding.
+            resetPaintBuffers()
             preparationVisible.withLock { $0.generation &+= 1 }
             prepared = PreparedCanvas()
             frameReady = false
+            preparedPaint = nil
             antsFrame = nil
             liveEdit = nil
         }
@@ -251,10 +296,12 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             hasPendingDirty = true
         }
         invalidatePreparation()
-        if smallEdit(pendingDirty), presentedViewport == viewport, !frameReady, !settlingViewport {
+        let startsAfterPause = pendingPaint.map { $0 > 0 && $0 - lastPaintInput >= Self.settleDelay } ?? false
+        if let pendingPaint { lastPaintInput = pendingPaint }
+        if pendingPaint != nil || smallEdit(pendingDirty), presentedViewport == viewport, !frameReady, !settlingViewport {
             // The preparation callback can draw this revision as soon as its pixels are ready.
             // Leave the display link asleep while the worker is catching up with dabs.
-            schedulePreparation()
+            schedulePreparation(startPaintNow: startsAfterPause)
         } else {
             requestRedraw()
         }
@@ -262,6 +309,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
 
     /// The document color space used to tag the drawable.
     public func setColorSpace(_ space: CGColorSpace) {
+        resetPaintBuffers()
         (view?.layer as? CAMetalLayer)?.colorspace = space
         ants?.setColorSpace(space)
         requestRedraw()
@@ -311,14 +359,55 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         prepared.resetRetry()
     }
 
-    private func schedulePreparation() {
-        guard visible, needsPreparation, !preparing, !frameReady, !preparationScheduled else { return }
+    private func resetPaintBuffers() {
+        paintWasQueued = false
+        lastPaintPreparation = 0
+        waitingBuffer = nil
+        paintBuffer = nil
+    }
+
+    private func schedulePreparation(startPaintNow: Bool = false, afterPaint: Bool = false) {
+        guard visible, needsPreparation, !submitting, !preparing, !frameReady, !preparationScheduled else { return }
+        if let buffer = waitingBuffer {
+            // Either a newer edit or the drawable arrived first. Snapshot once, with
+            // all damage accumulated since the last frame, including a possible lift.
+            waitingBuffer = nil
+            if let view, view.bounds.width > 1, view.bounds.height > 1 {
+                // Keep this on the main actor through preparation and any outstanding
+                // GPU completion so a resize or a pan can discard it immediately.
+                paintBuffer = buffer
+                prepareFrame(pixelFormat: view.colorPixelFormat)
+            }
+            return
+        }
+        // A fresh edit still needs time to render. Use the previous preparation as
+        // the minimum age for coalescing, without a timer or a fixed refresh rate.
+        if afterPaint, paintWasQueued, let input = pendingPaint, input > 0, smallEdit(pendingDirty),
+           CACurrentMediaTime() - input >= lastPaintPreparation,
+           !settlingViewport, !reducedQuality, frame?.isFinal == true, presentedViewport == viewport,
+           selection == nil, transformPreview == nil, let view, view.bounds.width > 1, view.bounds.height > 1,
+           let layer = view.layer as? CAMetalLayer {
+            // Only overlap after two consecutive paint submissions left another edit
+            // queued. Never reserve a drawable speculatively between strokes.
+            waitingBuffer = CanvasPaintBuffer(queue: acquisitionQueue, surface: CanvasDrawableSurface(layer: layer)) {
+                [weak self] buffer in
+                guard let self, self.waitingBuffer === buffer else { return }
+                self.schedulePreparation()
+            }
+            return
+        }
+        // Start the first paint after a pause while the main actor finishes the
+        // pointer event or commit. Continuous strokes keep coalescing as usual.
+        if startPaintNow, let view, view.bounds.width > 1, view.bounds.height > 1 {
+            prepareFrame(pixelFormat: view.colorPixelFormat)
+            return
+        }
         preparationScheduled = true
         // Coalesce document, selection and dirty-rect setters from the same input event.
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.preparationScheduled = false
-            guard self.visible, self.needsPreparation, !self.preparing, !self.frameReady,
+            guard self.visible, self.needsPreparation, !self.submitting, !self.preparing, !self.frameReady,
                   let view = self.view, view.bounds.width > 1, view.bounds.height > 1 else { return }
             self.prepareFrame(pixelFormat: view.colorPixelFormat)
         }
@@ -343,6 +432,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         let reduced = override.map { $0 == "1" }
             ?? (info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical)
         guard reduced != reducedQuality else { return }
+        resetPaintBuffers()
         reducedQuality = reduced
         updateTarget(drawableSize: view?.drawableSize)
         updateAnimationState()
@@ -430,6 +520,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
     }
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        resetPaintBuffers()
         // The worker acquires drawables from the layer directly and never calls `MTKView.draw()`, which is
         // what normally resizes the layer. Without this, every frame after a resize is rejected for its size.
         if size.width > 0, size.height > 0,
@@ -450,19 +541,21 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             }
         }
         if next != target {
+            resetPaintBuffers()
             target = next
             invalidatePreparation()
         }
     }
 
     public func draw(in view: MTKView) {
-        guard visible, !presenting else { return }
+        guard visible, !presenting, !submitting else { return }
         if needsPreparation && !frameReady {
             schedulePreparation()
         }
         let canReuse = !preparing && !needsPreparation || presentedViewport != viewport
         guard frameReady || (needsPresentation && frame != nil && canReuse) else { return }
         if let sample = frame?.transform, transformPreview?.source.id != sample.source.id {
+            resetPaintBuffers()
             frameReady = false
             needsPreparation = true
             schedulePreparation()
@@ -480,13 +573,16 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         antsFrame = antsGeometry == nil ? nil : frame
         updateAnimationState()
         let ants = prepareAnts(viewSize: viewSize, viewport: viewport)
-        let draw = CanvasDraw(surface: CanvasDrawableSurface(layer: layer), frame: frame, viewport: viewport,
+        let draw = CanvasDraw(surface: CanvasDrawableSurface(layer: layer), paintBuffer: paintBuffer,
+                              frame: frame, viewport: viewport,
                               viewSize: viewSize, drawableSize: size, pasteboard: pasteboardColor.premultiplied,
                               displaysGrid: showsPixelGrid, ants: ants, transformStyle: transformStyle,
                               exposureGain: exposureGain)
         let lastViewport = presentedViewport
+        submitting = true
         presenting = true
         presentedViewport = viewport
+        paintBuffer = nil
         frameReady = false
         liveEdit = nil
         needsPresentation = false
@@ -495,16 +591,27 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         let visibility = preparationVisible.withLock { $0 }
         let firstPresent = onNextPresent
         onNextPresent = nil
+        let measured = onPresentationResult
+        let viewportChangedAt = lastViewportChange
+        let paint = preparedPaint
+        let gesture = viewportInput
+        preparedPaint = nil
+        viewportInput = nil
         let sample = draw.frame?.transform
-        var onPresented: (@Sendable () -> Void)?
-        if sample != nil || firstPresent != nil {
-            onPresented = { [weak self] in
+        let onPresented: (@Sendable (Double) -> Void)?
+        if sample != nil || firstPresent != nil || measured != nil {
+            onPresented = { [weak self] time in
                 Task { @MainActor in
-                    firstPresent?()
-                    if let sample { self?.transformDidPresent(sample) }
+                    if time > 0 {
+                        firstPresent?()
+                        if let sample { self?.transformDidPresent(sample) }
+                    }
+                    if let measured, let self, self.preparationVisible.withLock({ $0 == visibility }) {
+                        measured(time, paint ?? gesture, viewportChangedAt)
+                    }
                 }
             }
-        }
+        } else { onPresented = nil }
         workQueue.async { [weak self, presentation] in
             let submitted = presentation.submit(draw, context: context,
                 isVisible: { self?.preparationVisible.withLock({ $0 == visibility }) == true },
@@ -524,20 +631,27 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
             }
             Task { @MainActor in
                 guard let self else { return }
+                self.submitting = false
                 if submitted {
                     self.onFrameRendered?()
+                    let queued = self.overlapsPaint && paint != nil && self.pendingPaint != nil
+                    self.schedulePreparation(afterPaint: queued)
+                    self.paintWasQueued = queued
                 } else {
+                    self.resetPaintBuffers()
                     if let ants { self.finishAnts(ants, didRender: false) }
                     if self.onNextPresent == nil { self.onNextPresent = firstPresent }
                     self.presenting = false
                     self.presentedViewport = lastViewport
-                    if self.preparationVisible.withLock({ $0 == visibility }) { self.frameReady = true }
+                    if self.preparationVisible.withLock({ $0 == visibility }) {
+                        self.frameReady = true
+                        self.preparedPaint = paint
+                        if self.viewport == draw.viewport, self.viewportInput == nil { self.viewportInput = gesture }
+                    }
                     self.requestRedraw()
                 }
             }
         }
-        // Preparation queues behind the draw, keeping GPU reads before writes to the next revision.
-        schedulePreparation()
     }
 
     private func transformDidPresent(_ sample: TransformPreview) {
@@ -563,7 +677,12 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
         let document = document
         let visibility = preparationVisible.withLock { $0 }
         let dirty = hasPendingDirty ? pendingDirty ?? document?.bounds : nil
-        let isSmallEdit = smallEdit(dirty)
+        // Large brushes also bypass the display tick. This only changes scheduling, never
+        // the damage threshold used for coarse-level updates in CanvasPreparation.
+        let paint = pendingPaint
+        let paintStart = paint != nil && overlapsPaint ? CACurrentMediaTime() : nil
+        pendingPaint = nil
+        let isLiveEdit = paint != nil || smallEdit(dirty)
         let selection = selection
         let transform = transformPreview
         let target = target
@@ -604,6 +723,7 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
                     return
                 }
                 guard self.prepared.accept(result, pending: self.needsPreparation) else {
+                    self.resetPaintBuffers()
                     // Composite checkpoints may be gone. Rebuild the entire target on the next attempt.
                     self.hasPendingDirty = true
                     self.pendingDirty = nil
@@ -613,10 +733,12 @@ public final class CanvasRenderer: NSObject, MTKViewDelegate {
                     return
                 }
                 self.frameReady = true
+                self.preparedPaint = paint
+                if let paintStart { self.lastPaintPreparation = CACurrentMediaTime() - paintStart }
                 if self.frame?.isFinal == false { self.needsPreparation = true }
                 // A prepared dab can outlive the previous GPU submission. Keep it eligible
                 // for an immediate draw when that submission's completion clears the slot.
-                self.liveEdit = isSmallEdit && self.frame != nil ? (viewport, target) : nil
+                self.liveEdit = isLiveEdit && self.frame != nil ? (viewport, target) : nil
                 self.presentLiveEdit()
                 if self.frameReady { self.requestRedraw() }
             }

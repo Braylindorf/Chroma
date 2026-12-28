@@ -122,6 +122,7 @@ final class ViewportFrameCapture {
     var submitted: ContinuousClock.Instant?
     var commands: [FrameCommand] = []
     var scratchTextureBytes = 0
+    var checkpointRebuilds = 0
 
     init(profilesResidency: Bool) { self.profilesResidency = profilesResidency }
 

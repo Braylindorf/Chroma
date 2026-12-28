@@ -18,6 +18,89 @@ import Testing
 /// layer's drawable size has to follow the view's. Run on both backends (`CHROMA_METAL_BACKEND=legacy`).
 @MainActor
 @Suite(.serialized) struct CanvasPresentationTests {
+    @Test func probeScrollUsesTheDisplayClock() throws {
+        let before = CACurrentMediaTime()
+        let event = try #require(ResponsivenessProbe.scrollEvent(6))
+        #expect(event.timestamp >= before && event.timestamp <= CACurrentMediaTime())
+    }
+
+    @Test func probeCountsOnlyTheFirstDisplayOfEachInput() throws {
+        let monitor = MainThreadMonitor.shared
+        monitor.retain()
+        defer { monitor.release() }
+        monitor.startRecording()
+        let press = CACurrentMediaTime(), drag = press + 0.020, up = press + 0.040
+        monitor.notePresent(at: 0, input: press, viewportChangedAt: 0)
+        monitor.notePresent(at: press + 0.016, input: press, viewportChangedAt: 0)
+        // A duplicate or later draft of the same sample can arrive out of order.
+        monitor.notePresent(at: press + 0.009, input: press, viewportChangedAt: 0)
+        monitor.notePresent(at: drag + 0.012, input: drag, viewportChangedAt: 0)
+        monitor.notePresent(at: 0, input: up, viewportChangedAt: 0)
+        monitor.notePresent(at: up + 0.012, input: nil, viewportChangedAt: 0)
+        let recording = monitor.stopRecording()
+        let first = recording.latencies(to: drag)
+        try #require(first.count == 1)
+        #expect(abs(first[0] - 0.009) < 0.000001)
+        #expect(recording.latencies(from: drag, to: up).count == 1)
+        #expect(recording.latencies(from: up).isEmpty)
+        #expect(recording.dropped == 2)
+        let endpoints = recording.samples(for: [press, up, up + 0.030])
+        #expect(endpoints.latencies == first)
+        #expect(endpoints.dropped == 1)
+        #expect(endpoints.missing == 1)
+    }
+
+    @Test func submissionDoesNotCountAsDisplay() {
+        let canvas = CanvasNSView(session: EditorSession(document: Document(size: IntSize(width: 64, height: 64)),
+                                                         name: "Timing", app: AppModel()))
+        let monitor = MainThreadMonitor.shared
+        monitor.retain()
+        defer { monitor.release() }
+        canvas.measuresPresentations = true
+        defer { canvas.measuresPresentations = false }
+        monitor.startRecording()
+        canvas.renderer.onFrameRendered?()
+        let samples = monitor.stopRecording()
+        #expect(samples.frames.isEmpty)
+        #expect(samples.latencies().isEmpty)
+    }
+
+    @Test func onlyDisplayedInputInTheRecordingCountsTowardLatency() throws {
+        let canvas = CanvasNSView(session: EditorSession(document: Document(size: IntSize(width: 64, height: 64)),
+                                                         name: "Timing", app: AppModel()))
+        let monitor = MainThreadMonitor.shared
+        monitor.retain()
+        defer { monitor.release() }
+        #expect(canvas.renderer.onPresentationResult == nil)
+        canvas.measuresPresentations = true
+        let display = try #require(canvas.renderer.onPresentationResult)
+        monitor.startRecording()
+        let t = CACurrentMediaTime()
+        display(0, t, 0)                    // discarded
+        display(t - 1, t - 2, 0)          // delayed callback from an earlier recording
+        display(t + 0.030, nil, t)         // refinement
+        display(t + 0.025, t + 0.005, t)
+        display(t + 0.010, nil, t - 1)     // unrelated redraw, delivered out of order
+        let samples = monitor.stopRecording()
+        #expect(samples.dropped == 1)
+        #expect(samples.frames.map(\.time) == [t + 0.010, t + 0.025, t + 0.030])
+        let latencies = samples.latencies()
+        try #require(latencies.count == 1)
+        #expect(abs(latencies[0] - 0.020) < 0.000001)
+        monitor.startRecording()
+        display(t + 0.04, t - 1, t - 1)
+        #expect(monitor.stopRecording().latencies().isEmpty)
+        // A late callback from a canvas that no longer owns this tab cannot affect a new recording.
+        let replacement = CanvasNSView(session: canvas.session)
+        monitor.startRecording()
+        let next = CACurrentMediaTime()
+        display(next + 0.01, next, next)
+        #expect(canvas.session.canvasHost === replacement)
+        #expect(monitor.stopRecording().frames.isEmpty)
+        canvas.measuresPresentations = false
+        #expect(canvas.renderer.onPresentationResult == nil)
+    }
+
     /// Runs the main run loop (display link) and lets main-actor tasks (preparation, completions) in between.
     private func pump(_ seconds: Double) async {
         let end = Date().addingTimeInterval(seconds)
@@ -355,6 +438,42 @@ import Testing
         renderer.document = try gray.assigningGrayProfile(dotGain)
         #expect(layer.colorspace?.name == CGColorSpace.extendedLinearDisplayP3)
         #expect(layer.colorspace?.model == .rgb)
+    }
+
+    @Test func idlePaintReachesTheWorkerBeforeTheInputHandlerReturns() async throws {
+        _ = NSApplication.shared
+        let view = MTKView(frame: NSRect(x: 0, y: 0, width: 128, height: 128))
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 128, height: 128),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let renderer = CanvasRenderer(view: view)
+        let doc = Document(size: IntSize(width: 128, height: 128), background: .white)
+        renderer.viewport = .fit(doc.size, in: view.bounds.size)
+        renderer.document = doc
+        var frames = 0
+        renderer.onFrameRendered = { frames += 1 }
+        renderer.setWindowVisible(true)
+        defer { renderer.setWindowVisible(false) }
+        await pump(until: { frames > 0 }, timeout: 30)
+        try #require(frames > 0)
+        let before = frames
+        let dab = IntRect(x: 10, y: 10, width: 16, height: 16)
+        let down = CACurrentMediaTime()
+        renderer.updateDocument(doc, dirty: dab, paintTimestamp: down)
+        #expect(renderer.preparing)
+        // A burst while preparation is running still shares one follow-up frame.
+        renderer.updateDocument(doc, dirty: dab, paintTimestamp: down + 0.004)
+        renderer.updateDocument(doc, dirty: dab, paintTimestamp: down + 0.008)
+        await pump(until: { frames >= before + 2 }, timeout: 3)
+        await pump(0.05)
+        #expect(frames == before + 2)
+        // Even a free worker keeps the usual event coalescing during a stroke.
+        renderer.updateDocument(doc, dirty: dab, paintTimestamp: down + 0.016)
+        #expect(!renderer.preparing)
+        await pump(until: { frames > before + 2 }, timeout: 3)
+        #expect(frames == before + 3)
     }
 
     @Test func canvasPresentsAfterDrawableResizeAndPan() async throws {

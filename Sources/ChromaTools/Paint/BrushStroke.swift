@@ -18,6 +18,8 @@ final class BrushStroke {
     private let loadsMixerBrush: Bool
     private var hasVariableInk: Bool
     private var coverage: [TileCoord: CoverageTile] = [:]
+    /// Read only by a short-lived tail draft. Clone each tile on first use.
+    private var previewBase: [TileCoord: CoverageTile]?
     private var toneTiles: [TileCoord: ToneTile] = [:]
     private let exactCoverage: Exact16StrokeCoverage?
     private var failedToKeepCoverage = false
@@ -111,6 +113,29 @@ final class BrushStroke {
 
     func accept(_ input: Input) {
         path.accept(input, shape: tip.shape, into: &dabs)
+    }
+
+    struct Tail: Sendable {
+        let raster: RasterContent
+        let dirty: IntRect
+    }
+
+    /// Finish a copy of the pending curve. CoverageTile is a reference type, so lend the
+    /// draft its own wrappers for just the affected tiles, sharing their arrays until written.
+    func previewTail(to sample: BrushSample, in layer: Layer) -> Tail? {
+        guard case .fixed(.paint) = ink, !destination.isMask, exactCoverage == nil, originalRaster != nil,
+              !settings.airbrush, settings.diameter <= 256, path.canPreviewTail(to: sample) else { return nil }
+        let draft = BrushStroke(destination: destination, settings: settings, start: endpoint, shape: tip.shape, ink: ink)
+        draft.dabs.removeAll(keepingCapacity: true)
+        draft.path = path
+        draft.accept(.finish(sample, usePreviousPressure: false))
+        // Cap speculative pixel work, including any new tip kernels, at four tiles' worth.
+        let side = Int(max(1, settings.diameter).rounded(.up)) + 3
+        guard !draft.dabs.isEmpty, draft.dabs.count * side * side <= 4 * Tile.size * Tile.size else { return nil }
+        draft.previewBase = coverage
+        var copy = layer
+        guard let dirty = draft.apply(to: &copy), let raster = copy.raster else { return nil }
+        return Tail(raster: raster, dirty: dirty)
     }
 
     var mixerResidue: MixerBrushInk.Residue? {
@@ -540,7 +565,7 @@ final class BrushStroke {
 
     private func legacyCoverageTile(at coord: TileCoord) -> CoverageTile {
         if let tile = coverage[coord] { return tile }
-        let tile = CoverageTile(variable: hasVariableInk)
+        let tile = previewBase?[coord].map(CoverageTile.init(copying:)) ?? CoverageTile(variable: hasVariableInk)
         coverage[coord] = tile
         return tile
     }
@@ -554,10 +579,16 @@ func withOptionalBuffer<T, R>(_ array: [T]?, _ body: (UnsafeBufferPointer<T>) ->
 
 /// The stroke lends each coverage tile to at most one parallel edit per dab.
 final class CoverageTile: @unchecked Sendable {
-    var values = [Float](repeating: 0, count: Tile.size * Tile.size)
+    var values: [Float]
     var mixed: [SIMD4<Float>]
 
+    init(copying source: CoverageTile) {
+        values = source.values
+        mixed = source.mixed
+    }
+
     init(variable: Bool) {
+        values = [Float](repeating: 0, count: Tile.size * Tile.size)
         mixed = variable ? [SIMD4<Float>](repeating: .zero, count: Tile.size * Tile.size) : []
     }
 }
