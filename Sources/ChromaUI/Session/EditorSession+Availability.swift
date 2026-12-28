@@ -143,8 +143,10 @@ public extension EditorSession {
             if plan.bakesRuns, !sib.layers[plan.range.lowerBound].isVisible {
                 return "Show the clipping base to merge these layers."
             }
-            if let base = doc.baseLosingItsBackdrop(ifMerging: plan.range, besides: id) {
-                return "Merging could change the picture. To merge anyway, turn on Blend Clipped Layers as Group in Blending Options for “\(base.name)”."
+            let bases = doc.basesLosingTheirBackdrop(ifMerging: plan.range, besides: id)
+            if let name = bases.first.flatMap({ doc.layer($0) })?.name {
+                let others = bases.count == 1 ? "" : bases.count == 2 ? " and 1 other layer being merged" : " and \(bases.count - 1) other layers being merged"
+                return "Merging could change the picture. To merge anyway, turn on Blend Clipped Layers as Group in Blending Options for “\(name)”\(others)."
             }
             return mergeCompositeReason
         }

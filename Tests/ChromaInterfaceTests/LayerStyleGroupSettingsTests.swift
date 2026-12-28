@@ -337,4 +337,135 @@ import Testing
         s.mergeDown(clip)
         #expect(s.document.layer(clip) == nil && s.history.current.name == "Merge Down")
     }
+    /// Doing what the reason says, layer by layer, allows the merge, however many bases need it and wherever they are.
+    @Test(arguments: 1...3, [false, true]) func mergeDownCountsEveryBaseThatNeedsTheBox(_ count: Int, _ nested: Bool) throws {
+        let rect = IntRect(x: 0, y: 0, width: 8, height: 8)
+        func layer(_ name: String, clipped: Bool = false) -> Layer {
+            var layer = Self.fill(name, .white, rect, .rgba8)
+            layer.isClippingMask = clipped
+            return layer
+        }
+        // Two layers clipped to one base count once. A base with the setting on doesn't count, nor does a hidden one.
+        func run(_ name: String) -> [Layer] {
+            var base = layer(name)
+            (base.blendMode, base.blendsClippedLayersAsGroup) = (.multiply, false)
+            return [base, layer("Clip", clipped: true), layer("Clip", clipped: true)]
+        }
+        let names = Array(["A", "B", "C"].prefix(count))
+        var grouped = run("Grouped"), hidden = run("Hidden")
+        (grouped[0].blendsClippedLayersAsGroup, hidden[0].isVisible) = (true, false)
+        var children = grouped + hidden
+        for name in names { children += nested ? [.group("Inner \(name)", children: [.group("Innermost", children: run(name))])] : run(name) }
+        let group = Layer.group("Group", children: children), s = session(Document(size: rect.size, layers: [layer("Ground"), layer("Target"), group]))
+
+        var left = Set(names)
+        while !left.isEmpty {
+            let reason = try #require(s.availability.mergeDown(for: group.id)), tail = "in Blending Options for "
+            let ending = left.count == 1 ? "”." : left.count == 2 ? "” and 1 other layer being merged." : "” and 2 other layers being merged."
+            let name = try #require(left.first { reason.hasSuffix("turn on \(Self.names[0]) \(tail)“\($0)\(ending)") }, "\(left): \(reason)")
+            s.mergeDown(group.id)
+            #expect(s.document.layer(group.id) != nil && s.statusMessage == reason)
+            let editor = open(s, try #require(s.document.allLayers.first { $0.name == name }).id)
+            editor.blending.blendsClippedLayersAsGroup = true
+            editor.commit()
+            left.remove(name)
+        }
+        #expect(s.availability.mergeDown(for: group.id) == nil)
+        s.mergeDown(group.id)
+        #expect(s.document.layer(group.id) == nil && s.history.current.name == "Merge Down")
+    }
+
+    // MARK: A conversion that finishes while the dialog is open
+
+    /// A masked layer that CMYK can hold.
+    private func convertible() -> (session: EditorSession, id: LayerID) {
+        let (document, id, _) = Self.small {
+            ($0.style, $0.blendMode, $0.fillOpacity, $0.mask) = (nil, .normal, 1, LayerMask(size: IntSize(width: 8, height: 8)))
+        }
+        return (session(document), id)
+    }
+
+    @Test(arguments: [LayerStylePage.blending, .effect(.dropShadow)]) func theOpenDialogFollowsAConversion(_ page: LayerStylePage) async throws {
+        let (s, id) = convertible(), profile = try CMYKProfile.generic(), gate = DispatchSemaphore(value: 0)
+        s.runDocumentConversion("Convert Mode") { input in
+            gate.wait()
+            return try input.convertedInks(profile: profile, format: .cmyk8)
+        }
+        s.openLayerStyle(id, page: page)
+        let panel = HostedPanel(DialogHost(request: .layerStyle(id)).environment(s).environment(s.app), size: CGSize(width: 760, height: 660))
+        defer { gate.signal(); panel.close() }
+        let boxes = Self.names + ["Layer Mask Hides Effects"], effects = LayerEffectKind.allCases.filter { $0 != .patternOverlay }.map(\.displayName)
+        /// Every element with one of the names: a row of the list and its box share one.
+        func elements(_ names: [String]) -> [HostedPanel.Element] { panel.elements.filter { names.contains($0.label) && ($0.isChecked != nil || ["On", "Off"].contains($0.value)) } }
+        try #require(panel.wait { elements(effects).count == effects.count })
+        #expect(elements(effects).allSatisfy(\.isEnabled) && s.isConvertingMode)
+        if page == .blending { #expect(elements(boxes).count == boxes.count && elements(boxes).allSatisfy(\.isEnabled)) }
+
+        gate.signal()
+        try await waitForDocumentConversion(s)
+        try #require(panel.wait { elements(boxes).count == boxes.count })
+        #expect(s.document.colorMode == .cmyk && s.activeDialog == .layerStyle(id))
+        let reason = try #require(s.availability.layerStyleDialog)
+        #expect(panel.wait { (elements(boxes) + elements(effects)).allSatisfy { !$0.isEnabled } })
+        for box in elements(boxes) { #expect(box.help.contains(reason), "\(box.label): \(box.help)") }
+        #expect(panel.shows(reason))
+        #expect(panel.press("OK") && panel.wait { s.activeDialog == nil })
+        #expect(s.history.entries.map(\.name) == ["Open", "Convert Mode"] && !s.isPreviewing)
+    }
+
+    /// The dialog's values that the document refuses record nothing. Opacity is still recorded.
+    @Test func okRecordsOnlyWhatTheConvertedDocumentTakes() async throws {
+        for opacity in [nil, 40.0] {
+            let (s, id) = convertible()
+            s.convertMode(to: .cmyk, depth: .eight)
+            let editor = open(s, id)
+            #expect(s.isConvertingMode && editor.effectsProblem == nil && editor.layerMaskProblem == nil && editor.pages.count > 1)
+            editor.page = .effect(.dropShadow)
+            try await waitForDocumentConversion(s)
+            try #require(s.document.colorMode == .cmyk)
+            let reason = s.availability.layerStyleDialog
+            #expect(reason != nil && [editor.effectsProblem, editor.clippedLayersProblem, editor.layerMaskProblem, editor.vectorMaskProblem].allSatisfy { $0 == reason })
+            #expect(editor.page == .blending && editor.pages == [.blending])
+
+            for setting in Setting.allCases { editor[keyPath: setting.dialog] = !setting.usual }
+            editor.blending.layerMaskHidesEffects = true
+            editor.setEnabled(.stroke, true)
+            editor.effect(\.dropShadow, DropShadowEffect()).wrappedValue.distance = 30
+            if let opacity { editor.blending.opacity = opacity }
+            editor.commit()
+            let layer = try #require(s.document.layer(id))
+            #expect(settings(layer) == [true, false] && !layer.layerMaskHidesEffects && layer.style == nil)
+            #expect(s.history.entries.map(\.name) == ["Open", "Convert Mode"] + (opacity == nil ? [] : ["Layer Style"]))
+            #expect(layer.opacity == Float((opacity ?? 100) / 100) && s.committedDocument.layer(id)?.opacity == layer.opacity)
+        }
+    }
+
+    /// Undoing the conversion makes everything available again.
+    @Test func theReasonsGoAwayWithTheConversion() async throws {
+        let (s, id) = convertible()
+        s.convertMode(to: .cmyk, depth: .eight)
+        let editor = open(s, id)
+        try await waitForDocumentConversion(s)
+        #expect(editor.effectsProblem != nil)
+        s.undo()
+        #expect(s.document.colorMode == .rgb && editor.effectsProblem == nil && editor.clippedLayersProblem == nil && editor.layerMaskProblem == nil)
+        editor.blending.blendsClippedLayersAsGroup = false
+        editor.commit()
+        #expect(settings(s.document.layer(id)) == [false, false] && s.history.current.name == "Layer Style")
+    }
+
+    /// An adjustment or a deleted layer takes none of these values either.
+    @Test func okRecordsNothingForALayerThatRefuses() throws {
+        let (document, id, _) = Self.small(), s = session(document), deleted = open(s, id)
+        s.perform("Delete Layer") { $0.layers.removeAll { $0.id == id } }
+        deleted.blending.blendsInteriorEffectsAsGroup = true
+        deleted.commit()
+        #expect(deleted.effectsProblem == "That layer no longer exists." && s.history.entries.map(\.name) == ["Open", "Delete Layer"])
+
+        let adjustment = Layer(name: "Invert", content: .adjustment(.invert)), other = session(Document(size: document.size, layers: [adjustment]))
+        let editor = open(other, adjustment.id)
+        editor.blending.blendsClippedLayersAsGroup = false
+        editor.commit()
+        #expect(settings(other.document.layer(adjustment.id)) == [true, false] && other.history.entries.count == 1)
+    }
 }

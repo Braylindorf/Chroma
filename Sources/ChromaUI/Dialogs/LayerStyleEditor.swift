@@ -60,11 +60,6 @@ final class LayerStyleEditor {
     let layerID: LayerID
     let layerName: String
     let layerKind: LayerKind?
-    /// Why the layer can't take effects (adjustment layers, CMYK documents), or nil.
-    let effectsProblem: String?
-    let clippedLayersProblem: String?
-    let layerMaskProblem: String?
-    let vectorMaskProblem: String?
     @ObservationIgnored private weak var session: EditorSession?
     @ObservationIgnored private let defaults: LayerStyleDefaults
     @ObservationIgnored private var started = false
@@ -74,7 +69,12 @@ final class LayerStyleEditor {
     /// What the last push left in the document, so cancelling can tell this dialog's edits from newer ones.
     @ObservationIgnored private var pushed: LiveValues?
 
-    var page: LayerStylePage
+    private var chosenPage: LayerStylePage
+    /// Blending Options where effects are refused. A layer deleted since keeps its page, whose global light still applies.
+    var page: LayerStylePage {
+        get { effectsProblem == nil || (layerExists && layer == nil) ? chosenPage : .blending }
+        set { chosenPage = newValue }
+    }
     var style: LayerStyle { didSet { if style != oldValue { push() } } }
     var light: GlobalLight { didSet { if light != oldValue { push() } } }
     var blending: Blending { didSet { if blending != oldValue { push() } } }
@@ -97,11 +97,6 @@ final class LayerStyleEditor {
         self.defaults = defaults
         layerName = layer?.name ?? ""
         layerKind = layer?.kind
-        let modeProblem = InkOperation.layerEffects.reason(mode: doc.colorMode, depth: doc.bitDepth)
-        effectsProblem = layer == nil ? "That layer no longer exists." : modeProblem ?? session.styleProblem(layer)
-        clippedLayersProblem = modeProblem == nil && layer?.kind == .adjustment ? "Layers can't be clipped to an adjustment layer." : effectsProblem
-        layerMaskProblem = effectsProblem ?? (layer?.mask == nil ? "This layer has no layer mask." : nil)
-        vectorMaskProblem = effectsProblem ?? (layer?.vectorMask == nil ? "This layer has no vector mask." : nil)
         originalStyle = layer?.style
         originalLight = doc.globalLight
         originalBlending = Blending(mode: layer?.blendMode ?? .normal, opacity: Double((layer?.opacity ?? 1) * 100),
@@ -114,8 +109,7 @@ final class LayerStyleEditor {
         light = doc.globalLight
         blending = originalBlending
         pendingRoute = route
-        page = route?.page ?? .blending
-        if effectsProblem != nil { page = .blending }
+        chosenPage = route?.page ?? .blending
     }
 
     /// What an absent effect starts from, in the document's colors.
@@ -131,7 +125,27 @@ final class LayerStyleEditor {
         return defaults.style.mappingColors(session.document.grayCodeFromInterface)
     }
 
+    /// Whether the dialog opened on a layer.
     var layerExists: Bool { layerKind != nil }
+
+    // MARK: Reasons
+
+    /// The layer as the document has it. A conversion that was running when the dialog opened can finish meanwhile, so the
+    /// reasons below follow the document instead of keeping what was true at the start.
+    private var layer: Layer? { session?.snapshot.layer(layerID) }
+
+    /// Why the layer can't take effects (adjustment layers, CMYK documents), or nil.
+    var effectsProblem: String? {
+        guard let session, let layer else { return "That layer no longer exists." }
+        return session.availability.layerStyleDialog ?? session.styleProblem(layer)
+    }
+    var clippedLayersProblem: String? {
+        guard let problem = effectsProblem else { return nil }
+        return layer?.kind == .adjustment ? "Layers can't be clipped to an adjustment layer." : problem
+    }
+    var layerMaskProblem: String? { effectsProblem ?? (layer?.mask == nil ? "This layer has no layer mask." : nil) }
+    var vectorMaskProblem: String? { effectsProblem ?? (layer?.vectorMask == nil ? "This layer has no vector mask." : nil) }
+
     /// Fill opacity applies to layers with content of their own.
     var fillProblem: String? {
         layerKind == .group || layerKind == .adjustment ? "Fill applies to layers with content." : nil
@@ -166,8 +180,17 @@ final class LayerStyleEditor {
 
     private var normalizedStyle: LayerStyle? { style.isEmpty ? nil : style }
 
+    /// Leaves out the values that the document refuses, so OK records no step for them.
     var hasChanges: Bool {
-        normalizedStyle != originalStyle || light != originalLight || blending != originalBlending
+        if light != originalLight { return true }
+        guard layer != nil else { return false }
+        if effectsProblem == nil, normalizedStyle != originalStyle { return true }
+        var applied = blending
+        if clippedLayersProblem != nil { applied.blendsClippedLayersAsGroup = originalBlending.blendsClippedLayersAsGroup }
+        if effectsProblem != nil { applied.blendsInteriorEffectsAsGroup = originalBlending.blendsInteriorEffectsAsGroup }
+        if layerMaskProblem != nil { applied.layerMaskHidesEffects = originalBlending.layerMaskHidesEffects }
+        if vectorMaskProblem != nil { applied.vectorMaskHidesEffects = originalBlending.vectorMaskHidesEffects }
+        return applied != originalBlending
     }
 
     /// OK: makes sure the document shows the edits and records one history step (none when nothing changed).

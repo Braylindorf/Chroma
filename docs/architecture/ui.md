@@ -191,6 +191,8 @@ commit writes.
   A dialog that edits the document itself (Layer Style, Global Light) gives the session `revertDialogEdits` for this.
 - `openLayerStyle` finishes pending tool edits once nothing refuses the dialog. `LayerStyleEditor` copies the layer's
   style when it is made and writes the copy back whole, so an edit that lands later would be undone in part.
+  A conversion that is already running can still finish while the dialog is open. The editor's reasons follow the document
+  for that, and OK records no step for values the document refuses.
 - File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
   the main thread on a value copy of the document; see [Files](files.md).
 - Open, Finder and Open Recent queue multipicture files through `DocumentActions`. [`RasterPagesDialog`](../../Sources/ChromaUI/Dialogs/RasterPagesDialog.swift)

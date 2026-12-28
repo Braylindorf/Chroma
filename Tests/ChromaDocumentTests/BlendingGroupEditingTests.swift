@@ -201,11 +201,11 @@ import Testing
         await Task.detached {
             func nested(_ list: [Layer]) -> Layer { (0..<254).reduce(.group("Group", children: list)) { group, _ in .group("Group", children: [group]) } }
             let below = Document(size: size, layers: [black, nested(layers)]), empty = Document(size: size, layers: [nested([]), nested(layers)])
-            #expect(below.baseLosingItsBackdrop(ifMerging: 0...1, besides: invert.id)?.id == base.id)
-            #expect(empty.baseLosingItsBackdrop(ifMerging: 0...1, besides: invert.id) == nil)
+            #expect(below.basesLosingTheirBackdrop(ifMerging: 0...1, besides: invert.id) == [base.id])
+            #expect(empty.basesLosingTheirBackdrop(ifMerging: 0...1, besides: invert.id).isEmpty)
             // The base is far down in the merge.
             let whole = Document(size: size, layers: [black, black, nested(layers)])
-            #expect(whole.baseLosingItsBackdrop(ifMerging: 1...2, besides: whole.layers[2].id)?.id == base.id)
+            #expect(whole.basesLosingTheirBackdrop(ifMerging: 1...2, besides: whole.layers[2].id) == [base.id])
             #expect(Document.separatedBases(in: whole.layers) == [base.id])
         }.value
     }
