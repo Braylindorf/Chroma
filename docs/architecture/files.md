@@ -523,6 +523,7 @@ legacy repeated-header records which store native radius directly. PSD export di
 A radius outside 0–1000 px is clamped and requires Save As. A feathered user mask that ends at a canvas edge
 [repeats that edge](rendering.md#damage-and-reusable-pixels) for the blur. Chroma exports use the mask’s outside code unless the layer carries
 the `chromaFeatherAtCanvas` flag in its `shmd` metadata, so each kind of mask keeps its appearance on reopening.
+The flag survives a move away from the edge and a change to zero Feather.
 The mask samples and outside code stay unchanged.
 
 [`PSDStructure`](../../Sources/ChromaIO/PSDStructure.swift) sets group and raster limits for both the writer and the reader, so

@@ -26,6 +26,25 @@ extension PSDLayerRecordTests {
         #expect(coverage.value(at: IntPoint(x: 15, y: 15), word: depth > 8) == 0)
     }
 
+    @Test(arguments: ["psd", "psb"], [false, true])
+    func inactiveEdgeFeatherSurvivesSave(ext: String, moved: Bool) throws {
+        var doc = try edgeMask(depth: 8, sigma: 3)
+        if moved { doc.layers[0].mask?.origin = IntPoint(x: 3, y: 4) }
+        else { doc.layers[0].mask?.adjustments = .standard }
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("mask.\(ext)")
+            try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: size), to: url)
+            let (copy, canSave) = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            #expect(canSave)
+            var layer = try #require(copy.layers.first)
+            #expect(layer.mask?.origin == doc.layers[0].mask?.origin)
+            #expect(layer.mask?.adjustments == doc.layers[0].mask?.adjustments)
+            if moved { layer.mask?.origin = .zero }
+            else { layer.mask?.adjustments = MaskAdjustments(feather: 6) }
+            #expect(LayerCoverage(layer).value(at: .zero, word: false) == 0)
+        }
+    }
+
     @Test func edgeFeatherSurvivesSaveWithoutChangingOtherMasks() throws {
         var doc = try edgeMask(depth: 8, sigma: 3, large: true)
         var native = Layer.pixels("Native", buffer: PixelBuffer(width: 16, height: 16, fill: .white))
