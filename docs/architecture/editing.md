@@ -761,7 +761,9 @@ undoable turn about the set's current bounds. `LayerTurn` anchors mixed-parity b
 `PixelPermutation` reindexes native RGBA and CMYK samples, selected coverage and linked masks. It turns the tile grid
 along with the pixels, so each tile of a whole layer comes from one other tile. Every core copies tiles, or bands of a
 mask: whole rows where rows stay rows, and small blocks that stay in the cache for a quarter turn. Tiles that share
-their pixels are copied once and still share them. Flip Horizontal and Flip Vertical move stored pixels the same way,
+their pixels are copied once and still share them. A turn of a hard selection goes in blocks too: those that are fully
+selected are copied whole, and only blocks at the selection's edge, or where translucent pixels land on others, are
+worked out pixel by pixel. Flip Horizontal and Flip Vertical move stored pixels the same way,
 color under zero alpha included, as a size of −100% in a box does. Only pixels that the flip has to convert to the
 document's format are sampled. Hard marquee selections lift their selected samples and advance the selection, leaving
 the linked mask in place. The floating samples composite over uncovered pixels in RGBA8, RGBA16F and RGBA32F. Hard

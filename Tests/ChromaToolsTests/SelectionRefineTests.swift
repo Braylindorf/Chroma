@@ -36,6 +36,30 @@ import Testing
         #expect(hard.mask[32, 24] == 255 && hard.mask[2, 2] == 0)
     }
 
+    /// Both skip pixels that can't change the answer, so they are compared with a look at every pixel.
+    @Test func boundsAndHardEdgesCountEveryPixel() {
+        var state: UInt64 = 7
+        func pick(_ range: ClosedRange<Int>) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return range.lowerBound + Int(state >> 33) % range.count
+        }
+        for _ in 0..<400 {
+            let size = IntSize(width: pick(1...70), height: pick(1...20))
+            var mask = GrayBuffer(size: size)
+            for _ in 0..<pick(0...6) { mask[pick(0...size.width - 1), pick(0...size.height - 1)] = [1, 254, 255, 255, 255, 255][pick(0...5)] }
+            let area = IntRect(x: pick(-9...40), y: pick(-9...12), width: pick(0...60), height: pick(0...20))
+            func scan(_ area: IntRect) -> IntRect? {
+                (0..<size.area).reduce(nil as IntRect?) { found, i in
+                    let pixel = IntRect(x: i % size.width, y: i / size.width, width: 1, height: 1)
+                    return mask.data[i] != 0 && area.contains(pixel) ? found.union(pixel) : found
+                }
+            }
+            #expect(mask.nonZeroBounds() == scan(mask.bounds))
+            #expect(mask.nonZeroBounds(in: area) == scan(area))
+            #expect(Selection(mask: mask).isHardEdged == mask.data.allSatisfy { $0 == 0 || $0 == 255 })
+        }
+    }
+
     @Test func shiftEdgeGrowsAndShrinksASoftSelection() {
         let base = SelectionOps.refine(square, SelectionRefinement(feather: 8))
         let grown = SelectionOps.refine(square, SelectionRefinement(feather: 8, shiftEdge: 0.6))
