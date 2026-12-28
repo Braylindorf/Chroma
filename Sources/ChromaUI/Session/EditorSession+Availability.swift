@@ -179,7 +179,11 @@ public extension EditorSession {
 
         public var flatten: String? {
             if let reason = mergeCompositeReason { return reason }
-            return isFlat ? "The image is already flat." : nil
+            if isFlat { return "The image is already flat." }
+            // The dense path holds both the composite and its white matte at once.
+            guard doc.colorMode != .cmyk, doc.pixelFormat != .rgba32f, exact16Reason == nil else { return nil }
+            return DocumentSizeLimit.reason(doc.size, bytesPerPixel: 2 * PixelBuffer.bytesPerPixel,
+                                            memory: EditorSession.flattenMemory)
         }
 
         /// Position lock makes a Background, but its pixels can still let the white matte through.
@@ -353,6 +357,8 @@ public extension EditorSession {
 }
 
 extension EditorSession {
+    @TaskLocal static var flattenMemory = ProcessInfo.processInfo.physicalMemory
+
     /// Revisions are unique across native ink and RGB rasters. Translation leaves a revision unchanged.
     struct FlattenRaster: Equatable {
         let revision: UInt64

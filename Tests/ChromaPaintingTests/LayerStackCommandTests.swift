@@ -200,6 +200,28 @@ import Testing
         #expect(s.document.layer(lower.id)?.raster?.pixel(atDocument: IntPoint(x: 4, y: 4)).z == 1)
     }
 
+    @Test(arguments: [false, true])
+    func flattenChecksBothDenseBuffers(locked: Bool) {
+        var paint = layer("Partial", RGBA(r: 0, g: 0, b: 0, a: 0.5))
+        if locked { paint.locks = [.position] }
+        let s = session([paint], active: paint.id)
+        s.renameLayer(paint.id, "Changed")
+        s.undo()
+        let before = s.history.current.id
+        let bytes = UInt64(2 * PixelBuffer.bytesPerPixel * size.area)
+        EditorSession.$flattenMemory.withValue(bytes - 1) {
+            #expect(s.availability.flatten?.contains("memory") == true)
+            s.flattenImage()
+            #expect(s.history.current.id == before && s.history.canRedo)
+            #expect(s.document.activeLayerID == paint.id)
+        }
+        EditorSession.$flattenMemory.withValue(bytes) {
+            #expect(s.availability.flatten == nil)
+            s.flattenImage()
+            #expect(s.history.current.id != before && !s.history.canRedo)
+        }
+    }
+
     /// Flattening one layer still bakes its opacity, its effects and the white behind it.
     @Test func flattenIsRefusedOnlyWhenNothingIsLeftToFlatten() {
         var faded = layer("Faded", .black)
