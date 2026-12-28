@@ -328,6 +328,45 @@ public final class EditorSession: Identifiable, ToolContext {
     // MARK: Rendering hooks (set by the canvas view)
     @ObservationIgnored public internal(set) var transformPreview: TransformPreview?
     @ObservationIgnored var onTransformPreview: ((TransformPreview?) -> Void)?
+    @ObservationIgnored private var patternDraft: Document?
+    @ObservationIgnored private var patternRefinement: Task<Void, Never>?
+
+    /// Only the canvas gets a cheaper snapshot, only during this invalidation. History, tools,
+    /// sampling and file commands always read the actual placement from the live document.
+    var canvasDocument: Document { patternDraft ?? document }
+
+    func redrawPattern(_ id: LayerID, live fill: PatternFill?, overlay: Bool) {
+        patternRefinement?.cancel()
+        patternRefinement = nil
+        if let fill, let onInvalidate {
+            let draft = fill.placementPreview(zoom: viewSummary.zoom)
+            if draft != fill {
+                var copy = document
+                copy.updateLayer(id) {
+                    if overlay { $0.style?.patternOverlay?.fill = draft }
+                    else { $0.content = .patternFill(draft) }
+                }
+                patternDraft = copy
+                defer { patternDraft = nil }
+                // A pause or interrupted gesture must also restore the current, exact picture.
+                patternRefinement = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if !Task.isCancelled { self?.finishPatternPreview() }
+                }
+                onInvalidate(nil)
+                return
+            }
+        }
+        onInvalidate?(nil)
+    }
+
+    func finishPatternPreview() {
+        guard let pending = patternRefinement else { return }
+        pending.cancel()
+        patternRefinement = nil
+        onInvalidate?(nil)
+    }
+
     @ObservationIgnored public var onInvalidate: ((IntRect?) -> Void)?
     @ObservationIgnored public let compositor = Compositor()
     @ObservationIgnored public let filterEngine = FilterEngine()

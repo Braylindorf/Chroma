@@ -33,6 +33,27 @@ import Testing
 
     // MARK: Dialog model
 
+    @Test func overlayScalePreviewSettlesWithoutChangingTheStoredGrid() throws {
+        let s = makeSession()
+        let id = try #require(s.document.activeLayerID)
+        let tile = ChromaCore.Pattern(name: "Tile", width: 2, height: 1, rgba8: Data([0, 0, 0, 255, 255, 0, 0, 255]))
+        var style = LayerStyle()
+        style.patternOverlay = PatternOverlayEffect(fill: PatternFill(pattern: tile, scale: 6, angle: 90))
+        s.setLayerStyle(id, style, commit: "Overlay")
+        let ed = LayerStyleEditor(session: s, layerID: id, route: nil, defaults: freshDefaults())
+        ed.start()
+        var displayed: PatternFill?
+        s.onInvalidate = { [weak s] _ in displayed = s?.canvasDocument.layer(id)?.style?.patternOverlay?.fill }
+        ed.style.patternOverlay?.fill.scale = 7
+        let edited = try #require(s.document.layer(id)?.style?.patternOverlay?.fill)
+        #expect(edited.drawsOnPixelGrid && displayed?.drawsOnPixelGrid == false)
+        s.finishPatternPreview()
+        #expect(displayed == edited)
+        ed.style.patternOverlay?.fill.offset.x = 2
+        ed.cancel()
+        #expect(displayed == style.patternOverlay?.fill)
+    }
+
     @Test func liveEditsChangeTheDocumentWithoutHistory() throws {
         let s = makeSession()
         let id = try #require(s.document.activeLayerID)

@@ -437,6 +437,11 @@ Layer Style's Pattern Overlay page and a Pattern Fill layer's Properties show th
 own Scale row. The dialog edits one layer live through `LayerStyleEditor`, as it does every effect, and a drag keeps the
 overlay's pixel storage. Choosing a pattern gives its pixels the document's colors and depth at once.
 
+During a placement edit, `EditorSession.redrawPattern` sends the canvas a temporary copy that uses
+the smooth pyramid when zoomed out or turning a large or enlarged tile. The live document keeps the
+exact placement for tools, history and files. Releasing the control or pausing restores the exact
+view. Thumbnails compute the same averaged samples across at most four workers.
+
 This effect has no factory settings, because it needs a pattern. A new one gets the preset its saved default names, then
 the selected one, then any that can fill a layer (`EditorSession.newOverlayPattern`). With none, the menu items, the list
 and `openLayerStyle` refuse it with `newPatternOverlayReason`. A layer that has an overlay holds its own pattern, so it

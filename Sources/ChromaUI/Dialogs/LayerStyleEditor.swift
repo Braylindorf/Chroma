@@ -300,6 +300,7 @@ final class LayerStyleEditor {
         preview = true
         push()
         ended = true
+        session.finishPatternPreview()
         if hasChanges { session.commit("Layer Style") }
     }
 
@@ -318,6 +319,7 @@ final class LayerStyleEditor {
         for i in written where holds(i, next) { Self.fields[i].copy(saved, &next) }
         session.document.updateLayer(layerID) { next.write(to: &$0) }
         session.document.globalLight = next.light
+        session.finishPatternPreview()
         session.invalidate(nil)
     }
 

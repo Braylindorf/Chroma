@@ -225,7 +225,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     private func documentChanged(_ rect: IntRect?) {
-        let doc = session.document
+        let doc = session.canvasDocument
         let enteringFloat32 = doc.pixelFormat == .rgba32f && renderer.document?.pixelFormat != .rgba32f
         renderer.updateDocument(doc, dirty: rect)
         if enteringFloat32 { renderer.setExposure(session.viewExposure) }

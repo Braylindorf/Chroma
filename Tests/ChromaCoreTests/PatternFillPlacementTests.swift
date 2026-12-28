@@ -274,3 +274,15 @@ func resizedRepeatsMatchTwoWholePasses(bounds: PatternFillBounds) {
         #expect(resized.size == size && resized.pixels == reference(source, size, scale), "\(width) × \(height) at \(scale)")
     }
 }
+
+@Test func parallelPatternThumbnailKeepsEverySample() {
+    let size = IntSize(width: 61, height: 49), step = SIMD2(31.2, 31.7)
+    for (scale, angle) in [(0.75, 30.0), (6, 90), (1, 0)] {
+        let sampler = PatternFill(pattern: noise(13, 10), scale: scale, angle: angle).sampler(footprint: 32)
+        let samples = sampler.thumbnailSamples(size: size, step: step)
+        let expected = (0..<size.area).map { i in
+            sampler.pixel(at: SIMD2(Double(i % size.width) + 0.5, Double(i / size.width) + 0.5) * step)
+        }
+        #expect(samples == expected)
+    }
+}

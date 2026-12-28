@@ -313,7 +313,7 @@ public extension EditorSession {
             : document.constrainPatternFill(fill)
         guard fill.isValid else { return }
         document.updateLayer(id) { $0.content = .patternFill(fill) }
-        onInvalidate?(nil)
+        redrawPattern(id, live: commit ? nil : fill, overlay: false)
         guard commit else { return }
         if case .patternFill(fill)? = committedDocument.layer(id)?.content { return }
         self.commit("Modify Fill Layer")
@@ -454,8 +454,10 @@ public extension EditorSession {
     func setLayerStyle(_ id: LayerID, _ style: LayerStyle?, commit name: String?) {
         guard allows(.layerEffects), style?.patternOverlay?.isValid != false else { return }
         endPendingToolEdits()
+        let overlay = style?.patternOverlay
+        let live = name == nil && overlay?.isEnabled == true && overlay != document.layer(id)?.style?.patternOverlay
         document.updateLayer(id) { $0.style = (style?.isEmpty ?? true) ? nil : style }
-        onInvalidate?(nil)
+        redrawPattern(id, live: live ? overlay?.fill : nil, overlay: true)
         if let name { self.commit(name) }
     }
 

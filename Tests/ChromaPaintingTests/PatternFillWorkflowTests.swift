@@ -85,6 +85,34 @@ private func patternSession(_ fill: PatternFill, size: IntSize) -> (EditorSessio
 private let bars = Pattern(name: "Bars", width: 2, height: 1, rgba8: Data([255, 0, 0, 255, 0, 0, 255, 255]))
 
 @MainActor
+@Test func aPatternDragOnlySimplifiesTheCanvasUntilRelease() throws {
+    let original = PatternFill(pattern: bars, scale: 0.75, angle: 30)
+    let (session, id) = patternSession(original, size: IntSize(width: 640, height: 480))
+    session.viewport.zoom = 0.25
+    func stored(in document: Document) -> PatternFill? {
+        guard case .patternFill(let fill) = document.layer(id)?.content else { return nil }
+        return fill
+    }
+    var displayed: PatternFill?
+    session.onInvalidate = { [weak session] _ in
+        if case .patternFill(let fill) = session?.canvasDocument.layer(id)?.content { displayed = fill }
+    }
+    var edited = original
+    edited.scale = 0.8
+    session.updatePatternFill(id, edited, commit: false)
+    let draft = try #require(displayed)
+    #expect(!draft.sampler(footprint: 4).averages && draft.sampler().turn == nil)
+    #expect(draft.storage === original.storage && draft.scale == edited.scale)
+    #expect(stored(in: session.document) == edited)
+    #expect(stored(in: session.committedDocument) == original)
+    session.updatePatternFill(id, edited, commit: true)
+    #expect(displayed == edited)
+    #expect(stored(in: session.committedDocument) == edited)
+    session.undo()
+    #expect(displayed == original)
+}
+
+@MainActor
 @Test func patternFillUnlinkedHasNothingToMove() {
     let (session, _) = patternSession(PatternFill(pattern: bars, linkWithLayer: false), size: IntSize(width: 12, height: 6))
     session.setActiveTool(.move)

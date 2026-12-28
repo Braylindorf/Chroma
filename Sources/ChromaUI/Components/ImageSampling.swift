@@ -55,13 +55,15 @@ nonisolated enum ImageSampling {
         guard fill.isValid, !canvas.isEmpty else { return nil }
         let size = fitted(canvas, maxSide: maxSide)
         let step = SIMD2(Double(canvas.width) / Double(size.width), Double(canvas.height) / Double(size.height))
+        guard !Task.isCancelled else { return nil }
         let sampler = fill.sampler(footprint: max(1, Int(max(step.x, step.y).rounded())))
+        guard !Task.isCancelled else { return nil }
+        let samples = sampler.thumbnailSamples(size: size, step: step)
         var output = PixelBuffer(width: size.width, height: size.height)
         for y in 0..<size.height {
             if Task.isCancelled { return nil }
             for x in 0..<size.width {
-                let center = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * step
-                let pixel = sampler.pixel(at: center)
+                let pixel = samples[y * size.width + x]
                 if mode == .bitmap || mode == .grayscale {
                     output.setPixel(x, y, mode.constrained(RGBA(premultiplied: pixel), in: colorSpace).premultiplied)
                 } else {

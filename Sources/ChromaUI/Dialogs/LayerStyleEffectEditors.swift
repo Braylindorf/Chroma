@@ -32,6 +32,7 @@ private struct StyleSlider: View {
     var scale: SliderScale = .linear
     /// What the value does, for the slider and the field.
     var help = ""
+    var onCommit: () -> Void = {}
 
     var body: some View {
         let step = pow(10, -Double(precision))
@@ -41,11 +42,13 @@ private struct StyleSlider: View {
         })
         HStack(spacing: Theme.space3) {
             ScrubLabel(title: label, value: $value, range: range, perPoint: max((range.upperBound - range.lowerBound) / 300, step),
-                       precision: precision)
+                       precision: precision, onCommit: onCommit)
                 .frame(width: labelWidth, alignment: .leading)
-            ChromaSlider(value: q, range: range, step: step, scale: scale, accessibilityName: label)
+            ChromaSlider(value: q, range: range, step: step, scale: scale, accessibilityName: label) { editing in
+                if !editing { onCommit() }
+            }
                 .help(help)
-            NumericField(value: q, range: range, precision: precision, unit: unit, step: step, width: 72, accessibilityName: label)
+            NumericField(value: q, range: range, precision: precision, unit: unit, step: step, width: 72, accessibilityName: label, onCommit: onCommit)
                 .help(help)
         }
         .frame(minHeight: Theme.hitMin)
@@ -388,12 +391,16 @@ private struct GradientOverlayEditor: View {
 
 private struct PatternOverlayEditor: View {
     @Binding var e: PatternOverlayEffect
+    @Environment(EditorSession.self) private var session
     var body: some View {
         StyleGroup(title: "Pattern") {
             blendRow($e.blendMode)
-            StyleSlider(label: "Opacity", value: percent($e.opacity), range: 0...100, unit: "%", help: "How strongly the pattern covers the layer")
-            PatternFillControls(fill: $e.fill, labelWidth: labelWidth, indent: labelWidth + Theme.space3) { scale in
-                StyleSlider(label: "Scale", value: scale, range: PatternScale.range, unit: "%", scale: PatternScale.slider, help: PatternScale.help)
+            StyleSlider(label: "Opacity", value: percent($e.opacity), range: 0...100, unit: "%", help: "How strongly the pattern covers the layer",
+                        onCommit: session.finishPatternPreview)
+            PatternFillControls(fill: $e.fill, labelWidth: labelWidth, indent: labelWidth + Theme.space3,
+                                onCommit: session.finishPatternPreview) { scale in
+                StyleSlider(label: "Scale", value: scale, range: PatternScale.range, unit: "%", scale: PatternScale.slider, help: PatternScale.help,
+                            onCommit: session.finishPatternPreview)
             }
         }
     }
