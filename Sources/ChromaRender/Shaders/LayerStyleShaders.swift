@@ -531,18 +531,20 @@ extension ShaderSources {
             if (signs == 3) return float4(0.0f);
         }
         if (reading < patternAveraged) return pattern_drawn(local, u, first, second, reading);
-        // Matches PatternFillSampler. Factors are powers of two, so every sample has the same share of the block.
-        int block = int(u.factor), side = min(block, 8), share = block / side;
-        float2 corner = floor(local - 0.5f * float(block)) + 0.5f;
+        // Matches PatternFillSampler. A cell at the right or bottom edge has only the pixels that are on the canvas.
+        int2 start = (p - u.origin) * int(u.factor), block = int2(round(2.0f * local)) - 2 * start;
+        int2 side = min(block, 8), reach = max(block, 8);
+        float2 corner = float2(start) + 0.5f;
         float4 sum = 0.0f;
-        for (int j = 0; j < side; j++) {
-            for (int i = 0; i < side; i++) {
+        for (int j = 0; j < side.y; j++) {
+            for (int i = 0; i < side.x; i++) {
+                int2 from = (int2(i, j) * reach) >> 3, share = ((int2(i + 1, j + 1) * reach) >> 3) - from;
                 int2 jitter = int2(49472 * i + 37345 * j, 37345 * i + 49472 * j) & 65535;
-                int2 place = int2(i, j) * share + ((jitter * share) >> 16);
+                int2 place = from + ((jitter * share) >> 16);
                 sum += pattern_drawn(corner + float2(place), u, first, second, reading - patternAveraged);
             }
         }
-        return sum / float(side * side);
+        return sum / float(side.x * side.y);
     }
 
     template <int reading>

@@ -524,7 +524,18 @@ package struct PatternFillSampler: Sendable {
         }
     }
 
+    /// The color of a full cell at `center`.
     package func pixel(at center: SIMD2<Double>) -> SIMD4<Float> {
+        pixel(at: center, corner: (center - Double(block) / 2).rounded(.down), size: IntSize(width: block, height: block))
+    }
+
+    /// The color of a cell of which only `area` is on the canvas.
+    package func pixel(over area: IntRect) -> SIMD4<Float> {
+        pixel(at: SIMD2(Double(area.minX + area.maxX), Double(area.minY + area.maxY)) / 2,
+              corner: SIMD2(Double(area.minX), Double(area.minY)), size: area.size)
+    }
+
+    private func pixel(at center: SIMD2<Double>, corner: SIMD2<Double>, size: IntSize) -> SIMD4<Float> {
         if let domain {
             var signs: UInt8 = 0
             for index in domain.indices {
@@ -538,19 +549,20 @@ package struct PatternFillSampler: Sendable {
             guard signs != 3 else { return .zero }
         }
         guard block > 1 else { return drawn(at: center) }
-        // Matches pattern_pixel. A block of up to 8 × 8 pixels counts each one, and a larger one 64 that are spread evenly.
-        let corner = (center - Double(block) / 2).rounded(.down) + 0.5, side = min(block, 8)
-        func place(_ index: Int, _ jitter: Int) -> Double {
-            let start = index * block / side
-            return Double(start + ((jitter & 65535) * ((index + 1) * block / side - start)) >> 16)
+        // Matches pattern_pixel. A side of up to 8 pixels counts each one, and a longer one 8 that are spread evenly.
+        let columns = min(size.width, 8), rows = min(size.height, 8)
+        func place(_ index: Int, _ jitter: Int, _ length: Int) -> Double {
+            let reach = max(length, 8), start = (index * reach) >> 3
+            return Double(start + ((jitter & 65535) * (((index + 1) * reach) >> 3 - start)) >> 16) + 0.5
         }
         var sum = SIMD4<Float>.zero
-        for j in 0..<side {
-            for i in 0..<side {
-                sum += drawn(at: corner + SIMD2(place(i, 49472 * i + 37345 * j), place(j, 37345 * i + 49472 * j)))
+        for j in 0..<rows {
+            for i in 0..<columns {
+                sum += drawn(at: corner + SIMD2(place(i, 49472 * i + 37345 * j, size.width),
+                                                place(j, 37345 * i + 49472 * j, size.height)))
             }
         }
-        return sum / Float(side * side)
+        return sum / Float(columns * rows)
     }
 
     /// One pixel of the full view.

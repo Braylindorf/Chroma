@@ -235,6 +235,50 @@ func zoomedOutPatternsShowTheFullView(factor: Int, overlay: Bool) throws {
     }
 }
 
+/// A cell at the right or bottom edge averages only the pixels that are on the canvas.
+@Test(arguments: frameBackends, [false, true])
+func partialCellsOfAZoomedOutPatternStayOnTheCanvas(backend: String, overlay: Bool) throws {
+    let context = try MetalContext(frameBackend: backend)
+    if backend == "metal4" { try #require(context.metal4Frames != nil) }
+    func view(_ doc: Document, _ factor: Int) throws -> PixelBuffer {
+        let compositor = Compositor(context: context), target = CanvasTarget(rect: doc.bounds, grid: DisplayGrid(factor: factor))
+        return try readPrivateDrawable(try compositor.renderForDisplay(doc, dirty: nil, target: target), compositor: compositor)
+    }
+    let bar = Data([255, 255, 255, 255] + [0, 0, 0, 255] + [0, 0, 0, 255] + [0, 0, 0, 255])
+    for (length, shade) in [(64, 0.25), (65, 1), (66, 0.5), (67, 1.0 / 3)] as [(Int, Float)] {
+        let columns = PatternFill(pattern: Pattern(name: "Columns", width: 4, height: 1, rgba8: bar))
+        let wide = try view(document(columns, overlay: overlay, size: IntSize(width: length, height: 8)), 4)
+        #expect(abs(wide.pixel(wide.width - 1, 1).x - shade) < 0.001 && wide.pixel(wide.width - 1, 1).w == 1, "width \(length)")
+        let rows = PatternFill(pattern: Pattern(name: "Rows", width: 1, height: 4, rgba8: bar))
+        let tall = try view(document(rows, overlay: overlay, size: IntSize(width: 8, height: length)), 4)
+        #expect(abs(tall.pixel(1, tall.height - 1).x - shade) < 0.001, "height \(length)")
+    }
+    // Every way of reading a pattern, down to corners where both sides are partial.
+    let long = Pattern(name: "Bars", width: 400, height: 1, rgba8: Data((0..<400).flatMap { x -> [UInt8] in x % 7 < 3 ? [0, 0, 0, 255] : [255, 255, 255, 255] }))
+    let fills = [(noise(), 1, 0), (noise(), 0.75, 30), (noise(), 0.6, 90), (noise(), 2.3, 20), (long, 3, 90)].map {
+        PatternFill(pattern: $0.0, scale: $0.1, angle: $0.2, offset: SIMD2(2.25, -1.5))
+    }
+    for (factor, size) in [(2, IntSize(width: 33, height: 31)), (4, IntSize(width: 35, height: 29)), (8, IntSize(width: 71, height: 67)),
+                           (16, IntSize(width: 69, height: 71)), (16, IntSize(width: 76, height: 77))] {
+        for (index, fill) in fills.enumerated() {
+            let doc = document(fill, overlay: overlay, size: size), reduced = try view(doc, factor), cpu = CPUComposite(doc)
+            let sampler = fill.sampler(footprint: factor)
+            for y in 0..<reduced.height {
+                for x in 0..<reduced.width where x == reduced.width - 1 || y == reduced.height - 1 {
+                    let cell = IntRect(x: x * factor, y: y * factor, width: factor, height: factor), seen = cell.intersection(doc.bounds)
+                    let actual = reduced.pixel(x, y), reference = sampler.pixel(over: seen)
+                    #expect(simd_reduce_max(simd_abs(actual - reference)) < 0.002, "CPU \(index) \(factor) \(x) \(y)")
+                    // A side of more than 8 pixels is estimated, and a smooth pattern reads a smaller level in such a view.
+                    guard seen.width <= 8, seen.height <= 8, factor <= 8 || index > 0 else { continue }
+                    var average = SIMD4<Float>.zero
+                    for j in seen.y..<seen.maxY { for i in seen.x..<seen.maxX { average += cpu.pixel(at: IntPoint(x: i, y: j)) } }
+                    #expect(simd_reduce_max(simd_abs(actual - average / Float(seen.area))) < 0.002, "\(index) \(factor) \(x) \(y)")
+                }
+            }
+        }
+    }
+}
+
 /// The pattern's pixels on the grid, blended as the layer's mode, Fill and both blending settings say. Every way of reading a
 /// pattern has a kernel of its own for this, in full and zoomed-out views.
 @Test(arguments: [BlendMode.multiply, .linearDodge, .luminosity], [1, 2, 8])

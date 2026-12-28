@@ -339,6 +339,7 @@ periodic pyramid instead. Its area-reduced levels and wrapped bilinear taps
 sample at pixel centers and handle minification without dark borders at the repeat.
 
 A display cell that covers several document pixels averages those pixels of the full view, for smooth placements too.
+A cell at the right or bottom edge averages only its pixels on the canvas.
 Smooth levels alone would lose bands that whole pixels form, such as those of a fine checker at 51%. A cell of
 up to 8 × 8 pixels counts each one. A larger cell counts 64 that are spread over it with a fixed jitter, so it is an
 estimate. Smooth tiles read a level that covers the share of each sample. Only placements whose `usesPixelGrid` is

@@ -88,11 +88,8 @@ func patternFillDisplayBackendsAndCPUAgree(configuration: (ColorMode, PixelForma
         for y in 0..<read.height {
             for x in 0..<read.width {
                 let origin = grid.covering(rect).origin
-                let start = IntPoint(x: (origin.x + x) * factor, y: (origin.y + y) * factor)
-                let center = SIMD2(
-                    Double(start.x + min(start.x + factor, doc.size.width)) / 2,
-                    Double(start.y + min(start.y + factor, doc.size.height)) / 2)
-                var expected = reference.pixel(at: center)
+                let cell = IntRect(x: (origin.x + x) * factor, y: (origin.y + y) * factor, width: factor, height: factor)
+                var expected = reference.pixel(over: cell.intersection(doc.bounds))
                 if mode == .grayscale {
                     let y = expected.x * 0.299 + expected.y * 0.587 + expected.z * 0.114
                     expected = SIMD4(y, y, y, expected.w)

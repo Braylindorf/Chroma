@@ -56,10 +56,8 @@ func patternOverlayDisplayBackendsMatchPatternFill(configuration: (ColorMode, Pi
         let pixels = try readOverlayTexture(texture, context: context)
         for y in 0..<pixels.height {
             for x in 0..<pixels.width {
-                let start = IntPoint(x: (origin.x + x) * factor, y: (origin.y + y) * factor)
-                let center = SIMD2(Double(start.x + min(start.x + factor, document.size.width)) / 2,
-                                   Double(start.y + min(start.y + factor, document.size.height)) / 2)
-                var expected = sampler.pixel(at: center)
+                let cell = IntRect(x: (origin.x + x) * factor, y: (origin.y + y) * factor, width: factor, height: factor)
+                var expected = sampler.pixel(over: cell.intersection(document.bounds))
                 if mode == .grayscale {
                     let gray = expected.x * 0.299 + expected.y * 0.587 + expected.z * 0.114
                     expected = SIMD4(gray, gray, gray, expected.w)
