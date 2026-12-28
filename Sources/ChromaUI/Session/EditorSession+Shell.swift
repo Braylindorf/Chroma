@@ -138,6 +138,7 @@ public extension EditorSession {
     /// Reads the image Color Range works on, off the main actor.
     package func colorRangeSource() -> @Sendable () throws -> ColorRangeImage {
         let canvas = document.size
+        if let reason = ImageOps.newMaskReason(canvas) { return { throw FilterError.notEditable(reason) } }
         if let source = exactCompositeSource() {
             let bounds = document.bounds
             return { ColorRangeImage(raster: try source(bounds), canvas: canvas) }
@@ -159,6 +160,7 @@ public extension EditorSession {
     package func selectColorRange(_ samples: ColorRangeSamples, fuzziness: Double, inverted: Bool) -> Bool {
         guard allows(.colorSelection) else { return false }
         endPendingToolEdits()
+        guard allowsNewSelection() else { return false }
         let image: ColorRangeImage
         do {
             // The source below reads the composite this keeps for the commands that follow.

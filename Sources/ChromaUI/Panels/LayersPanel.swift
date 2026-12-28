@@ -89,7 +89,9 @@ private struct LayersBottomBarContent: View, Equatable {
         let model = model
         let activeID: () -> LayerID? = { model.active?.id }
         let hasLayer = state.hasLayer
-        let deleteReason = session.availability.deleteLayer
+        let availability = session.availability
+        let deleteReason = availability.deleteLayer
+        let maskReason = !hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : availability.canAddMask)
         HStack(spacing: Theme.space1) {
             Button { session.newLayer() } label: { Image(systemName: "plus.square") }
                 .buttonStyle(ChromaIconButtonStyle())
@@ -117,8 +119,8 @@ private struct LayersBottomBarContent: View, Equatable {
             } label: { Image(systemName: "circle.rectangle.filled.pattern.diagonalline") }
                 .buttonStyle(ChromaIconButtonStyle())
                 .accessibilityLabel("Add layer mask")
-                .disabled(because: !hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : nil))
-                .help(!hasLayer ? "Select a layer to add a mask." : (state.hasMask ? "This layer already has a mask." : "Add layer mask"))
+                .disabled(because: maskReason)
+                .help(maskReason ?? "Add layer mask")
             Menu {
                 Button("Solid Color") {
                     session.finishColorSamples()
@@ -144,8 +146,8 @@ private struct LayersBottomBarContent: View, Equatable {
             .buttonStyle(ChromaIconButtonStyle())
             .menuIndicator(.hidden)
             .fixedSize()
-            .disabled(because: session.inkReason(.adjustmentLayer))
-            .help(session.inkReason(.adjustmentLayer) ?? "New fill or adjustment layer. Hold Option when choosing an adjustment to clip it.")
+            .disabled(because: availability.newEffectLayer)
+            .help(availability.newEffectLayer ?? "New fill or adjustment layer. Hold Option when choosing an adjustment to clip it.")
             .accessibilityLabel("New fill or adjustment layer")
             LayerLockButton(model: model)
             Spacer()

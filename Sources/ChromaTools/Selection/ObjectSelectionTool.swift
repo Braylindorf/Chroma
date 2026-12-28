@@ -104,7 +104,7 @@ final class ObjectSelectionTool: Tool {
     private func analyze(_ geometry: ForegroundSelectionRegion, allLayers: Bool, mode: SelectionMode,
                          name: String, in ctx: any ToolContext) {
         ctx.invalidateOverlay()
-        guard let region = geometry.bounds(in: ctx.document.bounds) else { return }
+        guard ctx.allowsNewSelection(), let region = geometry.bounds(in: ctx.document.bounds) else { return }
         guard let source = ctx.foregroundAnalysisSource() else {
             ctx.showMessage("Foreground analysis is unavailable.")
             return

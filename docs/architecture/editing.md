@@ -909,6 +909,12 @@ The worker writes changed tiles in their storage format.
 
 ## Selection tools
 
+Sparse documents can exceed the space available for a canvas-sized mask, including after a rotation.
+Before sampling pixels or scheduling work, commands and tools check `ImageOps.newMaskReason` for
+each new selection or full-canvas layer mask, including the masks on adjustment and fill layers.
+The limit is 1 GiB per mask. A selection uses one byte per pixel and a word mask uses two.
+Refusing the operation leaves the document and its history intact.
+
 Rectangular and Elliptical Marquee, Lasso and Polygonal Lasso use `SelectionEditQueue` for released shapes.
 They build, combine and compare masks on the selection worker when the canvas exceeds 512 × 512 pixels or
 Feather exceeds 16 pixels. A click that deselects follows any waiting masks. Each gesture combines with the

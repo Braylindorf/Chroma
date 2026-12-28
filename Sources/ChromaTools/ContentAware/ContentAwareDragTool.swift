@@ -87,7 +87,7 @@ final class ContentAwareDragTool: ContentAwareTool {
 
     override func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
         ctx.finishReleasedPaint()
-        guard !isFilling, let p = point(e, ctx) else { return }
+        guard !isFilling, let p = point(e, ctx), ctx.allowsNewSelection() else { return }
         if revision != ctx.documentRevision { clearGeometry(ctx) }
         revision = ctx.documentRevision
         if var transform {

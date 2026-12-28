@@ -1,6 +1,14 @@
 import ChromaCore
 import CoreGraphics
 
+package extension ToolContext {
+    func allowsNewSelection() -> Bool {
+        guard let reason = ImageOps.newMaskReason(document.size) else { return true }
+        showMessage(reason)
+        return false
+    }
+}
+
 @MainActor
 public enum SelectionTools {
     package static func finishSubmittedCrop(in ctx: any ToolContext) {
@@ -305,7 +313,7 @@ enum SelectionGesture {
         let exact = ctx.document.exact16BitEditingUnavailableReason != nil
         if exact { ctx.finishReleasedPaint() }
         let size = ctx.document.size
-        guard !size.isEmpty else { return nil }
+        guard ctx.allowsNewSelection() else { return nil }
         if allLayers {
             guard exact else {
                 let source: @Sendable () -> PixelBuffer

@@ -86,6 +86,8 @@ public extension EditorSession {
             return nil
         }
 
+        var makeSelection: String? { ImageOps.newMaskReason(doc.size) }
+
         public var needsSelection: String? { doc.selection == nil ? "Make a selection first." : nil }
 
         public var needsSelectionAndPixels: String? { needsSelection ?? needsPixelLayer }
@@ -127,6 +129,7 @@ public extension EditorSession {
 
         func loadSelection(for id: LayerID?) -> String? {
             guard let layer = layer(id) else { return "Select a layer first." }
+            if let makeSelection { return makeSelection }
             return SelectionOps.hasCoverage(layer, canvas: doc.size) ? nil : "The layer has no pixels to select."
         }
 
@@ -243,11 +246,20 @@ public extension EditorSession {
 
         public var hasMask: String? { activeLayer?.mask == nil ? "The layer has no mask." : nil }
 
+        var newEffectLayer: String? {
+            EditorSession.reason(.adjustmentLayer, exact16: exact16Reason, mode: doc.colorMode, depth: doc.bitDepth)
+                ?? ImageOps.newMaskReason(doc.size, word: exact16Reason != nil)
+        }
+
+        func newLayerMask(for layer: Layer) -> String? {
+            ImageOps.newMaskReason(doc.size, word: doc.pixelFormat == .rgba16u || layer.raster?.surface.format == .rgba16u)
+        }
+
         public var canAddMask: String? { canAddMask(for: doc.activeLayerID) }
 
         func canAddMask(for id: LayerID?) -> String? {
             guard let l = layer(id) else { return "Select a layer first." }
-            return l.mask == nil ? nil : "The layer already has a mask."
+            return l.mask == nil ? newLayerMask(for: l) : "The layer already has a mask."
         }
 
         public var applyMask: String? { applyMask(for: doc.activeLayerID) }
@@ -513,7 +525,8 @@ public struct MenuFacts: Equatable, Sendable {
         reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
                    a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels,
-                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group, a.definePattern]
+                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group, a.definePattern,
+                   a.makeSelection, a.newEffectLayer]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
         if session.paintTarget == .mask { maskEditReason = a.fill }

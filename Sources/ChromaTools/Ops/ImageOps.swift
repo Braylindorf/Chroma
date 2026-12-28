@@ -30,6 +30,17 @@ public enum ImageOps {
     package static let maximumSide = 300_000
     @TaskLocal static var selectionByteLimit = 1_073_741_824
 
+    /// A sparse canvas can be much larger than a new selection or layer mask. Check the
+    /// final storage depth before sampling, queuing work or allocating its first buffer.
+    package static func newMaskReason(_ size: IntSize, word: Bool = false) -> String? {
+        guard !size.isEmpty, size.width <= selectionByteLimit / (word ? 2 : 1) / size.height else {
+            return word
+                ? "This canvas is too large for a 16-bit layer mask. Reduce the canvas size first."
+                : "This canvas is too large for a selection or layer mask. Reduce the canvas size first."
+        }
+        return nil
+    }
+
     /// Selection coverage is dense, even on an empty canvas. Permit an existing large
     /// selection to shrink or turn in place, but cap growth like a byte layer mask.
     package static func fitsSelection(_ size: IntSize, in doc: Document) -> Bool {
