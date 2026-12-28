@@ -191,3 +191,30 @@ func patternFillPSDRoundTripAndCachedFallback(fileExtension: String, gray: Bool)
         }
     }
 }
+
+/// Indexed pattern records carry interleaved RGB triples, then the palette size and transparent index.
+@Test func patternFillReadsIndexedPatternRecord() throws {
+    func word(_ value: UInt32) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+    func read(_ depth: UInt32, count: UInt16 = 256) throws -> PatternFill? {
+        let rect = word(0) + word(0) + word(1) + word(3)
+        let plane = word(depth) + rect + Data([0, UInt8(depth), 0, 2, 1, 255])
+        let list = rect + word(1) + word(1) + word(UInt32(plane.count)) + plane + word(0) + word(0)
+        var pattern = word(1) + word(2) + word(0) + word(1) + Data([0, 65, 1, 66])
+        pattern.append(Data([0, 0, 0, 31, 73, 64, 209, 18, 95]) + Data(count: 3 * 253))
+        pattern.appendBE(count)
+        pattern.appendBE(UInt16(255))
+        pattern.append(word(3) + word(UInt32(list.count)) + list)
+        var patterns = Data()
+        try PSDStructure.appendTaggedBlock("Patt", word(UInt32(pattern.count)) + pattern, to: &patterns, alignment: 4)
+        let ref = PSDDescriptor(type: "Ptrn", entries: [("Idnt", .text("B"))])
+        let descriptor = PSDDescriptor(type: "null", entries: [("Ptrn", .object(ref))])
+        let result = try PSDLayerRecordTests().open(blocks: [("PtFl", descriptor.versionedBytes())], patterns: patterns)
+        #expect(!result.canSaveInPlace)
+        guard case .patternFill(let fill)? = result.document.layers.first?.content else { return nil }
+        return fill
+    }
+    let fill = try #require(try read(8))
+    #expect(fill.pattern.rgba8 == Data([209, 18, 95, 255, 31, 73, 64, 255, 0, 0, 0, 0]))
+    #expect(try read(16) == nil)
+    #expect(try read(8, count: 2) == nil)
+}

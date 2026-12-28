@@ -400,6 +400,8 @@ extension ShaderSources {
         int2 gridOrigin;
         int2 gridX;
         int2 gridY;
+        long2 turnPhase;
+        int2 turnSpacing;
         int2 turnSize;
         int2 turnStart;
         int quarters;
@@ -477,30 +479,37 @@ extension ShaderSources {
                                  device const float4 *first, device const float4 *second, int reading) {
         int2 p = u.gridOrigin + u.gridX * local.x + u.gridY * local.y;
         long c = u.direction.x, s = u.direction.y, up = 0xFFFFFFFFL;
-        long i = pattern_turn_copy(p.x * c - p.y * s, u.turnSize.x, u.turnStart.x);
-        long j = pattern_turn_copy(p.x * s + p.y * c, u.turnSize.y, u.turnStart.y);
-        p -= int2(int((i * c + j * s + up) >> 32), int((j * c - i * s + up) >> 32));
+        long i = pattern_turn_copy(p.x * c - p.y * s, u.turnSpacing.x, u.turnStart.x);
+        long j = pattern_turn_copy(p.x * s + p.y * c, u.turnSpacing.y, u.turnStart.y);
+        long rowBias = u.turnPhase.x == 0 ? up : 0;
+        p -= int2(int((i * c + j * s + up) >> 32), int((j * c - i * s + rowBias) >> 32));
         int2 last = u.turnSize - 1;
-        if (reading == patternEnlarged) return pattern_enlarged(clamp(p - u.turnStart, int2(0), last), u, first, second);
         if (s == 0) {
             p = clamp(p - u.turnStart, int2(0), last);
+            if (reading == patternEnlarged) return pattern_enlarged(p, u, first, second);
             return first[p.y * u.turnSize.x + p.x];
         }
         // Positions count 1/128 of a texel.
-        int v = int(((2 * p.x + 1) * s + 2 * p.y * c) >> 26);
+        int v = int(((2 * p.x + 1) * s + 2 * p.y * c + u.turnPhase.y) >> 26);
         float4 across = pattern_turn_weights(v & 127);
         int row = (v >> 7) - 1;
-        long x = 2 * p.x * u.slope.x - (2 * row + 1) * u.slope.y;
+        long x = 2 * p.x * u.slope.x + u.turnPhase.x;
         float4 result = 0.0f;
         for (int k = 0; k < 4; k++) {
-            int phase = int(x >> 26);
+            int y = clamp(row + k - u.turnStart.y, 0, last.y);
+            int projected = u.turnPhase.x == 0 ? row + k : y + u.turnStart.y;
+            int phase = int((x - (2 * projected + 1) * u.slope.y) >> 26);
             float4 along = pattern_turn_weights(phase & 127);
-            int4 columns = clamp((phase >> 7) - u.turnStart.x + int4(-1, 0, 1, 2), 0, last.x)
-                + clamp(row + k - u.turnStart.y, 0, last.y) * u.turnSize.x;
-            float4 sum = first[columns.x] * along.x + first[columns.y] * along.y
-                + first[columns.z] * along.z + first[columns.w] * along.w;
+            int4 columns = clamp((phase >> 7) - u.turnStart.x + int4(-1, 0, 1, 2), 0, last.x);
+            float4 sum = 0.0f;
+            if (reading == patternEnlarged) {
+                for (int n = 0; n < 4; n++) sum += pattern_enlarged(int2(columns[n], y), u, first, second) * along[n];
+            } else {
+                columns += y * u.turnSize.x;
+                sum = first[columns.x] * along.x + first[columns.y] * along.y
+                    + first[columns.z] * along.z + first[columns.w] * along.w;
+            }
             result += pattern_bound(sum, u.bounds) * across[k];
-            x -= 2 * u.slope.y;
         }
         return pattern_bound(result, u.bounds);
     }

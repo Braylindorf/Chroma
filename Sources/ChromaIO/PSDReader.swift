@@ -648,6 +648,7 @@ enum PSDReader {
                 if PSDPatterns.tags.contains(key), header.mode != .cmyk {
                     var body = block
                     patterns.read(&body)
+                    if patterns.expandedPalette { losses.insert(.layers) }
                 }
                 if key == PSDStructure.transparencyKey(depth: header.depth), block.remaining == 0 {
                     markedTransparency = true

@@ -171,13 +171,17 @@ func largeEnlargedPatternsMatchAStoredTile(overlay: Bool) throws {
     }
     #expect(fill.drawsOnPixelGrid)
 
-    // Aligned 100% tiles, enlarged diagonal ones and stretched ones read the same samples either way.
     let base = PatternFill(pattern: noise(alpha: true), offset: SIMD2(-2, 5))
     var fractional = base, diagonal = base
     fractional.offset = SIMD2(0.25, -1.625)
     diagonal.scale = 1.75
     diagonal.angle = 33
-    for same in [base, fractional, diagonal, base.applying(CGAffineTransform(scaleX: 2, y: 1))] {
+    var oldDiagonal = diagonal
+    oldDiagonal.placement.usesPixelGrid = nil
+    #expect(oldDiagonal.sampler().turn == nil)
+    #expect(diagonal.drawsOnPixelGrid)
+    // Aligned 100% tiles and stretched ones read the same samples either way.
+    for same in [base, fractional, base.applying(CGAffineTransform(scaleX: 2, y: 1))] {
         var old = same
         old.placement.usesPixelGrid = nil
         #expect(!same.drawsOnPixelGrid)
@@ -393,6 +397,30 @@ func earlierPatternsKeepTheirZoomedOutView(index: Int, overlay: Bool) throws {
             let center = SIMD2(Double(x) + 0.5, 2.5) * Double(factor)
             #expect(abs(sampler.pixel(at: center).x * 255 - code) < 0.01, "CPU \(factor) \(x)")
             #expect(abs(view.pixel(x, 2).x * 255 - code) < 0.2, "Metal \(factor) \(x)")
+        }
+    }
+}
+
+/// The two enlarged turns measured in stored pictures, using synthetic texels at the same positions.
+/// The large intermediate tiles are read through the resize tables even on an oblique turn.
+@Test(arguments: [false, true])
+func enlargedPatternsResizeBeforeAnObliqueTurn(overlay: Bool) throws {
+    let tile = noise(width: 946, height: 946)
+    let compositor = Compositor()
+    for (scale, angle, x, y, red) in [
+        (1.5, 30.0, 330, 204, [220, 221, 117, 33, 93, 169, 191, 156]),
+        (1.5, 30.0, -10, -20, [164, 88, 97, 159, 94, 94, 213, 243]),
+        (3.63, -30.85, 28, 19, [88, 91, 105, 115, 208, 174, 122, 79])
+    ] {
+        let fill = PatternFill(pattern: tile, scale: scale, angle: angle, offset: SIMD2(-Double(x), -Double(y)))
+        let doc = document(fill, overlay: overlay, size: IntSize(width: red.count, height: 1))
+        let cpu = CPUComposite(doc)
+        let gpu = try compositor.samplePrecise(doc, in: doc.bounds).colors
+        #expect(fill.sampler().turn?.enlarges == true)
+        for (i, code) in red.enumerated() {
+            let value = cpu.pixel(at: IntPoint(x: i, y: 0))
+            #expect(abs(value.x * 255 - Float(code)) < 0.51)
+            expectPixel(gpu[i], value, tolerance: 0.0006)
         }
     }
 }
