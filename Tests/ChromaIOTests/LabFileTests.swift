@@ -6,6 +6,13 @@ import PrismColorCatalog
 import PrismColorCore
 import Testing
 
+/// Generic Lab is generated at export time. Only the ICC creation date can differ.
+func sameGeneratedLabProfile(_ first: Data, _ second: Data) throws -> Bool {
+    guard try ICCProfile(bytes: first).colorModel == .lab,
+          try ICCProfile(bytes: second).colorModel == .lab else { return false }
+    return first.prefix(24) == second.prefix(24) && first.dropFirst(36) == second.dropFirst(36)
+}
+
 @Suite struct LabFileTests {
     private static let corpus = ProcessInfo.processInfo.environment["CHROMA_PSD_CORPUS"]
         .map { URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("psd-lab") }
