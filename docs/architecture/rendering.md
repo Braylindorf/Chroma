@@ -450,9 +450,10 @@ Bevel and precise glow share the search and use the binary silhouette in a secon
 Shadows and softer glows use separable triangular weights
 proportional to max(0, 1 − distance / radius) over the residual radius. Softer glow divides
 the edge response by Range before applying the contour. Precise glow scales the distance response
-by 0.5 / Range and clamps it to one. The final over counts toward the
-coverage that knocks out a shadow. Styles without the coverage drawing flag retain the
-binary silhouette, Gaussian weights and power curve.
+by 0.5 / Range and clamps it to one. A shadow that the layer knocks out
+and the Outer Glow lie only in the part of a pixel outside the shape, under the outer parts of a bevel or stroke, whatever
+the Fill. Styles without the coverage drawing flag retain the
+binary silhouette, Gaussian weights and power curve, and let the whole layer cover such a shadow once more.
 
 During a mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
 without a backdrop checkpoint, it also shares that halo across viewport chunks. The separable blur

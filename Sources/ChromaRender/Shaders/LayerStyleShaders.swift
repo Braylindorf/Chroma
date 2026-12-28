@@ -729,10 +729,13 @@ extension ShaderSources {
             if (e.kind == satin && (e.flags & 8)) strength = 1.0 - strength;
             strength *= mix(1.0, noise, e.noise);
             if (!finishes && (e.kind == outerGlow || (e.kind == dropShadow && (e.flags & 2)))) {
-                // Account for the interior painted so far. Bevel and stroke can still cover it.
-                // Knock out the remaining shape coverage when Fill is reduced.
-                float visible = e.flags & 256 ? 1.0 - a * inside.a : 1.0;
-                strength *= visible > 0.0 ? (1.0 - a) / visible : 0.0;
+                if (e.flags & 256) {
+                    // Only the part outside the shape shows it, under the outer parts of a bevel or stroke.
+                    if (a < 1.0) outside = style_exterior(style_paint(color, e.opacity * strength), outside,
+                                                          style_over(below, background), e.mode, noise);
+                    continue;
+                }
+                strength *= 1.0 - a;
             }
             float4 paint = style_paint(color, e.opacity * strength);
             if (finishes && e.kind <= outerGlow) {

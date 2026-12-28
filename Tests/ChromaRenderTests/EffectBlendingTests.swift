@@ -156,6 +156,97 @@ import Testing
         }
     }
 
+    /// Inside the shape's coverage lie the content and the inner part of a Stroke, outside it the shadow and then the outer part.
+    /// A part covers only what lies in it, whatever the Fill.
+    @Test(arguments: [nil] + StrokeAlignment.allCases, ["layer", "group", "in a group", "clipped"])
+    func aStrokeCoversAShadowOnlyWhereBothAre(_ position: StrokeAlignment?, _ kind: String) {
+        let line = RGBA(r: 0.1, g: 0.85, b: 0.25)
+        var shadow = DropShadowEffect()
+        (shadow.distance, shadow.size, shadow.opacity, shadow.color, shadow.blendMode) = (0, 0, 0.9, Self.cover, .normal)
+        for (fill, strength, knocksOut) in [Float(1), 0.5, 0].flatMap({ f in [Float(1), 0.5].flatMap { s in [true, false].map { (f, s, $0) } } }) {
+            shadow.layerKnocksOut = knocksOut
+            var top = layer(), stroke = StrokeEffect()
+            if kind == "group" { top = .group("Group", children: [top]) }
+            top.fillOpacity = fill
+            top.style = LayerStyle()
+            top.style?.dropShadow = shadow
+            if let position {
+                (stroke.size, stroke.position, stroke.color, stroke.opacity) = (2, position, line, strength)
+                top.style?.stroke = stroke
+            }
+            var layers = [top], content = Self.paint
+            if kind == "clipped" {
+                content = RGBA(r: 0.9, g: 0.8, b: 0.1)
+                var clip = Layer(name: "Clip", content: .solidColor(content))
+                clip.isClippingMask = true
+                layers.append(clip)
+            } else if kind == "in a group" {
+                var group = Layer.group("Group", children: layers)
+                group.blendMode = .normal
+                layers = [group]
+            }
+            for hasGround in [true, false] {
+                let image = Compositor().flatten(Document(size: Self.size, layers: (hasGround ? [bottom()] : []) + layers))
+                let ground = hasGround ? Self.ground.premultiplied : .zero
+                func over(_ color: RGBA, _ amount: Float, _ below: SIMD4<Float>) -> SIMD4<Float> { below + (color.premultiplied - below) * amount }
+                let shaded = over(Self.cover, 0.4 * 0.9, ground)
+                let inside = over(line, position == nil || position == .outside ? 0 : strength, over(content, fill, knocksOut ? ground : shaded))
+                let outside = over(line, position == nil || position == .inside ? 0 : strength, shaded)
+                let expected = inside * 0.4 + outside * 0.6, actual = image.pixel(12, 2)
+                #expect(simd_reduce_max(simd_abs(actual - expected)) < 1.5 / 255,
+                        "Fill \(fill), Stroke \(strength), knocks out \(knocksOut), ground \(hasGround): \(actual), expected \(expected)")
+            }
+        }
+    }
+
+    /// Drawing the effects on the composite gives a Normal layer the same picture as blending its appearance.
+    @Test func bothWaysOfDrawingExteriorEffectsAgree() {
+        var shadow = DropShadowEffect(), glow = OuterGlowEffect(), stroke = StrokeEffect()
+        (shadow.distance, shadow.size, shadow.opacity, shadow.color) = (2, 3, 0.8, Self.cover)
+        (glow.size, glow.opacity) = (4, 0.7)
+        (stroke.size, stroke.color, stroke.opacity) = (2, RGBA(r: 0.1, g: 0.85, b: 0.25), 0.6)
+        var styles: [(String, LayerStyle)] = []
+        for (hasGlow, knocksOut) in [(false, true), (true, true), (true, false)] {
+            shadow.layerKnocksOut = knocksOut
+            var base = LayerStyle()
+            (base.dropShadow, base.outerGlow) = (shadow, hasGlow ? glow : nil)
+            let name = "glow \(hasGlow), knocks out \(knocksOut)"
+            styles.append((name, base))
+            for position in StrokeAlignment.allCases {
+                var style = base
+                stroke.position = position
+                style.stroke = stroke
+                styles.append(("\(name), \(position) stroke", style))
+            }
+            for bevel in BevelStyle.allCases {
+                var style = base, effect = BevelEmbossEffect()
+                (effect.style, effect.size, effect.highlightMode, effect.shadowMode) = (bevel, 3, .normal, .normal)
+                style.bevelEmboss = effect
+                stroke.position = .center
+                style.stroke = bevel == .strokeEmboss ? stroke : nil
+                styles.append(("\(name), \(bevel)", style))
+            }
+        }
+        var clip = Layer.pixels("Empty", buffer: PixelBuffer(size: Self.size))
+        clip.isClippingMask = true
+        for (name, style) in styles {
+            for fill in [Float(1), 0.5, 0] {
+                var top = layer()
+                (top.fillOpacity, top.style) = (fill, style)
+                let alone = Compositor().flatten(Document(size: Self.size, layers: [bottom(), top]))
+                #expect(!top.drawsEffectsOnComposite())
+                top.blendsClippedLayersAsGroup = false
+                #expect(top.drawsEffectsOnComposite(hasClips: true) == (fill < 1))
+                let composite = Compositor().flatten(Document(size: Self.size, layers: [bottom(), top, clip]))
+                var worst: Float = 0
+                for y in 0..<Self.size.height {
+                    for x in 0..<Self.size.width { worst = max(worst, simd_reduce_max(simd_abs(alone.pixel(x, y) - composite.pixel(x, y)))) }
+                }
+                #expect(worst < 1.5 / 255, "\(name), Fill \(fill): \(worst * 255) codes")
+            }
+        }
+    }
+
     @Test func anEarlierDocumentKeepsItsLook() {
         for mode in Self.blends {
             var top = layer()
