@@ -52,6 +52,15 @@ enum NumberText {
     }
 }
 
+extension Binding<Double> {
+    /// A fraction as a percentage. The percentage shown when this was read sets exactly the fraction behind it, which
+    /// multiplying and dividing can miss by the last bit.
+    func inPercent() -> Binding<Double> {
+        let fraction = wrappedValue
+        return Binding(get: { wrappedValue * 100 }, set: { wrappedValue = $0 == fraction * 100 ? fraction : $0 / 100 })
+    }
+}
+
 // MARK: - Slider
 
 /// Aurora slider: 4pt track, accent fill from the origin, knob grows to 1.3× while held.
@@ -331,7 +340,8 @@ struct NumericField: View {
 
 // MARK: - Scrubbable label
 
-/// A label you can drag left/right to change its value (cursor shows ↔). Commits on release.
+/// A label you can drag left/right to change its value (cursor shows ↔). Commits on release. A drag that comes back to the
+/// number it started from puts back the exact value, which can be finer than the number.
 struct ScrubLabel: View {
     var title: String
     /// What the help tag calls it, when the title is only a letter.
@@ -342,7 +352,10 @@ struct ScrubLabel: View {
     var perPoint: Double
     var precision: Int
     var onCommit: () -> Void = {}
-    @State private var start: Double?
+    /// The value a drag started from, with the binding it was read through: one that rounds or converts still knows the
+    /// value behind that number.
+    @State private var start: (value: Double, binding: Binding<Double>)?
+    @State private var changed = false
     @State private var hovering = false
     @Environment(\.isEnabled) private var isEnabled
 
@@ -361,18 +374,30 @@ struct ScrubLabel: View {
                 DragGesture(minimumDistance: 1)
                     .onChanged { g in
                         guard isEnabled else { return }
-                        if start == nil { start = value }
+                        let start = start ?? (value, $value)
+                        self.start = start
                         let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : (NSEvent.modifierFlags.contains(.shift) ? 10 : 1)
-                        let v = (start ?? value) + Double(g.translation.width) * perPoint * fine
-                        value = NumberText.quantize(clamp(v, range.lowerBound, range.upperBound), precision: precision)
+                        let v = number(start.value + Double(g.translation.width) * perPoint * fine)
+                        if v != number(start.value) {
+                            changed = true
+                            if v != value { value = v }
+                        } else if changed, value != start.value {
+                            start.binding.wrappedValue = start.value
+                        }
                     }
                     .onEnded { _ in
                         guard start != nil else { return }
                         start = nil
+                        guard changed else { return }
+                        changed = false
                         onCommit()
                     }
             )
             .help("Drag to change \(name ?? title.lowercased()). ⇧ for bigger steps, ⌥ for finer.")
+    }
+
+    private func number(_ v: Double) -> Double {
+        NumberText.quantize(clamp(v, range.lowerBound, range.upperBound), precision: precision)
     }
 }
 
@@ -402,7 +427,7 @@ struct NumericSliderRow: View {
             set: { value = NumberText.quantize($0, precision: precision) })
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
-                ScrubLabel(title: label, value: quantized, range: range,
+                ScrubLabel(title: label, value: $value, range: range,
                            perPoint: max((range.upperBound - range.lowerBound) / 300, s), precision: precision, onCommit: onCommit)
                 Spacer(minLength: Theme.space2)
                 NumericField(value: quantized, range: range, precision: precision, unit: unit, step: s,

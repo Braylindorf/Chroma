@@ -218,11 +218,16 @@ final class HostedPanel {
 
     /// Drags between two points of the content, measured from its top left corner.
     func drag(from start: CGPoint, to end: CGPoint, settling: Bool = true) {
+        drag(through: [start, CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2), end], settling: settling)
+    }
+
+    /// Presses at the first point, moves through the others and lets go at the last.
+    func drag(through points: [CGPoint], settling: Bool = true) {
+        guard let start = points.first, let end = points.last else { return }
         func screen(_ p: CGPoint) -> NSPoint {
             window.convertPoint(toScreen: host.convert(NSPoint(x: p.x, y: host.isFlipped ? p.y : host.bounds.height - p.y), to: nil))
         }
-        let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
-        for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, middle), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, start)] + points.dropFirst().map { (.leftMouseDragged, $0) } + [(.leftMouseUp, end)] {
             mouse(type, at: screen(point), count: 1).map(window.sendEvent)
             if settling { settle() }
         }

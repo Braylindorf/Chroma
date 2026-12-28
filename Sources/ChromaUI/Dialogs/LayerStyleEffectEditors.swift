@@ -40,7 +40,7 @@ private struct StyleSlider: View {
             if v != value { value = v }
         })
         HStack(spacing: Theme.space3) {
-            ScrubLabel(title: label, value: q, range: range, perPoint: max((range.upperBound - range.lowerBound) / 300, step),
+            ScrubLabel(title: label, value: $value, range: range, perPoint: max((range.upperBound - range.lowerBound) / 300, step),
                        precision: precision)
                 .frame(width: labelWidth, alignment: .leading)
             ChromaSlider(value: q, range: range, step: step, scale: scale, accessibilityName: label)
@@ -75,9 +75,7 @@ private struct Check: View {
 // MARK: - Binding helpers
 
 /// 0…1 fraction shown as 0…100 %.
-private func percent(_ b: Binding<Double>) -> Binding<Double> {
-    Binding(get: { b.wrappedValue * 100 }, set: { b.wrappedValue = $0 / 100 })
-}
+private func percent(_ b: Binding<Double>) -> Binding<Double> { b.inPercent() }
 private func percent(_ b: Binding<Float>) -> Binding<Double> {
     Binding(get: { Double(b.wrappedValue) * 100 }, set: { b.wrappedValue = Float($0 / 100) })
 }

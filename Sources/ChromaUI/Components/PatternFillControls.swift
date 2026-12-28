@@ -20,7 +20,7 @@ struct PatternFillControls<ScaleRow: View>: View {
             picker
         }
         AngleRow(angle: $fill.angle.whole(shows: normalizedAngle), labelWidth: labelWidth, help: "Turn the pattern", onCommit: onCommit)
-        scaleRow(Binding(get: { fill.scale * 100 }, set: { fill.scale = $0 / 100 }).whole())
+        scaleRow($fill.scale.inPercent().whole())
         HStack(spacing: Theme.space4) {
             offset("X", $fill.offset.x, help: "How far the pattern starts from the left edge of the canvas")
             offset("Y", $fill.offset.y, help: "How far the pattern starts from the top edge of the canvas")
@@ -74,8 +74,12 @@ extension Binding {
 }
 
 extension Binding<Double> {
-    /// A number the controls show whole. Entering the one they show leaves the fraction behind it alone.
+    /// A number the controls show whole. Entering the one they show leaves the fraction behind it alone, and the one shown
+    /// when this was read brings that fraction back.
     func whole(shows: @escaping (Double) -> Double = { $0 }) -> Binding<Double> {
-        Binding(get: { shows(wrappedValue.rounded()) }, set: { if $0 != shows(wrappedValue.rounded()) { wrappedValue = $0 } })
+        let exact = wrappedValue
+        return Binding(get: { shows(wrappedValue.rounded()) }, set: { v in
+            if v != shows(wrappedValue.rounded()) { wrappedValue = v == shows(exact.rounded()) ? exact : v }
+        })
     }
 }

@@ -149,6 +149,39 @@ import Testing
         #expect(s.document.layer(ids[0])?.opacity == 1)
     }
 
+    /// Dragging a label away and back is no edit, also when the stored value is finer than the number.
+    @Test(arguments: [PercentKind.opacity, .fill], [Float(128) / 255, 0.53, 1]) func aLabelDraggedBackChangesNothing(_ kind: PercentKind, _ stored: Float) throws {
+        let (c, s, ids) = make(), view = try #require(c.view)
+        let value: WritableKeyPath<Layer, Float> = kind == .opacity ? \.opacity : \.fillOpacity
+        s.perform("Setup") { $0.updateLayer(ids[0]) { $0[keyPath: value] = stored } }
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 300, height: LayersHeaderView.height), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close(); c.detach() }
+        view.layoutSubtreeIfNeeded()
+        let label = try #require(view.percent(kind).subviews.lazy.compactMap { $0 as? ScrubLabelView }.first)
+        let steps = s.history.entries.count, place = label.convert(NSPoint(x: label.bounds.midX, y: label.bounds.midY), to: nil)
+        func drag(_ offsets: [CGFloat]) throws {
+            func send(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: place.x + x, y: place.y), modifierFlags: [], timestamp: 0,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            label.mouseDown(with: try send(.leftMouseDown, 0))
+            for x in offsets { label.mouseDragged(with: try send(.leftMouseDragged, x)) }
+            label.mouseUp(with: try send(.leftMouseUp, offsets.last ?? 0))
+        }
+        try drag([-20, -40, -20, 0])
+        #expect(s.document.layer(ids[0])?[keyPath: value] == stored)
+        c.finishEdit()
+        #expect(s.document.layer(ids[0])?[keyPath: value] == stored && s.history.entries.count == steps)
+
+        try drag([-20, -40])
+        #expect(s.history.entries.count == steps + 1 && s.document.layer(ids[0])?[keyPath: value] == Float(((stored * 100).rounded() - 20) / 100))
+        s.undo()
+        #expect(s.document.layer(ids[0])?[keyPath: value] == stored)
+    }
+
     /// Fill works on every kind of layer, because all of them draw with it.
     @Test(arguments: [ColorMode.rgb, .grayscale, .lab, .cmyk]) func fillIsAvailableOnEveryKindOfLayer(_ mode: ColorMode) throws {
         let size = IntSize(width: 8, height: 8)
