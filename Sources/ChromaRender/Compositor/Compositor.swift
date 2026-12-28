@@ -254,6 +254,7 @@ struct RenderLayer {
 
     var transform: TransformPreview? = nil
     var transformedVectorMask: VectorMask?
+    var transformedEffectShapeMask: VectorMask? = nil
     var vectorMaskWords = false
     var adjustmentRange: AdjustmentMath.Range = .bounded
     /// Set on a document's Background layer when a knockout above exposes it.
@@ -291,14 +292,25 @@ struct RenderLayer {
                                                   adjustmentRange: adjustmentRange, vectorMaskWords: vectorMaskWords) : []
             let preview = layer.id == primary?.source.layerID ? primary : additional[layer.id]
             let transformedVectorMask: VectorMask?
-            if let preview, !preview.isIdentity, preview.source.selection == nil,
-               let mask = layer.vectorMask, mask.affectsCoverage, mask.isLinked {
-                transformedVectorMask = preview.warp.map { try? $0.bend(mask) } ?? mask.applying(preview.inverse.inverse)
+            let transformedEffectShapeMask: VectorMask?
+            if let preview, !preview.isIdentity, preview.source.selection == nil {
+                if let mask = layer.vectorMask, mask.affectsCoverage, mask.isLinked {
+                    transformedVectorMask = preview.warp.map { try? $0.bend(mask) } ?? mask.applying(preview.inverse.inverse)
+                } else {
+                    transformedVectorMask = nil
+                }
+                if let shape = layer.effectShapeMask, shape.affectsCoverage {
+                    transformedEffectShapeMask = preview.warp.map { try? $0.bend(shape) } ?? shape.applying(preview.inverse.inverse)
+                } else {
+                    transformedEffectShapeMask = nil
+                }
             } else {
                 transformedVectorMask = nil
+                transformedEffectShapeMask = nil
             }
             return RenderLayer(layer: resolved(layer, for: profile), children: children, includesLayer: includesLayer,
                                transform: preview, transformedVectorMask: transformedVectorMask,
+                               transformedEffectShapeMask: transformedEffectShapeMask,
                                vectorMaskWords: vectorMaskWords, adjustmentRange: adjustmentRange)
         }
     }
@@ -350,6 +362,7 @@ struct LayerSignature: Equatable {
     var vectorMaskHidesEffects: Bool
     var maskAdjustments: MaskAdjustments?
     var vectorMaskAdjustments: MaskAdjustments?
+    var effectShapeMaskRevision: UInt64?
     var style: LayerStyle?
     var globalLight: GlobalLight?
 
@@ -392,6 +405,7 @@ struct LayerSignature: Equatable {
         maskEnabled = layer.mask?.isEnabled
         maskAdjustments = layer.mask?.adjustments
         vectorMaskAdjustments = layer.vectorMask.flatMap { $0.adjustments == .standard ? nil : $0.adjustments }
+        effectShapeMaskRevision = layer.effectShapeMask.flatMap { $0.affectsCoverage ? $0.revision : nil }
         if layer.kind != .adjustment {
             style = layer.style
             if style?.hasVisibleEffects == true { globalLight = light }

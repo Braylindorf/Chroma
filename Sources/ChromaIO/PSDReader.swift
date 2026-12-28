@@ -291,6 +291,7 @@ enum PSDReader {
         var usesGeneratedFallback = false
         var skippedFeature = false
         var vectorMask: VectorMask?
+        var effectShapeMask: VectorMask?
         var layerMaskHidesEffects: Bool?
         var vectorMaskHidesEffects: Bool?
         /// Set on a record in a Chroma file without version info.
@@ -529,6 +530,10 @@ enum PSDReader {
                     if let content, var vector = vectorMask {
                         vector.adjustments = maskParameters.vector
                         uncachedFill = (content, vector)
+                    }
+                    if !nativeInks, !hasShapeStroke, var vector = vectorMask, fillDescriptor?.hasTransparentGradient == true {
+                        vector.adjustments = maskParameters.vector
+                        effectShapeMask = vector
                     }
                     usesCachedShape = true
                     vectorMask = nil
@@ -830,6 +835,7 @@ enum PSDReader {
                 source = start
                 record.content = fill
                 record.vectorMask = vector
+                record.effectShapeMask = nil
                 record.usesCachedShape = false
                 layer = try readLayer(record, from: &source, header: header, lab: lab, legacyMaskCoordinates: legacyOrder)
             }
@@ -956,6 +962,7 @@ enum PSDReader {
         layer.layerMaskHidesEffects = record.layerMaskHidesEffects ?? false
         layer.vectorMaskHidesEffects = record.vectorMaskHidesEffects ?? false
         layer.vectorMask = record.vectorMask
+        layer.effectShapeMask = record.effectShapeMask
         let storedMask = record.vectorMask == nil ? userMask ?? realMask : realMask ?? userMask
         if let mask = storedMask {
             layer.mask = mask

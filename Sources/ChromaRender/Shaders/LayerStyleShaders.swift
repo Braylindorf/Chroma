@@ -673,8 +673,20 @@ extension ShaderSources {
                 if (blend->flags & 4) inside = start;
                 else if (blend->flags & 16) {
                     // Fill and the blend mode apply to the actual paint. The mask shapes the result including the effects.
-                    inside = inside.a > 0.0 ? chroma_content_pixel(inside.rgb / inside.a, a * weight, under,
-                        inGroup, group, blend->groupFill, blend->mode, u.fill * inside.a, blend->neutral) : under;
+                    // Only when Transparency Shapes Layer is off (flag 32) does paint alpha also scale Fill inside the blend.
+                    if (inside.a > 0.0) {
+                        float3 paintColor = inside.rgb / inside.a;
+                        if (blend->flags & 32) {
+                            inside = chroma_content_pixel(paintColor, a * weight, under, inGroup, group, blend->groupFill,
+                                                          blend->mode, u.fill * inside.a, blend->neutral);
+                        } else {
+                            float4 blended = chroma_content_pixel(paintColor, a * weight * inside.a, under, inGroup, group,
+                                                                  blend->groupFill, blend->mode, u.fill, blend->neutral);
+                            inside = mix(under, blended, inside.a);
+                        }
+                    } else {
+                        inside = under;
+                    }
                 } else {
                     inside = chroma_content_pixel(inside.rgb, a * weight, under, inGroup, group, blend->groupFill,
                                                   blend->mode, u.fill, blend->neutral);

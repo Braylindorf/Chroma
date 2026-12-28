@@ -25,6 +25,7 @@ enum NativeDocument {
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let effectShapeMasksFeature = "effect-shape-masks"
     fileprivate static let maskEffectClippingFeature = "mask-effect-clipping"
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
     fileprivate static let featherCanvasFeature = "mask-feather-edges"
@@ -57,7 +58,8 @@ enum NativeDocument {
 
         func validate() throws {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
-                             NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
+                             NativeDocument.vectorMasksFeature, NativeDocument.effectShapeMasksFeature,
+                             NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
@@ -179,8 +181,11 @@ enum NativeDocument {
             return false
         }) { features.append(textCapsScaleSpacingFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
+        if layers.contains(where: { $0.effectShapeMask != nil }) { features.append(effectShapeMasksFeature) }
         if layers.contains(where: {
-            ($0.mask?.adjustments ?? .standard) != .standard || ($0.vectorMask?.adjustments ?? .standard) != .standard
+            ($0.mask?.adjustments ?? .standard) != .standard
+                || ($0.vectorMask?.adjustments ?? .standard) != .standard
+                || ($0.effectShapeMask?.adjustments ?? .standard) != .standard
         }) { features.append(maskAdjustmentsFeature) }
         if layers.contains(where: { $0.mask?.featherCanvas != nil }) { features.append(featherCanvasFeature) }
         if layers.contains(where: { $0.layerMaskHidesEffects || $0.vectorMaskHidesEffects }) {
@@ -208,6 +213,7 @@ enum NativeDocument {
         }
         if !booleanPaths.isEmpty || layers.contains(where: { layer in
                 if layer.vectorMask?.path.usesBooleanGeometry == true { return true }
+                if layer.effectShapeMask?.path.usesBooleanGeometry == true { return true }
                 if case .shape(let shape, _) = layer.content, case .cubicPath(let outline) = shape.kind {
                     return outline.usesBooleanGeometry || shape.initialPathFillBounds != nil
                 }
@@ -710,6 +716,7 @@ private struct StoredLayer: Codable {
     let locks: LayerLocks
     let mask: StoredMask?
     let vectorMask: VectorMask?
+    let effectShapeMask: VectorMask?
     let layerMaskHidesEffects: Bool?
     let vectorMaskHidesEffects: Bool?
     let isClippingMask: Bool
@@ -732,6 +739,7 @@ private struct StoredLayer: Codable {
         locks = layer.locks
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
+        effectShapeMask = layer.effectShapeMask
         layerMaskHidesEffects = layer.layerMaskHidesEffects ? true : nil
         vectorMaskHidesEffects = layer.vectorMaskHidesEffects ? true : nil
         isClippingMask = layer.isClippingMask
@@ -774,7 +782,9 @@ private struct StoredLayer: Codable {
             layer.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup ?? false
         }
         layer.locks = locks
-        if mask?.density != nil || mask?.feather != nil || (vectorMask?.adjustments ?? .standard) != .standard {
+        if mask?.density != nil || mask?.feather != nil
+            || (vectorMask?.adjustments ?? .standard) != .standard
+            || (effectShapeMask?.adjustments ?? .standard) != .standard {
             guard features.contains(NativeDocument.maskAdjustmentsFeature) else {
                 throw IOError.corrupt("mask settings require the mask-adjustments feature")
             }
@@ -788,8 +798,14 @@ private struct StoredLayer: Codable {
         guard vectorMask == nil || features.contains(NativeDocument.vectorMasksFeature) else {
             throw IOError.corrupt("vector masks require the vector-masks feature")
         }
-        try NativeDocument.requirePathOperations(vectorMask?.path.usesBooleanGeometry == true, in: features)
+        guard effectShapeMask == nil || features.contains(NativeDocument.effectShapeMasksFeature) else {
+            throw IOError.corrupt("effect shape masks require the effect-shape-masks feature")
+        }
+        try NativeDocument.requirePathOperations(
+            vectorMask?.path.usesBooleanGeometry == true || effectShapeMask?.path.usesBooleanGeometry == true,
+            in: features)
         layer.vectorMask = vectorMask
+        layer.effectShapeMask = effectShapeMask
         if layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil {
             guard features.contains(NativeDocument.maskEffectClippingFeature) else {
                 throw IOError.corrupt("mask effect clipping requires the mask-effect-clipping feature")

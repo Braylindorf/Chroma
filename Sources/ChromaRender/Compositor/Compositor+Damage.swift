@@ -40,7 +40,7 @@ struct CompositeDamage {
                 }
             }
             let before = vectorMasks[layer.id]
-            let current = layer.vectorMask.flatMap { $0.affectsCoverage ? $0 : nil }
+            let current = (layer.vectorMask ?? layer.effectShapeMask).flatMap { $0.affectsCoverage ? $0 : nil }
             if before?.revision != current?.revision {
                 vectorMasks[layer.id] = current.map { ($0.revision, $0.effectiveBounds, $0.isInverted) }
                 // Enabling or removing the clip changes the previously unbounded coverage.

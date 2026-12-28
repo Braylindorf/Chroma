@@ -122,6 +122,11 @@ extension PSDDescriptor {
         }
     }
 
+    var hasTransparentGradient: Bool {
+        guard let grad = object("Grad") else { return false }
+        return grad.objects("Trns").contains { ($0.fraction("Opct") ?? 1) < 1 }
+    }
+
     func gradient(nativeWriter: Bool = false, gray: GrayWorkingSpace? = nil, onLoss: () -> Void) -> Gradient? {
         guard let descriptor = object("Grad") else {
             if itemCounts["Grad"] != nil { onLoss() }

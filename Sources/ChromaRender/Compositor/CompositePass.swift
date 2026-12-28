@@ -426,7 +426,7 @@ final class CompositePass {
             let sampled = core.insetBy(dx: -pad, dy: -pad)
             let key = LayerStyleCache.TileKey(layer: layer.id, rect: core)
             let dependencies = styles.dependencies(node, region: sampled)
-            if layer.transparencyShapesLayer {
+            if !layer.masksShapeEffects {
                 if node.hasTransformedRaster {
                     guard cache.transformedRasters[layer.id]?.bounds.intersects(sampled) == true else { continue }
                 } else if layer.raster != nil, dependencies.first?.versions.isEmpty == true {
@@ -444,12 +444,18 @@ final class CompositePass {
                 var paint: CompositePlane?
                 try withScratch(sampled, format: format) { raw in
                     try drawContent(node, into: raw, region: sampled, shapingEffects: true)
-                    if !layer.transparencyShapesLayer {
-                        // Keep the actual paint for blending. Only the canvas and shaping masks define the effects.
+                    let effectShape = cache.effectShapeMask(for: layer.id)
+                    if layer.masksShapeEffects {
+                        // Keep the actual paint for blending. Only the canvas/shape outline and shaping masks define the effects.
                         let pixels = CompositePlane(texture: try pass.sourceTexture(core.size), origin: core.origin)
                         try apply(.replace, from: raw, to: pixels, region: core)
+                        if let effectShape {
+                            try apply(.unclipCoverage, to: pixels, region: core, mask: effectShape)
+                        }
                         paint = pixels
-                        let shape = sampled.intersection(styles.canvas)
+                        let activeShape = node.transformedEffectShapeMask ?? layer.effectShapeMask
+                        let shape = effectShape != nil && activeShape?.effectiveOutside == 0
+                            ? sampled : sampled.intersection(styles.canvas)
                         if shape != sampled { try apply(.replace, to: raw, region: sampled) }
                         if !shape.isEmpty { try apply(.replace, to: raw, region: shape, color: SIMD4(repeating: 1)) }
                     }
@@ -609,7 +615,7 @@ final class CompositePass {
         try body(CompositePlane(texture: texture, origin: region.origin))
     }
 
-    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix, multiplyCoverage, content, cover, stack, fullStack }
+    private enum Operation: UInt32 { case blend, replace, opaque, mix, neutral, bitmap, unboundedAdjustmentMix, multiplyCoverage, content, cover, stack, fullStack, unclipCoverage }
 
     private func apply(_ operation: Operation, from source: CompositePlane? = nil,
                        to target: CompositePlane, region: IntRect, color: SIMD4<Float> = .zero,
@@ -655,7 +661,8 @@ final class CompositePass {
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil
-            && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix || operation == .multiplyCoverage)
+            && (preciseReadback || mask?.is16Bit == true || operation == .unboundedAdjustmentMix
+                || operation == .multiplyCoverage || operation == .unclipCoverage)
         let kernel = isStack ? "chroma_composite_stack" : knocksOut ? "chroma_composite_knockout" : group != nil ? "chroma_composite_group_backdrop"
             : neutral != nil ? "chroma_composite_fill" : floatMask ? "chroma_composite_float_mask" : nil
         if let kernel {

@@ -720,6 +720,9 @@ public struct Layer: Identifiable, Sendable {
     public var mask: LayerMask?
     /// A document-space path that clips this layer independently of its pixel mask.
     public var vectorMask: VectorMask?
+    /// Shape coverage kept for layer effects on a cached PSD shape whose pixels already carry this outline
+    /// multiplied by fill transparency. Never applied to unstyled pixels so antialiased edges aren't clipped twice.
+    package var effectShapeMask: VectorMask?
     /// Applies the pixel mask to the finished appearance instead of shaping the effects with it.
     public var layerMaskHidesEffects = false
     /// Applies the vector mask to the finished appearance instead of shaping the effects with it.
@@ -742,13 +745,30 @@ public struct Layer: Identifiable, Sendable {
             && (blendMode.fillNeutral != nil || (blendMode == .passThrough && isGroup && artboard == nil))
     }
 
+    /// The active cached-shape outline that shapes effects, only when no real vector mask exists
+    /// and vector masks are allowed to shape effects.
+    package var activeEffectShapeMask: VectorMask? {
+        guard vectorMask == nil, !vectorMaskHidesEffects, let mask = effectShapeMask, mask.affectsCoverage else { return nil }
+        return mask
+    }
+
+    /// Whether masks (and the canvas) alone define the shape for layer effects, leaving the layer's own
+    /// transparency on the paint only. True when Transparency Shapes Layer is off, on a cached PSD shape
+    /// carrying `effectShapeMask`, or on a current-drawing Gradient Fill with transparent stops.
+    package var masksShapeEffects: Bool {
+        if !transparencyShapesLayer || activeEffectShapeMask != nil { return true }
+        if style?.usesCoverageDrawing == true, case .gradientFill(let fill) = content,
+           fill.gradient.stops.contains(where: { $0.color.a < 1 }) { return true }
+        return false
+    }
+
     /// Whether the effects blend with the layer as it looks on its backdrop. The renderers otherwise put them on the content alone
     /// and blend the whole appearance with the layer's mode. That gives the same picture in Normal, unless reduced Fill lets
     /// the backdrop into what an effect blends with. Dissolve and documents with earlier drawing do it that way too, except
     /// where one of the two group settings matters. `hasClips` says that a layer clipped to this one is drawn.
     package func drawsEffectsOnComposite(hasClips: Bool = false) -> Bool {
         guard kind != .adjustment, let style, style.drawsEffects else { return false }
-        if !transparencyShapesLayer || (hasClips && separatesClippedLayers) { return true }
+        if masksShapeEffects || (hasClips && separatesClippedLayers) { return true }
         if groupsInteriorEffects && (changesWithBackdrop || fillOpacity < 1) { return true }
         return style.usesCoverageDrawing == true && (changesWithBackdrop
             || (blendMode != .dissolve && (style.scalesEffectOpacity || (fillOpacity < 1 && style.blendsInside))))

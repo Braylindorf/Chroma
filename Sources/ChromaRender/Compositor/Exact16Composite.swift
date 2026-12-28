@@ -111,17 +111,22 @@ extension Compositor {
         return document.bounds.insetBy(dx: -pad, dy: -pad)
     }
 
-    private static func exactStyleBakeRegion(_ layer: Layer, style: LayerStyle) -> IntRect? {
+    private static func exactStyleBakeRegion(_ layer: Layer, style: LayerStyle, in document: Document) -> IntRect? {
         guard let raster = layer.raster, let plane = raster.planeBounds() else { return nil }
         let pad = LayerStyleParameters.extent(style)
-        return plane.union(raster.contentBounds()?.insetBy(dx: -pad, dy: -pad) ?? .zero)
+        var content = raster.contentBounds()
+        if let shape = layer.activeEffectShapeMask {
+            let shapeBounds = shape.effectiveOutside == 0 ? shape.effectiveBounds : document.bounds
+            content = content.map { $0.union(shapeBounds) } ?? shapeBounds
+        }
+        return plane.union(content?.insetBy(dx: -pad, dy: -pad) ?? .zero)
     }
 
     /// Bakes the styled source over transparency. The layer blend and clipping still apply in its stack.
     package func bakingExactStyle(for layer: Layer, in document: Document) throws -> RasterContent {
         if let reason = Self.exactStyleBakeReason(layer) { throw RenderError.commandFailure(reason) }
         guard let raster = layer.raster, let style = layer.style,
-              let region = try Self.canvasStyleBakeRegion(layer, in: document) ?? Self.exactStyleBakeRegion(layer, style: style) else {
+              let region = try Self.canvasStyleBakeRegion(layer, in: document) ?? Self.exactStyleBakeRegion(layer, style: style, in: document) else {
             throw RenderError.commandFailure("The styled layer has no samples to rasterize.")
         }
         return try rasterizingExact16(Self.isolatingStyle(layer, in: document), retaining: raster, region: region,
@@ -138,7 +143,7 @@ extension Compositor {
         if let reason = InkOperation.layerEffects.reason(mode: document.colorMode, depth: document.bitDepth) { return reason }
         guard canBakePatternStyle(layer) else { return "Select a layer with an active Pattern Overlay." }
         if layer.locks.contains(.pixels) || layer.locks.contains(.transparency) { return "Unlock pixels and transparency first." }
-        if layer.transparencyShapesLayer, layer.raster?.surface.isEmpty == true { return "“\(layer.name)” has no pixels to rasterize." }
+        if !layer.masksShapeEffects, layer.raster?.surface.isEmpty == true { return "“\(layer.name)” has no pixels to rasterize." }
         return nil
     }
 
@@ -146,8 +151,12 @@ extension Compositor {
     package func bakingPatternStyle(for layer: Layer, in document: Document) throws -> RasterContent {
         if let reason = Self.patternStyleBakeReason(layer, in: document) { throw RenderError.commandFailure(reason) }
         if layer.raster?.surface.format == .rgba16u { return try bakingExactStyle(for: layer, in: document) }
-        let rasterBounds = layer.raster.flatMap { $0.surface.allocatedBounds?.offset(by: $0.offset) }
-        let padded = rasterBounds.map { bounds in
+        var content = layer.raster.flatMap { $0.surface.allocatedBounds?.offset(by: $0.offset) }
+        if let shape = layer.activeEffectShapeMask {
+            let shapeBounds = shape.effectiveOutside == 0 ? shape.effectiveBounds : document.bounds
+            content = content.map { $0.union(shapeBounds) } ?? shapeBounds
+        }
+        let padded = content.map { bounds in
             let extent = layer.style.map(LayerStyleParameters.extent) ?? 0
             return bounds.insetBy(dx: -extent, dy: -extent)
         }

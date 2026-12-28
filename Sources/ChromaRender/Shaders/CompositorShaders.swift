@@ -287,6 +287,14 @@ extension ShaderSources {
             if (weight != 1.0) target.write(target.read(targetPixel) * weight, targetPixel);
             return;
         }
+        if (u.operation == 12) { // Remove shape coverage already baked into cached paint so effects don't clip the edge twice.
+            float4 c = target.read(targetPixel);
+            if (c.a > 0.0 && weight > 0.0 && weight < 1.0) {
+                float scale = min(1.0 / weight, 1.0 / c.a);
+                target.write(c * scale, targetPixel);
+            }
+            return;
+        }
         if (weight <= 0.0) return;
 
         const float4 d = float4(target.read(targetPixel));

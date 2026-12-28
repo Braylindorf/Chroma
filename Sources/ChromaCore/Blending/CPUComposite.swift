@@ -118,7 +118,16 @@ package struct CPUComposite: Sendable {
 
             /// Like the style renderer, align to the placed content and the masks that shape the effect.
             private static func frame(of layer: Layer, in canvas: IntRect) -> IntRect {
-                var bounds = layer.transparencyShapesLayer ? layer.raster?.contentBounds() ?? canvas : canvas
+                var bounds: IntRect
+                if !layer.transparencyShapesLayer {
+                    bounds = canvas
+                } else if let shape = layer.activeEffectShapeMask {
+                    bounds = shape.effectiveOutside == 0 ? shape.effectiveBounds : canvas
+                } else if layer.masksShapeEffects {
+                    bounds = canvas
+                } else {
+                    bounds = layer.raster?.contentBounds() ?? canvas
+                }
                 if !layer.layerMaskHidesEffects, let mask = layer.mask, mask.isEnabled, mask.effectiveOutside == 0 {
                     bounds = bounds.intersection(mask.effectiveBounds)
                 }
@@ -154,8 +163,12 @@ package struct CPUComposite: Sendable {
         let separatesClips: Bool
         /// The masks shape the stack, leaving source alpha to weight only the content.
         let maskDefinesShape: Bool
+        /// Whether paint alpha scales Fill inside fill-neutral blend modes (only when Transparency Shapes Layer is off).
+        let paintAlphaScalesFill: Bool
         /// For a plain blend, weighting Fill instead of coverage matters only in modes that scale color.
         let alphaScalesFill: Bool
+        /// Cached vector shape coverage baked into the source pixels that must be unclipped before blending.
+        let effectShape: LayerCoverage?
         /// Whether the overlay is part of the content when it meets the backdrop.
         let groupsOverlay: Bool
         let measuredStack: MeasuredStack?
@@ -194,7 +207,11 @@ package struct CPUComposite: Sendable {
             guard overlay != nil || layer.fillOpacity > 0 || knockout != .none || showsOnlyItself || separatesClips else { return nil }
             finishes = layer.drawsEffectsOnComposite(hasClips: separatesClips)
             alphaScalesFill = !layer.transparencyShapesLayer && layer.blendMode.fillNeutral != nil && knockout == .none
-            maskDefinesShape = !layer.transparencyShapesLayer && (finishes || (separatesClips && layer.separatesClippedLayers))
+            paintAlphaScalesFill = !layer.transparencyShapesLayer
+            maskDefinesShape = (!layer.transparencyShapesLayer && (finishes || (separatesClips && layer.separatesClippedLayers)))
+                || (finishes && layer.masksShapeEffects)
+            let activeEffectShape = finishes ? layer.activeEffectShapeMask : nil
+            effectShape = activeEffectShape.map { LayerCoverage(pixel: nil, vector: $0) }
             // Other effects take the content after Fill has faded it.
             let hasEffects = !finishes && layer.kind != .adjustment && layer.style?.drawsEffects == true
             let separatesFill = !hasEffects && (finishes || separatesClips || layer.blendMode.fillNeutral != nil || knockout != .none)
@@ -226,7 +243,8 @@ package struct CPUComposite: Sendable {
             }
             self.opacity = opacity
             self.range = range
-            coverage = LayerCoverage(layer)
+            coverage = LayerCoverage(pixel: layer.mask.flatMap { $0.isEnabled ? $0 : nil },
+                                     vector: (layer.vectorMask ?? activeEffectShape).flatMap { $0.affectsCoverage ? $0 : nil })
             wordMask = range == .unbounded || depth == .sixteen
             mode = layer.blendMode
             seed = mode == .dissolve ? BlendMath.dissolveSeed(layer.id) : 0
@@ -291,7 +309,14 @@ package struct CPUComposite: Sendable {
         /// The content on the backdrop with its Fill and `clips` on that, at full coverage.
         func colors(_ source: SIMD4<Float>, clips: [Node], over backdrop: SIMD4<Float>, below: Below, coverage: Float,
                     at point: IntPoint) -> SIMD4<Float> {
-            var content = maskDefinesShape ? source : SIMD4(SIMD3(source.x, source.y, source.z) / source.w, 1)
+            var paint = source
+            if let effectShape, paint.w > 0 {
+                let shapeWeight = effectShape.value(at: point, word: wordMask)
+                if shapeWeight > 0 && shapeWeight < 1 {
+                    paint *= min(1 / shapeWeight, 1 / paint.w)
+                }
+            }
+            var content = maskDefinesShape ? paint : SIMD4(SIMD3(paint.x, paint.y, paint.z) / paint.w, 1)
             if groupsOverlay { content = overlay?.paint(over: content, at: point) ?? content }
             let exposed = switch knockout {
             case .none: backdrop
@@ -300,8 +325,17 @@ package struct CPUComposite: Sendable {
             }
             let rgb = SIMD3(content.x, content.y, content.z)
             let alpha: Float = maskDefinesShape ? content.w : 1
-            let color = alpha > 0 ? BlendMath.opaque(rgb / alpha, over: exposed, in: knockout == .none ? below.passing : nil,
-                                                     mode: mode, fill: fill * alpha, coverage: coverage) : exposed
+            let color: SIMD4<Float>
+            if alpha <= 0 {
+                color = exposed
+            } else if !maskDefinesShape || paintAlphaScalesFill {
+                color = BlendMath.opaque(rgb / alpha, over: exposed, in: knockout == .none ? below.passing : nil,
+                                         mode: mode, fill: fill * alpha, coverage: coverage)
+            } else {
+                let blended = BlendMath.opaque(rgb / alpha, over: exposed, in: knockout == .none ? below.passing : nil,
+                                               mode: mode, fill: fill, coverage: coverage * alpha)
+                color = exposed + (blended - exposed) * alpha
+            }
             return clips.reduce(color) { $1.composite(at: point, over: $0, below: Below()) }
         }
 

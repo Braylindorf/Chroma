@@ -569,6 +569,7 @@ struct DisplayLayerState: Equatable {
             a.count == b.count && zip(a, b).allSatisfy { old, new in
                 old.signature.id == new.signature.id && old.tiles == new.tiles && old.mask == new.mask &&
                     old.vectorMask == new.vectorMask &&
+                    old.signature.effectShapeMaskRevision == new.signature.effectShapeMaskRevision &&
                     old.signature.rasterOffset == new.signature.rasterOffset &&
                     old.signature.maskOrigin == new.signature.maskOrigin &&
                     old.signature.maskSize == new.signature.maskSize &&

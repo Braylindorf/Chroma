@@ -414,3 +414,124 @@ func aStrokeNeedsItsDrawingFeature(_ mode: BlendMode) throws {
         }
     }
 }
+
+/// Cached PSD shapes with a transparent gradient retain their vector outline in `effectShapeMask`,
+/// round-trip through `.chroma` with the `effect-shape-masks` feature, and leave opaque shapes alone.
+@Test func cachedTransparentGradientShapeKeepsEffectOutlineInPSDAndNative() throws {
+    let size = IntSize(width: 24, height: 24)
+    let rect = Subpath(anchors: [CGPoint(x: 4, y: 4), CGPoint(x: 20, y: 4), CGPoint(x: 20, y: 20), CGPoint(x: 4, y: 20)]
+        .map { PathAnchor($0) }, isClosed: true)
+    let vectorMask = try #require(VectorMask(path: VectorPath(name: "Shape", subpaths: [rect])))
+    let vmskBytes = try #require(try PSDPathResources.writeVectorMask(vectorMask, size: size))
+    var style = LayerStyle()
+    style.stroke = StrokeEffect()
+    let lfx2Bytes = PSDEffects.write(style)
+
+    func makeShapePSD(transparent: Bool) throws -> Data {
+        let ramp = Gradient(stops: [
+            .init(location: 0, color: RGBA(r: 1, g: 0, b: 0, a: 1)),
+            .init(location: 1, color: RGBA(r: 1, g: 0, b: 0, a: transparent ? 0 : 1)),
+        ])
+        // Diagonal + dithered + vscg forces the cached-shape fallback just like PSD shape layers.
+        var fill = GradientFill(gradient: ramp, style: .linear, angle: 45, dither: true)
+        fill.gradient.smoothness = 1
+        var vscg = Data("GdFl".utf8)
+        vscg.append(PSDEffects.writeGradientFill(fill))
+
+        var layerRecord = Data()
+        layerRecord.appendBE(Int32(4)); layerRecord.appendBE(Int32(4))
+        layerRecord.appendBE(Int32(20)); layerRecord.appendBE(Int32(20))
+        layerRecord.appendBE(UInt16(4)) // A, R, G, B
+        let channelData = Data([0, 0]) + Data(repeating: 128, count: 16 * 16)
+        for id in [Int16(-1), 0, 1, 2] {
+            layerRecord.appendBE(id)
+            layerRecord.appendBE(UInt32(channelData.count))
+        }
+        layerRecord.append(contentsOf: "8BIMnorm".utf8)
+        layerRecord.append(contentsOf: [255, 0, 0, 0])
+        var extra = Data()
+        extra.appendBE(UInt32(0)) // mask
+        extra.appendBE(UInt32(0)) // blending ranges
+        extra.append(contentsOf: [5] + Array("Shape".utf8) + [0, 0])
+        func addBlock(_ tag: String, _ payload: Data) {
+            extra.append(contentsOf: "8BIM".utf8)
+            extra.append(contentsOf: tag.utf8)
+            let padded = payload.count + (payload.count % 2)
+            extra.appendBE(UInt32(padded))
+            extra.append(payload)
+            if payload.count % 2 != 0 { extra.append(0) }
+        }
+        addBlock("vscg", vscg)
+        addBlock("vmsk", vmskBytes)
+        addBlock("lfx2", lfx2Bytes)
+        layerRecord.appendBE(UInt32(extra.count))
+        layerRecord.append(extra)
+
+        var layerInfo = Data()
+        layerInfo.appendBE(Int16(1))
+        layerInfo.append(layerRecord)
+        for _ in 0..<4 { layerInfo.append(channelData) }
+        if layerInfo.count % 2 != 0 { layerInfo.append(0) }
+
+        var layerMaskSection = Data()
+        layerMaskSection.appendBE(UInt32(layerInfo.count))
+        layerMaskSection.append(layerInfo)
+        layerMaskSection.appendBE(UInt32(0))
+
+        var file = Data()
+        file.append(contentsOf: "8BPS".utf8)
+        file.appendBE(UInt16(1))
+        file.append(Data(count: 6))
+        file.appendBE(UInt16(3))
+        file.appendBE(UInt32(size.height))
+        file.appendBE(UInt32(size.width))
+        file.appendBE(UInt16(8))
+        file.appendBE(UInt16(3))
+        file.appendBE(UInt32(0))
+        file.appendBE(UInt32(0))
+        file.appendBE(UInt32(layerMaskSection.count))
+        file.append(layerMaskSection)
+        file.appendBE(UInt16(0))
+        file.append(Data(repeating: 255, count: size.width * size.height * 3))
+        return file
+    }
+
+    let transparentResult = try PSDReader.readForEditing(makeShapePSD(transparent: true),
+                                                         labProfile: { _ in .sRGB }, labConversion: .init())
+    #expect(!transparentResult.canSaveInPlace)
+    let shaped = try #require(transparentResult.document.layers.first)
+    #expect(shaped.kind == .pixels)
+    #expect(shaped.vectorMask == nil)
+    #expect(shaped.effectShapeMask?.bounds == IntRect(x: 4, y: 4, width: 16, height: 16))
+
+    // Opaque cached shapes must not attach an effectShapeMask.
+    let opaqueResult = try PSDReader.readForEditing(makeShapePSD(transparent: false),
+                                                    labProfile: { _ in .sRGB }, labConversion: .init())
+    let opaqueLayer = try #require(opaqueResult.document.layers.first)
+    #expect(opaqueLayer.kind == .pixels)
+    #expect(opaqueLayer.vectorMask == nil)
+    #expect(opaqueLayer.effectShapeMask == nil)
+
+    // Native .chroma round-trips effectShapeMask with the effect-shape-masks feature and rejects undeclared usage.
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("shape-effect.chroma")
+        try DocumentIO.writeNative(transparentResult.document, to: url)
+        let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String] ?? []
+        #expect(features.contains("effect-shape-masks"))
+        let reopened = try DocumentIO.read(from: url)
+        #expect(reopened.layers.first?.effectShapeMask?.bounds == shaped.effectShapeMask?.bounds)
+        #expect(reopened.layers.first?.vectorMask == nil)
+
+        let stripped = directory.appendingPathComponent("stripped.chroma")
+        var data = try Data(contentsOf: url)
+        let token = Data("\"effect-shape-masks\"".utf8)
+        let replacement = Data("\"vector-masks\"      ".utf8)
+        if let range = data.range(of: token) {
+            data.replaceSubrange(range, with: replacement)
+            try data.write(to: stripped)
+            #expect(throws: IOError.self) { _ = try DocumentIO.read(from: stripped) }
+        } else {
+            Issue.record("Expected effect-shape-masks in manifest")
+        }
+    }
+}

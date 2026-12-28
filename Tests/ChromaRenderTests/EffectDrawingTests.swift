@@ -1,4 +1,6 @@
 import ChromaCore
+import CoreGraphics
+import Foundation
 import Testing
 @testable import ChromaRender
 
@@ -375,4 +377,146 @@ func updatedDrawingRefreshesTheCanvas(backend: String) throws {
             }
         }
     }
+}
+
+/// Cached PSD shapes with a transparent gradient keep their vector outline in `effectShapeMask` so
+/// strokes follow the shape rather than fading paint, without cutting antialiased edges twice.
+@Test func effectShapeMaskShapesStrokeWithoutClippingCachedEdgeTwice() throws {
+    let size = IntSize(width: 40, height: 40)
+    let ground = Layer(name: "Background", content: .solidColor(.white))
+    var buffer = PixelBuffer(size: size)
+    for y in 3..<25 {
+        for x in 4..<26 {
+            let g = Float(25 - x) / 21 * 0.8
+            buffer.setPixel(x, y, RGBA(r: 1, g: 0, b: 0, a: g).premultiplied)
+        }
+    }
+    let rect = Subpath(anchors: [CGPoint(x: 4, y: 3), CGPoint(x: 26, y: 3), CGPoint(x: 26, y: 25), CGPoint(x: 4, y: 25)]
+        .map { PathAnchor($0) }, isClosed: true)
+    let shapeMask = try #require(VectorMask(path: VectorPath(name: "Shape", subpaths: [rect])))
+    var stroke = StrokeEffect()
+    (stroke.position, stroke.size, stroke.color) = (.outside, 3, RGBA(r: 0, g: 1, b: 0))
+
+    let compositor = Compositor()
+    // 1. Full-density raster mask covering x >= 12: solid green stroke on both sides, even where gradient alpha is 0.
+    var layer = Layer.pixels("Shape", buffer: buffer)
+    layer.effectShapeMask = shapeMask
+    layer.mask = LayerMask(size: IntSize(width: 28, height: 40), fill: 255, origin: IntPoint(x: 12, y: 0))
+    layer.mask?.defaultValue = 0
+    layer.style = LayerStyle()
+    layer.style?.stroke = stroke
+    let full = compositor.flatten(Document(size: size, layers: [ground, layer]))
+    expectPixel(full.pixel(9, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+    expectPixel(full.pixel(26, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+    let g12 = Float(13) / 21 * 0.8
+    expectPixel(full.pixel(12, 14), SIMD4(1, 1 - g12, 1 - g12, 1), tolerance: 0.01)
+
+    // 2. Raster mask at 50% density: half-strength outer stroke at x=1 and exact inside/outside mix at x=4.
+    layer.mask?.adjustments = MaskAdjustments(density: 0.5)
+    let half = compositor.flatten(Document(size: size, layers: [ground, layer]))
+    expectPixel(half.pixel(1, 14), SIMD4(0.5, 1, 0.5, 1), tolerance: 0.015)
+    expectPixel(half.pixel(2, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+    expectPixel(half.pixel(4, 14), SIMD4(0.5, 0.6, 0.1, 1), tolerance: 0.015)
+    expectPixel(half.pixel(26, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+
+    // 3. Antialiased half-pixel vector edge (x=4.5 -> v=0.5 at x=4) baked into pixels (v*g = 0.4) must not clip twice.
+    var edgeBuffer = PixelBuffer(size: size)
+    for y in 3..<25 {
+        edgeBuffer.setPixel(4, y, RGBA(r: 1, g: 0, b: 0, a: 0.4).premultiplied)
+        for x in 5..<26 {
+            edgeBuffer.setPixel(x, y, RGBA(r: 1, g: 0, b: 0, a: 0.8).premultiplied)
+        }
+    }
+    let halfEdgeRect = Subpath(anchors: [CGPoint(x: 4.5, y: 3), CGPoint(x: 26, y: 3), CGPoint(x: 26, y: 25), CGPoint(x: 4.5, y: 25)]
+        .map { PathAnchor($0) }, isClosed: true)
+    let halfEdgeMask = try #require(VectorMask(path: VectorPath(name: "HalfEdge", subpaths: [halfEdgeRect])))
+    var edgeLayer = Layer.pixels("Edge", buffer: edgeBuffer)
+    edgeLayer.effectShapeMask = halfEdgeMask
+    let unstyled = compositor.flatten(Document(size: size, layers: [ground, edgeLayer]))
+    expectPixel(unstyled.pixel(4, 14), SIMD4(1, 0.6, 0.6, 1), tolerance: 0.01)
+    edgeLayer.style = LayerStyle()
+    edgeLayer.style?.stroke = stroke
+    let styledEdge = compositor.flatten(Document(size: size, layers: [edgeLayer]))
+    // At x=4 (v=0.5): red stays 0.4 (not 0.2), outside green stroke covers 1 - v = 0.5 -> premult (0.4, 0.5, 0, 0.9).
+    expectPixel(styledEdge.pixel(4, 14), SIMD4(0.4, 0.5, 0, 0.9), tolerance: 0.02)
+
+    // 4. Live Gradient Fill with transparent stops follows its vector mask rather than fading the Stroke.
+    let transparentRamp = Gradient(stops: [
+        .init(location: 0, color: RGBA(r: 1, g: 0, b: 0, a: 1)),
+        .init(location: 1, color: RGBA(r: 1, g: 0, b: 0, a: 0)),
+    ])
+    var live = Layer(name: "Live", content: .gradientFill(GradientFill(gradient: transparentRamp, angle: 0)))
+    live.vectorMask = shapeMask
+    live.style = LayerStyle()
+    live.style?.stroke = stroke
+    let liveImage = compositor.flatten(Document(size: size, layers: [live]))
+    expectPixel(liveImage.pixel(26, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+    #expect(liveImage.pixel(25, 14).y < 0.01)
+
+    // 5. With Transparency Shapes Layer on, adding a Stroke to a Color Burn cached shape must not darken
+    // interior paint by folding paint alpha into Fill.
+    var burnBuffer = PixelBuffer(size: size)
+    for y in 3..<25 {
+        for x in 4..<26 {
+            burnBuffer.setPixel(x, y, RGBA(r: 0.2, g: 0.2, b: 0.2, a: 0.5).premultiplied)
+        }
+    }
+    let midGray = Layer(name: "MidGray", content: .solidColor(RGBA(r: 0.5, g: 0.5, b: 0.5)))
+    var burnLayer = Layer.pixels("BurnShape", buffer: burnBuffer)
+    burnLayer.blendMode = .colorBurn
+    burnLayer.effectShapeMask = shapeMask
+    let unstyledBurn = compositor.flatten(Document(size: size, layers: [midGray, burnLayer]))
+    burnLayer.style = LayerStyle()
+    burnLayer.style?.stroke = stroke
+    let styledBurn = compositor.flatten(Document(size: size, layers: [midGray, burnLayer]))
+    expectPixel(unstyledBurn.pixel(12, 14), SIMD4(0.25, 0.25, 0.25, 1), tolerance: 0.01)
+    expectPixel(styledBurn.pixel(12, 14), SIMD4(0.25, 0.25, 0.25, 1), tolerance: 0.01)
+
+    // 6. Pattern Overlay on a cached transparent-gradient shape matches between Metal and CPUComposite,
+    // including where gradient alpha is 0 and along the antialiased half-pixel edge.
+    let swatch = ChromaCore.Pattern(name: "Blue", width: 1, height: 1, rgba8: Data([0, 0, 255, 255]))
+    var overlayLayer = Layer.pixels("OverlayEdge", buffer: edgeBuffer)
+    overlayLayer.effectShapeMask = halfEdgeMask
+    overlayLayer.style = LayerStyle()
+    var patternOverlay = PatternOverlayEffect(pattern: swatch)
+    patternOverlay.opacity = 0.5
+    overlayLayer.style?.patternOverlay = patternOverlay
+    let overlayDoc = Document(size: size, layers: [ground, overlayLayer])
+    let metalOverlay = compositor.flatten(overlayDoc), cpuOverlay = CPUComposite(overlayDoc)
+    for point in [IntPoint(x: 4, y: 14), IntPoint(x: 12, y: 14), IntPoint(x: 25, y: 14), IntPoint(x: 30, y: 14)] {
+        expectPixel(metalOverlay.pixel(point.x, point.y), cpuOverlay.pixel(at: point), tolerance: 0.015)
+    }
+
+    // 7. `effectShapeMask` becomes inert when `vectorMaskHidesEffects` is set or a real `vectorMask` is added,
+    // and clamps to the canvas when density < 1 gives nonzero outside coverage.
+    var hides = Layer.pixels("Hides", buffer: edgeBuffer)
+    hides.effectShapeMask = shapeMask
+    hides.vectorMaskHidesEffects = true
+    hides.style = LayerStyle()
+    hides.style?.stroke = stroke
+    let hidesImg = compositor.flatten(Document(size: size, layers: [ground, hides]))
+    expectPixel(hidesImg.pixel(26, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+
+    var withRealMask = Layer.pixels("RealMask", buffer: edgeBuffer)
+    withRealMask.effectShapeMask = shapeMask
+    let wideRect = Subpath(anchors: [CGPoint(x: 0, y: 0), CGPoint(x: 38, y: 0), CGPoint(x: 38, y: 38), CGPoint(x: 0, y: 38)]
+        .map { PathAnchor($0) }, isClosed: true)
+    withRealMask.vectorMask = VectorMask(path: VectorPath(name: "Wide", subpaths: [wideRect]))
+    withRealMask.style = LayerStyle()
+    withRealMask.style?.stroke = stroke
+    let realMaskImg = compositor.flatten(Document(size: size, layers: [ground, withRealMask]))
+    expectPixel(realMaskImg.pixel(26, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+    expectPixel(realMaskImg.pixel(38, 14), SIMD4(1, 1, 1, 1), tolerance: 0.01)
+
+    var denseShape = shapeMask
+    denseShape.adjustments = MaskAdjustments(density: 0.5)
+    var denseLayer = Layer.pixels("DenseShape", buffer: buffer)
+    denseLayer.effectShapeMask = denseShape
+    denseLayer.style = LayerStyle()
+    var insideStroke = StrokeEffect()
+    (insideStroke.size, insideStroke.position, insideStroke.color) = (2, .inside, RGBA(r: 0, g: 1, b: 0))
+    denseLayer.style?.stroke = insideStroke
+    let denseImg = compositor.flatten(Document(size: size, layers: [ground, denseLayer]))
+    // Nonzero outside coverage clamps at the canvas edge, so an inside stroke appears along x = 0.
+    #expect(denseImg.pixel(0, 35).y > denseImg.pixel(0, 35).x + 0.1)
 }

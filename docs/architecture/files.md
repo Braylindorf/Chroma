@@ -191,7 +191,8 @@ split surrogate pairs, noncanonical lists, and invalid or unbounded attribute va
 and `verticalScale` and a text's `spaceBefore` and `spaceAfter` require `text-caps-scale-spacing`. The scales are 0.01 to
 10, and the spaces are omitted when zero. A layer’s optional `vectorMask`
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
-projective mapping. A pixel or vector mask with nondefault `density` or `feather` requires
+projective mapping. A cached PSD shape with a transparent gradient keeps its outline in `effectShapeMask`
+for layer effects without clipping cached pixels twice; that optional field requires `effect-shape-masks`. A pixel or vector mask with nondefault `density` or `feather` requires
 `mask-adjustments`. These optional fields are omitted at 100% and 0 px, leaving files that
 use the default settings in their normal base version and byte layout. A pixel mask that repeats the
 edge of an imported canvas for feathering stores its size in `featherCanvas` and declares `mask-feather-edges`.

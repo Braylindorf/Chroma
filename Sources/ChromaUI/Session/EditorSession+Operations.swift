@@ -400,6 +400,7 @@ public extension EditorSession {
                         layer.style = nil
                         layer.mask = nil
                         layer.vectorMask = nil
+                        layer.effectShapeMask = nil
                         layer.opacity = 1
                         layer.fillOpacity = 1
                         layer.knockout = .none
@@ -593,6 +594,7 @@ public extension EditorSession {
             d.updateLayer(id) { layer in
                 layer.withPixels { PixelOps.applyMask(m, to: &$0, word: word) }
                 layer.mask = nil
+                layer.effectShapeMask = nil
             }
         }
     }
@@ -748,7 +750,7 @@ public extension EditorSession {
                 l.content = content
                 if keepsBaseAppearance { return }
                 // Reset baked properties before the result is composited again.
-                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil; l.effectShapeMask = nil
                 l.transparencyShapesLayer = true
                 l.blendsClippedLayersAsGroup = true; l.blendsInteriorEffectsAsGroup = false
                 l.isClippingMask = keepsClippingMask

@@ -254,6 +254,11 @@ final class LayerStyleCache {
     private func contentBounds(_ node: RenderLayer, measured: inout Set<LayerID>) -> IntRect? {
         let layer = node.layer
         if !layer.transparencyShapesLayer, parameters[layer.id] != nil { return documentBounds }
+        if layer.vectorMask == nil, !layer.vectorMaskHidesEffects,
+           let shape = node.transformedEffectShapeMask ?? layer.effectShapeMask,
+           shape.affectsCoverage, parameters[layer.id] != nil {
+            return shape.effectiveOutside == 0 ? shape.effectiveBounds : documentBounds
+        }
         if node.hasTransformedRaster, let transform = node.transform {
             let remainder = transform.source.remainder
             return transform.bounds.union(remainder?.surface.allocatedBounds?.offset(by: remainder?.offset ?? .zero) ?? .zero)
@@ -335,7 +340,9 @@ final class LayerStyleCache {
                 ? node.transform?.linkedMaskAdjustments.coverage(Double(mask.defaultValue) / 255) : mask.effectiveOutside
             if outside == 0 { bounds = node.transform?.linkedMaskDrawingBounds ?? mask.effectiveBounds }
         }
-        if shaping == nil || shaping == !layer.vectorMaskHidesEffects, let mask = node.transformedVectorMask ?? layer.vectorMask,
+        if shaping == nil || shaping == !layer.vectorMaskHidesEffects,
+           let mask = node.transformedVectorMask ?? layer.vectorMask
+               ?? (shaping == true && parameters[layer.id] != nil && !layer.vectorMaskHidesEffects ? node.transformedEffectShapeMask ?? layer.effectShapeMask : nil),
            mask.affectsCoverage, mask.effectiveOutside == 0 {
             bounds = bounds.map { $0.intersection(mask.effectiveBounds) } ?? mask.effectiveBounds
         }
@@ -356,7 +363,8 @@ final class LayerStyleCache {
                 }
             }
             let pixel = layer.mask.flatMap { $0.isEnabled && (!root || !layer.layerMaskHidesEffects) ? $0 : nil }
-            let vector = layer.vectorMask.flatMap { $0.affectsCoverage && (!root || !layer.vectorMaskHidesEffects) ? $0 : nil }
+            let activeVector = layer.vectorMask ?? (root && parameters[layer.id] != nil && !layer.vectorMaskHidesEffects ? layer.effectShapeMask : nil)
+            let vector = activeVector.flatMap { $0.affectsCoverage && (!root || !layer.vectorMaskHidesEffects) ? $0 : nil }
             var signature = LayerSignature(layer)
             if root {
                 // Only the root blends after lookup. Child appearance is baked into the group's source.

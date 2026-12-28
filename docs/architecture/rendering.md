@@ -461,7 +461,10 @@ PSD and PSB can turn off `Layer.transparencyShapesLayer`. Then the paint's alpha
 such as Color Burn. Clips blended as a group still supply colors for that paint. Clips that blend independently and effects
 instead take their shape from the canvas and the masks, even beyond the painted pixels. Layer opacity still weights the result.
 For this setting alone, `LayerStyleCache.Geometry` keeps the paint separately so that its alpha survives the construction of
-the effect shape.
+the effect shape. A cached PSD shape with a transparent gradient (`Layer.effectShapeMask`) and a current-drawing live Gradient Fill
+with transparent stops use the same separated-paint path (`Layer.masksShapeEffects`), so strokes and other effects follow the
+shape and masks instead of fading with the gradient; cached pixels unclip their baked vector edge before blending so antialiased
+edges are not cut twice.
 
 `Layer.separatesClippedLayers` is false where turning the first setting off changes nothing, as on a Normal base at 100% Fill
 without grouped effects and with Transparency Shapes Layer on. `CompositePass` then draws the chain as usual. Otherwise `drawStackColors` draws the opaque colors that
