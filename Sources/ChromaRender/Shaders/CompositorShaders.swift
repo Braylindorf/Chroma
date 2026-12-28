@@ -145,6 +145,36 @@ extension ShaderSources {
                       s.a + d.a * (1.0 - s.a));
     }
 
+    // Neutral color for the eight modes whose effect opacity scales the blend.
+    // Returns -2 for modes that fade linearly after blending, and -1 for Hard Mix.
+    inline float chroma_effect_fill_neutral(int mode) {
+        switch (mode) {
+            case 5: case 6: return 1.0;
+            case 10: case 11: case 20: return 0.0;
+            case 16: case 17: return 0.5;
+            case 19: return -1.0;
+            default: return -2.0;
+        }
+    }
+
+    inline float3 chroma_blend_effect_color(float3 b, float3 s, int mode, float fill, float neutral) {
+        if (fill >= 1.0) return chroma_blend_color(b, s, mode);
+        if (mode == 19) return saturate((b - (1.0 - s) * fill) / max(1.0 - fill, 1e-6f));
+        return chroma_blend_color(b, neutral + (s - neutral) * fill, mode);
+    }
+
+    inline float4 chroma_effect_composite(float4 s, float4 d, int mode, float noise, bool scalesOpacity) {
+        if (s.a <= 0.0) return d;
+        float neutral = scalesOpacity ? chroma_effect_fill_neutral(mode) : -2.0;
+        if (neutral < -1.5) return chroma_composite_pixel(s, d, mode, 1.0, noise);
+        if (d.a <= 0.0) return s;
+        float fill = saturate(s.a);
+        float3 straight = s.rgb / s.a;
+        float3 blended = chroma_blend_effect_color(d.rgb / d.a, straight, mode, fill, neutral);
+        float bare = fill * (1.0 - d.a);
+        return float4(straight * bare + d.a * blended, bare + d.a);
+    }
+
     // An opaque color over `d` with its Fill, which is coverage where `neutral` is negative.
     inline float4 chroma_opaque_pixel(float3 color, float4 d, int mode, float fill, float neutral) {
         bool scales = neutral >= 0.0;
@@ -161,8 +191,13 @@ extension ShaderSources {
         float below = g.a + shown;
         if (below > 0.0) {
             float3 through = under.a > 0.0 ? under.rgb * (shown / under.a) : float3(0.0);
-            float3 source = fill < 1.0 ? neutral + (straight - neutral) * fill : straight;
-            blended = chroma_blend_color((g.rgb + through) / below, source, mode);
+            float3 backdrop = (g.rgb + through) / below;
+            if (fill < 1.0 && mode == 19) {
+                blended = saturate((backdrop - (1.0 - straight) * fill) / max(1.0 - fill, 1e-6f));
+            } else {
+                float3 source = fill < 1.0 ? neutral + (straight - neutral) * fill : straight;
+                blended = chroma_blend_color(backdrop, source, mode);
+            }
         }
         float bare = fill * (1.0 - below);
         return float4(straight * bare + blended * below, bare + below);

@@ -73,7 +73,10 @@ import Testing
                         (bottom.opacity, bottom.style) = (0.75, overlay(effect, 0.6))
                         let top = clip(clipMode, opacity: 0.7), document = Document(size: Self.size, layers: [self.fill(Self.ground), bottom, top])
                         func clipped(_ below: SIMD3<Float>) -> SIMD3<Float> { mix(below, BlendMath.blendColor(below, Self.over, clipMode), 0.7) }
-                        func covered(_ below: SIMD3<Float>) -> SIMD3<Float> { mix(below, BlendMath.blendColor(below, Self.cover, effect), 0.6) }
+                        func covered(_ below: SIMD3<Float>) -> SIMD3<Float> {
+                            effect.effectFillNeutral.map { BlendMath.blendColor(below, $0 + (Self.cover - $0) * 0.6, effect) }
+                                ?? mix(below, BlendMath.blendColor(below, Self.cover, effect), 0.6)
+                        }
                         var result = Self.paint
                         if groups.0 { result = clipped(result) }
                         if groups.1 { result = covered(result) }
@@ -326,7 +329,7 @@ import Testing
                         if groups.0 == false { #expect(abs(color.w - alpha) < 1.5 / 255, "\(note), column \(x): \(color)") }
                     }
                     var expected = Self.paint
-                    func covered(_ below: SIMD3<Float>) -> SIMD3<Float> { mix(below, simd_min(below + Self.cover, .one), 0.7) }
+                    func covered(_ below: SIMD3<Float>) -> SIMD3<Float> { simd_min(below + Self.cover * 0.7, .one) }
                     if !groups.0 {
                         if groups.1 { expected = covered(expected) }
                         if groupFill == 1 {

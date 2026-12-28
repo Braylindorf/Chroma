@@ -431,7 +431,10 @@ effects across that line.
 `chroma_style_finish` and the `chroma_style_…pattern_finish` kernels, one for each way of reading a pattern, draw that, with the mask and the backdrop of a
 [reduced Pass Through group](#fill) bound, and `CompositePass` puts their output in place of the backdrop. In Normal the picture
 is the same when the layer's appearance is drawn on its own and blended once, unless reduced Fill leaves backdrop in what an
-effect with a blend mode sees. Those layers use `chroma_style_composite`, which needs neither texture.
+effect with a blend mode sees or an effect uses a mode whose opacity scales the blend itself (`LayerStyle.scalesEffectOpacity`).
+In Color Burn, Linear Burn, Color Dodge, Linear Dodge, Vivid Light, Linear Light, Hard Mix and Difference, an effect's opacity
+and coverage scale the color inside the blend (`BlendMath.compositeEffect`, `chroma_effect_composite`) when `usesCoverageDrawing`
+is set, while styles without it keep linear fading. Other Normal layers use `chroma_style_composite`, which needs neither texture.
 `Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern and Gradient Overlay. With
 default blending groups, the decision is no for Dissolve, which scatters the whole appearance, and for styles without `usesCoverageDrawing`, so documents
 from earlier versions keep an appearance blended with the layer's mode. Rasterizing the effects of such a layer can change

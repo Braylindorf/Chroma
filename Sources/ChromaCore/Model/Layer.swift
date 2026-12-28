@@ -750,7 +750,8 @@ public struct Layer: Identifiable, Sendable {
         guard kind != .adjustment, let style, style.drawsEffects else { return false }
         if !transparencyShapesLayer || (hasClips && separatesClippedLayers) { return true }
         if groupsInteriorEffects && (changesWithBackdrop || fillOpacity < 1) { return true }
-        return style.usesCoverageDrawing == true && (changesWithBackdrop || (blendMode != .dissolve && fillOpacity < 1 && style.blendsInside))
+        return style.usesCoverageDrawing == true && (changesWithBackdrop
+            || (blendMode != .dissolve && (style.scalesEffectOpacity || (fillOpacity < 1 && style.blendsInside))))
     }
 
     /// Whether clipped layers look different for blending with this layer on its backdrop, instead of being part of its content.

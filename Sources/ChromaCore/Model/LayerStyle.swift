@@ -287,6 +287,24 @@ public struct LayerStyle: Codable, Sendable, Equatable {
             || blends(drawsBevel, bevelEmboss?.highlightMode, bevelEmboss?.shadowMode) || blends(stroke?.isEnabled, stroke?.blendMode)
     }
 
+    /// Whether an enabled effect uses one of the eight blend modes whose opacity scales the source color inside the blend.
+    package var scalesEffectOpacity: Bool {
+        guard isEnabled else { return false }
+        func scales(_ isOn: Bool?, _ modes: BlendMode?...) -> Bool {
+            isOn == true && modes.contains { $0?.scalesEffectOpacity == true }
+        }
+        return scales(dropShadow?.isEnabled, dropShadow?.blendMode)
+            || scales(innerShadow?.isEnabled, innerShadow?.blendMode)
+            || scales(outerGlow?.isEnabled, outerGlow?.blendMode)
+            || scales(innerGlow?.isEnabled, innerGlow?.blendMode)
+            || scales(satin?.isEnabled, satin?.blendMode)
+            || scales(colorOverlay?.isEnabled, colorOverlay?.blendMode)
+            || scales(gradientOverlay?.isEnabled, gradientOverlay?.blendMode)
+            || scales(drawsPattern, patternOverlay?.blendMode)
+            || scales(drawsBevel, bevelEmboss?.highlightMode, bevelEmboss?.shadowMode)
+            || scales(stroke?.isEnabled, stroke?.blendMode)
+    }
+
     package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> LayerStyle {
         var style = self
         func apply<Effect, Value>(_ effect: inout Effect?, _ field: WritableKeyPath<Effect, Value>,

@@ -56,7 +56,8 @@ import Testing
         let below = rgb(Self.ground), content = rgb(Self.paint)
         let blended = mode.fillNeutral.map { BlendMath.blendColor(below, $0 + (content - $0) * fill, mode) }
             ?? below + (BlendMath.blendColor(below, content, mode) - below) * fill
-        let covered = blended + (BlendMath.blendColor(blended, rgb(Self.cover), effect) - blended) * strength
+        let result = BlendMath.compositeEffect(src: SIMD4(rgb(Self.cover) * strength, strength), dst: SIMD4(blended, 1), mode: effect)
+        let covered = SIMD3(result.x, result.y, result.z)
         return below + (covered - below) * coverage
     }
 
@@ -469,5 +470,99 @@ import Testing
                                    to: CompositePlane(texture: copy, origin: .zero), command: command)
         try command.complete()
         return context.readback(copy)
+    }
+
+    /// The eight special blend modes scale the effect color inside the blend at partial opacity,
+    /// while earlier documents keep the old linear fade.
+    @Test func specialModeEffectOpacityScalesInsideTheBlend() {
+        let modes: [BlendMode] = [.colorBurn, .linearBurn, .colorDodge, .linearDodge,
+                                  .vividLight, .linearLight, .hardMix, .difference]
+        let backdrop = RGBA(r: 153.0 / 255, g: 119.0 / 255, b: 150.0 / 255)
+        let swatch = RGBA(r: 200.0 / 255, g: 40.0 / 255, b: 40.0 / 255)
+        let opacity: Float = 0.5
+        let b = rgb(backdrop), s = rgb(swatch)
+        func expectedColor(_ mode: BlendMode) -> SIMD3<Float> {
+            switch mode {
+            case .colorBurn, .linearBurn: return BlendMath.blendColor(b, 1 + (s - 1) * opacity, mode)
+            case .colorDodge, .linearDodge, .difference: return BlendMath.blendColor(b, s * opacity, mode)
+            case .vividLight, .linearLight: return BlendMath.blendColor(b, 0.5 + (s - 0.5) * opacity, mode)
+            case .hardMix: return simd_clamp((b - (1 - s) * opacity) / (1 - opacity), .zero, SIMD3(repeating: 1))
+            default: return b
+            }
+        }
+        let compositor = Compositor()
+        let ground = Layer(name: "Ground", content: .solidColor(backdrop))
+        let base = Layer.pixels("Shape", buffer: PixelBuffer(width: 8, height: 4, fill: backdrop))
+        for mode in modes {
+            let target = expectedColor(mode)
+            // Drop Shadow outside the shape (distance 6, size 0 -> full shadow matte outside, weight = opacity).
+            var shadowLayer = base
+            var shadow = DropShadowEffect()
+            (shadow.useGlobalLight, shadow.angle, shadow.distance, shadow.size) = (false, 180, 6, 0)
+            (shadow.color, shadow.blendMode, shadow.opacity) = (swatch, mode, opacity)
+            shadowLayer.style = LayerStyle()
+            shadowLayer.style?.dropShadow = shadow
+            let shadowImg = compositor.flatten(Document(size: Self.size, layers: [ground, shadowLayer]))
+            check(shadowImg.pixel(10, 2), target, "drop shadow \(mode)")
+
+            // Outside Stroke.
+            var strokeLayer = base
+            var stroke = StrokeEffect()
+            (stroke.position, stroke.size, stroke.color, stroke.blendMode, stroke.opacity) = (.outside, 4, swatch, mode, opacity)
+            strokeLayer.style = LayerStyle()
+            strokeLayer.style?.stroke = stroke
+            let strokeImg = compositor.flatten(Document(size: Self.size, layers: [ground, strokeLayer]))
+            check(strokeImg.pixel(10, 2), target, "stroke \(mode)")
+
+            // Inner Shadow inside the shape (distance 6, size 0 -> full inner shadow matte near the left edge).
+            var innerShadowLayer = base
+            var innerShadow = InnerShadowEffect()
+            (innerShadow.useGlobalLight, innerShadow.angle, innerShadow.distance, innerShadow.size) = (false, 180, 6, 0)
+            (innerShadow.color, innerShadow.blendMode, innerShadow.opacity) = (swatch, mode, opacity)
+            innerShadowLayer.style = LayerStyle()
+            innerShadowLayer.style?.innerShadow = innerShadow
+            let innerShadowImg = compositor.flatten(Document(size: Self.size, layers: [ground, innerShadowLayer]))
+            check(innerShadowImg.pixel(2, 2), target, "inner shadow \(mode)")
+
+            // Color, Gradient and Pattern Overlays (Metal and CPU parity).
+            for overlay in Overlay.allCases {
+                var overlayLayer = base
+                overlayLayer.style = style(overlay, mode, opacity, color: swatch)
+                let doc = Document(size: Self.size, layers: [ground, overlayLayer])
+                check(compositor.flatten(doc).pixel(4, 2), target, "\(overlay) overlay \(mode)")
+                if overlay != .color {
+                    check(CPUComposite(doc).pixel(at: IntPoint(x: 4, y: 2)), target, "\(overlay) overlay \(mode) on CPU")
+                }
+            }
+
+            // Over a transparent backdrop, opacity stays coverage.
+            var overClear = base
+            overClear.style = LayerStyle()
+            overClear.style?.stroke = stroke
+            let clearPixel = compositor.flatten(Document(size: Self.size, layers: [overClear])).pixel(10, 2)
+            #expect(simd_reduce_max(simd_abs(clearPixel - SIMD4(s * opacity, opacity))) <= 1.5 / 255,
+                    "stroke \(mode) over transparent: \(clearPixel)")
+
+            // Earlier documents (usesCoverageDrawing == nil) preserve the old linear fade.
+            var earlier = base
+            earlier.style = style(.color, mode, opacity, color: swatch)
+            earlier.style?.usesCoverageDrawing = nil
+            let legacy = b + (BlendMath.blendColor(b, s, mode) - b) * opacity
+            check(compositor.flatten(Document(size: Self.size, layers: [ground, earlier])).pixel(4, 2), legacy, "earlier \(mode)")
+        }
+
+        // A Dissolve layer with a special-mode exterior shadow stays off the composite finish path
+        // so it does not unmix negative channels outside the shape.
+        var dissolve = base
+        dissolve.blendMode = .dissolve
+        var shadow = DropShadowEffect()
+        (shadow.useGlobalLight, shadow.angle, shadow.distance, shadow.size) = (false, 180, 6, 0)
+        (shadow.color, shadow.blendMode, shadow.opacity) = (swatch, .colorBurn, opacity)
+        dissolve.style = LayerStyle()
+        dissolve.style?.dropShadow = shadow
+        #expect(!dissolve.drawsEffectsOnComposite())
+        let dissolvePixel = compositor.flatten(Document(size: Self.size, layers: [ground, dissolve])).pixel(10, 2)
+        #expect(dissolvePixel.x >= 0 && dissolvePixel.y >= 0 && dissolvePixel.z >= 0 && dissolvePixel.w > 0.99,
+                "dissolve drop shadow colorBurn: \(dissolvePixel)")
     }
 }

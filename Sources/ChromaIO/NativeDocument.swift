@@ -566,7 +566,8 @@ private struct Manifest: Codable {
 
 private extension Layer {
     var requiresCoverageDrawing: Bool {
-        requiresCoverageGeometry || (style?.usesCoverageDrawing == true && drawsEffectsOnComposite())
+        requiresCoverageGeometry
+            || (style?.usesCoverageDrawing == true && (drawsEffectsOnComposite() || style?.scalesEffectOpacity == true))
     }
 
     /// Whether the fill or an effect has another shape with the declaration, however the layer blends.

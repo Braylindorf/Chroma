@@ -55,6 +55,20 @@ public enum BlendMode: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
+    /// The neutral source color for the modes whose layer-effect opacity scales the source inside the blend.
+    /// Hard Mix uses its own fill-scaled threshold; all other modes fade linearly after blending.
+    package var effectFillNeutral: Float? {
+        switch self {
+        case .colorBurn, .linearBurn: 1
+        case .colorDodge, .linearDodge, .difference: 0
+        case .vividLight, .linearLight: 0.5
+        default: nil
+        }
+    }
+
+    /// Whether a layer effect's opacity scales the blend itself rather than fading the full-strength result.
+    package var scalesEffectOpacity: Bool { effectFillNeutral != nil || self == .hardMix }
+
     public var displayName: String {
         switch self {
         case .passThrough: "Pass Through"

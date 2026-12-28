@@ -61,6 +61,33 @@ public enum BlendMath {
         return SIMD4(rgb, source.w + dst.w * (1 - source.w))
     }
 
+    /// Composites a premultiplied layer effect over a premultiplied backdrop. In the eight special modes,
+    /// the effect's opacity and coverage (`src.w`) scale the color inside the blend instead of fading the result.
+    @inline(__always)
+    package static func compositeEffect(src: SIMD4<Float>, dst: SIMD4<Float>, mode: BlendMode,
+                                        dissolveNoise: Float = 0) -> SIMD4<Float> {
+        guard mode.scalesEffectOpacity else {
+            return composite(src: src, dst: dst, mode: mode, dissolveNoise: dissolveNoise)
+        }
+        guard src.w > 0 else { return dst }
+        guard dst.w > 0 else { return src }
+        let fill = clamp(src.w, 0, 1)
+        let straight = SIMD3(src.x, src.y, src.z) / src.w
+        let backdrop = SIMD3(dst.x, dst.y, dst.z) / dst.w
+        let blended: SIMD3<Float>
+        if fill >= 1 {
+            blended = blendColor(backdrop, straight, mode)
+        } else if mode == .hardMix {
+            blended = simd_clamp((backdrop - (1 - straight) * fill) / max(1 - fill, 1e-6), .zero, SIMD3(repeating: 1))
+        } else if let neutral = mode.effectFillNeutral {
+            blended = blendColor(backdrop, scaleFill(straight, fill, neutral: neutral), mode)
+        } else {
+            blended = blendColor(backdrop, straight, mode)
+        }
+        let bare = fill * (1 - dst.w)
+        return SIMD4(straight * bare + dst.w * blended, bare + dst.w)
+    }
+
     /// Cuts through `dst` to `backdrop`, draws the source there with its Fill and mixes the result back by the source's coverage.
     static func knockOut(src: SIMD4<Float>, dst: SIMD4<Float>, to backdrop: SIMD4<Float>, mode: BlendMode,
                          opacity: Float, fill: Float, dissolveNoise: Float) -> SIMD4<Float> {

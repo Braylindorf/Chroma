@@ -289,13 +289,14 @@ func configuredStyle() -> LayerStyle {
             #expect(declared == expected, "\(note)")
         }
         try check([], "Normal")
-        for (mode, fill, effect) in [(BlendMode.multiply, Float(1), BlendMode.normal), (.normal, 0.5, .screen)] {
+        for (mode, fill, effect) in [(BlendMode.multiply, Float(1), BlendMode.normal), (.normal, 0.5, .screen),
+                                     (.normal, 1, .colorBurn), (.normal, 1, .hardMix), (.dissolve, 1, .colorBurn)] {
             (layer.blendMode, layer.fillOpacity) = (mode, fill)
             layer.style?.colorOverlay?.blendMode = effect
             layer.style?.usesCoverageDrawing = true
-            try check(["layer-effect-drawing"], "\(mode)")
+            try check(["layer-effect-drawing"], "\(mode), \(effect)")
             layer.style?.usesCoverageDrawing = nil
-            try check([], "\(mode), earlier drawing")
+            try check([], "\(mode), \(effect), earlier drawing")
         }
     }
 }

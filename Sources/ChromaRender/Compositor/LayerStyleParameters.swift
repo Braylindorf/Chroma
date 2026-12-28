@@ -204,6 +204,7 @@ struct LayerStyleParameters {
                               antialias: Bool = false, noise: Double = 0, gradient: Gradient? = nil) {
         var effect = effect
         if style.usesCoverageDrawing == true {
+            effect.flags |= 1024
             switch effect.effect {
             case .stroke, .gradientOverlay, .dropShadow, .innerShadow, .outerGlow, .innerGlow:
                 effect.flags |= 256

@@ -91,6 +91,7 @@ package struct CPUComposite: Sendable {
 
             let paints: [Paint]
             let fill: Float
+            let scalesOpacity: Bool
 
             init?(_ layer: Layer, in canvas: IntRect) {
                 guard layer.kind != .adjustment, let style = layer.style, style.isEnabled else { return nil }
@@ -112,6 +113,7 @@ package struct CPUComposite: Sendable {
                 guard !paints.isEmpty else { return nil }
                 self.paints = paints
                 fill = clamp(layer.fillOpacity, 0, 1)
+                scalesOpacity = style.usesCoverageDrawing == true
             }
 
             /// Like the style renderer, align to the placed content and the masks that shape the effect.
@@ -135,7 +137,11 @@ package struct CPUComposite: Sendable {
             func paint(over color: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
                 paints.reduce(color) { below, paint in
                     let noise = paint.mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: paint.seed) : 0
-                    return BlendMath.composite(src: paint.color(at: point) * paint.opacity, dst: below, mode: paint.mode, dissolveNoise: noise)
+                    let source = paint.color(at: point) * paint.opacity
+                    if scalesOpacity, paint.mode.scalesEffectOpacity {
+                        return BlendMath.compositeEffect(src: source, dst: below, mode: paint.mode, dissolveNoise: noise)
+                    }
+                    return BlendMath.composite(src: source, dst: below, mode: paint.mode, dissolveNoise: noise)
                 }
             }
         }

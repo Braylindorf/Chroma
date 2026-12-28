@@ -618,9 +618,15 @@ extension ShaderSources {
     // The final mix applies shape coverage, mask and opacity. They influence how much of the
     // group's backdrop shows through here, but must not attenuate the paint a second time.
     inline float4 style_outer_pixel(float4 paint, float4 current, int mode, float noise, float weight,
-                                    constant StyleBlend &blend, float4 group) {
-        if (!(blend.flags & 2) || mode <= 2 || paint.a <= 0.0)
-            return chroma_composite_pixel(paint, current, mode, 1.0, noise);
+                                    constant StyleBlend &blend, float4 group, bool scalesOpacity) {
+        if (paint.a <= 0.0) return current;
+        if (!(blend.flags & 2) || mode <= 2)
+            return chroma_effect_composite(paint, current, mode, noise, scalesOpacity);
+        float neutral = scalesOpacity ? chroma_effect_fill_neutral(mode) : -2.0;
+        if (neutral >= -1.5) {
+            float fill = saturate(paint.a);
+            return chroma_group_color(paint.rgb / paint.a, fill * weight, current, group, blend.groupFill, mode, fill, neutral);
+        }
         float4 color = chroma_group_color(paint.rgb / paint.a, paint.a * weight, current, group, blend.groupFill, mode, 1.0, -1.0);
         return mix(current, color, paint.a);
     }
@@ -676,6 +682,7 @@ extension ShaderSources {
             }
             if (i >= u.count) break;
             constant StyleEffect &e = effects[i];
+            bool scales = (e.flags & 1024) != 0;
             float2 coverage = e.slice >= 0 ? float2(masks.read(local, uint(e.slice)).rg) : float2(1.0, 0.0);
             float noise = chroma_dissolve_noise(uint2(p), u.seed ^ (uint(e.kind) * 0x9e3779b9u));
             float4 color = e.color;
@@ -683,7 +690,7 @@ extension ShaderSources {
             if (pattern != nullptr && e.kind == patternOverlay) {
                 if (a > 0.0f) {
                     float4 paint = pattern_pixel(p, *pattern, first, second, reading) * e.opacity;
-                    inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
+                    inside = chroma_effect_composite(paint, inside, e.mode, noise, scales);
                 }
                 continue;
             }
@@ -701,9 +708,9 @@ extension ShaderSources {
                     int mode = light ? e.mode : e.shadeMode;
                     float opacity = (light ? e.opacity : e.shadeOpacity) * style_contour(abs(value), e, curves);
                     float4 paint = style_paint(light ? e.color : e.shade, opacity);
-                    if (side == 0) inside = chroma_composite_pixel(paint, inside, mode, 1.0, noise);
+                    if (side == 0) inside = chroma_effect_composite(paint, inside, mode, noise, scales);
                     else if (finishes) {
-                        outside = style_outer_pixel(paint, outside, mode, noise, weight * (1 - a), *blend, group);
+                        outside = style_outer_pixel(paint, outside, mode, noise, weight * (1 - a), *blend, group, scales);
                         outer = paint.a + outer * (1.0 - paint.a);
                     }
                     else if (a < 1.0) outside = style_exterior(paint, outside, style_over(below, background), mode, noise);
@@ -736,16 +743,17 @@ extension ShaderSources {
                     bool light = strokeEmboss > 0.0;
                     float opacity = (light ? b.opacity : b.shadeOpacity) * style_contour(abs(strokeEmboss), b, curves);
                     float4 shade = style_paint(light ? b.color : b.shade, opacity);
-                    float4 result = chroma_composite_pixel(shade, float4(color.rgb, 1), light ? b.mode : b.shadeMode, 1, noise);
+                    float4 result = chroma_effect_composite(shade, float4(color.rgb, 1), light ? b.mode : b.shadeMode,
+                                                            noise, (b.flags & 1024) != 0);
                     color.rgb = result.rgb;
                 }
                 if (a > 0 && coverage.x > 0) {
                     float4 paint = style_paint(color, e.opacity * coverage.x / a);
-                    inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
+                    inside = chroma_effect_composite(paint, inside, e.mode, noise, scales);
                 }
                 if (a < 1.0 && coverage.y > 0.0) {
                     float4 outline = style_paint(color, e.opacity * coverage.y / (1.0 - a));
-                    outside = finishes ? style_outer_pixel(outline, outside, e.mode, noise, weight * (1 - a), *blend, group)
+                    outside = finishes ? style_outer_pixel(outline, outside, e.mode, noise, weight * (1 - a), *blend, group, scales)
                                        : style_exterior(outline, outside, style_over(below, background), e.mode, noise);
                     outer = outline.a + outer * (1.0 - outline.a);
                 }
@@ -767,11 +775,11 @@ extension ShaderSources {
             float4 paint = style_paint(color, e.opacity * strength);
             if (finishes && e.kind <= outerGlow) {
                 bool behind = e.kind == dropShadow && !(e.flags & 2);
-                outside = style_outer_pixel(paint, outside, e.mode, noise, behind ? weight : weight * (1 - a), *blend, group);
+                outside = style_outer_pixel(paint, outside, e.mode, noise, behind ? weight : weight * (1 - a), *blend, group, scales);
                 outer = paint.a + outer * (1.0 - paint.a);
-                if (behind) under = style_outer_pixel(paint, under, e.mode, noise, weight, *blend, group);
+                if (behind) under = style_outer_pixel(paint, under, e.mode, noise, weight, *blend, group, scales);
             } else if (e.kind <= outerGlow) below = style_exterior(paint, below, background, e.mode, noise);
-            else inside = chroma_composite_pixel(paint, inside, e.mode, 1.0, noise);
+            else inside = chroma_effect_composite(paint, inside, e.mode, noise, scales);
         }
 
         // Interior and exterior cover complementary areas of an antialiased texel.
