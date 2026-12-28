@@ -335,6 +335,38 @@ import Testing
         }
     }
 
+    /// Someone changes the old file after the save has copied its metadata.
+    @Test(arguments: [("deny:execute", 0o644, 0o400), ("deny:write,writeattr,writeextattr,writesecurity", 0o400, 0o640)])
+    func aMetadataChangeRightBeforeTheReplacementIsKept(rule: String, before: Int, after: Int) throws {
+        try withIOTestDirectory { dir in
+            let url = dir.resolvingSymlinksInPath().appending(path: "art.chroma")
+            defer { unlink(url.path) }
+            try Data("old".utf8).write(to: url)
+            for name in [Self.tag, "com.example.removed"] { try #require(setxattr(url.path, name, "old", 3, 0, 0) == 0) }
+            try #require(chmod(url.path, mode_t(before)) == 0)
+            if before == 0o400 { try setAccessRule(rule, on: url) }
+            let policy = Policy(expecting: "old", afterCheck: {
+                if before == 0o400, let empty = acl_init(0) {
+                    #expect(acl_set_file(url.path, ACL_TYPE_EXTENDED, empty) == 0)
+                    acl_free(UnsafeMutableRawPointer(empty))
+                    #expect(chmod(url.path, 0o600) == 0)
+                }
+                #expect(setxattr(url.path, Self.tag, "new", 3, 0, 0) == 0)
+                #expect(removexattr(url.path, "com.example.removed", 0) == 0)
+                #expect(chmod(url.path, mode_t(after)) == 0)
+            })
+            #expect(try isSaved(to: url, policy))
+            var info = stat()
+            #expect(lstat(url.path, &info) == 0 && Int(info.st_mode & 0o777) == after)
+            #expect(attribute(Self.tag, of: url) == Data("new".utf8))
+            #expect(attribute("com.example.removed", of: url) == nil)
+            if let list = acl_get_file(url.path, ACL_TYPE_EXTENDED) {
+                acl_free(UnsafeMutableRawPointer(list))
+                Issue.record("The removed access list came back")
+            }
+        }
+    }
+
     /// The volume itself refuses a name that was still free a moment before.
     @Test func aFileThatAppearsAfterTheCheckSurvives() throws {
         try withIOTestDirectory { dir in

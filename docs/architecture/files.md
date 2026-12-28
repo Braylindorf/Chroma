@@ -266,7 +266,8 @@ tiles keep their samples and word-mask bands decode directly into the word plane
 renames it over the destination. Keep any operation that can fail during encoding inside this transaction
 so a failed save preserves the previous file. The cleanup path removes the temporary file, and a later save in the same
 folder removes one that a crash left there a day or more ago. The replaced file's tags and other extended attributes,
-access list, owner, group, permissions and creation date go to the new file just before the rename.
+access list, owner, group, permissions and creation date go to the new file just before the rename. They are copied again if
+the old file's change time shows a later edit right before the rename. A change after that last look is lost.
 The access list is applied in full and checked again after setting permissions, including inherited entries.
 A file without a list stays without one, even in a folder that passes its own list to new files.
 macOS lets few accounts assign another owner or a group they don't belong to. The save then keeps
