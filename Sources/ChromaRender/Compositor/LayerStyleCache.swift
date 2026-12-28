@@ -23,8 +23,10 @@ final class LayerStyleCache {
     struct Geometry {
         let source: CompositePlane
         let masks: (any MTLTexture)?
+        /// Content stored separately only when its transparency doesn't shape the effects.
+        var paint: CompositePlane? = nil
         var residency: [Metal4Residency.Lease] = []
-        var bytes: Int { source.texture.allocatedSize + (masks?.allocatedSize ?? 0) }
+        var bytes: Int { source.texture.allocatedSize + (masks?.allocatedSize ?? 0) + (paint?.texture.allocatedSize ?? 0) }
     }
 
     struct Fill {
@@ -251,6 +253,7 @@ final class LayerStyleCache {
 
     private func contentBounds(_ node: RenderLayer, measured: inout Set<LayerID>) -> IntRect? {
         let layer = node.layer
+        if !layer.transparencyShapesLayer, parameters[layer.id] != nil { return documentBounds }
         if node.hasTransformedRaster, let transform = node.transform {
             let remainder = transform.source.remainder
             return transform.bounds.union(remainder?.surface.allocatedBounds?.offset(by: remainder?.offset ?? .zero) ?? .zero)
@@ -305,7 +308,8 @@ final class LayerStyleCache {
             if child.clipsToBase && index > 0 {
                 childBounds = childBounds.flatMap { rect in base.map { $0.intersection(rect) } }
             } else {
-                base = childBounds
+                base = !child.layer.transparencyShapesLayer && child.layer.separatesClippedLayers && child.isDrawn && child.layer.opacity > 0
+                    ? maskedBounds(documentBounds, of: child, shaping: nil) : childBounds
                 if onlyClips { childBounds = nil }
             }
             bounds = bounds.union(childBounds)

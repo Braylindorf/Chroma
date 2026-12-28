@@ -38,6 +38,7 @@ enum NativeDocument {
     /// Declares that Fill isn't opacity on the layers where `Layer.fillIsNotOpacity` holds.
     fileprivate static let contentFillFeature = "content-fill"
     fileprivate static let knockoutFeature = "knockout"
+    fileprivate static let transparencyShapeFeature = "transparency-shape"
     fileprivate static let blendingGroupsFeature = "blending-groups"
     /// Declares that adjustments use the current formulas except where they store `earlierFormula`.
     fileprivate static let adjustmentFormulasFeature = "adjustment-formulas"
@@ -63,7 +64,7 @@ enum NativeDocument {
                              NativeDocument.featherCanvasFeature,
                              NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
                              NativeDocument.contentFillFeature, NativeDocument.knockoutFeature,
-                             NativeDocument.blendingGroupsFeature,
+                             NativeDocument.transparencyShapeFeature, NativeDocument.blendingGroupsFeature,
                              NativeDocument.adjustmentFormulasFeature, NativeDocument.coverageFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
@@ -188,6 +189,7 @@ enum NativeDocument {
         // CMYK layers multiply Opacity by Fill.
         if document.colorMode != .cmyk, layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
         if layers.contains(where: { $0.knockout != .none }) { features.append(knockoutFeature) }
+        if layers.contains(where: { !$0.transparencyShapesLayer }) { features.append(transparencyShapeFeature) }
         if layers.contains(where: { !$0.blendsClippedLayersAsGroup || $0.blendsInteriorEffectsAsGroup }) { features.append(blendingGroupsFeature) }
         if layers.contains(where: {
             if case .adjustment(let adjustment) = $0.content { return adjustment.dependsOnFormula && !adjustment.usesEarlierFormula }
@@ -701,6 +703,7 @@ private struct StoredLayer: Codable {
     let fillOpacity: Float
     let blendMode: BlendMode
     let knockout: LayerKnockout?
+    let transparencyShapesLayer: Bool?
     let blendsClippedLayersAsGroup: Bool?
     let blendsInteriorEffectsAsGroup: Bool?
     let locks: LayerLocks
@@ -722,6 +725,7 @@ private struct StoredLayer: Codable {
         fillOpacity = layer.fillOpacity
         blendMode = layer.blendMode
         knockout = layer.knockout == .none ? nil : layer.knockout
+        transparencyShapesLayer = layer.transparencyShapesLayer ? nil : false
         blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup ? nil : false
         blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup ? true : nil
         locks = layer.locks
@@ -754,6 +758,12 @@ private struct StoredLayer: Codable {
         if let knockout {
             guard features.contains(NativeDocument.knockoutFeature) else { throw IOError.corrupt("a knockout requires the knockout feature") }
             layer.knockout = knockout
+        }
+        if let transparencyShapesLayer {
+            guard features.contains(NativeDocument.transparencyShapeFeature) else {
+                throw IOError.corrupt("layer transparency requires the transparency-shape feature")
+            }
+            layer.transparencyShapesLayer = transparencyShapesLayer
         }
         if blendsClippedLayersAsGroup != nil || blendsInteriorEffectsAsGroup != nil {
             guard features.contains(NativeDocument.blendingGroupsFeature) else {

@@ -33,6 +33,7 @@ public extension Document {
                 throw CMYKDocumentError.unsupportedLayer(layer.name)
             }
             // Without effects, neither setting shows without layers to separate.
+            layer.transparencyShapesLayer = true
             (layer.blendsClippedLayersAsGroup, layer.blendsInteriorEffectsAsGroup) = (true, false)
             if layer.children != nil, [.normal, .passThrough].contains(layer.blendMode) { return }
             guard layer.blendMode == .normal else { throw CMYKDocumentError.unsupportedLayer(layer.name) }

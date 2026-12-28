@@ -539,7 +539,9 @@ is inside the active artboard. Selecting is not a history step. With Expand Laye
 groups holding the target, before the gesture records its revision, so the click can still drag.
 
 The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the same `autoSelectTarget`, so it
-always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
+always shows what a click would select. With [Transparency Shapes Layer](rendering.md#blending-groups) off,
+a clip blended independently can be picked anywhere its base's masks reveal it, including beyond the base's paint.
+Native CMYK targets use plate alpha, including paper at full coverage.
 Hidden ink under zero alpha does not count as a hit or extend snap bounds.
 
 The selected rows decide what a drag or a nudge moves, whichever of them is active. A pixel selection is lifted

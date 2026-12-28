@@ -604,7 +604,7 @@ extension ShaderSources {
         uint flags;
     };
     // Flags of StyleBlend: 1 has a mask texture, 2 is in a Pass Through group with Fill below 1, 4 continues on the colors in
-    // `start`, 8 stops at those colors for layers to be drawn on them.
+    // `start`, 8 stops at those colors for layers to be drawn on them, 16 reads the unmasked paint from `start`.
 
     // The final mix applies shape coverage, mask and opacity. They influence how much of the
     // group's backdrop shows through here, but must not attenuate the paint a second time.
@@ -648,14 +648,22 @@ extension ShaderSources {
         float outer = 0.0; // coverage painted outside the shape
         if (finishes) {
             inside = float4(rgb, 1.0);
+            if (blend->flags & 16) inside = u.clippedColors ? float4(rgb * start.a, start.a) : start;
             outside = background;
         }
 
         for (uint i = 0; ; ++i) {
             if (finishes && i == blend->content) {
-                inside = blend->flags & 4 ? start
-                    : chroma_content_pixel(inside.rgb, a * weight, under, (blend->flags & 2) && blend->mode > 2, group, blend->groupFill, blend->mode,
-                                           u.fill, blend->neutral);
+                bool inGroup = (blend->flags & 2) && blend->mode > 2;
+                if (blend->flags & 4) inside = start;
+                else if (blend->flags & 16) {
+                    // Fill and the blend mode apply to the actual paint. The mask shapes the result including the effects.
+                    inside = inside.a > 0.0 ? chroma_content_pixel(inside.rgb / inside.a, a * weight, under,
+                        inGroup, group, blend->groupFill, blend->mode, u.fill * inside.a, blend->neutral) : under;
+                } else {
+                    inside = chroma_content_pixel(inside.rgb, a * weight, under, inGroup, group, blend->groupFill,
+                                                  blend->mode, u.fill, blend->neutral);
+                }
             }
             if (i >= u.count) break;
             constant StyleEffect &e = effects[i];
@@ -831,7 +839,7 @@ extension ShaderSources {
     }
 
     inline float4 style_start(texture2d<float, access::read> start, constant StyleBlend &blend, int2 p) {
-        return blend.flags & 4 ? start.read(uint2(p - blend.startOrigin)) : float4(0.0);
+        return blend.flags & (4 | 16) ? start.read(uint2(p - blend.startOrigin)) : float4(0.0);
     }
 
     kernel void chroma_style_finish(texture2d<float, access::read> source [[texture(0)]],

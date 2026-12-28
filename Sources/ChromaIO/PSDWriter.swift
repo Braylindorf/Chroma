@@ -508,6 +508,7 @@ enum PSDWriter {
         if let value = PSDStructure.knockouts[layer.knockout], value != 0 {
             try PSDStructure.appendTaggedBlock("knko", Data([value, 0, 0, 0]), to: &extra)
         }
+        if !layer.transparencyShapesLayer { try PSDStructure.appendTaggedBlock("tsly", Data(count: 4), to: &extra) }
         if !layer.blendsClippedLayersAsGroup { try PSDStructure.appendTaggedBlock("clbl", Data(count: 4), to: &extra) }
         if layer.blendsInteriorEffectsAsGroup { try PSDStructure.appendTaggedBlock("infx", Data([1, 0, 0, 0]), to: &extra) }
         if !layer.locks.isEmpty {

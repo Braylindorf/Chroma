@@ -215,6 +215,28 @@ import Testing
         }
     }
 
+    @MainActor @Test func anIndependentClipCanBePickedBeyondItsBasePixels() throws {
+        let (document, paint) = try fixture()
+        var base = Layer.pixels("Empty")
+        base.vectorMask = paint.vectorMask
+        base.transparencyShapesLayer = false
+        base.blendsClippedLayersAsGroup = false
+        base.mask = LayerMask(size: document.size)
+        base.mask?.buffer[4, 4] = 0
+        var clip = Layer.pixels("Clip", buffer: PixelBuffer(width: 6, height: 4, fill: .white), at: IntPoint(x: 1, y: 3))
+        clip.isClippingMask = true
+        func target(_ x: Int) -> LayerID? {
+            MoveTargeting.target(in: [base, clip], at: IntPoint(x: x, y: 4), mode: .layer, documentBounds: document.bounds)?.id
+        }
+        #expect(target(1) == nil)
+        #expect(target(4) == nil)
+        #expect(target(3) == clip.id)
+        let group = Layer.group("Group", children: [base, clip])
+        #expect(MoveTargeting.contentBounds(of: group, documentBounds: document.bounds) == CGRect(x: 2, y: 3, width: 5, height: 4))
+        base.blendsClippedLayersAsGroup = true
+        #expect(target(3) == nil)
+    }
+
     @MainActor @Test func hitTestUsesBothMasksAndSelectPixelsUsesRawAlpha() throws {
         var (base, layer) = try fixture()
         layer.mask = LayerMask(size: base.size)

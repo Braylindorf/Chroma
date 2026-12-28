@@ -347,7 +347,11 @@ final class CompositePass {
         let style = styles.parameters[base.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
         if let measured = base.layer.measuredStack {
             return try drawStackColors(base, clips: clips, over: target, region: region, needsContent: true) { colors, content, _ in
-                try apply(measured == .withCoverage ? .stack : .fullStack, from: colors, to: target, region: region, coverage: content)
+                if !base.layer.transparencyShapesLayer && base.layer.separatesClippedLayers {
+                    try apply(.replace, from: colors, to: target, region: region)
+                } else {
+                    try apply(measured == .withCoverage ? .stack : .fullStack, from: colors, to: target, region: region, coverage: content)
+                }
             }
         }
         if base.layer.separatesClippedLayers {
@@ -416,12 +420,14 @@ final class CompositePass {
             let sampled = core.insetBy(dx: -pad, dy: -pad)
             let key = LayerStyleCache.TileKey(layer: layer.id, rect: core)
             let dependencies = styles.dependencies(node, region: sampled)
-            if node.hasTransformedRaster {
-                guard cache.transformedRasters[layer.id]?.bounds.intersects(sampled) == true else { continue }
-            } else if layer.raster != nil, dependencies.first?.versions.isEmpty == true {
-                continue
+            if layer.transparencyShapesLayer {
+                if node.hasTransformedRaster {
+                    guard cache.transformedRasters[layer.id]?.bounds.intersects(sampled) == true else { continue }
+                } else if layer.raster != nil, dependencies.first?.versions.isEmpty == true {
+                    continue
+                }
+                if case .solidColor(let color) = layer.content, color.a <= 0 { continue }
             }
-            if case .solidColor(let color) = layer.content, color.a <= 0 { continue }
 
             let geometry: LayerStyleCache.Geometry
             if let cached = styles.lookup(key, dependencies: dependencies) {
@@ -429,8 +435,18 @@ final class CompositePass {
             } else {
                 let source = CompositePlane(texture: try pass.sourceTexture(core.size), origin: core.origin)
                 var masks: (any MTLTexture)?
+                var paint: CompositePlane?
                 try withScratch(sampled, format: format) { raw in
                     try drawContent(node, into: raw, region: sampled, shapingEffects: true)
+                    if !layer.transparencyShapesLayer {
+                        // Keep the actual paint for blending. Only the canvas and shaping masks define the effects.
+                        let pixels = CompositePlane(texture: try pass.sourceTexture(core.size), origin: core.origin)
+                        try apply(.replace, from: raw, to: pixels, region: core)
+                        paint = pixels
+                        let shape = sampled.intersection(styles.canvas)
+                        if shape != sampled { try apply(.replace, to: raw, region: sampled) }
+                        if !shape.isEmpty { try apply(.replace, to: raw, region: shape, color: SIMD4(repeating: 1)) }
+                    }
                     if let mask = cache.mask(for: layer.id, shapesEffects: true),
                        mask.texture != nil || mask.defaultValue != 1 {
                         try apply(.multiplyCoverage, to: raw, region: sampled, mask: mask)
@@ -440,8 +456,9 @@ final class CompositePass {
                     masks = try pass.masks(source: raw, region: core, style: style)
                 }
                 let residency = [command.registerDisplayResource(source.texture),
-                                 masks.flatMap(command.registerDisplayResource)].compactMap { $0 }
-                geometry = LayerStyleCache.Geometry(source: source, masks: masks, residency: residency)
+                                 masks.flatMap(command.registerDisplayResource),
+                                 paint.flatMap { command.registerDisplayResource($0.texture) }].compactMap { $0 }
+                geometry = LayerStyleCache.Geometry(source: source, masks: masks, paint: paint, residency: residency)
                 styles.store(geometry, for: key, dependencies: dependencies)
             }
 
@@ -594,7 +611,9 @@ final class CompositePass {
                        barrier: Bool = true) throws {
         let mask = explicitMask ?? layer.flatMap { cache.masks[$0.id] }
         let mode = layer?.blendMode ?? .normal
-        let fill = clamp(layer?.fillOpacity ?? 1, 0, 1), neutral = fill < 1 ? mode.fillNeutral : nil
+        let fill = clamp(layer?.fillOpacity ?? 1, 0, 1)
+        let maskDefinesShape = layer?.transparencyShapesLayer == false
+        let neutral = fill < 1 || maskDefinesShape ? mode.fillNeutral : nil
         // Fill stays apart from the opacity where content is drawn at full coverage.
         let isStack = [.content, .cover, .stack, .fullStack].contains(operation)
         var knocksOut = false, exposed: CompositePlane.Reference?
@@ -626,6 +645,7 @@ final class CompositePass {
         if let below { uniforms.backdropOrigin = vector(below.origin) }
         if let group { uniforms.groupFill = group.fill }
         if isStack, group != nil { uniforms.flags |= 128 }
+        if maskDefinesShape && (isStack || (operation == .blend && neutral != nil && !knocksOut)) { uniforms.flags |= 256 }
         let compute = try computeEncoder()
         var dispatchPipeline = pipeline
         let floatMask = mask?.texture != nil

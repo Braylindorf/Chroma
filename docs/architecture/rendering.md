@@ -428,8 +428,14 @@ artboards. On a Pass Through group or a Normal layer at 100% Fill, only the last
 Inner Shadow, Bevel & Emboss and Stroke always lie above clipped layers. The base's coverage, mask and opacity weight the finished colors in
 every row. A clipped layer that blends on its own therefore shows at 0% Fill of its base.
 
+PSD and PSB can turn off `Layer.transparencyShapesLayer`. Then the paint's alpha scales Fill before blending, including in modes
+such as Color Burn. Clips blended as a group still supply colors for that paint. Clips that blend independently and effects
+instead take their shape from the canvas and the masks, even beyond the painted pixels. Layer opacity still weights the result.
+For this setting alone, `LayerStyleCache.Geometry` keeps the paint separately so that its alpha survives the construction of
+the effect shape.
+
 `Layer.separatesClippedLayers` is false where turning the first setting off changes nothing, as on a Normal base at 100% Fill
-without grouped effects. `CompositePass` then draws the chain as usual. Otherwise `drawStackColors` draws the opaque colors that
+without grouped effects and with Transparency Shapes Layer on. `CompositePass` then draws the chain as usual. Otherwise `drawStackColors` draws the opaque colors that
 the base has on the backdrop into a texture, the clipped layers blend into that, and `chroma_composite_stack` or the style
 kernels put the result in place of the backdrop. A clipped adjustment gets those colors as its input too. `inputOfAdjustment`
 sets `Layer.measuredStack` on the base, which puts the colors in place of everything below it with the coverage of its content.

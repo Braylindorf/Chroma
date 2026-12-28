@@ -68,6 +68,40 @@ import Testing
         }
     }
 
+    /// With Transparency Shapes Layer off an independent clip can cover the canvas beyond its base's pixels.
+    @Test(arguments: ["psd", "psb"])
+    func transparencyDoesNotShapeIndependentClips(_ type: String) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("clips.\(type)")
+            var document = try Self.document((false, false), nested: false)
+            var base = Layer.pixels("Base", buffer: PixelBuffer(width: 1, height: 1, fill: .black), format: .rgba8)
+            base.blendsClippedLayersAsGroup = false
+            base.fillOpacity = 0.5
+            document.layers[1] = base
+            document.layers[2].opacity = 1
+            try Self.write(document, type == "psd" ? .psd : .psb, to: url)
+            var file = try Data(contentsOf: url)
+            let fill = try #require(file.range(of: Data("8BIMiOpa".utf8) + [0, 0, 0, 4]))
+            file.replaceSubrange(fill.lowerBound..<(fill.upperBound + 4), with: Data("8BIMtsly".utf8) + [0, 0, 0, 4, 0, 0, 0, 0])
+            try file.write(to: url)
+            let input = try Self.open(url)
+            #expect(input.canSaveInPlace && !input.document.layers[1].transparencyShapesLayer)
+            let expected = try #require(input.document.layers[2].raster?.pixel(atDocument: Self.point))
+            #expect(CPUComposite(input.document).pixel(at: Self.point) == expected)
+            for format in File.allCases {
+                let saved = directory.appendingPathComponent("saved.\(format.rawValue)")
+                try Self.write(input.document, format, to: saved)
+                let reopened = try Self.open(saved)
+                #expect(!reopened.document.layers[1].transparencyShapesLayer)
+                if format == .chroma {
+                    let features = try NativeAnnotationsTests.manifest(saved)["features"] as? [String]
+                    #expect(features?.contains("transparency-shape") == true)
+                }
+                #expect(CPUComposite(reopened.document).pixel(at: Self.point) == expected)
+            }
+        }
+    }
+
     /// Only a layer that differs from the usual settings writes them, each in its own record.
     @Test(arguments: File.allCases)
     func theUsualSettingsAreNotWritten(_ file: File) throws {
@@ -185,6 +219,7 @@ import Testing
                 let result = try opened(key, [first, 0, 0, 0])
                 #expect(Self.settings(result.document) == [[true, false]] && result.canSaveInPlace == allowed, "\(key) \(first)")
             }
+            #expect(throws: IOError.self) { try opened("tsly", [0, 0, 0, 0]) }
             #expect(throws: IOError.self) { try opened("infx", [1, 0, 0, 0]) }
         }
     }

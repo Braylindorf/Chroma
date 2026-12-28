@@ -276,6 +276,7 @@ enum PSDReader {
         var name: String
         var fillOpacity: Float = 1
         var knockout = LayerKnockout.none
+        var transparencyShapesLayer = true
         var blendsClippedLayersAsGroup = true
         var blendsInteriorEffectsAsGroup = false
         var divider = 0
@@ -456,7 +457,7 @@ enum PSDReader {
                     if let earlier = blendingOptions.updateValue(first, forKey: key), earlier != first { skippedFeature = true }
                 case "lclr":
                     if try block.bytes(block.remaining).contains(where: { $0 != 0 }) { skippedFeature = true }
-                case "clbl", "infx":
+                case "clbl", "infx", "tsly":
                     let value = try block.bytes(block.remaining)
                     guard let first = value.first else { break }
                     if nativeInks, key == "infx", first != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
@@ -465,9 +466,8 @@ enum PSDReader {
                     if key == "infx" { blendsInteriorEffectsAsGroup = first != 0 }
                     // A CMYK document can't hold the setting.
                     else if nativeInks { if first == 0 { skippedFeature = true } }
+                    else if key == "tsly" { transparencyShapesLayer = first != 0 }
                     else { blendsClippedLayersAsGroup = first != 0 }
-                case "tsly":
-                    if block.remaining > 0, try block.u8() != 1 { skippedFeature = true }
                 case "shmd":
                     if nativeName, block.data[block.offset..<block.end] == PSDMaskParameters.edgeMetadata {
                         featherBoundary = .canvas
@@ -945,6 +945,7 @@ enum PSDReader {
         layer.opacity = record.opacity
         layer.fillOpacity = record.fillOpacity
         layer.knockout = record.knockout
+        layer.transparencyShapesLayer = record.transparencyShapesLayer
         layer.blendsClippedLayersAsGroup = record.blendsClippedLayersAsGroup
         layer.blendsInteriorEffectsAsGroup = record.blendsInteriorEffectsAsGroup
         layer.isClippingMask = record.clipping

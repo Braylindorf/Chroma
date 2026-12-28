@@ -203,7 +203,9 @@ into the layer's Opacity and sets Fill to 100%, which draws the layer as the fil
 into Opacity and never declare it. A layer's optional
 `knockout`, `shallow` or `deep`, requires `knockout` and is omitted when there is none. A layer whose [blending groups](rendering.md#blending-groups) aren't the
 default stores `blendsClippedLayersAsGroup` as false or `blendsInteriorEffectsAsGroup` as true, and either one requires
-`blending-groups`. Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
+`blending-groups`. A layer whose [transparency does not shape it](rendering.md#blending-groups) stores `transparencyShapesLayer` as
+false and requires `transparency-shape`. Both the field and the feature are omitted at the default of true.
+Gradient Fill layers require `gradient-fills`. The loader validates stop positions,
 midpoints, alpha, finite colors, angle, scale and center offset. A fill or layer effect with a nondefault
 gradient interpolation method or nonzero smoothness requires `gradient-interpolation`. Absent fields
 select component interpolation and zero smoothness. Pattern Fill layers require `pattern-fills`
@@ -468,9 +470,10 @@ speckles move once, when that PSD is opened.
 The reader and writer keep a layer's [knockout](rendering.md#knockout) in `knko`. A shallow one inside a group allows an in-place save.
 One that reaches the Background, or that is combined with clipping, effects or an adjustment, requires Save As, because the
 written file doesn't mark the Background and Chroma ignores the knockout of such layers or simplifies it.
-A layer's [blending groups](rendering.md#blending-groups) are kept in `clbl` and `infx`. The writer stores only a value that isn't the
-default. Any value but 0 or 1, padding that isn't zero, or a repeated record with another value requires Save As, as for `knko`. The last record counts. In CMYK files, `clbl` at 0 requires Save As and
-`infx` at 1 keeps the file from opening.
+A layer's [blending groups](rendering.md#blending-groups) are kept in `clbl` and `infx` and Transparency Shapes Layer in `tsly`.
+The writer stores only a value that isn't the default. Any value but 0 or 1, padding that isn't zero, or a repeated record
+with another value requires Save As, as for `knko`. The last record counts. In CMYK files, `clbl` at 0 requires Save As.
+A `tsly` record or `infx` at 1 keeps the CMYK file from opening.
 The writer adds Version Info, image resource 1057, after the resolution and light resources that every Chroma PSD and PSB
 starts with. A layer record is taken for Chroma's own when the file starts with those and the record has no blending ranges and a
 terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity and the earlier
