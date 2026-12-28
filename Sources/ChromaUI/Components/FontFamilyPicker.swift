@@ -55,9 +55,15 @@ private struct FontFamilyList: View {
     @State private var query = ""
     @State private var source: FontFamily.Source?
     @State private var highlighted: String?
-    @State private var submittedWhileLoading = false
+    /// What Return was pressed on before the fonts were in. A change of either calls it off.
+    @State private var submitted: Submission?
     @FocusState private var focus: Focus?
     @State private var showsKeyboardFocus = false
+
+    private struct Submission: Equatable {
+        let search: String
+        let source: FontFamily.Source
+    }
 
     private var currentSource: FontFamily.Source { source ?? selectedSource }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -137,25 +143,22 @@ private struct FontFamilyList: View {
         .frame(width: Theme.panelWidth - Theme.space5, height: Self.height)
         .background(FontPickerInput { showsKeyboardFocus = $0 })
         .onAppear { focus = .search }
-        .onChange(of: query) { _, _ in resetHighlight() }
-        .onChange(of: currentSource) { _, _ in resetHighlight() }
+        .onChange(of: query) { _, _ in highlighted = nil }
+        .onChange(of: currentSource) { _, _ in highlighted = nil }
         .onChange(of: catalog.isReady) { _, ready in
-            if ready, submittedWhileLoading { submit() }
+            if ready, submitted == Submission(search: search, source: currentSource) { submit() }
         }
         .onKeyPress(.escape) { dismiss(); return .handled }
     }
 
     private func submit() {
-        submittedWhileLoading = !catalog.isReady
-        guard catalog.isReady else { return }
+        guard catalog.isReady else {
+            submitted = Submission(search: search, source: currentSource)
+            return
+        }
         let rows = matchingFamilies
         let active = activeFamily(in: rows)
         if let row = rows.first(where: { $0.name == active }) { choose(row) }
-    }
-
-    private func resetHighlight() {
-        highlighted = nil
-        submittedWhileLoading = false
     }
 
     private var sourceTabs: some View {

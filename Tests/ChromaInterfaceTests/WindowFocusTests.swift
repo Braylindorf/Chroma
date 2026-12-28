@@ -113,21 +113,14 @@ import Testing
 
     /// The window a click at `p` opens.
     private func open(at p: NSPoint, in w: NSWindow) async throws -> NSWindow {
-        for _ in 0..<6 where w.childWindows?.isEmpty != false {
-            await click(at: p, in: w)
-            await pump(until: { w.childWindows?.isEmpty == false }, timeout: 3)
-        }
+        await click(at: p, in: w)
+        await pump(until: { w.childWindows?.isEmpty == false })
         return try #require(w.childWindows?.first)
     }
 
-    /// The text view of an open picker, which asks for the keyboard as it appears. Another suite's window can become
-    /// the key one of this inactive process at that moment, and SwiftUI then leaves the focus where it was. The picker
-    /// gets it here only in that case.
+    /// The text view of an open picker, which asks for the keyboard as it appears.
     private func searchField(of picker: NSWindow) async -> NSTextView? {
-        await pump(until: { picker.firstResponder is NSTextView }, timeout: 1)
-        if !(picker.firstResponder is NSTextView), !picker.isKeyWindow, let content = picker.contentView {
-            picker.makeFirstResponder(Self.find(NSTextField.self, in: content).first(where: \.isEditable))
-        }
+        await pump(until: { picker.firstResponder is NSTextView })
         return picker.firstResponder as? NSTextView
     }
 
@@ -225,9 +218,42 @@ import Testing
         }
     }
 
-    // MARK: Presses while editing type
+    // MARK: The font picker
+    // A press in any window of the app closes an open picker, and the other suites press in theirs. So each of these tests
+    // runs in a process of its own.
 
-    @Test func fontPickerKeepsEditingAndAppliesTheChosenFamily() async throws {
+    @Test func fontPickerKeepsEditingAndAppliesTheChosenFamily() async {
+        await #expect(processExitsWith: .success) { try await WindowFocusTests().chooseInTheOptionsBar() }
+    }
+
+    @Test func propertiesFontPickerChangesTheTextBeingEdited() async {
+        await #expect(processExitsWith: .success) { try await WindowFocusTests().chooseInProperties() }
+    }
+
+    /// Return right after the last letter, before the picker has the fonts, chooses once they are in.
+    @Test func returnBeforeTheFontsAreInChoosesTheTypedFamily() async {
+        await #expect(processExitsWith: .success) { try await WindowFocusTests().chooseBeforeTheFontsAreIn() }
+    }
+
+    private func chooseBeforeTheFontsAreIn() async throws {
+        @MainActor final class Font { var name = "Helvetica" }
+        let font = Font()
+        let panel = HostedPanel(FontFamilyPicker(fontName: Binding { font.name } set: { font.name = $0 }), size: CGSize(width: 240, height: 80),
+                                hasKeyboard: true)
+        defer { panel.close() }
+        // The fonts come in on the main actor, so they can't before the first `await`.
+        #expect(panel.press("Font family"))
+        let picker = try #require(panel.popover()).window
+        #expect(panel.wait { picker.firstResponder is NSTextView })
+        let search = try #require(picker.firstResponder as? NSTextView)
+        search.insertText("Baskerville", replacementRange: search.selectedRange())
+        search.keyDown(with: try key(36, "\r", in: picker))
+        try #require(!FontCatalog.shared.isReady && font.name == "Helvetica")
+        #expect(await eventually(step: panel.settle) { panel.window.childWindows?.isEmpty != false })
+        #expect(font.name == "Baskerville")
+    }
+
+    private func chooseInTheOptionsBar() async throws {
         try await openWorkspace { ws in
             let id = try await startTyping(ws, "Type")
             ws.canvas.textEditor?.setSelection(anchor: 3, head: 1)
@@ -270,6 +296,8 @@ import Testing
             #expect(ws.session.textEditingLayerID == id)
         }
     }
+
+    // MARK: Presses while editing type
 
     /// Bug: a press in the dock left the inline editor open (only Return or a canvas click ended it). A press on
     /// a layer row now commits the text as one step and then selects that row's layer; nothing is written back.
@@ -587,7 +615,7 @@ import Testing
         }
     }
 
-    @Test func propertiesFontPickerChangesTheTextBeingEdited() async throws {
+    private func chooseInProperties() async throws {
         try await openWorkspace { ws in
             let s = ws.session
             WorkspaceLayout.shared.show(.properties)
@@ -595,9 +623,7 @@ import Testing
             ws.canvas.textEditor?.selectAll()
             let area = try await typeArea(ws, top: true)
             // The Font row is the first under the Character title.
-            await click(at: CGPoint(x: area.maxX - 60, y: area.maxY - 36), in: ws.window)
-            await pump(until: { ws.window.childWindows?.first != nil })
-            let picker = try #require(ws.window.childWindows?.first, "the font picker didn't open")
+            let picker = try await open(at: CGPoint(x: area.maxX - 60, y: area.maxY - 36), in: ws.window)
             await pump(until: { FontCatalog.shared.isReady })
             let search = try #require(await searchField(of: picker))
             search.insertText("Baskerville", replacementRange: NSRange(location: NSNotFound, length: 0))
