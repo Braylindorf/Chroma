@@ -395,6 +395,27 @@ import Testing
         }
     }
 
+    /// A press takes the time it takes. It restores where it ends on its row, and nowhere else.
+    @Test(arguments: [true, false]) func aLongPressRestoresWhereItEndsOnTheRow(_ ends: Bool) throws {
+        try withFirstRestored { s, panel, canvas in
+            let row = try #require(panel.button("Snapshot 2")).frame, point = NSPoint(x: row.midX, y: row.midY)
+            panel.press(at: point)
+            // Longer than SwiftUI lets a tap take.
+            let end = Date().addingTimeInterval(1.5)
+            while Date() < end { panel.settle() }
+            #expect(s.history.current.name == "Restore Snapshot 1", "it has yet to end")
+            let place = ends ? point : NSPoint(x: point.x, y: row.minY - 100)
+            panel.move(to: place)
+            panel.release(at: place)
+            if ends { #expect(panel.wait { s.history.current.name == "Restore Snapshot 2" }) }
+            passTheDoubleClick(in: panel)
+            #expect(s.history.current.name == (ends ? "Restore Snapshot 2" : "Restore Snapshot 1"))
+            #expect(s.history.entries.count { $0.name == "Restore Snapshot 2" } == (ends ? 1 : 0))
+            #expect(trash(panel) == "Delete “Snapshot 2”" && panel.window.firstResponder === canvas)
+            return true
+        }
+    }
+
     // MARK: Presses beside a row, or that haven't ended
 
     /// Delete during a press goes to the canvas, as it does after one.
