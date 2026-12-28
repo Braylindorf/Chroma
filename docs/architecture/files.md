@@ -112,9 +112,10 @@ output orientation, size, resolution and color description.
 Saving a Chroma or PSD document keeps the packet, including location. Chroma stores it in the optional
 `photoMetadata` manifest field, which changes neither the version nor the features: a reader without the
 field opens the document and leaves the packet behind. PSD and PSB use image resource 1060 (XMP). Standalone EXIF and IPTC PSD
-resources have separate binary layouts and are outside this mapping. When the document retains XMP, the
-reader treats standalone EXIF, IPTC and copyright resources as copies, regardless of resource order. Without
-a retained packet, descriptive data there requires Save As. Oversized or unimportable PSD XMP requires
+resources have separate binary layouts and are outside this mapping. Standalone EXIF, populated IPTC
+and copyright fields require Save As even with XMP, because the packet can contain different information.
+Embedded previews, layer selections and print settings also require a copy. The writer cannot safely reuse
+a preview of earlier pixels or a selection that refers to the original layer tree. Oversized or unimportable PSD XMP requires
 Save As unless the packet fits the limit and its XML contains only document, instance or version IDs.
 
 Export offers All, Copyright and contact only, or None. GPS and structured location fields require an

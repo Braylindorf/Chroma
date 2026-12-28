@@ -185,7 +185,7 @@ enum PSDReader {
                 }
             }
             firstExtraIsSaved = loss.firstExtraIsSaved
-            if loss.conflicts(guides: guides, light: globalLight, keepsXMP: photoMetadata != nil) { skippedResource = true }
+            if loss.conflicts(guides: guides, light: globalLight) { skippedResource = true }
         }
     }
 

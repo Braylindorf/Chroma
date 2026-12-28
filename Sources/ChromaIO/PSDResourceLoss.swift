@@ -7,7 +7,6 @@ struct PSDResourceLoss {
     // Resolve duplicates of other resources only after reading the whole section, in either order.
     private var coloredGuides: ByteReader?
     private var animation: ByteReader?
-    private var standaloneMetadata = false
 
     // Only the first extra plane can supply merged opacity. Its name is localized,
     // so a usable channel ID takes precedence over both name resources.
@@ -16,8 +15,7 @@ struct PSDResourceLoss {
     private var savedByID: Bool?
     var firstExtraIsSaved: Bool { savedByID ?? unicodeAlpha ?? pascalAlpha ?? false }
 
-    func conflicts(guides: [Guide], light: GlobalLight, keepsXMP: Bool) -> Bool {
-        if standaloneMetadata && !keepsXMP { return true }
+    func conflicts(guides: [Guide], light: GlobalLight) -> Bool {
         if var body = coloredGuides, (try? Self.guideLoss(&body, guides: guides)) != false { return true }
         if var body = animation, (try? Self.stillImage(&body, light: light)) != true { return true }
         return false
@@ -26,7 +24,7 @@ struct PSDResourceLoss {
     mutating func image(_ id: Int, body: ByteReader) -> Bool {
         var body = body
         switch id {
-        case 1000...1003, 1020, 1023, 1027: return false // Obsolete layout records and print preferences.
+        case 1000...1003, 1020, 1023, 1027: return false // Obsolete layout records.
         case 1006:
             if let count = try? body.u8(), count > 0, let name = try? body.bytes(Int(count)) {
                 pascalAlpha = !name.elementsEqual("Transparency".utf8)
@@ -49,10 +47,13 @@ struct PSDResourceLoss {
             return false
         case 1007, 1077: return false // Display settings also describe merged transparency.
         case 1008, 1040: return body.remaining != 1 || (try? body.u8()) != 0 // Pascal caption or watermark flag.
-        case 1009...1017, 1019, 1021, 1043, 1062, 1071, 1082...1085, 10000: return false // Background and print settings.
-        case 1022, 1024, 1069, 1076, 1078, 1097: return false // Selection, panel disclosure, onion skin and guide IDs.
+        case 1009...1013, 1016, 1017, 1062, 1071, 1082...1085, 10000: return true // Print settings.
+        case 1014, 1015, 1019, 1021, 1043: return false // File information, background and display settings.
+        case 1024, 1069: return true // Selected layer index or IDs.
+        case 1022, 1076, 1078, 1097: return false // Panel disclosure, onion skin and guide IDs.
         case 1029, 1030, 1052, 1086, 1087, 7002...7006: return false // Output, synchronization and autosave settings.
-        case 1033, 1036, 1044, 1046, 1047, 1057, 1061, 1066, 1067: return false // Previews, ID seed, palette, version and digest.
+        case 1033, 1036: return true // Embedded thumbnails may show an earlier version.
+        case 1044, 1046, 1047, 1057, 1061, 1066, 1067: return false // ID seed, palette, version and digest.
         case 1026:
             // One 16-bit link ID per layer record, including group dividers. Even disabled links
             // retain their membership. Inspect every slot before the tree collapses the dividers.
@@ -60,10 +61,10 @@ struct PSDResourceLoss {
         case 1072:
             // A valid enabled flag alone cannot link a layer with ID zero.
             return body.data[body.offset..<body.end].contains { $0 > 1 }
-        case 1028, 1034, 1035, 1058, 1059:
-            // Standalone copies normally duplicate XMP, which may occur later in the section.
-            if !standaloneMetadata { standaloneMetadata = Self.hasMetadata(id, body: body) }
-            return false
+        case 1058, 1059: return true // A retained XMP packet need not include the standalone EXIF fields.
+        case 1028: return (try? Self.emptyIPTC(&body)) != true
+        case 1034: return body.remaining != 1 || (try? body.u8()) != 0 // Copyright flag.
+        case 1035: return body.remaining > 0 // Copyright URL.
         case 1051: // A Unicode workflow URL can be empty with or without the terminator.
             switch (try? body.u32(), body.remaining) {
             case (0, 0): return false
@@ -198,16 +199,6 @@ struct PSDResourceLoss {
             && children(root, match: identifiers)
     }
 
-    private static func hasMetadata(_ id: Int, body: ByteReader) -> Bool {
-        var body = body
-        switch id {
-        case 1028: return (try? emptyIPTC(&body)) != true
-        case 1034: return body.remaining != 1 || (try? body.u8()) != 0 // Copyright flag.
-        case 1035: return body.remaining > 0 // Copyright URL.
-        default: return (try? derivedEXIF(body)) != true
-        }
-    }
-
     private static func emptyIPTC(_ body: inout ByteReader) throws -> Bool {
         while body.remaining > 0 {
             guard try body.u8() == 0x1c else { return false }
@@ -218,20 +209,6 @@ struct PSDResourceLoss {
             }
         }
         return true
-    }
-
-    /// Standalone EXIF often contains only the writer, date, orientation, resolution and sample layout.
-    /// Descriptive, camera and location tags need protection when the document has no XMP packet.
-    private static func derivedEXIF(_ body: ByteReader) throws -> Bool {
-        guard body.remaining <= PhotoMetadata.maximumByteCount else { return false }
-        let data = Data(body.data[body.offset..<body.end])
-        let main = try TIFFDirectory(data)
-        func only(_ directory: TIFFDirectory, _ tags: Set<Int>) -> Bool {
-            directory.fields.allSatisfy { tags.contains(RasterICC.number(data, $0, 2, little: directory.little)) }
-        }
-        guard only(main, [256, 257, 258, 259, 262, 274, 277, 282, 283, 296, 305, 306, 0x8769]) else { return false }
-        guard let offset = try main.scalar(0x8769, in: data) else { return true }
-        return try only(TIFFDirectory(data, at: offset), [0x9000, 0xa001, 0xa002, 0xa003])
     }
 }
 

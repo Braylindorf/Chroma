@@ -238,10 +238,16 @@ import Testing
         #expect(try read(resource(2999, Data([0]))).canSaveInPlace)
     }
 
+    @Test func protectSourceSettingsAndPreviews() throws {
+        for id: UInt16 in [1009, 1011, 1024, 1033, 1036, 1062, 1069, 1071, 1082] {
+            #expect(try !read(resource(id, words(1))).canSaveInPlace)
+        }
+    }
+
     @Test func unrepresentedDocumentData() throws {
         let empty = PSDDescriptor(type: "null", entries: []).versionedBytes()
         let iptc = Data([0x1c, 2, 0, 0, 2, 0, 2])
-        #expect(try read(resource(1028, iptc) + resource(1036, Data([1])) + resource(1069, words(1))).canSaveInPlace)
+        #expect(try read(resource(1028, iptc)).canSaveInPlace)
         for block in [resource(1028, iptc + Data([0x1c, 2, 5, 0, 1, 65])), resource(1034, Data([1])),
                       resource(1035, Data("example.org".utf8)), resource(1058, Data([1])), resource(1080, words(16)),
                       resource(7000, Data([1])), resource(3999, words(42))] {
@@ -288,21 +294,22 @@ import Testing
         }
     }
 
-    @Test func metadataCopiesDependOnRetainedXMP() throws {
+    @Test func standaloneMetadataIsProtectedEvenWithXMP() throws {
         let packet = Data("""
             <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/">
             <tiff:Make>Camera</tiff:Make></rdf:Description></rdf:RDF></x:xmpmeta>
             """.utf8)
         let xmp = resource(1060, packet)
+        #expect(try read(xmp).canSaveInPlace)
         // A big-endian TIFF with a single camera make field.
-        let exif = Data([77, 77, 0, 42]) + words(8) + Data([0, 1, 1, 15, 0, 2]) + words(7, 26, 0) + Data("Camera\0".utf8)
+        let exif = Data([77, 77, 0, 42]) + words(8) + Data([0, 1, 1, 15, 0, 2]) + words(7, 26, 0) + Data("Other!\0".utf8)
         for copy in [resource(1028, Data([0x1c, 2, 5, 0, 1, 65])), resource(1034, Data([1])),
                      resource(1035, Data("example.org".utf8)), resource(1058, exif), resource(1059, exif)] {
             #expect(try !read(copy).canSaveInPlace)
             for pair in [copy + xmp, xmp + copy] {
                 let input = try read(pair)
-                #expect(input.canSaveInPlace)
+                #expect(!input.canSaveInPlace)
                 #expect(input.document.photoMetadata?.xmpPacket.range(of: Data("Camera".utf8)) != nil)
             }
         }
@@ -382,7 +389,7 @@ import Testing
     @Test func standardResourceDefaults() throws {
         let empty = PSDDescriptor(type: "null", entries: []).versionedBytes()
         let populated = PSDDescriptor(type: "null", entries: [("amount", .number(2))]).versionedBytes()
-        for id: UInt16 in [1000, 1001, 1002, 1003, 1009, 1019, 1020, 1021, 1022, 1023, 1027, 1029,
+        for id: UInt16 in [1000, 1001, 1002, 1003, 1019, 1020, 1021, 1022, 1023, 1027, 1029,
                            1030, 1052, 1086, 1087, 7002, 7003, 7004, 7005, 7006] {
             #expect(try read(resource(id, words(1))).canSaveInPlace, "setting \(id)")
         }
