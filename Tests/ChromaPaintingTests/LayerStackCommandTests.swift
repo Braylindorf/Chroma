@@ -85,6 +85,100 @@ import Testing
 
     // MARK: Merge
 
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [255, 256])
+    func mergeAndFlattenAtGroupLimit(_ format: PixelFormat, depth: Int) throws {
+        let bottom = layer("Bottom", .black, format: format)
+        let paint = layer("Paint", RGBA(r: 1, g: 0, b: 0), format: format)
+        var stack = paint
+        for _ in 0..<depth { stack = group("Group", [stack]) }
+        for command in ["Flatten Image", "Merge Visible", "Merge Down"] {
+            let s = session([bottom, stack], active: stack.id, format: format)
+            s.markSavedAtCurrentState()
+            s.renameLayer(bottom.id, "Renamed")
+            s.undo()
+            let before = s.history.current.id
+            #expect(!s.isDirty && s.history.canRedo)
+            switch command {
+            case "Flatten Image": s.flattenImage()
+            case "Merge Visible": s.mergeVisible()
+            default: s.mergeDown()
+            }
+            if depth == 255 {
+                #expect(s.document.layers.count == 1, "\(command)")
+                #expect(s.document.activeLayer?.raster?.pixel(atDocument: .zero) == SIMD4<Float>(1, 0, 0, 1), "\(command)")
+                #expect(s.isDirty && !s.history.canRedo)
+                s.undo()
+                #expect(s.history.current.id == before)
+            } else {
+                #expect(s.statusMessage?.contains("255") == true, "\(command): \(s.statusMessage ?? "no warning")")
+                #expect(s.history.current.id == before && !s.isDirty && s.history.canRedo, "\(command)")
+                #expect(s.document.layers.map(\.id) == [bottom.id, stack.id])
+                #expect(s.document.activeLayerID == stack.id)
+                #expect(s.document.layer(paint.id)?.raster?.pixel(atDocument: .zero) == SIMD4<Float>(1, 0, 0, 1))
+                s.redo()
+                #expect(s.document.layer(bottom.id)?.name == "Renamed")
+            }
+        }
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+    func mergeVisibleKeepsClipsOfAHiddenBase(_ format: PixelFormat) {
+        let bottom = layer("Bottom", .black, format: format), upper = layer("Upper", .white, format: format)
+        var base = layer("Hidden", .white, format: format)
+        var first = layer("First", .black, format: format), second = layer("Second", .black, format: format)
+        base.isVisible = false
+        first.isClippingMask = true
+        second.isClippingMask = true
+        let s = session([base, first, second, bottom, upper], active: second.id, format: format)
+        let before = s.history.current.id
+        #expect(s.availability.mergeVisible == nil)
+        s.mergeVisible()
+        let kept = [base.id, first.id, second.id, bottom.id]
+        #expect(s.document.layers.map(\.id) == kept)
+        #expect(s.document.activeLayerID == bottom.id)
+        #expect(s.document.layer(bottom.id)?.raster?.pixel(atDocument: .zero) == SIMD4<Float>(repeating: 1))
+        s.undo()
+        #expect(s.history.current.id == before && s.document.layers.map(\.id) == kept + [upper.id])
+        s.redo()
+        #expect(s.document.layers.map(\.id) == kept)
+        let merged = s.history.current.id
+        #expect(s.availability.mergeVisible != nil)
+        s.mergeVisible()
+        #expect(s.history.current.id == merged)
+        s.setVisibility(base.id, true)
+        #expect(s.document.layer(first.id)?.isClippingMask == true && s.document.layer(second.id)?.isClippingMask == true)
+        #expect(s.availability.mergeVisible == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func mergeVisibleProtectsHiddenClippingRunsInsideGroups(innerVisible: Bool) throws {
+        let bottom = layer("Bottom"), upper = layer("Upper")
+        var base = layer("Hidden"), clip = layer("Clip")
+        base.isVisible = false
+        clip.isClippingMask = true
+        var inner = group("Inner", [base, clip])
+        inner.isVisible = innerVisible
+        let outer = group("Outer", [layer("Visible"), inner])
+        let s = session([bottom, outer, upper], active: upper.id)
+        let before = s.history.current.id
+        let reason = s.availability.mergeVisible
+        try #require(reason?.contains(clip.name) == true)
+        #expect(s.menuFacts.mergeVisibleReason == reason)
+        s.mergeVisible()
+        #expect(s.statusMessage == reason && s.history.current.id == before)
+        #expect(s.document.layer(clip.id)?.isClippingMask == true)
+        s.setVisibility(outer.id, false)
+        #expect(s.menuFacts.mergeVisibleReason == nil)
+        #expect(s.availability.mergeVisible == nil)
+        s.mergeVisible()
+        #expect(s.document.layers.map(\.id) == [bottom.id, outer.id])
+        #expect(s.document.layer(clip.id)?.isClippingMask == true)
+        s.undo()
+        s.setVisibility(outer.id, true)
+        s.setVisibility(base.id, true)
+        #expect(s.availability.mergeVisible == nil)
+    }
+
     /// A hidden layer isn't in the composite, so merging one would throw its pixels away.
     @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [true, false])
     func mergeDownRefusesAHiddenLayer(_ format: PixelFormat, _ hidesLower: Bool) {

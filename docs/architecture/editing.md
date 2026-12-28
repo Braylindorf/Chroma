@@ -441,7 +441,14 @@ Rules that follow:
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
 
 Merge Down, Merge Visible, Flatten Image and Apply Layer Mask settle pending tool edits and set one
-history entry per command. Merge Down uses the same clipping rules in each color mode. It
+history entry per successful command. Merge and Flatten use throwing compositors at every depth.
+A failed render leaves the layers, history and Redo intact.
+
+Merge Visible counts and merges visible top-level layers. A hidden clipping base keeps its whole
+run out of the merge, even if the clipped layers have their eyes on. If merging a visible group
+would discard such a run inside it, the command asks for the base to be shown first.
+
+Merge Down uses the same clipping rules in each color mode. It
 composites two Normal, non-adjustment clips over transparency and keeps the result clipped to
 their shared base. If either clip is an adjustment or uses another blend mode, Merge Down bakes
 the visible clipping run with its base. It does the same when the base
