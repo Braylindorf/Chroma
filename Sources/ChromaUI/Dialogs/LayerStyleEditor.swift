@@ -69,10 +69,12 @@ final class LayerStyleEditor {
     /// What the last push left in the document, so cancelling can tell this dialog's edits from newer ones.
     @ObservationIgnored private var pushed: LiveValues?
 
+    /// Where the layer was the last time, so a slider doesn't search a large document at every step.
+    @ObservationIgnored private var lastPath: [Int] = []
+
     private var chosenPage: LayerStylePage
-    /// Blending Options where effects are refused. A layer deleted since keeps its page, whose global light still applies.
     var page: LayerStylePage {
-        get { effectsProblem == nil || (layerExists && layer == nil) ? chosenPage : .blending }
+        get { page(given: reasons) }
         set { chosenPage = newValue }
     }
     var style: LayerStyle { didSet { if style != oldValue { push() } } }
@@ -84,6 +86,9 @@ final class LayerStyleEditor {
     private let originalStyle: LayerStyle?
     private let originalLight: GlobalLight
     private let originalBlending: Blending
+    /// The dialog's percentages can round these, so they go back as they were.
+    private let originalOpacity: Float
+    private let originalFillOpacity: Float
     private var pendingRoute: LayerStyleRouting.Route?
     /// The last preset's pixels as the document keeps them. An effect that is absent asks for its defaults on every read.
     @ObservationIgnored private var presetPixels: PatternFillPixels?
@@ -105,6 +110,8 @@ final class LayerStyleEditor {
                                     blendsInteriorEffectsAsGroup: layer?.blendsInteriorEffectsAsGroup ?? false,
                                     layerMaskHidesEffects: layer?.layerMaskHidesEffects ?? false,
                                     vectorMaskHidesEffects: layer?.vectorMaskHidesEffects ?? false)
+        originalOpacity = layer?.opacity ?? 1
+        originalFillOpacity = layer?.fillOpacity ?? 1
         style = layer?.style ?? LayerStyle()
         light = doc.globalLight
         blending = originalBlending
@@ -130,21 +137,41 @@ final class LayerStyleEditor {
 
     // MARK: Reasons
 
-    /// The layer as the document has it. A conversion that was running when the dialog opened can finish meanwhile, so the
-    /// reasons below follow the document instead of keeping what was true at the start.
-    private var layer: Layer? { session?.snapshot.layer(layerID) }
+    /// Why the document refuses the dialog's values (nil: it takes them).
+    struct Reasons: Equatable {
+        let layerIsGone: Bool
+        /// Adjustment layers and CMYK documents take no effects.
+        let effects: String?
+        let clippedLayers: String?
+        let layerMask: String?
+        let vectorMask: String?
+    }
 
-    /// Why the layer can't take effects (adjustment layers, CMYK documents), or nil.
-    var effectsProblem: String? {
-        guard let session, let layer else { return "That layer no longer exists." }
-        return session.availability.layerStyleDialog ?? session.styleProblem(layer)
+    private func layer(in document: ChromaDocument) -> Layer? {
+        if let layer = document.layer(at: lastPath), layer.id == layerID { return layer }
+        guard let path = document.indexPath(of: layerID) else { return nil }
+        lastPath = path
+        return document.layer(at: path)
     }
-    var clippedLayersProblem: String? {
-        guard let problem = effectsProblem else { return nil }
-        return layer?.kind == .adjustment ? "Layers can't be clipped to an adjustment layer." : problem
+
+    /// A conversion that was running when the dialog opened can finish meanwhile, so the reasons follow the document
+    /// instead of keeping what was true at the start. Read them once for an update and pass them on.
+    var reasons: Reasons {
+        guard let session, case let document = session.snapshot, let layer = layer(in: document) else {
+            let gone = "That layer no longer exists."
+            return Reasons(layerIsGone: true, effects: gone, clippedLayers: gone, layerMask: gone, vectorMask: gone)
+        }
+        let effects = InkOperation.layerEffects.reason(mode: document.colorMode, depth: document.bitDepth) ?? session.styleProblem(layer)
+        return Reasons(layerIsGone: false, effects: effects,
+                       clippedLayers: layer.kind == .adjustment ? "Layers can't be clipped to an adjustment layer." : effects,
+                       layerMask: effects ?? (layer.mask == nil ? "This layer has no layer mask." : nil),
+                       vectorMask: effects ?? (layer.vectorMask == nil ? "This layer has no vector mask." : nil))
     }
-    var layerMaskProblem: String? { effectsProblem ?? (layer?.mask == nil ? "This layer has no layer mask." : nil) }
-    var vectorMaskProblem: String? { effectsProblem ?? (layer?.vectorMask == nil ? "This layer has no vector mask." : nil) }
+
+    /// Blending Options where effects are refused. A layer deleted since keeps its page, whose global light still applies.
+    func page(given reasons: Reasons) -> LayerStylePage {
+        reasons.effects == nil || (layerExists && reasons.layerIsGone) ? chosenPage : .blending
+    }
 
     /// Fill opacity applies to layers with content of their own.
     var fillProblem: String? {
@@ -168,14 +195,18 @@ final class LayerStyleEditor {
         let s = preview ? style : (originalStyle ?? LayerStyle())
         let l = preview ? light : originalLight
         let b = preview ? blending : originalBlending
-        session.setLayerStyle(layerID, s, commit: nil)
+        // What is refused here is what `hasChanges` leaves out, so nothing changes without a history step.
+        let reasons = reasons
+        if reasons.effects == nil { session.setLayerStyle(layerID, s, commit: nil) }
         session.setGlobalLight(l, commit: nil)
-        session.setLayerBlendingLive(layerID, blendMode: b.mode, opacity: Float(b.opacity / 100), fillOpacity: Float(b.fill / 100),
-            blendsClippedLayersAsGroup: clippedLayersProblem == nil ? b.blendsClippedLayersAsGroup : nil,
-            blendsInteriorEffectsAsGroup: effectsProblem == nil ? b.blendsInteriorEffectsAsGroup : nil,
-            layerMaskHidesEffects: layerMaskProblem == nil ? b.layerMaskHidesEffects : nil,
-            vectorMaskHidesEffects: vectorMaskProblem == nil ? b.vectorMaskHidesEffects : nil)
-        pushed = LiveValues(session.document.layer(layerID), light: session.document.globalLight)
+        session.setLayerBlendingLive(layerID, blendMode: b.mode,
+            opacity: b.opacity == originalBlending.opacity ? originalOpacity : Float(b.opacity / 100),
+            fillOpacity: b.fill == originalBlending.fill ? originalFillOpacity : Float(b.fill / 100),
+            blendsClippedLayersAsGroup: reasons.clippedLayers == nil ? b.blendsClippedLayersAsGroup : nil,
+            blendsInteriorEffectsAsGroup: reasons.effects == nil ? b.blendsInteriorEffectsAsGroup : nil,
+            layerMaskHidesEffects: reasons.layerMask == nil ? b.layerMaskHidesEffects : nil,
+            vectorMaskHidesEffects: reasons.vectorMask == nil ? b.vectorMaskHidesEffects : nil)
+        pushed = LiveValues(layer(in: session.document), light: session.document.globalLight)
     }
 
     private var normalizedStyle: LayerStyle? { style.isEmpty ? nil : style }
@@ -183,13 +214,14 @@ final class LayerStyleEditor {
     /// Leaves out the values that the document refuses, so OK records no step for them.
     var hasChanges: Bool {
         if light != originalLight { return true }
-        guard layer != nil else { return false }
-        if effectsProblem == nil, normalizedStyle != originalStyle { return true }
+        let reasons = reasons
+        guard !reasons.layerIsGone else { return false }
+        if reasons.effects == nil, normalizedStyle != originalStyle { return true }
         var applied = blending
-        if clippedLayersProblem != nil { applied.blendsClippedLayersAsGroup = originalBlending.blendsClippedLayersAsGroup }
-        if effectsProblem != nil { applied.blendsInteriorEffectsAsGroup = originalBlending.blendsInteriorEffectsAsGroup }
-        if layerMaskProblem != nil { applied.layerMaskHidesEffects = originalBlending.layerMaskHidesEffects }
-        if vectorMaskProblem != nil { applied.vectorMaskHidesEffects = originalBlending.vectorMaskHidesEffects }
+        if reasons.clippedLayers != nil { applied.blendsClippedLayersAsGroup = originalBlending.blendsClippedLayersAsGroup }
+        if reasons.effects != nil { applied.blendsInteriorEffectsAsGroup = originalBlending.blendsInteriorEffectsAsGroup }
+        if reasons.layerMask != nil { applied.layerMaskHidesEffects = originalBlending.layerMaskHidesEffects }
+        if reasons.vectorMask != nil { applied.vectorMaskHidesEffects = originalBlending.vectorMaskHidesEffects }
         return applied != originalBlending
     }
 
@@ -241,19 +273,20 @@ final class LayerStyleEditor {
 
     /// Why `k` can't be switched on (nil: it can). A layer with a Pattern Overlay holds its own pattern, so only a new one
     /// needs the library.
-    func problem(with k: LayerEffectKind) -> String? {
-        effectsProblem ?? (k == .patternOverlay && style.patternOverlay == nil ? session?.newPatternOverlayReason : nil)
+    func problem(with k: LayerEffectKind, given reasons: Reasons) -> String? {
+        reasons.effects ?? (k == .patternOverlay && style.patternOverlay == nil ? session?.newPatternOverlayReason : nil)
     }
 
     func setEnabled(_ k: LayerEffectKind, _ on: Bool) {
-        guard effectsProblem == nil else { return }
+        let reasons = reasons
+        guard reasons.effects == nil else { return }
         let adding = on && !k.isPresent(in: style)
         let source = documentDefaults(for: k)
         k.setEnabled(on, in: &style, defaults: source)
         if adding, k.isPresent(in: style), style.usesCoverageDrawing != source.usesCoverageDrawing {
             session?.explainEffectDrawingChange(in: style, on: [layerID], only: k)
         }
-        if on, !k.isPresent(in: style), let reason = patternProblem { session?.showMessage(reason) }
+        if on, !k.isPresent(in: style), let reason = patternProblem(given: reasons) { session?.showMessage(reason) }
     }
 
     /// Settings of one effect. Reading an absent effect shows its defaults; changing anything switches it on.
@@ -286,9 +319,9 @@ final class LayerStyleEditor {
     }
 
     /// Why `patternOverlay` is nil (nil: it isn't). A preset with damaged pixels is found only when it is used.
-    var patternProblem: String? {
+    func patternProblem(given reasons: Reasons) -> String? {
         guard patternOverlay == nil else { return nil }
-        return problem(with: .patternOverlay) ?? session?.newOverlayPattern(preferring: defaults.patternOverlay?.pattern.id).map(EditorSession.unusableFillPattern)
+        return problem(with: .patternOverlay, given: reasons) ?? session?.newOverlayPattern(preferring: defaults.patternOverlay?.pattern.id).map(EditorSession.unusableFillPattern)
             ?? "Define a pattern first."
     }
 
@@ -347,11 +380,15 @@ final class LayerStyleEditor {
     // MARK: List navigation
 
     /// The pages the list can select.
-    var pages: [LayerStylePage] { [.blending] + LayerEffectKind.allCases.filter { problem(with: $0) == nil }.map { .effect($0) } }
+    var pages: [LayerStylePage] { pages(given: reasons) }
+
+    private func pages(given reasons: Reasons) -> [LayerStylePage] {
+        [.blending] + LayerEffectKind.allCases.filter { problem(with: $0, given: reasons) == nil }.map { .effect($0) }
+    }
 
     func movePage(by delta: Int) {
-        let all = pages
-        guard let i = all.firstIndex(of: page) else { page = .blending; return }
+        let reasons = reasons, all = pages(given: reasons)
+        guard let i = all.firstIndex(of: page(given: reasons)) else { page = .blending; return }
         page = all[clamp(i + delta, 0, all.count - 1)]
     }
 

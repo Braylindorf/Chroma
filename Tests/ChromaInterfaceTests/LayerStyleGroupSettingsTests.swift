@@ -285,7 +285,7 @@ import Testing
         #expect(simd_reduce_max(simd_abs(color(opened) - color(s.document))) < 1.5 / 255)
 
         let next = session(opened), layer = try base(opened).id, second = open(next, layer)
-        #expect(!second.blending.blendsClippedLayersAsGroup && second.blending.blendsInteriorEffectsAsGroup && second.clippedLayersProblem == nil)
+        #expect(!second.blending.blendsClippedLayersAsGroup && second.blending.blendsInteriorEffectsAsGroup && second.reasons.clippedLayers == nil)
         second.commit()
         #expect(next.history.entries.count == 1, "OK without a change records nothing")
         let third = open(next, layer)
@@ -337,6 +337,7 @@ import Testing
         s.mergeDown(clip)
         #expect(s.document.layer(clip) == nil && s.history.current.name == "Merge Down")
     }
+
     /// Doing what the reason says, layer by layer, allows the merge, however many bases need it and wherever they are.
     @Test(arguments: 1...3, [false, true]) func mergeDownCountsEveryBaseThatNeedsTheBox(_ count: Int, _ nested: Bool) throws {
         let rect = IntRect(x: 0, y: 0, width: 8, height: 8)
@@ -373,6 +374,133 @@ import Testing
         #expect(s.availability.mergeDown(for: group.id) == nil)
         s.mergeDown(group.id)
         #expect(s.document.layer(group.id) == nil && s.history.current.name == "Merge Down")
+    }
+
+    /// The reason asks for as few layers as possible, compared with trying every choice. Turning on the base below can take the
+    /// other layers clipped to it out of the merge, with the bases in them.
+    @Test func mergeDownAsksForNoMoreThanNeeded() throws {
+        let rect = IntRect(x: 0, y: 0, width: 8, height: 8), s = session(Document(size: rect.size, layers: []))
+        func reason(_ document: ChromaCore.Document, _ id: LayerID) -> String? { EditorSession.Availability(doc: document, session: s).mergeDown(for: id) }
+        func group(_ ids: some Sequence<LayerID>, in document: ChromaCore.Document) -> ChromaCore.Document {
+            var document = document
+            for id in ids { document.updateLayer(id) { $0.blendsClippedLayersAsGroup = true } }
+            return document
+        }
+        func base(_ name: String, separate: Bool = true) -> Layer {
+            var layer = Self.fill(name, .white, rect, .rgba8)
+            (layer.blendMode, layer.blendsClippedLayersAsGroup) = (.multiply, !separate)
+            return layer
+        }
+        func clipped(_ layer: Layer) -> Layer {
+            var layer = layer
+            layer.isClippingMask = true
+            return layer
+        }
+        func inside(_ name: String, _ base: Layer) -> Layer { .group(name, children: [base, clipped(Self.fill("Clip", .white, rect, .rgba8))]) }
+        let endings = ["”.": 1, "” and 1 other layer being merged.": 2, "” and 2 other layers being merged.": 3, "” and 3 other layers being merged.": 4]
+
+        var smaller = 0, refused = 0
+        for flags in 0..<64 {
+            func on(_ bit: Int) -> Bool { flags & (1 << bit) != 0 }
+            var a = base("A", separate: !on(0))
+            if on(1) { a.opacity = 0 }
+            let b = base("B", separate: !on(2)), c = base("C"), d = base("D")
+            // The merged layer is a clipped layer or a clipped group, right above the base or one higher.
+            let first = clipped(on(3) ? inside("First", d) : Self.fill("First", .white, rect, .rgba8))
+            var second = inside("Second", b)
+            if !on(4) { second = clipped(second) }
+            let above = on(5) ? [clipped(inside("Third", c))] : []
+            let start = Document(size: rect.size, layers: [Self.fill("Ground", .white, rect, .rgba8), a, first, second] + above)
+            for target in [first.id, second.id] {
+                let bases = [a, b, c, d]
+                let least = (0..<16).filter { choice in
+                    reason(group(bases.indices.filter { choice & (1 << $0) != 0 }.map { bases[$0].id }, in: start), target) == nil
+                }.map(\.nonzeroBitCount).min()
+                // A layer below without pixels to merge into is another reason.
+                guard let least, var text = reason(start, target) else { continue }
+                refused += 1
+                if start.basesLosingTheirBackdrop(ifMerging: EditorSession.mergeDownPlan(in: start.layers, index: target == first.id ? 2 : 3).range,
+                                                  besides: target).count > least { smaller += 1 }
+                var document = start
+                for left in (1...max(least, 1)).reversed() {
+                    let ending = try #require(endings.first { text.hasSuffix($0.key) && $0.value == left }, "\(flags): \(text)").key
+                    let named = try #require(bases.first { text.hasSuffix("for “\($0.name)\(ending)") }, "\(flags): \(text)")
+                    document = group([named.id], in: document)
+                    guard left > 1 else { break }
+                    text = try #require(reason(document, target), "\(flags)")
+                }
+                #expect(reason(document, target) == nil, "\(flags)")
+            }
+        }
+        #expect(refused > 20 && smaller > 4, "\(refused) \(smaller)")
+    }
+
+    // MARK: Values the document refuses
+
+    /// Whether everything the dialog can write is the same, exactly.
+    private func same(_ a: ChromaCore.Document, _ b: ChromaCore.Document, _ id: LayerID) -> Bool {
+        guard let x = a.layer(id), let y = b.layer(id) else { return false }
+        return a.globalLight == b.globalLight && x.style == y.style && settings(x) == settings(y)
+            && (x.blendMode, x.opacity, x.fillOpacity) == (y.blendMode, y.opacity, y.fillOpacity)
+            && (x.layerMaskHidesEffects, x.vectorMaskHidesEffects) == (y.layerMaskHidesEffects, y.vectorMaskHidesEffects)
+    }
+
+    /// Files can bring in an adjustment layer with a style. The dialog leaves it alone, so OK changes nothing that no step records.
+    @Test(arguments: [false, true]) func okLeavesTheStyleOfAnAdjustmentLayer(_ real: Bool) throws {
+        var adjustment = Layer(name: "Invert", content: .adjustment(.invert)), style = LayerStyle()
+        if real { style.dropShadow = DropShadowEffect() }
+        adjustment.style = style
+        let id = adjustment.id, edits: [(LayerStyleEditor) -> Void] = [
+            { _ in },
+            { $0.effect(\.dropShadow, DropShadowEffect()).wrappedValue.distance = 30 },
+            { $0.resetToDefault(.stroke) },
+            { $0.style = LayerStyle() },
+        ]
+        for edit in edits {
+            let s = session(Document(size: IntSize(width: 8, height: 8), layers: [adjustment])), start = s.document
+            for cancels in [true, false] {
+                let editor = open(s, id)
+                edit(editor)
+                #expect(same(s.document, start, id) && !editor.hasChanges)
+                editor.preview = false
+                #expect(same(s.document, start, id))
+                if cancels { editor.cancel() } else { editor.commit() }
+                #expect(same(s.document, start, id) && same(s.committedDocument, start, id) && s.history.entries.count == 1)
+            }
+            // What the layer does take is recorded without the style.
+            let editor = open(s, id)
+            edit(editor)
+            editor.blending.opacity = 40
+            editor.commit()
+            #expect(s.document.layer(id)?.opacity == 0.4 && s.document.layer(id)?.style == style)
+            #expect(same(s.document, s.committedDocument, id) && s.history.entries.count == 2)
+        }
+    }
+
+    /// The reasons belong to the dialog's own layer, wherever it goes and whatever takes its place.
+    @Test func theReasonsFollowTheLayerWhenItMoves() throws {
+        let (document, id, _) = Self.small { $0.mask = LayerMask(size: IntSize(width: 8, height: 8)) }, s = session(document), editor = open(s, id)
+        let invert = Layer(name: "Invert", content: .adjustment(.invert)), index = try #require(document.siblings(of: id)?.index)
+        #expect(editor.reasons.effects == nil && editor.reasons.layerMask == nil)
+        s.perform("New Layer") { $0.layers.insert(invert, at: index) }
+        #expect(editor.reasons.effects == nil && editor.reasons.layerMask == nil)
+        s.perform("Group") { $0.layers = [invert, .group("Outer", children: [.group("Inner", children: $0.layers.filter { $0.id != invert.id })])] }
+        #expect(editor.reasons.effects == nil && editor.reasons.layerMask == nil)
+        editor.blending.opacity = 30
+        editor.commit()
+        #expect(s.committedDocument.layer(id)?.opacity == 0.3 && s.committedDocument.layer(invert.id)?.opacity == 1)
+        s.perform("Delete Layer") { $0.layers = [invert] }
+        #expect(editor.reasons.layerIsGone && editor.reasons.effects == "That layer no longer exists.")
+    }
+
+    /// The dialog's percentages can't hold every opacity a file can have.
+    @Test func okWithoutAnEditKeepsTheExactOpacities() throws {
+        for value in 0...255 {
+            let exact = Float(value) / 255
+            let (document, id, _) = Self.small { ($0.opacity, $0.fillOpacity) = (exact, 1 - exact) }, s = session(document)
+            open(s, id).commit()
+            #expect(same(s.document, s.committedDocument, id) && s.document.layer(id)?.opacity == exact && s.history.entries.count == 1, "\(value)")
+        }
     }
 
     // MARK: A conversion that finishes while the dialog is open
@@ -419,12 +547,12 @@ import Testing
             let (s, id) = convertible()
             s.convertMode(to: .cmyk, depth: .eight)
             let editor = open(s, id)
-            #expect(s.isConvertingMode && editor.effectsProblem == nil && editor.layerMaskProblem == nil && editor.pages.count > 1)
+            #expect(s.isConvertingMode && editor.reasons.effects == nil && editor.reasons.layerMask == nil && editor.pages.count > 1)
             editor.page = .effect(.dropShadow)
             try await waitForDocumentConversion(s)
             try #require(s.document.colorMode == .cmyk)
             let reason = s.availability.layerStyleDialog
-            #expect(reason != nil && [editor.effectsProblem, editor.clippedLayersProblem, editor.layerMaskProblem, editor.vectorMaskProblem].allSatisfy { $0 == reason })
+            #expect(reason != nil && [editor.reasons.effects, editor.reasons.clippedLayers, editor.reasons.layerMask, editor.reasons.vectorMask].allSatisfy { $0 == reason })
             #expect(editor.page == .blending && editor.pages == [.blending])
 
             for setting in Setting.allCases { editor[keyPath: setting.dialog] = !setting.usual }
@@ -446,9 +574,9 @@ import Testing
         s.convertMode(to: .cmyk, depth: .eight)
         let editor = open(s, id)
         try await waitForDocumentConversion(s)
-        #expect(editor.effectsProblem != nil)
+        #expect(editor.reasons.effects != nil)
         s.undo()
-        #expect(s.document.colorMode == .rgb && editor.effectsProblem == nil && editor.clippedLayersProblem == nil && editor.layerMaskProblem == nil)
+        #expect(s.document.colorMode == .rgb && editor.reasons.effects == nil && editor.reasons.clippedLayers == nil && editor.reasons.layerMask == nil)
         editor.blending.blendsClippedLayersAsGroup = false
         editor.commit()
         #expect(settings(s.document.layer(id)) == [false, false] && s.history.current.name == "Layer Style")
@@ -460,7 +588,7 @@ import Testing
         s.perform("Delete Layer") { $0.layers.removeAll { $0.id == id } }
         deleted.blending.blendsInteriorEffectsAsGroup = true
         deleted.commit()
-        #expect(deleted.effectsProblem == "That layer no longer exists." && s.history.entries.map(\.name) == ["Open", "Delete Layer"])
+        #expect(deleted.reasons.effects == "That layer no longer exists." && s.history.entries.map(\.name) == ["Open", "Delete Layer"])
 
         let adjustment = Layer(name: "Invert", content: .adjustment(.invert)), other = session(Document(size: document.size, layers: [adjustment]))
         let editor = open(other, adjustment.id)

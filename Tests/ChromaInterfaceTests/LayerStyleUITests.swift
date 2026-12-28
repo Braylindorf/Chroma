@@ -197,7 +197,7 @@ import Testing
         let steps = s.history.entries.count
         let editor = LayerStyleEditor(session: s, layerID: id, route: nil, defaults: freshDefaults())
         editor.start()
-        #expect(editor.layerMaskProblem == nil && editor.vectorMaskProblem != nil)
+        #expect(editor.reasons.layerMask == nil && editor.reasons.vectorMask != nil)
         editor.blending.layerMaskHidesEffects = true
         #expect(s.document.layer(id)?.layerMaskHidesEffects == true)
         editor.preview = false

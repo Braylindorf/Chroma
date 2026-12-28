@@ -434,7 +434,7 @@ settings.
 
 Merging resets both, and rasterizing the effects resets the second. Merge Down bakes a base that separates its clipped layers with
 all of them. With such a base anywhere in the merge, also in its groups, it refuses if anything may show below the merge or below any group around it
-(`Document.basesLosingTheirBackdrop`). Its reason names one of those bases and counts the others. Only hidden layers, layers at 0% opacity, pixel layers without pixels, groups of those and artboards without
+(`Document.basesLosingTheirBackdrop`). Its reason names one of those bases and counts the others that would still be in the way with that one changed. Only hidden layers, layers at 0% opacity, pixel layers without pixels, groups of those and artboards without
 a fill may lie there. A visible knockout above a merge at the top level counts too, because it can show a Background that is part of the merge.
 The rule doesn't work out which modes, knockouts or isolated groups in between would keep the colors apart, so it also refuses merges
 that would keep the picture. Merges without such a base don't depend on it. CMYK documents refuse such a base, also while

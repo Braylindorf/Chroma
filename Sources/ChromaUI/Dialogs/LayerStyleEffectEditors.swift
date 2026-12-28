@@ -101,6 +101,7 @@ private func contourRow(_ contour: Binding<EffectContour>, antiAliased: Binding<
 struct BlendingOptionsEditor: View {
     @Bindable var editor: LayerStyleEditor
     var body: some View {
+        let reasons = editor.reasons
         StyleGroup(title: "General Blending") {
             StyleRow(label: "Blend mode") {
                 BlendModePicker(mode: $editor.blending.mode, includesPassThrough: editor.layerKind == .group)
@@ -111,20 +112,20 @@ struct BlendingOptionsEditor: View {
                 .disabled(because: editor.fillProblem)
             Check(label: "Blend Clipped Layers as Group", isOn: $editor.blending.blendsClippedLayersAsGroup)
                 .help("Apply this layer's blend mode and fill opacity to the layers clipped to it too. When off, they blend on their own.")
-                .disabled(because: editor.clippedLayersProblem)
+                .disabled(because: reasons.clippedLayers)
             Check(label: "Blend Interior Effects as Group", isOn: $editor.blending.blendsInteriorEffectsAsGroup)
                 .help("Apply this layer's blend mode and fill opacity to its overlays, Satin and Inner Glow too. When off, they blend on their own.")
-                .disabled(because: editor.effectsProblem)
+                .disabled(because: reasons.effects)
         }
         StyleGroup(title: "Mask Options") {
             Check(label: "Layer Mask Hides Effects", isOn: $editor.blending.layerMaskHidesEffects)
                 .help("Clip the finished layer effects to the layer mask.")
-                .disabled(because: editor.layerMaskProblem)
+                .disabled(because: reasons.layerMask)
             Check(label: "Vector Mask Hides Effects", isOn: $editor.blending.vectorMaskHidesEffects)
                 .help("Clip the finished layer effects to the vector mask.")
-                .disabled(because: editor.vectorMaskProblem)
+                .disabled(because: reasons.vectorMask)
         }
-        if let problem = editor.effectsProblem {
+        if let problem = reasons.effects {
             EmptyNote(text: problem)
         }
     }
@@ -150,7 +151,7 @@ struct EffectSettingsEditor: View {
             case .patternOverlay:
                 if let overlay = editor.patternOverlay {
                     PatternOverlayEditor(e: overlay)
-                } else if let reason = editor.patternProblem {
+                } else if let reason = editor.patternProblem(given: editor.reasons) {
                     EmptyNote(text: reason)
                 }
             case .stroke: StrokeEditor(e: editor.effect(\.stroke, StrokeEffect()))

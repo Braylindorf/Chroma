@@ -143,12 +143,25 @@ public extension EditorSession {
             if plan.bakesRuns, !sib.layers[plan.range.lowerBound].isVisible {
                 return "Show the clipping base to merge these layers."
             }
-            let bases = doc.basesLosingTheirBackdrop(ifMerging: plan.range, besides: id)
+            let bases = basesToGroup(before: plan, of: id, onto: below)
             if let name = bases.first.flatMap({ doc.layer($0) })?.name {
                 let others = bases.count == 1 ? "" : bases.count == 2 ? " and 1 other layer being merged" : " and \(bases.count - 1) other layers being merged"
                 return "Merging could change the picture. To merge anyway, turn on Blend Clipped Layers as Group in Blending Options for “\(name)”\(others)."
             }
             return mergeCompositeReason
+        }
+
+        /// The fewest layers whose clipped layers have to blend as a group to allow the merge. A base that is merged with a layer
+        /// clipped to it takes its other clipped layers along only while they blend on their own.
+        private func basesToGroup(before plan: EditorSession.MergeDownPlan, of id: LayerID, onto below: Layer) -> [LayerID] {
+            let bases = doc.basesLosingTheirBackdrop(ifMerging: plan.range, besides: id)
+            guard bases.count > 1, below.separatesClippedLayers else { return bases }
+            var grouped = doc
+            grouped.updateLayer(below.id) { $0.blendsClippedLayersAsGroup = true }
+            guard let siblings = grouped.siblings(of: id) else { return bases }
+            let smaller = EditorSession.mergeDownPlan(in: siblings.layers, index: siblings.index)
+            let others = grouped.basesLosingTheirBackdrop(ifMerging: smaller.range, besides: id)
+            return others.count + 1 < bases.count ? [below.id] + others : bases
         }
 
         private var mergeCompositeReason: String? {
