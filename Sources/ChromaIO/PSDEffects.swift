@@ -350,9 +350,10 @@ enum PSDEffects {
         guard let gradient = descriptor.gradient(nativeWriter: nativeWriter, gray: gray, onLoss: onLoss) else { return nil }
         let styleID = descriptor.enumeration("Type")
         guard styleID == nil || choice(styleID, from: gradientStyles) != nil else { return nil }
+        let style = choice(styleID, from: gradientStyles) ?? .linear
         let offset = descriptor.object("Ofst")
-        let reflected = descriptor.boolean("chromaReflectedAngle") ?? false
-        var fill = GradientFill(gradient: gradient, style: choice(styleID, from: gradientStyles) ?? .linear,
+        let reflected = style == .angle && (descriptor.boolean("chromaReflectedAngle") ?? false)
+        var fill = GradientFill(gradient: gradient, style: style,
                                 angle: descriptor.angle("Angl") ?? 0,
                                 scale: (descriptor.scalar("Scl ") ?? 100) / 100,
                                 reverse: (descriptor.boolean("Rvrs") ?? false) != reflected,
@@ -360,12 +361,12 @@ enum PSDEffects {
                                 offset: SIMD2(offset?.scalar("Hrzn") ?? 0, offset?.scalar("Vrtc") ?? 0) / 100,
                                 alignWithLayer: descriptor.boolean("Algn") ?? true)
         fill.usesCoverageDrawing = Drawing.current(descriptor, nativeWriter: nativeWriter, keepsEarlierLook: keepsEarlierLook)
-        fill.reflectedAngle = reflected != (fill.usesPixelAxis && fill.style == .angle)
+        fill.reflectedAngle = style == .angle && (reflected == keepsEarlierLook)
         return fill.isValid ? fill : nil
     }
 
     static func writeGradientFill(_ fill: GradientFill) -> Data {
-        let reflected = fill.style == .angle && (fill.reflectedAngle != fill.usesPixelAxis)
+        let reflected = fill.style == .angle && !fill.reflectedAngle
         var fields = gradientFields(fill.gradient, style: fill.style, angle: fill.angle, align: fill.alignWithLayer,
                                     scale: fill.scale, reverse: fill.reverse != reflected, dither: fill.dither,
                                     displacement: fill.offset)
