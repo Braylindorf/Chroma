@@ -362,15 +362,29 @@ extension ChromaDocument {
     var styledLayers: [Layer] { allLayers.filter { $0.style != nil } }
 
     /// True when at least one layer has effects and every styled layer's effects are hidden.
-    var allEffectsHidden: Bool { styleCensus.styled > 0 && styleCensus.enabled == 0 }
+    var allEffectsHidden: Bool {
+        let census = layerCensus()
+        return census.styled > 0 && census.enabled == 0
+    }
 
-    /// Layer count and styled-layer counts in one walk, without copying the tree (menu facts run this on every
-    /// structural change).
-    var styleCensus: (layers: Int, styled: Int, enabled: Int, earlier: Bool) {
-        var n = 0, styled = 0, enabled = 0, earlier = false
-        func walk(_ list: [Layer]) {
+    /// Menu facts need both styles and Merge Visible on every structural change. Check both in one walk.
+    /// Only the command itself collects IDs. Its first visible top-level layer receives the merged pixels.
+    func layerCensus(merging include: (LayerID) -> Void = { _ in })
+        -> (styled: Int, enabled: Int, earlier: Bool, mergeVisibleReason: String?) {
+        var styled = 0, enabled = 0, earlier = false, visible = 0
+        var blockedClip: String?
+        func walk(_ list: [Layer], topLevel: Bool, mergingGroup: Bool) {
+            var baseVisible: Bool?
             for l in list {
-                n += 1
+                if baseVisible == nil || !l.isClippingMask { baseVisible = l.isVisible }
+                let shown = l.isVisible && baseVisible == true
+                if topLevel && shown {
+                    visible += 1
+                    include(l.id)
+                } else if mergingGroup && l.isVisible && !shown && blockedClip == nil {
+                    // Replacing a visible group would discard this clip along with its hidden base.
+                    blockedClip = l.name
+                }
                 if let s = l.style {
                     styled += 1
                     if s.isEnabled { enabled += 1 }
@@ -378,11 +392,14 @@ extension ChromaDocument {
                 } else if !earlier, l.kind == .gradientFill || l.kind == .patternFill {
                     earlier = l.usesEarlierDrawing
                 }
-                if case .group(let g) = l.content { walk(g.children) }
+                if case .group(let g) = l.content {
+                    walk(g.children, topLevel: false, mergingGroup: topLevel ? shown : mergingGroup)
+                }
             }
         }
-        walk(layers)
-        return (n, styled, enabled, earlier)
+        walk(layers, topLevel: true, mergingGroup: false)
+        let reason = blockedClip.map { "Show the clipping base for “\($0)” before merging." }
+        return (styled, enabled, earlier, visible > 1 ? reason : "Only one layer is visible.")
     }
 
     /// The selected layers (or the active one) include one with a style: what Clear Layer Style acts on.

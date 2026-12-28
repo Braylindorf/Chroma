@@ -518,7 +518,7 @@ struct LayerCommands: Commands {
                 Divider()
                 Button("Merge Down") { s?.mergeDown() }.keyboardShortcut("e").disabledMenuItem(because: a?.mergeDown)
                 Button("Merge Visible") { s?.mergeVisible() }.keyboardShortcut("e", modifiers: [.command, .shift])
-                    .disabledMenuItem(because: a?.mergeVisible)
+                    .disabledMenuItem(because: facts?.mergeVisibleReason)
                 Button("Flatten Image") { s?.flattenImage() }.disabledMenuItem(because: a?.flatten)
             }
         }

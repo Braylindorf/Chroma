@@ -159,7 +159,8 @@ extension Compositor {
         }
     }
 
-    func readComposite(_ document: Document, region: IntRect, only layers: Set<LayerID>?) throws -> PixelBuffer {
+    /// Use this throwing readback for edits that replace the layers after a successful render.
+    package func readComposite(_ document: Document, region: IntRect, only layers: Set<LayerID>?) throws -> PixelBuffer {
         try readComposite(document, region: region, only: layers, chunkSize: Self.compositeChunk)
     }
 

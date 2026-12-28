@@ -164,15 +164,14 @@ public extension EditorSession {
             return others.count + 1 < bases.count ? [below.id] + others : bases
         }
 
-        private var mergeCompositeReason: String? {
+        fileprivate var mergeCompositeReason: String? {
             EditorSession.reason(.merge, exact16: doc.exact16BitEditingUnavailableReason, mode: doc.colorMode, depth: doc.bitDepth)
         }
 
-        public var mergeVisible: String? {
-            if let reason = mergeCompositeReason { return reason }
-            var visible = 0
-            for l in doc.layers where l.isVisible { visible += 1; if visible > 1 { return nil } }
-            return "Only one layer is visible."
+        public var mergeVisible: String? { mergeVisible(including: { _ in }) }
+
+        func mergeVisible(including include: (LayerID) -> Void) -> String? {
+            mergeCompositeReason ?? doc.layerCensus(merging: include).mergeVisibleReason
         }
 
         public var flatten: String? {
@@ -409,6 +408,7 @@ public struct MenuFacts: Equatable, Sendable {
     /// Layer ▸ Create/Release Clipping Mask.
     public var isClippingMask = false
     var clippingMaskReason: String?
+    var mergeVisibleReason: String?
     var artboardExportReason: String?
     /// Type ▸ Convert to Paragraph/Point Text (nil: no text layer).
     public var paragraphText: Bool?
@@ -463,7 +463,9 @@ public struct MenuFacts: Equatable, Sendable {
     @MainActor init(_ session: EditorSession) {
         let a = EditorSession.Availability(doc: session.document, session: session)
         clippingMaskReason = a.clippingMask
-        reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
+        let census = session.document.layerCensus()
+        mergeVisibleReason = a.mergeCompositeReason ?? census.mergeVisibleReason
+        reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
                    a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels,
                    a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group, a.definePattern]
@@ -502,7 +504,6 @@ public struct MenuFacts: Equatable, Sendable {
         exact16Reason = a.exact16Reason
         quickPNGReason = ExportFormat.png.unavailableReason(in: doc.colorMode)
         pixelAspectRatio = doc.pixelAspectRatio
-        let census = doc.styleCensus
         style = StyleFacts(hasActiveLayer: active != nil, problem: session.styleProblem(active), activeHasStyle: active?.style != nil,
                            activeHasPatternOverlay: active?.style?.patternOverlay != nil, selectionHasStyle: doc.selectionHasStyle, hasStyledLayers: census.styled > 0,
                            allEffectsHidden: census.styled > 0 && census.enabled == 0, hasEarlierDrawing: census.earlier)

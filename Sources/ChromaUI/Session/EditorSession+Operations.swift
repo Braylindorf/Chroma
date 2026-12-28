@@ -634,9 +634,13 @@ public extension EditorSession {
     func mergeVisible() {
         guard allows(.merge) else { return }
         endPendingToolEdits()
-        if let reason = availability.mergeVisible { showMessage(reason); return }
-        let ids = Set(document.layers.filter(\.isVisible).map(\.id))
-        guard let target = document.layers.first(where: \.isVisible)?.id else { return }
+        var ids = Set<LayerID>(), target: LayerID?
+        let reason = availability.mergeVisible { id in
+            if target == nil { target = id }
+            ids.insert(id)
+        }
+        if let reason { showMessage(reason); return }
+        guard let target else { return }
         mergeLayers(ids, into: target, name: "Merge Visible")
     }
 
@@ -645,33 +649,22 @@ public extension EditorSession {
         endPendingToolEdits()
         if let reason = availability.flatten { showMessage(reason); return }
         let content: LayerContent
-        if document.colorMode == .cmyk {
-            do {
+        do {
+            if document.colorMode == .cmyk {
                 content = .inks(try document.rasterizingInks(paperMatte: true))
-            } catch {
-                showMessage(error.localizedDescription)
-                return
-            }
-        } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
-            do {
+            } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
                 content = .pixels(try compositor.rasterizingExact16(document, whiteMatte: true))
-            } catch {
-                showMessage("\(error)")
-                return
-            }
-        } else if document.pixelFormat == .rgba32f {
-            do {
+            } else if document.pixelFormat == .rgba32f {
                 content = .pixels(try compositor.rasterizingFloat32(document, whiteMatte: true))
-            } catch {
-                showMessage("\(error)")
-                return
+            } else {
+                let flat = try compositor.readComposite(document, region: document.bounds, only: nil)
+                var bg = PixelBuffer(width: flat.width, height: flat.height, fill: .white)
+                bg.composite(flat, at: .zero)
+                content = .pixels(document.makeRaster(bg))
             }
-        } else {
-            let flat = compositor.flatten(document)
-            // Flatten onto a white background.
-            var bg = PixelBuffer(width: flat.width, height: flat.height, fill: .white)
-            bg.composite(flat, at: .zero)
-            content = .pixels(document.makeRaster(bg))
+        } catch {
+            showMessage((error as? RenderError)?.description ?? error.localizedDescription)
+            return
         }
         perform("Flatten Image") { d in
             var l = Layer(name: "Background", content: content)
@@ -691,31 +684,22 @@ public extension EditorSession {
             for id in ids { source.updateLayer(id) { $0.isClippingMask = false } }
         }
         let content: LayerContent
-        if source.colorMode == .cmyk {
-            do {
+        do {
+            if source.colorMode == .cmyk {
                 content = .inks(try source.rasterizingInks(only: ids))
-            } catch {
-                showMessage(error.localizedDescription)
-                return
-            }
-        } else if source.pixelFormat != .rgba32f, source.exact16BitEditingUnavailableReason != nil {
-            let previous = source.layer(target)?.raster
-            let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: source.bounds) : nil
-            do {
+            } else if source.pixelFormat != .rgba32f, source.exact16BitEditingUnavailableReason != nil {
+                let previous = source.layer(target)?.raster
+                let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: source.bounds) : nil
                 content = .pixels(try compositor.rasterizingExact16(source, only: ids, retaining: baseline))
-            } catch {
-                showMessage("\(error)")
-                return
-            }
-        } else if source.pixelFormat == .rgba32f {
-            do {
+            } else if source.pixelFormat == .rgba32f {
                 content = .pixels(try compositor.rasterizingFloat32(source, only: ids))
-            } catch {
-                showMessage("\(error)")
-                return
+            } else {
+                let flat = try compositor.readComposite(source, region: source.bounds, only: ids)
+                content = .pixels(source.makeRaster(flat))
             }
-        } else {
-            content = .pixels(source.makeRaster(compositor.flatten(source, only: ids)))
+        } catch {
+            showMessage((error as? RenderError)?.description ?? error.localizedDescription)
+            return
         }
         perform(name) { d in
             for id in ids where id != target { d.removeLayer(id) }
