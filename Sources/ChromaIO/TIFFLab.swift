@@ -89,7 +89,7 @@ enum TIFFLab {
                         return try transform.convert(lab).map { T((RasterIO.unit($0) * Float(T.max)).rounded()) }
                     })
                 }
-                surface.setTile(result.uniformPixelBits == 0 ? nil : result, at: coord)
+                surface.setTile(result.hasZeroUniformColor ? nil : result, at: coord)
             }
             return surface
         }
