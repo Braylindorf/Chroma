@@ -96,4 +96,31 @@ import Testing
             #expect(try layerCount(url) == 2)
         }
     }
+
+    @Test func exportRemembersTheSourceWhileSaveAsFinishes() async throws {
+        try await withSaveFolder { folder in
+            let original = folder.appending(path: "Poster.psd"), bytes = source("notes")
+            try bytes.write(to: original)
+            let session = try AppModel().open(original), window = DocumentWindow(session)
+            defer { window.close() }
+            var doc = session.document
+            for _ in 0..<11 { doc.layers = [.group("Nested", children: doc.layers)] }
+            var decision: ((PSDSaveWarning.Choice) -> Void)?
+            var result: Result<Void, any Error>?
+            DocumentActions.exportCopy(from: session, document: doc, to: original, replacing: FileRecord(original),
+                                       format: .psd, options: .init(), confirm: { _, _, _, reply in
+                decision = reply
+            }) { _, outcome in result = outcome }
+            let proceed = try #require(decision)
+            // A previous Save As to a separate copy finishes during the nesting warning.
+            session.markSaved(to: folder.appending(path: "Copy.chroma"), record: nil,
+                              at: session.history.current.id, pixelAspectRatio: doc.pixelAspectRatio)
+            proceed(.savePSD)
+            try #require(await eventually { window.question != nil || result != nil })
+            #expect(window.question?.contains("document notes") == true)
+            window.answer(.alertFirstButtonReturn)
+            try #require(await eventually { result != nil })
+            #expect(try Data(contentsOf: original) == bytes)
+        }
+    }
 }

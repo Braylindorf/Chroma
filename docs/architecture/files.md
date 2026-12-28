@@ -455,7 +455,8 @@ timelines and known settings allow Save. Unknown kinds and unreadable content re
 at import because layer order, canvas positions and path names can change before the writer runs.
 The window keeps the kinds of data left behind in `psdImportLosses`, separately from the document and undo history.
 Save As names them in the panel. A save or export that would replace that source asks again, including when
-the source was renamed. Saving a new copy clears the warning for that window. A different destination never
+the source was renamed. Saving a new copy clears the warning for that window. Pending saves and exports
+keep the original warning with their snapshot until the write completes. A different destination never
 gets the original's preview or unsupported records.
 [`PSDResourceSaveTests`](../../Tests/ChromaIOTests/PSDResourceSaveTests.swift) checks both decisions.
 The layer number, `lyid`, also places a layer's Dissolve speckles and gradient dither, `LayerID.patternSeed`, so they

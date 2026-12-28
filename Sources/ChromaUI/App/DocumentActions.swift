@@ -273,12 +273,14 @@ public enum DocumentActions {
         var document: Document
         let entry: UUID
         let conversion: InkConversionSettings
+        let source: ProtectedPSD?
 
         init(_ session: EditorSession) {
             session.endPendingToolEdits()
             document = session.committedDocument
             entry = session.history.current.id
             conversion = session.app.colorSettings.conversion
+            source = session.protectedPSD
         }
     }
 
@@ -566,7 +568,7 @@ public enum DocumentActions {
             let place = await destination.value, target = place.url
             claim.allow(left.last { $0.place == place.key } ?? place.file, at: target)
             while !claim.isStopped {
-                switch await approve(target, for: s, claim, id, isSave: true, inPlace: inPlace) {
+                switch await approve(target, for: s, claim, id, source: snapshot.source, isSave: true, inPlace: inPlace) {
                 case .replace: break
                 case .saveAs: return .elsewhere
                 case .cancel: return .cancelled
@@ -649,14 +651,14 @@ public enum DocumentActions {
 
     /// Lets `claim` replace what is at `url` now, and asks first when that isn't what it was meant to replace. Only File ▸
     /// Save, `inPlace`, also asks about that same file when another window took it over: in a panel, the person chose it.
-    private static func approve(_ url: URL, for s: EditorSession, _ claim: WriteClaim, _ id: UUID, isSave: Bool,
-                                inPlace: Bool = false) async -> FileChangeWarning.Choice {
+    private static func approve(_ url: URL, for s: EditorSession, _ claim: WriteClaim, _ id: UUID,
+                                source: ProtectedPSD?, isSave: Bool, inPlace: Bool = false) async -> FileChangeWarning.Choice {
         guard let expected = claim.expected(at: url) else { return .cancel }
         let current = await prepare(url, for: s)
         let isTaken = inPlace && s.app.owners(of: url, file: current).contains { $0 !== s }
         let difference = isTaken ? .changed : await expected.difference(at: url, isApproval: !inPlace)
         // Check the actual replacement, including a PSB retry and exports under another spelling of the name.
-        let omitted = current.exists ? s.omissionsIfReplacing(url, file: current) : nil
+        let omitted = source?.omissionsIfReplacing(url, file: current)
         guard difference != nil || omitted != nil else {
             claim.allow(expected.updated(to: current), at: url)
             return .replace
@@ -743,9 +745,10 @@ public enum DocumentActions {
                            format: ExportFormat, options: ExportOptions, confirm: PSDSaveWarning.Confirm = PSDSaveWarning.present,
                            retry: @escaping PSBRetry.Choose = PSBRetry.choose,
                            completion: @escaping (URL, Result<Void, any Error>) -> Void) {
+        let source = s.protectedPSD
         func submit(_ copy: Document, to url: URL, replacing file: FileRecord, format: ExportFormat) {
             s.showMessage("Exporting “\(url.lastPathComponent)”…")
-            let task = export(from: s, to: [url], replacing: [file], format: format) {
+            let task = export(from: s, to: [url], replacing: [file], format: format, source: source) {
                 try exportDocument(copy, format: format, options: options, to: url)
             }
             Task {
@@ -778,7 +781,9 @@ public enum DocumentActions {
     /// person chooses the destination, before anything can yield the main actor. They agreed to replace `files`, or what
     /// is there now.
     static func export<Value: Sendable>(from s: EditorSession, to urls: [URL], replacing files: [FileRecord]? = nil, format: ExportFormat,
+                                        source: ProtectedPSD? = nil,
                                         _ write: @escaping @Sendable () throws -> Value) -> Task<Result<Value, any Error>, Never> {
+        let source = source ?? s.protectedPSD
         let files = files ?? urls.map(FileRecord.init), claim = WriteClaim(), id = UUID()
         let result = inOrder(id, for: s, claim, urls, isExport: true, to: Task { files.map(\.place) },
                        stopped: .failure(WriteCancelled()), write: { left -> Result<Value, any Error> in
@@ -787,7 +792,7 @@ public enum DocumentActions {
             }
             while !claim.isStopped {
                 for url in urls {
-                    guard await approve(url, for: s, claim, id, isSave: false) == .replace else { return .failure(WriteCancelled()) }
+                    guard await approve(url, for: s, claim, id, source: source, isSave: false) == .replace else { return .failure(WriteCancelled()) }
                 }
                 let result = await runExport(format: format) { try DocumentIO.$replacementPolicy.withValue(claim, operation: write) }
                 if case .failure(IOError.destinationChanged) = result { continue }

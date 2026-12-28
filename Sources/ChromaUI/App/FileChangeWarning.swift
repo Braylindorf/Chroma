@@ -67,10 +67,21 @@ extension EditorSession {
         return names.formatted(.list(type: .and))
     }
 
-    func omissionsIfReplacing(_ url: URL, file: FileRecord) -> String? {
-        guard !psdImportLosses.isEmpty,
-              fileURL?.path == url.path || (file.place != nil && file.place == fileRecord?.place)
-                || fileRecord?.isSameFile(as: file) == true else { return nil }
-        return omittedPSDData
+    /// Keep the approval tied to the source even if a different Save As finishes before the write.
+    var protectedPSD: ProtectedPSD? {
+        guard let url = fileURL, let omitted = omittedPSDData else { return nil }
+        return ProtectedPSD(url: url, record: fileRecord, omitted: omitted)
+    }
+}
+
+struct ProtectedPSD {
+    let url: URL
+    let record: FileRecord?
+    let omitted: String
+
+    func omissionsIfReplacing(_ target: URL, file: FileRecord) -> String? {
+        guard file.exists, url.path == target.path || (file.place != nil && file.place == record?.place)
+                || record?.isSameFile(as: file) == true else { return nil }
+        return omitted
     }
 }
