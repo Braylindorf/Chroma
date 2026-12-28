@@ -430,6 +430,29 @@ import Testing
         }
     }
 
+    /// Groups, Pass Through groups and artboards are bases like any other layer, so neither setting is without effect on them.
+    @Test func groupsAndArtboardsTakeBothSettings() {
+        for kind in ["Normal", "Multiply", "Pass Through", "artboard", "Multiply artboard"] {
+            var colors: [SIMD4<Float>] = []
+            for groups in Self.groups {
+                let child = layer(Self.paint)
+                var base = kind.contains("artboard") ? Layer.artboard("Base", Artboard(rect: IntRect(size: Self.size), background: .color(.clear)), children: [child])
+                    : .group("Base", children: [child])
+                base.blendMode = kind == "Pass Through" ? .passThrough : kind.contains("Multiply") ? .multiply : .normal
+                (base.style, base.blendsClippedLayersAsGroup, base.blendsInteriorEffectsAsGroup) = (overlay(.screen, 0.6), groups.0, groups.1)
+                let document = Document(size: Self.size, layers: [fill(Self.ground), base, clip(opacity: 0.7)])
+                let color = Compositor().flatten(document).pixel(4, 2), reference = CPUComposite(document).pixel(at: IntPoint(x: 4, y: 2))
+                #expect(simd_reduce_max(simd_abs(color - reference)) < 1.5 / 255, "\(kind), \(groups): \(color), \(reference)")
+                colors.append(color)
+            }
+            func differ(_ a: Int, _ b: Int) -> Bool { simd_distance(colors[a], colors[b]) > 0.02 }
+            // In the order of `groups`: each setting with the other one off its usual value.
+            #expect(differ(2, 3) && differ(1, 3), "\(kind): \(colors)")
+            // A mode that doesn't need the backdrop shows a setting only together with the other one.
+            #expect(differ(0, 1) == kind.contains("Multiply") && differ(0, 2) == kind.contains("Multiply"), "\(kind): \(colors)")
+        }
+    }
+
     @Test(arguments: frameBackends)
     func changingASettingRedrawsTheLayer(_ backend: String) throws {
         let context = try MetalContext(frameBackend: backend), compositor = Compositor(context: context)

@@ -407,8 +407,9 @@ the picture, because its pixels only blend as a whole.
 #### Blending groups
 
 `Layer.blendsClippedLayersAsGroup` and `Layer.blendsInteriorEffectsAsGroup` say what a layer's blend mode and Fill apply to besides
-its own content. They are independent, have no controls and arrive in PSD files. The first is on by default and the second off.
-Interior effects are the three overlays, Satin and Inner Glow.
+its own content. They are independent. Layer Style's Blending Options sets them, and PSD files carry them. The first is on by default
+and the second off. Interior effects are the three overlays, Satin and Inner Glow. Both also count for groups, Pass Through groups and
+artboards. On a Pass Through group or a Normal layer at 100% Fill, only the last row of the table can look different.
 
 | Clipped layers | Interior effects | Order inside the shape |
 | --- | --- | --- |

@@ -299,7 +299,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_PSD_CORPUS=<dir>` | PSD, TIFF and PNG files from another checkout for `PSDCorpusTests`; its sibling `psd-lab` feeds the Lab tests (see [PSD and Lab files](#psd-and-lab-files)). |
 | `CHROMA_TORTURE_DUMP=<path-prefix>` | Writes every torture violation, known or not, to `<prefix>.<test>-<tool>.tsv`. |
 | `CHROMA_TORTURE_PROFILE` | *Presence.* Prints each torture case's wall time. |
-| `CHROMA_PANEL_SNAPSHOTS=<dir>` | PNGs of the dock, Properties, the Paths panel and its dialogs, and overlays in light and dark (`swift test --filter PanelSnapshots`, `PropertiesSnapshots`, `PathsPanelSnapshots`, `OverlaySnapshots`). `CHROMA_PANEL_SNAPSHOTS_LABEL` names the dock and Properties files. |
+| `CHROMA_PANEL_SNAPSHOTS=<dir>` | PNGs of the dock, Properties, Layer Style, the Paths panel and its dialogs, and overlays in light and dark (`swift test --filter PanelSnapshots`, `PropertiesSnapshots`, `LayerStyleSnapshots`, `PathsPanelSnapshots`, `OverlaySnapshots`). `CHROMA_PANEL_SNAPSHOTS_LABEL` names the dock and Properties files. |
 | `CHROMA_START_SNAPSHOTS=<dir>` | Light and dark PNGs of Home at desktop and minimum sizes, an empty library, Templates, Recent, projects and File ▸ New (`--filter StartSnapshots`). |
 | `CHROMA_PROFILE_SNAPSHOTS=<dir>` | PNGs of the profile lists, Assign and Convert to Profile, Color Settings and New Document in Grayscale, light and dark (`--filter ProfileSnapshots`). |
 | `CHROMA_DOCK_SNAPSHOTS=<dir>` | PNGs from `DockWorkspaceTests` (`--filter dockVisualSnapshots`). |

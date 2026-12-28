@@ -418,6 +418,15 @@ storage the caches know. Choosing another pattern converts its pixels and keeps 
 the layer's own pattern, which stays when its preset is renamed or deleted. `PatternPicker` is the menu in Fill's dialog
 too. An edit first ends a transform or drag on the canvas, then changes only its own setting, so the move stays.
 
+### Blending Options
+
+Layer Style's first page edits a layer's blend mode, Opacity and Fill, its two
+[blending groups](rendering.md#blending-groups) and the two switches that let a mask hide effects.
+`EditorSession.setLayerBlendingLive` applies them and refuses the last four where effects are refused. Blend Clipped Layers
+as Group and Blend Interior Effects as Group stay available on a layer without clipped layers or effects, because people set
+them first, and on groups and artboards, which draw them. Copying or dragging a layer's style takes only the effects along,
+none of these settings.
+
 ### Pattern Overlay
 
 Layer Style's Pattern Overlay page and a Pattern Fill layer's Properties show the same `PatternFillControls`, each with its
@@ -669,6 +678,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `GradientFillLayerTests.swift`, `GradientFillDispatchTests.swift`, `GradientFillRowTests.swift` | Gradient Fill layers from the footer and Properties in every mode: pixels, one step per drag, undo, typed numbers, presets, stop colors, locks, refusals; the row's picture and when it is drawn again; the Layer Style dialog's Gradient Overlay |
 | `PatternFillLayerTests.swift`, `PatternFillDispatchTests.swift`, `PatternFillWorkflowTests.swift` | Pattern Fill layers from the footer and Properties in every mode: the canvas against the engine's sampler and Fill with Pattern, one step per drag, undo, typed numbers, another pattern, a move still open, masks, the row's picture, files, locks, refusals |
 | `PatternOverlayDialogTests.swift` | Pattern Overlay in the Layer Style dialog, opened from the menus, in RGB, Grayscale and Lab: the canvas against the engine's sampler, live drags, OK, Cancel, Preview, an empty library, a deleted or damaged preset, saved defaults, files, refusals |
+| `LayerStyleGroupSettingsTests.swift` | Blend Clipped Layers as Group and Blend Interior Effects as Group: live display against a fresh drawing on both backends, OK, Cancel, Preview, files, refusals, names, room in the dialog, Merge Down's reason |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `VectorMaskPathEditingTests.swift` | Each path tool and contour operation on a vector mask against an outline drawn from scratch, through transforms, in every mode and kind of layer; interrupted drags, undo, locks, files; its row, names and buttons as VoiceOver reads them |

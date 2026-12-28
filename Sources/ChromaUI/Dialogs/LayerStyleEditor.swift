@@ -26,6 +26,8 @@ final class LayerStyleEditor {
         var opacity: Double
         /// 0…100.
         var fill: Double
+        var blendsClippedLayersAsGroup: Bool
+        var blendsInteriorEffectsAsGroup: Bool
         var layerMaskHidesEffects: Bool
         var vectorMaskHidesEffects: Bool
     }
@@ -36,6 +38,8 @@ final class LayerStyleEditor {
         var blendMode: ChromaCore.BlendMode
         var opacity: Float
         var fillOpacity: Float
+        var blendsClippedLayersAsGroup: Bool
+        var blendsInteriorEffectsAsGroup: Bool
         var layerMaskHidesEffects: Bool
         var vectorMaskHidesEffects: Bool
         var light: GlobalLight
@@ -45,6 +49,8 @@ final class LayerStyleEditor {
             blendMode = layer?.blendMode ?? .normal
             opacity = layer?.opacity ?? 1
             fillOpacity = layer?.fillOpacity ?? 1
+            blendsClippedLayersAsGroup = layer?.blendsClippedLayersAsGroup ?? true
+            blendsInteriorEffectsAsGroup = layer?.blendsInteriorEffectsAsGroup ?? false
             layerMaskHidesEffects = layer?.layerMaskHidesEffects ?? false
             vectorMaskHidesEffects = layer?.vectorMaskHidesEffects ?? false
             self.light = light
@@ -54,8 +60,9 @@ final class LayerStyleEditor {
     let layerID: LayerID
     let layerName: String
     let layerKind: LayerKind?
-    /// Why the layer can't take effects (adjustment layers), or nil.
+    /// Why the layer can't take effects (adjustment layers, CMYK documents), or nil.
     let effectsProblem: String?
+    let clippedLayersProblem: String?
     let layerMaskProblem: String?
     let vectorMaskProblem: String?
     @ObservationIgnored private weak var session: EditorSession?
@@ -90,13 +97,17 @@ final class LayerStyleEditor {
         self.defaults = defaults
         layerName = layer?.name ?? ""
         layerKind = layer?.kind
-        effectsProblem = layer == nil ? "That layer no longer exists." : session.styleProblem(layer)
+        let modeProblem = InkOperation.layerEffects.reason(mode: doc.colorMode, depth: doc.bitDepth)
+        effectsProblem = layer == nil ? "That layer no longer exists." : modeProblem ?? session.styleProblem(layer)
+        clippedLayersProblem = modeProblem == nil && layer?.kind == .adjustment ? "Layers can't be clipped to an adjustment layer." : effectsProblem
         layerMaskProblem = effectsProblem ?? (layer?.mask == nil ? "This layer has no layer mask." : nil)
         vectorMaskProblem = effectsProblem ?? (layer?.vectorMask == nil ? "This layer has no vector mask." : nil)
         originalStyle = layer?.style
         originalLight = doc.globalLight
         originalBlending = Blending(mode: layer?.blendMode ?? .normal, opacity: Double((layer?.opacity ?? 1) * 100),
                                     fill: Double((layer?.fillOpacity ?? 1) * 100),
+                                    blendsClippedLayersAsGroup: layer?.blendsClippedLayersAsGroup ?? true,
+                                    blendsInteriorEffectsAsGroup: layer?.blendsInteriorEffectsAsGroup ?? false,
                                     layerMaskHidesEffects: layer?.layerMaskHidesEffects ?? false,
                                     vectorMaskHidesEffects: layer?.vectorMaskHidesEffects ?? false)
         style = layer?.style ?? LayerStyle()
@@ -146,6 +157,8 @@ final class LayerStyleEditor {
         session.setLayerStyle(layerID, s, commit: nil)
         session.setGlobalLight(l, commit: nil)
         session.setLayerBlendingLive(layerID, blendMode: b.mode, opacity: Float(b.opacity / 100), fillOpacity: Float(b.fill / 100),
+            blendsClippedLayersAsGroup: clippedLayersProblem == nil ? b.blendsClippedLayersAsGroup : nil,
+            blendsInteriorEffectsAsGroup: effectsProblem == nil ? b.blendsInteriorEffectsAsGroup : nil,
             layerMaskHidesEffects: layerMaskProblem == nil ? b.layerMaskHidesEffects : nil,
             vectorMaskHidesEffects: vectorMaskProblem == nil ? b.vectorMaskHidesEffects : nil)
         pushed = LiveValues(session.document.layer(layerID), light: session.document.globalLight)
@@ -182,6 +195,12 @@ final class LayerStyleEditor {
             if layer.blendMode == pushed.blendMode { layer.blendMode = saved.blendMode }
             if layer.opacity == pushed.opacity { layer.opacity = saved.opacity }
             if layer.fillOpacity == pushed.fillOpacity { layer.fillOpacity = saved.fillOpacity }
+            if layer.blendsClippedLayersAsGroup == pushed.blendsClippedLayersAsGroup {
+                layer.blendsClippedLayersAsGroup = saved.blendsClippedLayersAsGroup
+            }
+            if layer.blendsInteriorEffectsAsGroup == pushed.blendsInteriorEffectsAsGroup {
+                layer.blendsInteriorEffectsAsGroup = saved.blendsInteriorEffectsAsGroup
+            }
             if layer.layerMaskHidesEffects == pushed.layerMaskHidesEffects {
                 layer.layerMaskHidesEffects = saved.layerMaskHidesEffects
             }

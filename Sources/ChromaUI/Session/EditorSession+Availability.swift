@@ -144,7 +144,7 @@ public extension EditorSession {
                 return "Show the clipping base to merge these layers."
             }
             if let base = doc.baseLosingItsBackdrop(ifMerging: plan.range, besides: id) {
-                return "Merging could change the picture. The layers clipped to “\(base.name)” blend separately with the rest of the image."
+                return "Merging could change the picture. To merge anyway, turn on Blend Clipped Layers as Group in Blending Options for “\(base.name)”."
             }
             return mergeCompositeReason
         }

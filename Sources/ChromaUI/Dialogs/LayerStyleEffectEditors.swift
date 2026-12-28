@@ -109,6 +109,12 @@ struct BlendingOptionsEditor: View {
             StyleSlider(label: "Opacity", value: $editor.blending.opacity, range: 0...100, unit: "%")
             StyleSlider(label: "Fill opacity", value: $editor.blending.fill, range: 0...100, unit: "%")
                 .disabled(because: editor.fillProblem)
+            Check(label: "Blend Clipped Layers as Group", isOn: $editor.blending.blendsClippedLayersAsGroup)
+                .help("Apply this layer's blend mode and fill opacity to the layers clipped to it too. When off, they blend on their own.")
+                .disabled(because: editor.clippedLayersProblem)
+            Check(label: "Blend Interior Effects as Group", isOn: $editor.blending.blendsInteriorEffectsAsGroup)
+                .help("Apply this layer's blend mode and fill opacity to its overlays, Satin and Inner Glow too. When off, they blend on their own.")
+                .disabled(because: editor.effectsProblem)
         }
         StyleGroup(title: "Mask Options") {
             Check(label: "Layer Mask Hides Effects", isOn: $editor.blending.layerMaskHidesEffects)

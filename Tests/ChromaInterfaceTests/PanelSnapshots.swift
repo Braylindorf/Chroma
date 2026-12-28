@@ -117,6 +117,33 @@ import Testing
     }
 }
 
+/// Layer Style on Blending Options at its own size, for a pixel layer, an adjustment and an effect page, light and dark.
+/// Opt-in: `CHROMA_PANEL_SNAPSHOTS=<dir> swift test --filter LayerStyleSnapshots`.
+@MainActor
+@Suite struct LayerStyleSnapshots {
+    @Test func blendingOptions() throws {
+        guard let dir = ProcessInfo.processInfo.environment["CHROMA_PANEL_SNAPSHOTS"] else { return }
+        let size = IntSize(width: 64, height: 64), adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        var masked = Layer.pixels("Masked", buffer: PixelBuffer(width: 64, height: 64, fill: .black))
+        masked.mask = LayerMask(size: size)
+        let defaults = TestDefaults.make("layer-style-snapshots"), app = AppModel(swatchDefaults: defaults)
+        let session = EditorSession(document: Document(size: size, layers: [masked, adjustment]), name: "Snapshots", app: app, viewDefaults: defaults)
+        for (name, id, page) in [("masked", masked.id, LayerStylePage.blending), ("adjustment", adjustment.id, .blending), ("effect", masked.id, .effect(.dropShadow))] {
+            for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                session.openLayerStyle(id, page: page)
+                let panel = HostedPanel(LayerStyleDialog(session: session, layerID: id).environment(session).environment(app).fixedSize(),
+                                        size: CGSize(width: 760, height: 640))
+                defer { panel.close(); session.activeDialog = nil }
+                panel.window.appearance = NSAppearance(named: appearance)
+                for _ in 0..<20 { panel.settle() }
+                let rep = try #require(panel.host.bitmapImageRepForCachingDisplay(in: panel.host.bounds))
+                panel.host.cacheDisplay(in: panel.host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("layer-style-\(name)-\(mode).png"))
+            }
+        }
+    }
+}
+
 /// The canvas overlay's guides (solid and dotted) over the document grid, as the canvas layers them. Opt-in:
 /// `CHROMA_PANEL_SNAPSHOTS=<dir> swift test --filter OverlaySnapshots`.
 @MainActor

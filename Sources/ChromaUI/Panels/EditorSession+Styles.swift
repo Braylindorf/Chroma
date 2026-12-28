@@ -336,9 +336,9 @@ extension EditorSession {
         if dst.usesCoverageDrawing != src.usesCoverageDrawing { explainEffectDrawingChange(in: dst, on: [target], only: kind) }
     }
 
-    /// Live blend mode / opacity / fill change from the dialog's Blending Options (no history step;
-    /// the dialog's OK records one).
+    /// Live change from the dialog's Blending Options (no history step; the dialog's OK records one). Nil leaves a value alone.
     func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode, opacity: Float, fillOpacity: Float,
+                              blendsClippedLayersAsGroup: Bool?, blendsInteriorEffectsAsGroup: Bool?,
                               layerMaskHidesEffects: Bool?, vectorMaskHidesEffects: Bool?) {
         endPendingToolEdits()
         let allowsEffects = allows(.layerEffects)
@@ -347,6 +347,8 @@ extension EditorSession {
             l.opacity = min(max(opacity, 0), 1)
             l.fillOpacity = min(max(fillOpacity, 0), 1)
             if allowsEffects, l.kind != .adjustment {
+                if let blendsClippedLayersAsGroup { l.blendsClippedLayersAsGroup = blendsClippedLayersAsGroup }
+                if let blendsInteriorEffectsAsGroup { l.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup }
                 if let layerMaskHidesEffects, l.mask != nil { l.layerMaskHidesEffects = layerMaskHidesEffects }
                 if let vectorMaskHidesEffects, l.vectorMask != nil { l.vectorMaskHidesEffects = vectorMaskHidesEffects }
             }

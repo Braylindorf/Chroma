@@ -1,0 +1,340 @@
+import AppKit
+import ChromaCore
+import ChromaIO
+@testable import ChromaRender
+@testable import ChromaTestSupport
+@testable import ChromaUI
+import Metal
+import SwiftUI
+import simd
+import Testing
+
+/// Blend Clipped Layers as Group and Blend Interior Effects as Group in Layer Style's Blending Options.
+@MainActor @Suite(.serialized) struct LayerStyleGroupSettingsTests {
+    private static let names = ["Blend Clipped Layers as Group", "Blend Interior Effects as Group"]
+    private static let size = IntSize(width: 600, height: 560)
+    /// The base ends inside the canvas and crosses the edges of tiles and display chunks. The clipped layer covers the canvas.
+    private static let baseRect = IntRect(x: 200, y: 210, width: 340, height: 330)
+
+    enum Setting: CaseIterable, Sendable {
+        case clippedLayers, interiorEffects
+
+        @MainActor var layer: WritableKeyPath<Layer, Bool> { self == .clippedLayers ? \.blendsClippedLayersAsGroup : \.blendsInteriorEffectsAsGroup }
+        @MainActor var dialog: ReferenceWritableKeyPath<LayerStyleEditor, Bool> {
+            self == .clippedLayers ? \.blending.blendsClippedLayersAsGroup : \.blending.blendsInteriorEffectsAsGroup
+        }
+        var usual: Bool { self == .clippedLayers }
+    }
+
+    private static func fill(_ name: String, _ color: RGBA, _ rect: IntRect, _ format: PixelFormat) -> Layer {
+        .pixels(name, buffer: PixelBuffer(width: rect.width, height: rect.height, fill: color), at: rect.origin, format: format)
+    }
+
+    /// A half-filled Multiply base with an overlay in Screen and a clipped layer, so that all four combinations look different.
+    private static func document(_ format: PixelFormat = .rgba8, nested: Bool = false, size: IntSize = size, base rect: IntRect = baseRect,
+                                 change: (inout Layer) -> Void = { _ in }) -> (document: ChromaCore.Document, base: LayerID, clip: LayerID) {
+        let canvas = IntRect(size: size)
+        var base = fill("Base", RGBA(r: 0.3, g: 0.55, b: 0.9), rect, format), clip = fill("Clip", RGBA(r: 0.2, g: 0.9, b: 0.6), canvas, format)
+        (base.blendMode, base.fillOpacity) = (.multiply, 0.5)
+        var overlay = ColorOverlayEffect()
+        (overlay.color, overlay.opacity, overlay.blendMode) = (RGBA(r: 1, g: 0.2, b: 0.4), 0.6, .screen)
+        base.style = LayerStyle()
+        base.style?.colorOverlay = overlay
+        (clip.isClippingMask, clip.opacity) = (true, 0.7)
+        change(&base)
+        let run = [base, clip], ground = fill("Ground", RGBA(r: 0.8, g: 0.6, b: 0.4), canvas, format)
+        var document = Document(size: size, pixelFormat: format, layers: [ground] + (nested ? [.group("Group", children: run)] : run))
+        document.setActiveLayer(base.id)
+        return (document, base.id, clip.id)
+    }
+
+    private func session(_ document: ChromaCore.Document) -> EditorSession {
+        let defaults = TestDefaults.make("layer-style-groups"), app = AppModel(swatchDefaults: defaults)
+        app.openWindow = nil
+        return EditorSession(document: document, name: "Groups", app: app, viewDefaults: defaults)
+    }
+
+    private func open(_ session: EditorSession, _ id: LayerID) -> LayerStyleEditor {
+        let editor = LayerStyleEditor(session: session, layerID: id, route: nil, defaults: LayerStyleDefaults(store: TestDefaults.make("layer-style-groups-effects")))
+        editor.start()
+        return editor
+    }
+
+    private func settings(_ layer: Layer?) -> [Bool] { layer.map { [$0.blendsClippedLayersAsGroup, $0.blendsInteriorEffectsAsGroup] } ?? [] }
+
+    private func color(_ document: ChromaCore.Document, _ point: IntPoint = IntPoint(x: 4, y: 4)) -> SIMD4<Float> { Compositor().flatten(document).pixel(point.x, point.y) }
+
+    private static func small(_ format: PixelFormat = .rgba8, change: (inout Layer) -> Void = { _ in }) -> (document: ChromaCore.Document, base: LayerID, clip: LayerID) {
+        let size = IntSize(width: 8, height: 8)
+        return document(format, size: size, base: IntRect(size: size), change: change)
+    }
+
+    // MARK: The dialog's edit
+
+    @Test(arguments: Setting.allCases) func changesAreLiveAndOKIsOneStep(_ setting: Setting) throws {
+        for usual in [true, false] {
+            let start = usual ? setting.usual : !setting.usual
+            let (document, id, _) = Self.small { $0[keyPath: setting.layer] = start }, s = session(document), before = color(document)
+            func value() -> Bool? { s.document.layer(id)?[keyPath: setting.layer] }
+
+            let cancelled = open(s, id)
+            #expect(cancelled[keyPath: setting.dialog] == start, "the box shows the layer's own value")
+            cancelled[keyPath: setting.dialog] = !start
+            #expect(value() == !start && s.history.entries.count == 1)
+            #expect(simd_distance(color(s.document), before) > 0.02, "the picture changes at once")
+            cancelled.preview = false
+            #expect(value() == start && color(s.document) == before)
+            cancelled.preview = true
+            #expect(value() == !start)
+            cancelled.cancel()
+            #expect(value() == start && s.history.entries.count == 1 && color(s.document) == before)
+            cancelled[keyPath: setting.dialog] = !start
+            #expect(value() == start, "a control that reports late changes nothing")
+
+            let unchanged = open(s, id)
+            unchanged[keyPath: setting.dialog] = !start
+            unchanged[keyPath: setting.dialog] = start
+            unchanged.commit()
+            #expect(s.history.entries.count == 1 && value() == start)
+
+            let kept = open(s, id)
+            kept[keyPath: setting.dialog] = !start
+            kept.preview = false
+            kept.commit()
+            #expect(s.history.entries.map(\.name) == ["Open", "Layer Style"] && s.committedDocument.layer(id)?[keyPath: setting.layer] == !start)
+            let after = color(s.document)
+            s.undo()
+            #expect(value() == start && color(s.document) == before)
+            s.redo()
+            #expect(value() == !start && color(s.document) == after)
+            #expect(settings(s.document.layer(id)).count { $0 } == (setting == .clippedLayers ? [!start, false] : [true, !start]).count { $0 }, "only its own setting changed")
+        }
+    }
+
+    /// Only a value that is still as the dialog left it goes back, and it goes back to the last commit.
+    @Test(arguments: Setting.allCases) func cancelLeavesNewerValuesAlone(_ setting: Setting) throws {
+        let (document, id, _) = Self.small(), changed = !setting.usual
+        func value(_ s: EditorSession) -> Bool? { s.document.layer(id)?[keyPath: setting.layer] }
+
+        let live = session(document), first = open(live, id)
+        first.blending.opacity = 50
+        live.document.updateLayer(id) { $0[keyPath: setting.layer] = changed }
+        first.cancel()
+        #expect(value(live) == changed && live.document.layer(id)?.opacity == 1)
+
+        let committed = session(document), second = open(committed, id)
+        second[keyPath: setting.dialog] = changed
+        committed.perform("Rename Layer") { $0.updateLayer(id) { $0.name = "Renamed" } }
+        second[keyPath: setting.dialog] = !changed
+        second.cancel()
+        #expect(value(committed) == changed && committed.history.entries.count == 2, "back to the commit, not to how the dialog opened")
+    }
+
+    // MARK: Where they are unavailable
+
+    @Test(arguments: [ColorScheme.light, .dark]) func theBoxesHaveNamesHelpAndReasons(_ scheme: ColorScheme) throws {
+        func boxes(_ s: EditorSession, _ id: LayerID, _ body: (HostedPanel, [HostedPanel.Element]) throws -> Void) throws {
+            let panel = HostedPanel(BlendingOptionsEditor(editor: open(s, id)).environment(s).environment(s.app).environment(\.colorScheme, scheme),
+                                    size: CGSize(width: 500, height: 400), hasKeyboard: true)
+            defer { panel.close() }
+            func found() -> [HostedPanel.Element] { Self.names.compactMap { name in panel.elements.first { $0.label == name } } }
+            try #require(panel.wait { found().count == 2 })
+            try body(panel, found())
+        }
+        // Neither clipped layers nor interior effects are needed: both can come later.
+        let plain = Self.fill("Plain", .black, IntRect(x: 0, y: 0, width: 8, height: 8), .rgba8), size = IntSize(width: 8, height: 8)
+        var passThrough = Layer.group("Pass Through", children: [plain])
+        passThrough.blendMode = .passThrough
+        let board = Layer.artboard("Board", Artboard(rect: IntRect(size: size), background: .color(.white)), children: [plain])
+        for layer in [plain, .group("Group", children: [plain]), passThrough, board] {
+            let s = session(Document(size: size, layers: [layer]))
+            try boxes(s, layer.id) { panel, boxes in
+                let areOn = boxes.map { $0.isChecked ?? ($0.value == "On") }, areEnabled = boxes.allSatisfy(\.isEnabled), help = boxes.map(\.help)
+                #expect(areEnabled && areOn == [true, false], "\(layer.name)")
+                #expect(help[0].contains("layers clipped to it") && help[1].contains("overlays, Satin and Inner Glow"), "\(help)")
+                for box in boxes {
+                    _ = (box.node as AnyObject).accessibilityPerformPress?()
+                    panel.settle()
+                }
+                #expect(panel.wait { settings(s.document.layer(layer.id)) == [false, true] }, "\(layer.name): pressing them changes the layer")
+            }
+        }
+
+        let adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        let ink = Document(size: size, inkFormat: .cmyk8, profile: try .generic()), inkLayer = try #require(ink.layers.first?.id)
+        let inkReason = try #require(session(ink).availability.layerStyleDialog)
+        for (document, id, reasons) in [
+            (Document(size: size, layers: [plain, adjustment]), adjustment.id, ["Layers can't be clipped to an adjustment layer.", "Adjustment layers can't have effects."]),
+            (ink, inkLayer, [inkReason, inkReason])
+        ] {
+            let s = session(document)
+            try boxes(s, id) { _, boxes in
+                for (box, reason) in zip(boxes, reasons) {
+                    let isEnabled = box.isEnabled, help = box.help
+                    #expect(!isEnabled && help.contains(reason), "\(box.label): \(help)")
+                }
+            }
+            // The edit and the session refuse them too.
+            let editor = open(s, id)
+            for setting in Setting.allCases { editor[keyPath: setting.dialog] = !setting.usual }
+            #expect(settings(s.document.layer(id)) == [true, false])
+            editor.cancel()
+            s.setLayerBlendingLive(id, blendMode: .normal, opacity: 1, fillOpacity: 1, blendsClippedLayersAsGroup: false,
+                                   blendsInteriorEffectsAsGroup: true, layerMaskHidesEffects: nil, vectorMaskHidesEffects: nil)
+            #expect(settings(s.document.layer(id)) == [true, false] && s.history.entries.count == 1)
+        }
+    }
+
+    /// The real dialog has room for every control of Blending Options: nothing is cut off, covered or needs scrolling.
+    @Test func blendingOptionsFitTheDialog() throws {
+        let (document, id, _) = Self.small(), s = session(document)
+        s.openLayerStyle(id)
+        let panel = HostedPanel(DialogHost(request: .layerStyle(id)).environment(s).environment(s.app), size: CGSize(width: 760, height: 660))
+        defer { panel.close() }
+        let names = ["Blend mode"] + Self.names + ["Layer Mask Hides Effects", "Vector Mask Hides Effects"]
+        func frame(_ name: String) -> NSRect? { panel.elements.first { $0.label == name }?.frame }
+        try #require(panel.wait { names.allSatisfy { frame($0) != nil } && panel.button("Cancel") != nil })
+        let frames = names.compactMap(frame), cancel = try #require(panel.button("Cancel")).frame, window = panel.window.frame
+        for (name, frame) in zip(names, frames) {
+            #expect(window.contains(frame) && frame.minY > cancel.maxY && frame.width > 40, "\(name): \(frame)")
+        }
+        for (upper, lower) in zip(frames, frames.dropFirst()) { #expect(upper.minY >= lower.maxY - 0.5) }
+    }
+
+    // MARK: Drawing
+
+    /// The display keeps what it can between frames. After each live change it shows what a new display draws, also around the base,
+    /// where the clipped layer has pixels and nothing may change.
+    @Test(arguments: ["legacy", "metal4"], [false, true]) func aLiveChangeEqualsAFreshDrawing(_ backend: String, _ nested: Bool) throws {
+        if backend == "metal4", MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) != true { return }
+        let context = try MetalContext(frameBackend: backend)
+        for factor in [1, 2] {
+            let (document, id, clip) = Self.document(nested: nested), s = session(document), display = Compositor(context: context)
+            let target = CanvasTarget(rect: document.bounds, grid: DisplayGrid(factor: factor))
+            var shown: PixelBuffer?, frames = 0, failure: (any Error)?
+            s.onInvalidate = { dirty in
+                do {
+                    shown = try Self.read(try display.renderForDisplay(s.document, dirty: dirty, target: target), context)
+                    frames += 1
+                } catch { failure = error }
+            }
+            s.invalidate(nil)
+            func check(_ note: String) throws -> PixelBuffer {
+                if let failure { throw failure }
+                let live = try #require(shown), fresh = try Self.read(try Compositor(context: context).renderForDisplay(s.document, dirty: nil, target: target), context)
+                var worst: Float = 0
+                for y in 0..<live.height { for x in 0..<live.width { worst = max(worst, simd_reduce_max(simd_abs(live.pixel(x, y) - fresh.pixel(x, y)))) } }
+                #expect(live.size == fresh.size && worst < 0.5 / 255, "\(note), 1/\(factor): off by \(worst)")
+                return live
+            }
+            let inside = (x: 370 / factor, y: 370 / factor), outside = [(4, 4), (190, 300), (590, 550)].map { (x: $0.0 / factor, y: $0.1 / factor) }
+            let start = try check("opened"), editor = open(s, id)
+            var seen = [start.pixel(inside.x, inside.y)]
+            for (clipped, interior) in [(false, false), (false, true), (true, true)] {
+                let last = frames
+                (editor.blending.blendsClippedLayersAsGroup, editor.blending.blendsInteriorEffectsAsGroup) = (clipped, interior)
+                #expect(frames > last)
+                let live = try check("\(clipped), \(interior)"), color = live.pixel(inside.x, inside.y)
+                #expect(!seen.contains { simd_distance($0, color) < 0.02 }, "\(clipped), \(interior) changes nothing")
+                seen.append(color)
+                for point in outside { #expect(live.pixel(point.x, point.y) == start.pixel(point.x, point.y)) }
+                // A small edit of the clipped layer across the base's edge, as a dab makes it.
+                let dab = IntRect(x: 190, y: 250 + 20 * seen.count, width: 40, height: 12)
+                s.document.updateLayer(clip) {
+                    $0.withPixels { $0.write(PixelBuffer(width: dab.width, height: dab.height, fill: .white), atDocument: dab.origin) }
+                }
+                s.invalidate(dab)
+                _ = try check("a dab after \(clipped), \(interior)")
+            }
+            editor.preview = false
+            #expect(simd_distance(try check("Preview off").pixel(inside.x, inside.y), seen[0]) < 0.01)
+            editor.preview = true
+            #expect(simd_distance(try check("Preview on").pixel(inside.x, inside.y), seen[3]) < 0.01)
+            editor.cancel()
+            #expect(simd_distance(try check("Cancel").pixel(inside.x, inside.y), seen[0]) < 0.01)
+        }
+    }
+
+    private static func read(_ texture: any MTLTexture, _ context: MetalContext) throws -> PixelBuffer {
+        let copy = try context.makeTexture(width: texture.width, height: texture.height, format: .rgba16Float)
+        let command = try context.makeFrameCommand(label: "Read group settings")
+        try ViewportComposite.copy(IntRect(x: 0, y: 0, width: copy.width, height: copy.height), from: CompositePlane(texture: texture, origin: .zero),
+                                   to: CompositePlane(texture: copy, origin: .zero), command: command)
+        try command.complete()
+        return context.readback(copy)
+    }
+
+    // MARK: Files
+
+    /// Values set in the dialog are saved. A file that has them opens the dialog with them, and OK keeps the one left alone.
+    @Test(arguments: ["chroma", "psd", "psb"], [PixelFormat.rgba8, .rgba16u, .rgba32f]) func theDialogAndFilesAgree(_ type: String, _ format: PixelFormat) throws {
+        func reopen(_ document: ChromaCore.Document) throws -> ChromaCore.Document {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("group-settings-\(UUID().uuidString).\(type)")
+            defer { try? FileManager.default.removeItem(at: url) }
+            if type == "chroma" { try DocumentIO.writeNative(document, to: url) }
+            else { try DocumentIO.writePSD(document, flattened: Compositor().flatten(document), to: url) }
+            return try DocumentIO.read(from: url)
+        }
+        func base(_ document: ChromaCore.Document) throws -> Layer { try #require(document.allLayers.first { $0.name == "Base" }) }
+
+        let (document, id, _) = Self.small(format), s = session(document), editor = open(s, id)
+        (editor.blending.blendsClippedLayersAsGroup, editor.blending.blendsInteriorEffectsAsGroup) = (false, true)
+        editor.commit()
+        let opened = try reopen(s.document)
+        #expect(try settings(base(opened)) == [false, true])
+        #expect(simd_reduce_max(simd_abs(color(opened) - color(s.document))) < 1.5 / 255)
+
+        let next = session(opened), layer = try base(opened).id, second = open(next, layer)
+        #expect(!second.blending.blendsClippedLayersAsGroup && second.blending.blendsInteriorEffectsAsGroup && second.clippedLayersProblem == nil)
+        second.commit()
+        #expect(next.history.entries.count == 1, "OK without a change records nothing")
+        let third = open(next, layer)
+        third.blending.blendsInteriorEffectsAsGroup = false
+        third.commit()
+        #expect(try settings(base(next.document)) == [false, false])
+        #expect(try settings(base(reopen(next.document))) == [false, false])
+    }
+
+    // MARK: Other commands
+
+    /// Copy, Paste, Clear and a dragged style take only the effects along, as for the two mask options. Duplicate keeps everything.
+    @Test func onlyDuplicateTakesTheSettingsAlong() throws {
+        func options(_ layer: Layer?) -> [Bool] { settings(layer) + (layer.map { [$0.layerMaskHidesEffects, $0.vectorMaskHidesEffects] } ?? []) }
+        let (document, id, clip) = Self.small {
+            ($0.blendsClippedLayersAsGroup, $0.blendsInteriorEffectsAsGroup, $0.layerMaskHidesEffects, $0.vectorMaskHidesEffects) = (false, true, true, true)
+        }
+        let s = session(document), usual = [true, false, false, false], changed = [false, true, true, true]
+        s.copyLayerStyle(from: id)
+        s.pasteLayerStyle(to: [clip])
+        #expect(s.document.layer(clip)?.style != nil && options(s.document.layer(clip)) == usual)
+        s.clearLayerStyle(from: [id])
+        #expect(s.document.layer(id)?.style == nil && options(s.document.layer(id)) == changed)
+        s.undo()
+        for copy in [true, false] {
+            s.transferLayerStyle(from: id, to: clip, copy: copy)
+            #expect(options(s.document.layer(clip)) == usual && options(s.document.layer(id)) == changed, "copy \(copy)")
+            s.undo()
+        }
+        s.duplicateLayer(id)
+        #expect(s.document.activeLayerID != id && options(s.document.activeLayer) == changed)
+    }
+
+    /// The reason names the box, and turning it on allows the merge.
+    @Test func mergeDownSaysWhichBoxAllowsIt() throws {
+        let (document, id, clip) = Self.small(), s = session(document)
+        s.document.setActiveLayer(clip)
+        #expect(s.availability.mergeDown == nil)
+        let off = open(s, id)
+        off.blending.blendsClippedLayersAsGroup = false
+        off.commit()
+        let reason = try #require(s.availability.mergeDown)
+        #expect(reason.contains("turn on \(Self.names[0]) in Blending Options for “Base”"), "\(reason)")
+        #expect(s.menuFacts.reasons.contains(reason), "the menu follows the setting")
+        let on = open(s, id)
+        on.blending.blendsClippedLayersAsGroup = true
+        on.commit()
+        #expect(s.availability.mergeDown == nil && !s.menuFacts.reasons.contains(reason))
+        s.mergeDown(clip)
+        #expect(s.document.layer(clip) == nil && s.history.current.name == "Merge Down")
+    }
+}
