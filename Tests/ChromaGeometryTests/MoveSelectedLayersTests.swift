@@ -398,6 +398,31 @@ import Testing
         }
     }
 
+    /// Adjustments and fills without a linked mask have no place on the canvas. Only a position lock is called a lock.
+    @Test(arguments: [Storage.rgb8, .rgb16, .rgb32, .gray8, .lab8, .cmyk8], Gesture.allCases)
+    func rowsWithNothingToMoveSaySo(storage: Storage, gesture: Gesture) throws {
+        let levels = Layer(name: "Levels", content: .adjustment(AdjustmentKind.levels.defaultValue))
+        var unlinked = Layer(name: "Unlinked", content: .adjustment(AdjustmentKind.levels.defaultValue))
+        unlinked.mask = LayerMask(size: Self.size, fill: 255)
+        unlinked.mask?.isLinked = false
+        let color = Layer(name: "Color", content: .solidColor(.white))
+        var locked = layer("Locked", storage)
+        locked.locks = .position
+        let group = Layer.group("Group", children: [locked])
+        let nothing = "The selected layers have no content to move.", lock = "There are no unlocked layers to move."
+        for (rows, reason) in [([levels], nothing), ([unlinked], nothing), ([color], nothing), ([levels, color], nothing),
+                               ([locked], lock), ([levels, locked], lock), ([group], lock), ([color, group], lock)] {
+            let s = try session([layer("Base", storage)] + rows, storage)
+            selectRows(s, rows)
+            s.setOpacity(s.document.layers[0].id, 0.5, commit: true)
+            let before = try contents(s), steps = s.history.entries.map(\.name)
+            s.statusMessage = nil
+            move(s, gesture)
+            #expect(s.statusMessage == reason, "\(rows.map(\.name))")
+            #expect(try contents(s) == before && s.history.entries.map(\.name) == steps && !s.activeTool.hasPendingState)
+        }
+    }
+
     // MARK: Without a pixel selection
 
     /// A hidden row refuses here too. A position-locked one is left behind.

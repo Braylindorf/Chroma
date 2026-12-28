@@ -443,7 +443,10 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         }
         let movable = Self.movable(in: doc.layers, selected: selected)
         guard !movable.isEmpty else {
-            if !selected.isEmpty { ctx.showMessage("There are no unlocked layers to move.") }
+            if !selected.isEmpty {
+                ctx.showMessage(Self.locksPosition(in: doc.layers, selected: selected)
+                    ? "There are no unlocked layers to move." : "The selected layers have no content to move.")
+            }
             return nil
         }
         // Nothing to move (only empty layers): no gesture, so no empty "Move" step.
@@ -497,6 +500,15 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
                 return bounds
             }
         })
+    }
+
+    /// Whether a selected layer, or one inside a selected group, has its position locked.
+    private static func locksPosition(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> Bool {
+        layers.contains { layer in
+            let applies = parentSelected || selected.contains(layer.id)
+            return applies && layer.locks.contains(.position)
+                || locksPosition(in: layer.children ?? [], selected: selected, parentSelected: applies)
+        }
     }
 
     private static func movable(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> [LayerID] {
