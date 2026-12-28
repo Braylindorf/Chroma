@@ -600,6 +600,7 @@ public extension EditorSession {
     struct MergeDownPlan {
         let range: ClosedRange<Int>
         let keepsClippingMask: Bool
+        let keepsBaseAppearance: Bool
         let bakesRuns: Bool
     }
 
@@ -617,7 +618,12 @@ public extension EditorSession {
         let bakesRuns = upperRun != lowerRun || (clipsShareBase && !keepsClippingMask)
             || (!clipsShareBase && siblings[below].separatesClippedLayers)
         let range = bakesRuns ? lowerRun.lowerBound...(upperRun.upperBound - 1) : pair
-        return MergeDownPlan(range: range, keepsClippingMask: keepsClippingMask, bakesRuns: bakesRuns)
+        // Grouped clips alter only the base's colors. Its mode and effects can still need the layers below.
+        let base = siblings[range.lowerBound]
+        let keepsBaseAppearance = upperRun == lowerRun && !keepsClippingMask && !base.separatesClippedLayers
+            && base.kind == .pixels && base.raster != nil && (base.blendMode != .normal || base.style?.drawsEffects == true)
+        return MergeDownPlan(range: range, keepsClippingMask: keepsClippingMask,
+                             keepsBaseAppearance: keepsBaseAppearance, bakesRuns: bakesRuns)
     }
 
     func mergeDown(_ id: LayerID) {
@@ -628,7 +634,8 @@ public extension EditorSession {
         let plan = Self.mergeDownPlan(in: sib.layers, index: sib.index)
         let layers = sib.layers[plan.range].filter(\.isVisible)
         guard let target = layers.first?.id else { return }
-        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down", keepsClippingMask: plan.keepsClippingMask)
+        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down",
+                    keepsClippingMask: plan.keepsClippingMask, keepsBaseAppearance: plan.keepsBaseAppearance)
     }
 
     func mergeVisible() {
@@ -675,27 +682,53 @@ public extension EditorSession {
     }
 
     /// Composites `ids` and replaces `target` with the result; other merged layers are removed.
-    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String, keepsClippingMask: Bool = false) {
+    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String,
+                     keepsClippingMask: Bool = false, keepsBaseAppearance: Bool = false) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
         var source = document
-        if keepsClippingMask {
+        if keepsBaseAppearance {
+            // Bake only the clipped colors, with the base's original alpha. The live layer
+            // applies its effects, masks, Fill and blend mode once, on the real backdrop.
+            source.updateLayer(target) {
+                $0.style = nil
+                $0.opacity = 1
+                $0.fillOpacity = 1
+                $0.blendMode = .normal
+                $0.knockout = .none
+                $0.mask = nil
+                $0.vectorMask = nil
+            }
+        } else if keepsClippingMask {
             // Combine the clips over transparency. The merged layer applies the live base coverage once.
             for id in ids { source.updateLayer(id) { $0.isClippingMask = false } }
         }
+        // The base can cast a shadow or glow into the canvas from off its edge, including after Trim.
+        // Keep its native samples there. Clipped layers can change only the colors of its existing pixels.
+        let previous = source.layer(target)?.raster
+        let retain = keepsBaseAppearance && previous?.contentBounds().map { !source.bounds.contains($0) } == true
         let content: LayerContent
         do {
             if source.colorMode == .cmyk {
                 content = .inks(try source.rasterizingInks(only: ids))
             } else if source.pixelFormat != .rgba32f, source.exact16BitEditingUnavailableReason != nil {
-                let previous = source.layer(target)?.raster
-                let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: source.bounds) : nil
+                let baseline = previous?.surface.format == .rgba16u ? (retain ? previous : previous?.clippingExact16(to: source.bounds)) : nil
                 content = .pixels(try compositor.rasterizingExact16(source, only: ids, retaining: baseline))
             } else if source.pixelFormat == .rgba32f {
-                content = .pixels(try compositor.rasterizingFloat32(source, only: ids))
+                let merged = try compositor.rasterizingFloat32(source, only: ids)
+                if retain, var base = previous, base.surface.format == .rgba32f {
+                    for coord in base.surface.tiles.keys {
+                        let rect = TiledSurface.tileRect(coord).offset(by: base.offset).intersection(source.bounds)
+                        if !rect.isEmpty { base.writeFloatPixels(merged.readFloatPixels(in: rect), in: rect, selection: nil) }
+                    }
+                    content = .pixels(base)
+                } else { content = .pixels(merged) }
             } else {
                 let flat = try compositor.readComposite(source, region: source.bounds, only: ids)
-                content = .pixels(source.makeRaster(flat))
+                if retain, var base = previous {
+                    base.write(flat, atDocument: .zero)
+                    content = .pixels(base)
+                } else { content = .pixels(source.makeRaster(flat)) }
             }
         } catch {
             showMessage((error as? RenderError)?.description ?? error.localizedDescription)
@@ -705,6 +738,7 @@ public extension EditorSession {
             for id in ids where id != target { d.removeLayer(id) }
             d.updateLayer(target) { l in
                 l.content = content
+                if keepsBaseAppearance { return }
                 // Reset baked properties before the result is composited again.
                 l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil
                 l.blendsClippedLayersAsGroup = true; l.blendsInteriorEffectsAsGroup = false

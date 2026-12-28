@@ -390,22 +390,35 @@ public enum ImageOps {
 
     /// Trims transparent (or top-left-colored) borders of the visible composite.
     public static func trim(_ doc: Document, transparent: Bool = true) -> Document {
+        (try? trim(doc, transparent: transparent, renderedBounds: nil)) ?? doc
+    }
+
+    /// The app supplies the renderer for effects that the point-sampled composite can't draw.
+    package static func trim(_ doc: Document, transparent: Bool = true,
+                             renderedBounds: (@Sendable (Document, Bool) throws -> IntRect?)?) throws -> Document {
         guard InkOperation.trim.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !doc.size.isEmpty else { return doc }
-        guard let deep = try? LayerTreeStack.needsWorker(doc) else { return doc }
+        let deep = try LayerTreeStack.needsWorker(doc)
+        let needsRender = renderedBounds != nil && doc.inkFormat == nil && doc.layerTree.contains {
+            $0.layer.isVisible && $0.layer.style?.drawsEffects == true
+        }
+        let rendered = needsRender ? try renderedBounds?(doc, transparent) : nil
         // Both sampling and cropping recurse through the layer tree. Deep trees
         // must stay on the reserved stack, including per-pixel work.
-        return (try? LayerTreeStack.run(ifNeeded: deep) {
+        return try LayerTreeStack.run(ifNeeded: deep) {
             let bounds: IntRect?
-            if doc.inkFormat != nil {
+            if needsRender {
+                bounds = rendered
+            } else if doc.inkFormat != nil {
                 bounds = try doc.inkTrimBounds(transparent: transparent)
             } else {
                 bounds = TrimComposite.bounds(doc, transparent: transparent, serial: deep)
             }
             // Unlike a user-entered crop, trim can only reduce the existing dimensions.
             guard let bounds, bounds != doc.bounds, doc.bounds.contains(bounds) else { return doc }
-            return cropFrame(doc, to: bounds, deletePixels: true)
-        }) ?? doc
+            // Fill can hide the source of a visible shadow. Preserve off-canvas sources and masks.
+            return cropFrame(doc, to: bounds, deletePixels: !needsRender)
+        }
     }
 
     /// Flips one layer's pixels about the canvas center, including a linked mask.

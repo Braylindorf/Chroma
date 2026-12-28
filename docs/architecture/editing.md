@@ -221,9 +221,12 @@ or target raster’s format.
   remain over moved pixels. Straighten Layer retains the ruler and Redo on refusal. A dense selection
   may grow to 1 GiB, including intermediate crops. Larger existing selections can shrink or turn in place.
   Trim can reduce an oversized import even when the result exceeds the size allowed in the crop dialog.
-  Trim samples the CPU composite inward from each edge without flattening the canvas. It compares
-  Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
-  Deep groups use a serial scan on a dedicated stack. The crop keeps the native pixels and masks.
+  Without effects, Trim samples the CPU composite inward from each edge without flattening the canvas.
+  It compares Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
+  Deep groups use a serial scan on a dedicated stack. For layer effects the session passes
+  `Compositor.trimBounds` to `ImageOps.trim`. It reads the rendered composite in bounded regions at
+  sampling precision, expanding occupied tiles by the effect reach up through the groups. The crop
+  keeps off-canvas pixels and masks in this case because they can still cast a visible shadow.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and
   mask word through undo and redo.
@@ -455,6 +458,10 @@ the visible clipping run with its base. It does the same when the base
 [separates its clipped layers](rendering.md#blending-groups). With such a base in the merge, it refuses if anything
 but empty and hidden layers lies below. When it crosses between clipping runs, it bakes the
 visible layers of both runs against their original bases. Hidden siblings stay in the stack.
+When grouped clips merge into a pixel base with effects or a blend mode, only their colors are
+baked. The base keeps its mode, Fill, opacity, masks and effects to blend with the layers below.
+When the effects themselves must be baked, Merge Down refuses if an effect can blend with layers
+outside the merge. Merge Visible can include the backdrop in the same composite.
 Native CMYK edits the plates directly in either depth. See the
 [native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
 

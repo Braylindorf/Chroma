@@ -10,13 +10,35 @@ extension Document {
         guard let path = indexPath(of: id), let siblings = siblings(of: id)?.layers else { return [] }
         let bases = Self.shownSeparatedBases(in: siblings[range])
         guard !bases.isEmpty else { return [] }
+        if hasBackdrop(below: range.lowerBound, path: path) { return bases }
+        return path.count == 1 && Self.contains(in: layers[(range.upperBound + 1)...], where: { $0.activeKnockout != .none }) ? bases : []
+    }
+
+    private func hasBackdrop(below index: Int, path: [Int]) -> Bool {
         var list = layers
-        for index in path.dropLast() {
-            if Self.mayShow(list[..<index]) || list[index].artboard.map({ $0.background.color.a > 0 }) == true { return bases }
-            list = list[index].children ?? []
+        for parent in path.dropLast() {
+            if Self.mayShow(list[..<parent]) || list[parent].artboard.map({ $0.background.color.a > 0 }) == true { return true }
+            list = list[parent].children ?? []
         }
-        if Self.mayShow(list[..<range.lowerBound]) { return bases }
-        return path.count == 1 && Self.contains(in: list[(range.upperBound + 1)...], where: { $0.activeKnockout != .none }) ? bases : []
+        return Self.mayShow(list[..<index])
+    }
+
+    /// The first layer whose effects can see colors below this merge. Grouped clips see only
+    /// their base's colors. Separated clips are checked by basesLosingTheirBackdrop.
+    package func layerLosingEffectBackdrop(in siblings: ArraySlice<Layer>, besides id: LayerID) -> String? {
+        var pending = [siblings]
+        while let list = pending.popLast() {
+            for index in list.indices {
+                let layer = list[index]
+                guard layer.isVisible, layer.opacity > 0, index == 0 || !layer.isClippingMask else { continue }
+                if layer.effectUsesBackdrop {
+                    guard let path = indexPath(of: id), hasBackdrop(below: siblings.startIndex, path: path) else { return nil }
+                    return layer.name
+                }
+                if layer.passesThrough(), let children = layer.children { pending.append(children[...]) }
+            }
+        }
+        return nil
     }
 
     /// The visible bases in the list and anywhere in its groups with a visible layer clipped to them that blends on its own. One at 0%
@@ -61,5 +83,31 @@ extension Document {
             }
         }
         return false
+    }
+}
+
+private extension Layer {
+    /// Exterior effects meet the backdrop directly. Inside the shape, the backdrop
+    /// also shows through reduced Fill or a layer blend mode.
+    var effectUsesBackdrop: Bool {
+        guard kind != .adjustment, let style, style.drawsEffects else { return false }
+        func blends(_ enabled: Bool?, _ mode: BlendMode?, _ opacity: Float?) -> Bool {
+            enabled == true && mode != .normal && mode != .dissolve && (opacity ?? 0) > 0
+        }
+        let finished = drawsEffectsOnComposite()
+        if let shadow = style.dropShadow, blends(shadow.isEnabled, shadow.blendMode, shadow.opacity) { return true }
+        if let glow = style.outerGlow, blends(glow.isEnabled, glow.blendMode, glow.opacity) { return true }
+        if let stroke = style.stroke, finished || stroke.position != .inside,
+           blends(stroke.isEnabled, stroke.blendMode, stroke.opacity) { return true }
+        if style.drawsBevel, let bevel = style.bevelEmboss, finished || bevel.style != .innerBevel,
+           blends(true, bevel.highlightMode, bevel.highlightOpacity) || blends(true, bevel.shadowMode, bevel.shadowOpacity) { return true }
+        guard finished else { return false }
+        if let shadow = style.innerShadow, blends(shadow.isEnabled, shadow.blendMode, shadow.opacity) { return true }
+        guard !groupsInteriorEffects else { return false }
+        return blends(style.colorOverlay?.isEnabled, style.colorOverlay?.blendMode, style.colorOverlay?.opacity)
+            || blends(style.gradientOverlay?.isEnabled, style.gradientOverlay?.blendMode, style.gradientOverlay?.opacity)
+            || blends(style.drawsPattern, style.patternOverlay?.blendMode, style.patternOverlay?.opacity)
+            || blends(style.satin?.isEnabled, style.satin?.blendMode, style.satin?.opacity)
+            || blends(style.innerGlow?.isEnabled, style.innerGlow?.blendMode, style.innerGlow?.opacity)
     }
 }

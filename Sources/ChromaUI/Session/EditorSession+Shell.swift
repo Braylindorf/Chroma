@@ -428,7 +428,13 @@ public extension EditorSession {
         guard allows(.trim) else { return }
         endPreviewIfNeeded()
         endPendingToolEdits()
-        let result = ImageOps.trim(document)
+        let result: Document
+        do {
+            result = try ImageOps.trim(document, renderedBounds: compositor.trimBounds)
+        } catch {
+            showMessage((error as? RenderError)?.description ?? error.localizedDescription)
+            return
+        }
         guard result.size != document.size else { return }
         performImmediately("Trim") { $0 = result }
         fitOnScreen(animated: false)

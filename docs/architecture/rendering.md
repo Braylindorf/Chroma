@@ -438,7 +438,8 @@ The base stays where it is and keeps its Fill, opacity, masks and knockout, beca
 `CPUComposite` follows the same table. Layer signatures record both
 settings.
 
-Merging resets both, and rasterizing the effects resets the second. Merge Down bakes a base that separates its clipped layers with
+Merging resets both unless [Merge Down keeps the base’s effects or mode](editing.md#pending-state-and-the-command-boundary).
+Rasterizing the effects resets the second. Merge Down bakes a base that separates its clipped layers with
 all of them. With such a base anywhere in the merge, also in its groups, it refuses if anything may show below the merge or below any group around it
 (`Document.basesLosingTheirBackdrop`). Its reason names one of those bases and counts the others that would still be in the way with that one changed. Only hidden layers, layers at 0% opacity, pixel layers without pixels, groups of those and artboards without
 a fill may lie there. A visible knockout above a merge at the top level counts too, because it can show a Background that is part of the merge.

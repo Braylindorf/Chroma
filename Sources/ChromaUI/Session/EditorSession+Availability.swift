@@ -148,6 +148,9 @@ public extension EditorSession {
                 let others = bases.count == 1 ? "" : bases.count == 2 ? " and 1 other layer being merged" : " and \(bases.count - 1) other layers being merged"
                 return "Merging could change the picture. To merge anyway, turn on Blend Clipped Layers as Group in Blending Options for “\(name)”\(others)."
             }
+            if !plan.keepsBaseAppearance, let name = doc.layerLosingEffectBackdrop(in: sib.layers[plan.range], besides: id) {
+                return "Effects on “\(name)” blend with layers below the merge. Use Merge Visible to keep their appearance."
+            }
             return mergeCompositeReason
         }
 
