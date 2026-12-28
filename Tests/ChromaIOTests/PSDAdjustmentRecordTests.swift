@@ -515,6 +515,44 @@ import Testing
         try checkWrite(.curves(p), "curv", gray, mode: .grayscale)
     }
 
+    /// Two stops at one position make a hard edge, also when the other list has different positions.
+    @Test(arguments: [(true, false), (false, true), (true, true)])
+    func gradientMapKeepsHardEdges(color: Bool, opacity: Bool) throws {
+        let edge = [0, 2048, 2048, 4096], ramp = [0, 1024, 4096]
+        var data = Data([0, 1, 0, 0])
+        data.appendUnicode("X\0")
+        let colors = color ? edge : ramp, alphas = opacity ? edge + [4096] : [0, 1024, 3072, 4096]
+        func isHigh(_ index: Int, _ hard: Bool) -> Bool { hard ? index >= 2 : index > 0 }
+        data.appendBE(UInt16(colors.count))
+        for (i, location) in colors.enumerated() {
+            data.appendBE(UInt32(location))
+            data.appendBE(UInt32(50))
+            let code: UInt16 = isHigh(i, color) ? .max : 0
+            for word in [0, code, code, code, 0, 0] { data.appendBE(word) }
+        }
+        data.appendBE(UInt16(alphas.count))
+        for (i, location) in alphas.enumerated() {
+            data.appendBE(UInt32(location))
+            data.appendBE(UInt32(50))
+            data.appendBE(UInt16(isHigh(i, opacity) ? 255 : 0))
+        }
+        for word: UInt16 in [2, 4096, 32] { data.appendBE(word) }
+        data.append(Data(count: 34))
+        let input = try open("grdm", data)
+        #expect(!input.canSave)
+        guard case .gradientMap(let map) = input.adjustment else {
+            Issue.record("Missing gradient map")
+            return
+        }
+        #expect(map.gradient.stops.map(\.location) == map.gradient.stops.map(\.location).sorted())
+        #expect(map.gradient.stops.filter { $0.location == 0.5 }.count == 2)
+        for t: Float in [0.125, 0.499, 0.501, 0.75] {
+            let sample = map.gradient.color(at: t)
+            func expected(_ hard: Bool) -> Float { hard ? (t < 0.5 ? 0 : 1) : min(1, 4 * t) }
+            #expect(abs(sample.r - expected(color)) < 1e-5 && abs(sample.a - expected(opacity)) < 1e-5, "at \(t): \(sample)")
+        }
+    }
+
     @Test func gradientMapLayout() throws {
         // "X" followed by its terminator. The first opacity count is at offset 54.
         let header = Data([0, 1, 1, 0, 0, 0, 0, 2, 0, 88, 0, 0, 0, 2])

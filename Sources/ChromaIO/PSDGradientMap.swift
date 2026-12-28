@@ -78,20 +78,32 @@ extension PSDAdjustments {
         let rgb = colors.sorted { $0.location < $1.location }
         let alpha = alphas.sorted { $0.location < $1.location }
         let locations = Set(rgb.map(\.location) + alpha.map(\.location)).sorted()
+        func hasNext(_ stops: [Gradient.Stop], _ index: Int, _ location: Float) -> Bool {
+            index < stops.count && stops[index].location == location
+        }
         // Walk each list once, interpolating just the enclosing pair at a missing stop.
         func sample(_ stops: [Gradient.Stop], _ index: inout Int, _ location: Float) -> Gradient.Stop {
-            while index + 1 < stops.count, stops[index + 1].location <= location { index += 1 }
-            let a = stops[index]
-            if a.location >= location || index + 1 == stops.count { return a }
-            let value = Gradient.color(at: location, sortedStops: [a, stops[index + 1]])
+            if hasNext(stops, index, location) {
+                index += 1
+                return stops[index - 1]
+            }
+            guard index > 0 else { return stops[0] }
+            let a = stops[index - 1]
+            if a.location == location || index == stops.count { return a }
+            let value = Gradient.color(at: location, sortedStops: [a, stops[index]])
             return Gradient.Stop(location: a.location, color: value)
         }
         var i = 0, j = 0
-        return locations.map { location in
-            let color = sample(rgb, &i, location), opacity = sample(alpha, &j, location)
-            return Gradient.Stop(location: location, color: color.color.withAlpha(opacity.color.a),
-                                 midpoint: color.location == location ? color.midpoint : opacity.midpoint)
+        var merged: [Gradient.Stop] = []
+        for location in locations {
+            // Two stops at one position are a hard edge. A list without another stop there repeats its last value.
+            repeat {
+                let color = sample(rgb, &i, location), opacity = sample(alpha, &j, location)
+                merged.append(Gradient.Stop(location: location, color: color.color.withAlpha(opacity.color.a),
+                                            midpoint: color.location == location ? color.midpoint : opacity.midpoint))
+            } while hasNext(rgb, i, location) || hasNext(alpha, j, location)
         }
+        return merged
     }
 
     static func writeGradient(_ p: GradientMapParams) -> Data? {
