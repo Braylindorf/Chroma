@@ -9,13 +9,16 @@ enum PSDPatterns {
     struct Reader {
         private var patterns: [String: PatternFillPixels] = [:]
         private var decodedBytes = 0
+        /// The writer can retain the colors, but not the original index table.
+        private(set) var expandedPalette = false
 
         mutating func read(_ source: inout ByteReader) {
             while source.remaining >= 4 {
                 guard let count = try? source.u32(), count > 0, var body = try? source.section(count) else { return }
-                if let (id, tile) = try? Self.pattern(&body, remaining: FileIO.maximumRasterBytes - decodedBytes),
+                if let (id, tile, indexed) = try? Self.pattern(&body, remaining: FileIO.maximumRasterBytes - decodedBytes),
                    patterns[id] == nil {
                     patterns[id] = tile
+                    if indexed { expandedPalette = true }
                     decodedBytes += tile.pattern.rgba8.count
                         + (tile.pattern.rgba16?.count ?? tile.pattern.rgba32f?.count ?? 0)
                 }
@@ -23,22 +26,32 @@ enum PSDPatterns {
             }
         }
 
-        private static func pattern(_ source: inout ByteReader, remaining: Int) throws -> (String, PatternFillPixels)? {
+        private static func pattern(_ source: inout ByteReader, remaining: Int) throws -> (String, PatternFillPixels, Bool)? {
             guard try source.u32() == 1 else { return nil }
             let mode = try source.u32()
-            guard mode == 1 || mode == 3 else { return nil }
+            guard (1...3).contains(mode) else { return nil }
             try source.skip(4) // Reference point
             let storedName = try source.unicode()
             let length = Int(try source.u8())
             let id = String(decoding: try source.bytes(length), as: UTF8.self)
-            guard !id.isEmpty, try source.u32() == 3 else { return nil }
+            guard !id.isEmpty else { return nil }
+            var palette = [SIMD4<UInt8>]()
+            if mode == 2 {
+                let table = Array(try source.bytes(256 * 3))
+                let count = try source.u16(), transparent = try source.u16()
+                guard (1...256).contains(count) else { return nil }
+                palette = (0..<count).map { i in
+                    SIMD4(table[3 * i], table[3 * i + 1], table[3 * i + 2], i == transparent ? 0 : 255)
+                }
+            }
+            guard try source.u32() == 3 else { return nil }
             var list = try source.section(source.u32())
             let bounds = try PSDStructure.rect(&list)
             guard PatternFillPixels.validSize(bounds.size) else { return nil }
             let pixels = bounds.width * bounds.height
             guard pixels * 4 <= remaining else { return nil }
             let channels = try list.u32()
-            let colors = mode == 1 ? 1 : 3
+            let colors = mode == 3 ? 3 : 1
             guard (colors...56).contains(channels) else { return nil }
             var planes: [Data?] = []
             var depth: Int?
@@ -50,7 +63,7 @@ enum PSDPatterns {
                     continue
                 }
                 let planeDepth = try plane.u32()
-                guard [8, 16, 32].contains(planeDepth), depth == nil || depth == planeDepth,
+                guard mode != 2 || planeDepth == 8, [8, 16, 32].contains(planeDepth), depth == nil || depth == planeDepth,
                       try PSDStructure.rect(&plane) == bounds, try plane.u16() == planeDepth else { return nil }
                 depth = planeDepth
                 let sampleBytes = planeDepth / 8
@@ -77,8 +90,8 @@ enum PSDPatterns {
                 default: return nil
                 }
             }
-            guard let red = planes[0], let green = planes[mode == 1 ? 0 : 1],
-                  let blue = planes[mode == 1 ? 0 : 2] else { return nil }
+            guard let red = planes[0], let green = planes[colors == 1 ? 0 : 1],
+                  let blue = planes[colors == 1 ? 0 : 2] else { return nil }
             let alpha = planes[channels + 1]
             let name = storedName.last == "\0" ? String(storedName.dropLast()) : storedName
             var tile: Pattern
@@ -107,15 +120,24 @@ enum PSDPatterns {
                 }
                 tile = Pattern(name: name, size: bounds.size, floatPixels: colors)
             default:
+                if mode == 2, palette.count < 256, red.contains(where: { Int($0) >= palette.count }) { return nil }
                 var bytes = Data(count: pixels * 4)
                 bytes.withUnsafeMutableBytes { raw in
                     let output = raw.bindMemory(to: SIMD4<UInt8>.self)
-                    for i in 0..<pixels { output[i] = SIMD4(red[i], green[i], blue[i], alpha?[i] ?? 255) }
+                    if mode == 2 {
+                        for i in 0..<pixels {
+                            var color = palette[Int(red[i])]
+                            if color.w != 0 { color.w = alpha?[i] ?? 255 }
+                            output[i] = color
+                        }
+                    } else {
+                        for i in 0..<pixels { output[i] = SIMD4(red[i], green[i], blue[i], alpha?[i] ?? 255) }
+                    }
                 }
                 tile = Pattern(name: name, width: bounds.width, height: bounds.height, rgba8: bytes)
             }
             tile.id = UUID(uuidString: id) ?? UUID()
-            return (id, PatternFillPixels(tile))
+            return (id, PatternFillPixels(tile), mode == 2)
         }
 
         func fill(_ source: inout ByteReader, gray: GrayWorkingSpace?) throws -> PatternFill? {
