@@ -7,7 +7,7 @@ final class LayerStyleCache {
     struct Dependency: Equatable {
         let layer: LayerSignature
         let versions: [TileCoord: UInt64]
-        let wordMask: Bool
+        let exact: Bool
         let maskRevision: UInt64?
         let vectorMaskRevision: UInt64?
         let transformRevision: UInt64?
@@ -371,8 +371,10 @@ final class LayerStyleCache {
                 }
                 if layer.vectorMaskHidesEffects { signature.vectorMaskAdjustments = nil }
             }
-            // A word mask selects Float32 scratch even when applied at the final blend.
-            result.append(Dependency(layer: signature, versions: versions, wordMask: layer.mask?.is16Bit == true,
+            // Match CompositePass. A word mask or an exact raster anywhere in the root selects Float32 scratch, even when it is
+            // hidden or applied at the final blend.
+            let exact = layer.mask?.is16Bit == true || root && (layer.containsExact16BitRaster || layer.contains16BitLayerMask)
+            result.append(Dependency(layer: signature, versions: versions, exact: exact,
                                      maskRevision: pixel?.coverageRevision(in: grid.documentRect(sampled)),
                                      vectorMaskRevision: vector?.revision,
                                      transformRevision: node.transform?.revision,
