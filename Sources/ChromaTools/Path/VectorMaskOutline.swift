@@ -9,7 +9,7 @@ final class VectorMaskOutlineEditor {
     private struct Edit {
         let layer: LayerID
         let original: VectorMask
-        let revision: Int
+        var revision: Int
         var draft: VectorPath
         /// The mask the layer holds, and the outline it was made from.
         var shown: VectorMask
@@ -34,6 +34,10 @@ final class VectorMaskOutlineEditor {
         edit = Edit(layer: layer, original: mask, revision: ctx.structureRevision, draft: outline, shown: mask, shownDraft: outline)
         context = ctx
         return true
+    }
+
+    func groupDisclosureDidChange(from previous: Int, to revision: Int) {
+        if edit?.revision == previous { edit?.revision = revision }
     }
 
     /// Shows the edited mask when it is ready.

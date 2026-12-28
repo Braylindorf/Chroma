@@ -111,8 +111,8 @@ final class PathTransform: TransformBox {
     let target: Target
     let original: VectorPath
     let scope: PathTransformScope
-    /// `ctx.structureRevision` when the box opened. Once it differs, `original` is not the document's.
-    let revision: Int
+    /// The structure revision the box belongs to. Only group disclosure carries an open box forward.
+    var revision: Int
     private(set) var placement: PathPlacement?
     /// Takes each placement as it changes, to show it in the layer.
     private let show: (PathPlacement) -> Void

@@ -78,7 +78,7 @@ final class ShapeOutlineEditor {
     private struct Edit {
         let outline: ShapeOutline
         let original: LayerContent
-        let revision: Int
+        var revision: Int
         var draft: VectorPath
         /// The shape whose pixels the layer holds.
         var shown: ShapeContent
@@ -125,6 +125,10 @@ final class ShapeOutlineEditor {
                     shown: outline.shape, dirty: Self.bounds(layer))
         release = nil
         context = ctx
+    }
+
+    func groupDisclosureDidChange(from previous: Int, to revision: Int) {
+        if edit?.revision == previous { edit?.revision = revision }
     }
 
     /// Shows the edit's pixels when they are ready.

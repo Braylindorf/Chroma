@@ -5,7 +5,8 @@ import Foundation
 /// The box around the selected layers, or around a layer's selected pixels.
 @MainActor
 final class FreeTransform: TransformBox {
-    let base: Document
+    /// The source pixels stay fixed. Group disclosure follows the Layers panel through commit.
+    var base: Document
     let layerIDs: [LayerID]
     let snapExclusions: Set<LayerID>
     let lifted: LiftedPixels?

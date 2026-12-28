@@ -28,6 +28,13 @@ extension PathEditingTool: TransformHost {
 
     func turnReason(_ ctx: any ToolContext) -> String? { nil }
 
+    func groupDisclosureDidChange(from previous: Int, to revision: Int, update: (inout Document) -> Void) {
+        guard let transform, transform.revision == previous else { return }
+        transform.revision = revision
+        shapes.groupDisclosureDidChange(from: previous, to: revision)
+        masks.groupDisclosureDidChange(from: previous, to: revision)
+    }
+
     func isCurrent(_ transform: PathTransform, _ ctx: any ToolContext) -> Bool {
         guard transform.revision == ctx.structureRevision else { return false }
         switch transform.target {

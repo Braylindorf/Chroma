@@ -610,6 +610,26 @@ import Testing
 
     // MARK: Ending it
 
+    @Test(arguments: [Subject.path, .shape, .mask], [false, true])
+    func groupDisclosureKeepsTheOpenPathTransform(subject: Subject, cancel: Bool) async throws {
+        let group = Layer.group("Group")
+        let scene = try Scene(subject) { document, _ in document.layers.insert(group, at: 0) }
+        let before = scene.outline, box = try scene.open()
+        scene.f.dragged(CGPoint(x: 40, y: 40), CGPoint(x: 50, y: 48))
+        let moved = try scene.corners()
+        #expect(moved != box)
+        scene.s.setGroupExpanded(group.id, false)
+        try #require(scene.quad == moved && scene.steps.isEmpty)
+        let expected = mapped(before, affine(box, moved))
+        if subject != .path {
+            #expect(await eventually { scene.outline != before })
+        }
+        #expect(scene.f.key(cancel ? .escape : .return))
+        expect(scene.outline, cancel ? before : expected, subject.rawValue)
+        #expect(scene.steps == (cancel ? [] : ["Free Transform Path"]))
+        #expect(scene.quad == nil)
+    }
+
     @Test(arguments: Subject.allCases) func cancellingPutsBackWhatWasThere(_ subject: Subject) async throws {
         let ways: [(String, (Scene) -> Void)] = [
             ("Escape", { $0.f.key(.escape) }), ("Escape while dragging", { $0.f.down(50, 50); $0.f.drag(58, 61); $0.f.key(.escape); $0.f.up(58, 61) }),
