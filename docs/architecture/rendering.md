@@ -293,8 +293,13 @@ placement lands on document pixels:
 - **Turned tiles** are resized once to a whole pixel size with a cubic, first rows and then columns. The rest
   of the angle after quarter turns, at most 45°, uses a cubic with 1/128-texel phases along the rows and then
   the columns. Neither step reads across the repeat.
-- **Placement.** Copies of a turned tile start on whole pixels, rounded up from the ideal lattice, so every
-  copy is identical. The copy whose ideal area holds a pixel's top left corner draws it.
+- **Placement.** Each turned copy starts on a whole pixel. The copy whose ideal area holds a pixel's top
+  left corner draws it. Origins round up from the ideal lattice except for the row of an oblique enlargement,
+  which rounds down.
+- **Oblique enlargement.** The lattice uses the rounded dimensions. The intermediate resize instead takes
+  the whole columns and includes the last row, even on an integral height. The two cubic passes account for
+  the end of the projected edge and the rise of one column. An edge row repeats its horizontal samples
+  unchanged when the vertical pass needs pixels beyond that edge.
 - **The far edge.** On a quarter turn a copy keeps its first texel at its origin, with one exception on one axis.
   At 90° and 180° the far row of a copy also covers its first row, and at −90° its far column covers its first
   column. That takes a resize that changed the length of this side, and a new length of at least 16 pixels.
@@ -304,8 +309,8 @@ The rule reproduces pictures that other software stored in PSD files. Few files 
 | Part | What the files show |
 | --- | --- |
 | Reducing a turned tile | Two scales, 75% and 80%. The line between them is fixed by those two points alone. Below 75% the kernel runs to the plain average at 50%, and above 80% to the unchanged texel at 100%. No file shows those ranges. They are chosen so that the scale slider doesn't jump at either end. |
-| Enlarging a turned tile | 150% and 200% on quarter turns, from one file. |
-| Angles | 30° and quarter turns only. Other angles, among them 45°, where the tile moves to the next quarter turn, follow the same steps unchecked. |
+| Enlarging a turned tile | 150% and 200% on quarter turns. At other angles the sizing and phase rule is inferred from 946 × 946 tiles at 150% and 30°, with and without a phase, and 363% and −30.85°. Other sizes and angles remain unverified against stored pictures. |
+| Angles | 30°, −30.85° and quarter turns. Other angles, among them 45°, where the tile moves to the next quarter turn, follow the same steps unchecked. |
 | The far edge of a copy | Sides of 16, 30, 60 and 80 pixels, each at one scale and one turn, and all with a changed length. Shorter sides and sides that keep their length, as at 99% and 101%, are not in any file. They keep every texel. One column of the 16-pixel copy differs from the rule. |
 | Tiles | Even sides for turned tiles, and opaque 8-bit color. |
 
@@ -316,11 +321,12 @@ angles than quarter turns.
 Whole choices must not hang on rounding, since transforms and other files return 45° as 44.99999999999999°. The
 grid therefore counts scales in 1/1,024,000,000 and angles in 0.00001°, and it compares whole numbers from there on.
 Percentages with four decimals and ratios such as 513/1024 are whole steps, so the last bit of a resize doesn't decide.
-Half a step moves a repeat by less than 0.03 pixels across 300,000. The size of a turned tile takes the exact scale
-instead, since a rounded one can lose a pixel on a long side. It counts in 2⁻²⁶ pixels, and halves round up.
+Half a step moves a repeat by less than 0.03 pixels across 300,000. The size and spacing of a turned tile take the exact scale
+instead, since a rounded one can lose a pixel on a long side. Both count in 2⁻²⁶ pixels, and halves round up
+for the lattice.
 
 Stored values stay as they were authored. There is no tolerance around limits, so 49.9996% and 50% are different
-scales. Any turn off a quarter, however small, rounds copies up to the next pixel.
+scales. Any turn off a quarter, however small, can move a copy to the next pixel.
 
 Moving a canvas by whole pixels, flipping it or turning it by a quarter moves the pixels that are already there. Those
 edits only change the frame that pixels are counted in, which is read from the signs and the order of the basis. The
@@ -331,13 +337,13 @@ quarter turns nearest to a free transform.
 
 Opaque byte tiles round to whole codes after every averaging and cubic pass. Other tiles only clamp the
 cubic's overshoot, and Float32 color stays unclamped. `PatternFillTurn` holds the angle in fixed point, so
-both sides choose the same copy, texels and phases. A tile that a quarter-turned enlargement would grow beyond
+both sides choose the same copy, texels and phases. A tile that a turned enlargement would grow beyond
 2²⁰ texels is read through a table of weights instead of being stored. Transforms can ask for far larger tiles
 than the panels. If the sides of a resized tile add up to 2¹⁸ pixels or more, it is sampled smoothly. Turned and
 enlarged patterns have Metal kernels of their own, since their code slows down every other pattern in a shared
 one.
 
-Tiles enlarged at other angles, skewed or stretched tiles, and placements whose `usesPixelGrid` is missing use a
+Skewed or stretched tiles and placements whose `usesPixelGrid` is missing use a
 periodic pyramid instead. Its area-reduced levels and wrapped bilinear taps
 sample at pixel centers and handle minification without dark borders at the repeat.
 

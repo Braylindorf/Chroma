@@ -87,6 +87,8 @@ final class LayerStylePass {
         var gridOrigin: SIMD2<Int32>
         var gridX: SIMD2<Int32>
         var gridY: SIMD2<Int32>
+        var turnPhase: SIMD2<Int64>
+        var turnSpacing: SIMD2<Int32>
         var turnSize: SIMD2<Int32>
         var turnStart: SIMD2<Int32>
         var quarters: Int32
@@ -191,6 +193,7 @@ final class LayerStylePass {
             direction: turn?.angle.lowHalf ?? .zero, slope: turn?.angle.highHalf ?? .zero, gridOrigin: SIMD2(Int32(corner.x), Int32(corner.y)),
             gridX: turn == nil ? .zero : SIMD2<Int32>(sampler.axes.columns.0, rounding: .toNearestOrEven),
             gridY: turn == nil ? .zero : SIMD2<Int32>(sampler.axes.columns.1, rounding: .toNearestOrEven),
+            turnPhase: turn?.phase ?? .zero, turnSpacing: turn?.spacing ?? .zero,
             turnSize: turn?.size ?? .zero, turnStart: turn?.start ?? .zero, quarters: turn?.quarters ?? 0,
             bounds: sampler.bounds.rawValue)
         let reading = (sampler.averages ? "averaged_" : "") + (turn.map { $0.enlarges ? "enlarged_" : "turned_" } ?? "")

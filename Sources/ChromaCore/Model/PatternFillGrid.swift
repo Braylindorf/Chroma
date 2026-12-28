@@ -6,7 +6,7 @@ import simd
 /// A scale of 50% or less starts from a repeat that is halved until the rest of the scale is above 50%.
 /// An upright repeat is then read between its texels from the pixel's top left corner. A turned repeat is resized once,
 /// turned a row and then a column at a time, and placed on whole pixels.
-/// Aligned 100% repeats, enlarged repeats off the quarter turns and skewed ones keep the smooth sampler.
+/// Aligned 100% repeats and skewed ones keep the smooth sampler.
 ///
 /// Scales count in steps of 2⁻¹⁶ · 5⁻⁶, about a billionth, and angles in 0.00001°, so every choice compares whole numbers.
 /// Half a step moves a repeat by less than 0.03 pixels across the largest canvas. Equal grids draw equal pixels.
@@ -35,6 +35,8 @@ struct PatternFillGrid: Equatable {
     /// The size of the halved repeat, and of the resized one that a turn places.
     let halved: IntSize
     let size: IntSize
+    /// The lattice spacing can differ from the number of texels in an enlarged, oblique copy.
+    let spacing: IntSize
 
     init?(_ fill: PatternFill) {
         guard fill.placement.usesPixelGrid == true, simd_reduce_max(simd_abs(fill.offset)) < 1e8,
@@ -49,18 +51,25 @@ struct PatternFillGrid: Equatable {
             guard halvings > 0 || units != Self.whole else { return nil }
             method = .upright
             size = halved
+            spacing = size
         } else {
             let quarters = angle / Self.quarter, rest = angle % Self.quarter
-            guard rest == 0 || units <= Self.whole, Double(halved.width + halved.height) * scale < Self.longest else { return nil }
+            guard Double(halved.width + halved.height) * scale < Self.longest else { return nil }
             let next = 2 * rest >= Self.quarter
             method = .turned(quarters: (quarters + (next ? 1 : 0)) % 4,
                              rest: Double(rest - (next ? Self.quarter : 0)) / Double(Self.quarter) * .pi / 2)
             // Halves round up. The length takes the exact scale, because a rounded one is off by more the longer the side is.
             // Its own step covers the last bits that a hundred edits can lose on the longest side.
-            func resized(_ length: Int) -> Int {
-                max(1, Int(((Double(length) * exact * 0x1p26).rounded() / 0x1p26 + 0.5).rounded(.down)))
+            func resized(_ length: Int) -> Double { (Double(length) * exact * 0x1p26).rounded() / 0x1p26 }
+            let width = resized(halved.width), height = resized(halved.height)
+            spacing = IntSize(width: max(1, Int(width + 0.5)), height: max(1, Int(height + 0.5)))
+            if rest != 0 && units > Self.whole {
+                // The enlargement includes its last row, but not its last column. Keep that extra row out of
+                // the lattice, or the displacement grows with every copy away from the origin.
+                size = IntSize(width: Int(width), height: Int(height) + 1)
+            } else {
+                size = spacing
             }
-            size = IntSize(width: resized(halved.width), height: resized(halved.height))
         }
         self.halvings = halvings
         self.scale = scale
@@ -132,6 +141,9 @@ package struct PatternFillTurn: Sendable {
     package let quarters: Int32
     /// The size of the turned repeat.
     package let size: SIMD2<Int32>
+    package let spacing: SIMD2<Int32>
+    /// Phase corrections for the row and column passes, in the same doubled fixed-point units as u and v.
+    package let phase: SIMD2<Int64>
     /// Where it starts from its own origin.
     package let start: SIMD2<Int32>
     /// Whether texels come from an unresized repeat through `PatternFillSource.taps`.
@@ -145,6 +157,17 @@ package struct PatternFillTurn: Sendable {
         self.enlarges = enlarges
         let size = quarters % 2 == 0 ? grid.size : IntSize(width: grid.size.height, height: grid.size.width)
         self.size = SIMD2(Int32(size.width), Int32(size.height))
+        let pitch = SIMD2(Int32(grid.spacing.width), Int32(grid.spacing.height))
+        spacing = quarters % 2 == 0 ? pitch : SIMD2(pitch.y, pitch.x)
+        if rest != 0, grid.scale > 1 {
+            // The turned edge spans height × |sin| horizontally. Count through its last whole column,
+            // even when the edge lands exactly on a pixel. A step along a row has vertical rise sin.
+            let run = Int64(self.size.y) * abs(angle.y)
+            let dx = 1 - Double(run & 0xFFFF_FFFF) / Self.one
+            phase = SIMD2(Int64((2 * Self.one * dx / c).rounded()), Int64((2 * Self.one * (dx * s + s * c)).rounded()))
+        } else {
+            phase = .zero
+        }
         guard rest == 0 else {
             start = SIMD2(quarters >= 2 ? -self.size.x : 0, quarters == 1 || quarters == 2 ? -self.size.y : 0)
             return
@@ -161,7 +184,7 @@ package struct PatternFillTurn: Sendable {
     /// The pixel's place in the copy that owns its top left corner.
     fileprivate func local(_ pixel: SIMD2<Int64>) -> SIMD2<Int64> {
         let c = angle.x, s = angle.y, up = Int64(1) << 32 - 1
-        let width = Int64(size.x), height = Int64(size.y)
+        let width = Int64(spacing.x), height = Int64(spacing.y)
         /// The origin of the copy that owns a position. Only whole pixels decide it.
         func copy(_ position: Int64, _ length: Int64, _ start: Int32) -> Int64 {
             // A copy that starts before its origin owns its far edge.
@@ -171,7 +194,9 @@ package struct PatternFillTurn: Sendable {
         }
         let i = copy(pixel.x * c - pixel.y * s, width, start.x)
         let j = copy(pixel.x * s + pixel.y * c, height, start.y)
-        return SIMD2(pixel.x - (i * c + j * s + up) >> 32, pixel.y - (j * c - i * s + up) >> 32)
+        // Enlarged oblique copies round their row origin down.
+        let rowBias = phase.x == 0 ? up : 0
+        return SIMD2(pixel.x - (i * c + j * s + up) >> 32, pixel.y - (j * c - i * s + rowBias) >> 32)
     }
 
     /// Reads one pixel of the placed copies. `texel` takes a column and a row of the turned repeat.
@@ -182,12 +207,15 @@ package struct PatternFillTurn: Sendable {
         }
         guard angle.y != 0 else { return read(p.x, p.y) }
         // Positions count 1/128 of a texel.
-        let v = ((2 * p.x + 1) * angle.y + 2 * p.y * angle.x) >> 26
+        let v = ((2 * p.x + 1) * angle.y + 2 * p.y * angle.x + phase.y) >> 26
         let across = Self.weights(v & 127)
         var result = SIMD4<Float>.zero
         for k in 0..<4 {
             let row = v >> 7 + Int64(k) - 1
-            let u = (2 * p.x * angle.z - (2 * row + 1) * angle.w) >> 26
+            // An enlarged repeat holds the finished edge row, including its horizontal phase.
+            let first = Int64(start.y)
+            let projected = phase.x == 0 ? row : clamp(row, first, first + Int64(size.y) - 1)
+            let u = (2 * p.x * angle.z - (2 * projected + 1) * angle.w + phase.x) >> 26
             let along = Self.weights(u & 127), column = u >> 7
             var sum = read(column - 1, row) * along[0]
             for n in 1..<4 { sum += read(column + Int64(n) - 1, row) * along[n] }
