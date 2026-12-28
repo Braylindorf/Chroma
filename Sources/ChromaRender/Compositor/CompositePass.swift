@@ -399,10 +399,16 @@ final class CompositePass {
         appearance.knockout = .none
         appearance.fillOpacity = 1 // The style shader has already applied fill to content.
         // Even a Normal layer needs the group's backdrop when an exterior effect blends with it.
-        let blendsOutside = target.group != nil && layer.blendMode != .dissolve && style.style.usesCoverageDrawing == true
-            && style.effects.contains { ($0.isBelowContent || $0.effect == .stroke || $0.effect == .bevel)
+        func blendsOutside() -> Bool {
+            guard target.group != nil, layer.blendMode != .dissolve, style.style.usesCoverageDrawing == true else { return false }
+            // With no exterior in this region, a glow or a knocked-out shadow cannot reach the group.
+            if case .solidColor(let color) = layer.content, color.a == 1, layer.mask == nil, layer.vectorMask == nil,
+               styles.canvas.contains(region), style.effects.allSatisfy({ $0.isBelowContent }),
+               style.style.dropShadow?.layerKnocksOut != false { return false }
+            return style.effects.contains { ($0.isBelowContent || $0.effect == .stroke || $0.effect == .bevel)
                 && ($0.mode > BlendMode.dissolve.shaderIndex || $0.shadeMode > BlendMode.dissolve.shaderIndex) }
-        let stage = requested ?? (layer.drawsEffectsOnComposite() || blendsOutside ? .finished : .appearance)
+        }
+        let stage = requested ?? (layer.drawsEffectsOnComposite() || blendsOutside() ? .finished : .appearance)
         let region = region.intersection(styles.domain)
         guard !region.isEmpty else { return }
         let paintingShape = styles.usesPaintRegion(for: layer.id, region: region)

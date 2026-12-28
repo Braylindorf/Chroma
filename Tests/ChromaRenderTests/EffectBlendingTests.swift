@@ -174,6 +174,32 @@ import Testing
         }
     }
 
+    @Test func aSolidFillCanHideTheShadowOrLetItReachTheGroup() {
+        let compositor = Compositor()
+        func sample(_ layer: Layer) -> SIMD4<Float> {
+            var group = Layer.group("Group", children: [layer])
+            group.fillOpacity = 0.5
+            return compositor.flatten(Document(size: Self.size, layers: [bottom(), group])).pixel(9, 2)
+        }
+        var shadow = DropShadowEffect()
+        (shadow.useGlobalLight, shadow.angle, shadow.distance, shadow.size) = (false, 180, 4, 0)
+        (shadow.color, shadow.opacity) = (Self.cover, 1)
+        var top = Layer(name: "Fill", content: .solidColor(.white))
+        top.fillOpacity = 0
+        top.style = LayerStyle()
+        top.style?.dropShadow = shadow
+        check(sample(top), rgb(Self.ground), "opaque shape knocks out its shadow")
+        var paint = Layer(name: "Shadow", content: .solidColor(Self.cover))
+        paint.blendMode = .multiply
+        let color = sample(paint), expected = SIMD3(color.x, color.y, color.z)
+        top.style?.dropShadow?.layerKnocksOut = false
+        check(sample(top), expected, "shadow shows through zero Fill")
+        top.style?.dropShadow?.layerKnocksOut = true
+        top.mask = LayerMask(size: IntSize(width: 8, height: 4))
+        top.mask?.defaultValue = 0
+        check(sample(top), expected, "shadow outside the mask")
+    }
+
     /// A shadow shows under content that lets it through, unless the layer knocks it out.
     @Test func contentBlendsWithAShadowThatIsNotKnockedOut() {
         var shadow = DropShadowEffect()
