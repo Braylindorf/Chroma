@@ -350,6 +350,7 @@ enum PSDReader {
             /// Repeated records with another value require Save As. The last one counts.
             var blendingOptions: [String: UInt8] = [:]
             var vectorMaskBlock: ByteReader?
+            var alignShape = false
             // Chroma's vector masks use explicit starting planes. The resource
             // prefix and first terminated name are stable across writer versions.
             // Layer numbers and the mask effects flag are optional.
@@ -414,6 +415,10 @@ enum PSDReader {
                     } else {
                         skippedFeature = true
                     }
+                case "sn2P":
+                    // The alignment is applied to the imported shape. Its original placement is not stored.
+                    skippedFeature = true
+                    alignShape = block.remaining == 4 && (try? block.u32()) == 1
                 case "vmsk", "vsms":
                     vectorMaskBlock = block
                     explicitInitialFill = key == "vmsk" && nativeName && extra.remaining == 0
@@ -503,6 +508,9 @@ enum PSDReader {
                 vectorMask = try? PSDPathResources.vectorMask(&block, size: header.size,
                     explicitInitialFill: explicitInitialFill, onRecovery: { recovered = true },
                     onLoss: { skippedFeature = true })
+                if alignShape, hasFillDescriptor, let vector = vectorMask {
+                    vectorMask = PSDPathResources.alignedShape(vector)
+                }
                 // Keep existing live fills editable, including the writer's own
                 // gradients. Only promote a previously cached shape when supported.
                 var needsFillCache = (hasFillDescriptor && content == nil) || (preferCache && fillEnabled)

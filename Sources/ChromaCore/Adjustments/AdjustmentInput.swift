@@ -4,8 +4,8 @@ extension Document {
     /// A document whose composite is the image going into the adjustment layer `id`: what the compositor holds when it
     /// reaches that layer, without the layer itself or anything above it. A clipped adjustment gets the layer it is
     /// clipped to, on its backdrop if that is what the layer's clips blend with. One in an isolated group gets the group's
-    /// own content. In a Pass Through group with Fill below 100% it also gets the group's own pixels, blended with the part
-    /// of the backdrop that the group lets through. A clipped group starts from the colors of its clipping stack. The
+    /// own content. In a Pass Through group with reduced Fill or visible clips it also gets the group's own pixels,
+    /// blended with the backdrop the group lets through. A clipped group starts from the colors of its clipping stack. The
     /// artboards that hold the adjustment crop its input. Nil when `id` isn't an adjustment layer.
     public func inputOfAdjustment(_ id: LayerID) -> Document? {
         guard let path = indexPath(of: id), layer(id)?.kind == .adjustment else { return nil }
@@ -15,14 +15,14 @@ extension Document {
         for index in path {
             let layer = list[index], base = Self.clippingBase(of: index, in: list), isClipped = base != nil
             ignoresKnockout = ignoresKnockout || isClipped
-            let passesThrough = layer.passesThrough(hasClips: Self.hasClippedLayers(above: index, in: list), ignoringKnockout: ignoresKnockout)
-            levels.append((list, isClipped, base.map { list[$0].separatesClippedLayers } ?? true, passesThrough))
+            let passesThrough = layer.passesThrough(ignoringKnockout: ignoresKnockout)
+            levels.append((list, isClipped, base.map { list[$0].separatesClippedLayers || list[$0].passesThrough() } ?? true, passesThrough))
             ignoresKnockout = ignoresKnockout && passesThrough
             list = layer.children ?? []
         }
         var below = Self.below(path[path.count - 1], in: levels[path.count - 1].list), hasOwnPixels = false, isOpen = true
-        // Outward again, up to a clipping stack that blends as a group or a group that isn't Pass Through. Neither lets in what is below it. From
-        // there on only an artboard changes what the adjustment gets, because it crops it.
+        // Outward again until a group or clipping base stops the backdrop. From there on only an artboard
+        // changes what the adjustment gets, because it crops it.
         for level in path.indices.dropLast().reversed() {
             let (list, isClipped, _, _) = levels[level], index = path[level]
             isOpen = isOpen && levels[level + 1].isOpen
@@ -35,7 +35,7 @@ extension Document {
                 content.artboard?.background = .transparent
             }
             content.children = below
-            content.showsOnlyItself = passesThrough && fill < 1
+            content.showsOnlyItself = passesThrough && (fill < 1 || Self.hasClippedLayers(above: index, in: list))
             hasOwnPixels = hasOwnPixels || content.showsOnlyItself
             content.isMeasuredClipped = passesThrough && hasOwnPixels && isClipped
             group.content = .group(content)
@@ -71,7 +71,7 @@ extension Document {
     private static func below(_ index: Int, in list: [Layer], adding group: Layer? = nil, atFullCoverage: Bool = false) -> [Layer] {
         let group = group.map { [$0] } ?? []
         guard let base = clippingBase(of: index, in: list) else { return list[..<index] + group }
-        if list[base].separatesClippedLayers {
+        if list[base].separatesClippedLayers || list[base].passesThrough() {
             // Its opacity, mask, knockout and place decide which colors its clipped layers get, so it keeps them.
             var bottom = list[base]
             (bottom.isVisible, bottom.isClippingMask, bottom.measuredStack) = (true, false, atFullCoverage ? .atFullCoverage : .withCoverage)

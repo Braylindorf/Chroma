@@ -9,7 +9,7 @@ struct CompositePlane {
     /// Raw tile samples use their storage association. Derived textures are premultiplied.
     var tileFormat: PixelFormat? = nil
     var residency: Metal4Residency.Lease? = nil
-    /// Set on the plane that collects the content of a Pass Through group with Fill below 100%.
+    /// Set when a Pass Through group needs coverage of its own.
     var group: (below: Reference, fill: Float)? = nil
     var knockouts = Knockouts.reach(group: nil, background: nil)
 
@@ -260,11 +260,25 @@ final class CompositePass {
     private func drawOwnPixels(_ node: RenderLayer, over target: CompositePlane, region: IntRect,
                                _ body: (CompositePlane) throws -> Void) throws {
         try withScratch(region) { scratch in
-            var group = scratch
-            group.group = (target.reference, node.layer.fillOpacity)
-            if case .ignored = target.knockouts { group.knockouts = .ignored }
-            try drawContent(node, into: group, region: region)
-            try body(group)
+            try drawGroupPixels(node, into: scratch, over: target, region: region)
+            try body(scratch)
+        }
+    }
+
+    /// Keep the group's own coverage, but let its children's blend modes see the backdrop.
+    private func drawGroupPixels(_ node: RenderLayer, into plane: CompositePlane, over target: CompositePlane, region: IntRect) throws {
+        var group = plane
+        group.group = (target.reference, node.layer.fillOpacity)
+        if case .ignored = target.knockouts { group.knockouts = .ignored }
+        try drawContent(node, into: group, region: region)
+    }
+
+    private func drawClippingBase(_ node: RenderLayer, into plane: CompositePlane, over target: CompositePlane, region: IntRect) throws {
+        let ignoresKnockout = if case .ignored = target.knockouts { true } else { false }
+        if node.layer.passesThrough(ignoringKnockout: ignoresKnockout) {
+            try drawGroupPixels(node, into: plane, over: target, region: region)
+        } else {
+            try drawContent(node, into: plane, region: region)
         }
     }
 
@@ -298,7 +312,7 @@ final class CompositePass {
                                  _ body: (_ colors: CompositePlane, _ content: CompositePlane, _ style: LayerStyleParameters?) throws -> Void) throws {
         let style = styles.parameters[base.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
         try withScratch(region) { content in
-            if style == nil || needsContent { try drawContent(base, into: content, region: region) }
+            if style == nil || needsContent { try drawClippingBase(base, into: content, over: target, region: region) }
             try withScratch(region) { scratch in
                 var colors = scratch
                 colors.knockouts = .ignored
@@ -313,6 +327,9 @@ final class CompositePass {
                 try apply(.replace, from: backdrop, to: colors, region: region)
                 if let style {
                     try compositeStyled(base, style: style, into: target, region: region, stage: .content, output: colors)
+                } else if !base.layer.separatesClippedLayers {
+                    // An adjustment measuring a grouped stack sees the colors before the base's Fill.
+                    try apply(.opaque, from: content, to: colors, region: region)
                 } else {
                     try apply(.content, from: content, to: colors, region: region, layer: base.layer)
                 }
@@ -348,7 +365,7 @@ final class CompositePass {
         guard base.layer.opacity > 0,
               style != nil || base.layer.fillOpacity > 0 || (!ignoresKnockout && base.layer.activeKnockout != .none) else { return }
         try withScratch(region) { coverage in
-            try drawContent(base, into: coverage, region: region)
+            try drawClippingBase(base, into: coverage, over: target, region: region)
             try withScratch(region) { scratch in
                 var colors = scratch
                 colors.knockouts = .ignored

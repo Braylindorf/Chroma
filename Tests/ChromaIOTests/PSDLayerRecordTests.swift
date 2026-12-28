@@ -103,6 +103,28 @@ import Testing
         }
     }
 
+    /// Pixel alignment rounds the origin and size independently, preserving the shape between them.
+    @Test(arguments: [false, true])
+    func alignedShapeKeepsFractionalVertices(large: Bool) throws {
+        let anchors = [CGPoint(x: -1.25, y: 0.625), CGPoint(x: 3.125, y: 8.875), CGPoint(x: 7.5, y: 0.625)]
+        let path = VectorPath(name: "Triangle", subpaths: [Subpath(anchors: anchors.map { PathAnchor($0) }, isClosed: true)])
+        let vector = try #require(VectorMask(path: path))
+        let mask = try #require(try PSDPathResources.writeVectorMask(vector, size: size))
+        let blocks = [("SoCo", PSDAdjustments.solid(.black)), ("vmsk", mask)]
+        for flag: UInt8 in [0, 1, 2] {
+            let input = try open(large: large, blocks: blocks + [("sn2P", Data([0, 0, 0, flag]))])
+            let clip = try #require(input.document.layers.first?.vectorMask?.affinePath)
+            let expected = [CGPoint(x: -1, y: 1), CGPoint(x: 3.5, y: 9), CGPoint(x: 8, y: 1)]
+            let placed = try #require(clip.subpaths.first).anchors.map(\.point)
+            #expect(placed == (flag == 1 ? expected : anchors))
+            #expect(!input.canSaveInPlace)
+        }
+        let ordinary = try open(large: large, bottom: 16, channels: [(0, plane(255))],
+                                blocks: [("sn2P", Data([0, 0, 0, 1])), ("vmsk", mask)])
+        let clip = try #require(ordinary.document.layers.first?.vectorMask?.affinePath)
+        #expect(clip.subpaths.first?.anchors.map(\.point) == anchors)
+    }
+
     @Test func extraMaskBytesKeepTheReadableSettings() throws {
         let mask = Data(count: 16) + Data([255, 16, 1, 64, 17, 18, 19])
         let input = try open(mask: mask, channels: [(-2, Data(count: 2))])

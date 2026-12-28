@@ -162,16 +162,39 @@ enum PSDPathResources {
             }
             return CGPoint(x: coordinate(point.x, extent: size.width), y: coordinate(point.y, extent: size.height))
         }
+        mapPoints(in: &path, snap)
+        return VectorMask(path: path, isEnabled: flags & 4 == 0, isLinked: flags & 2 == 0)
+    }
+
+    /// Aligned shapes round the origin and size of the path independently. The vertices
+    /// and handles keep their relative positions within that frame.
+    static func alignedShape(_ vector: VectorMask) -> VectorMask {
+        let frame = vector.drawing.boundingBoxOfPath
+        guard !frame.isEmpty, frame.width.rounded() > 0, frame.height.rounded() > 0 else { return vector }
+        let origin = CGPoint(x: frame.minX.rounded(), y: frame.minY.rounded())
+        let size = CGSize(width: frame.width.rounded(), height: frame.height.rounded())
+        guard origin != frame.origin || size != frame.size else { return vector }
+        // Divide first so the far edge lands exactly on the pixel boundary. Even one
+        // extra ULP can change a layer-aligned gradient's enclosing rectangle.
+        func align(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: origin.x + (point.x - frame.minX) / frame.width * size.width,
+                    y: origin.y + (point.y - frame.minY) / frame.height * size.height)
+        }
+        var path = vector.path
+        mapPoints(in: &path, align)
+        return vector.replacingOutline(with: path) ?? vector
+    }
+
+    private static func mapPoints(in path: inout VectorPath, _ map: (CGPoint) -> CGPoint) {
         for i in path.subpaths.indices {
             for j in path.subpaths[i].anchors.indices {
                 var anchor = path.subpaths[i].anchors[j]
-                anchor.point = snap(anchor.point)
-                anchor.inHandle = snap(anchor.inHandle)
-                anchor.outHandle = snap(anchor.outHandle)
+                anchor.point = map(anchor.point)
+                anchor.inHandle = map(anchor.inHandle)
+                anchor.outHandle = map(anchor.outHandle)
                 path.subpaths[i].anchors[j] = anchor
             }
         }
-        return VectorMask(path: path, isEnabled: flags & 4 == 0, isLinked: flags & 2 == 0)
     }
 
     static func writeVectorMask(_ mask: VectorMask, size: IntSize, allowingProjectedOutline: Bool = false) throws -> Data? {
