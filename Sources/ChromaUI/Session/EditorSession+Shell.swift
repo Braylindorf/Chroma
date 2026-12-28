@@ -177,10 +177,12 @@ public extension EditorSession {
 
     /// The Delete key on the canvas clears a selection on the paint target or deletes the selected layers.
     func deleteSelectedPixelsIfPossible() -> Bool {
+        // While a selection is being made or dragged, Delete is about pixels, even if none stay selected.
+        let aimsAtPixels = SelectionTools.isWorkingOnSelection(in: self)
         // A released selection decides what Delete targets. With no selection, what Move holds goes
         // with its layer, and a refused delete leaves it alone.
         endPendingToolEdits(sparing: .move)
-        guard document.selection != nil else { return deleteSelectedLayers() }
+        guard aimsAtPixels || document.selection != nil else { return deleteSelectedLayers() }
 
         endPendingToolEdits()
         guard document.selection != nil else {

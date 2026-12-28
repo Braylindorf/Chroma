@@ -69,17 +69,14 @@ extension EditorSession {
         })
     }
 
-    func clearInks(destination: CanvasGestureInput? = nil) {
+    func clearInks() {
         if isConvertingMode { showMessage("A conversion is running."); return }
         endPreviewIfNeeded()
         endPendingToolEdits()
-        if let destination, !destination.isValid(in: document) { return }
-        let id = destination.map { $0.layer } ?? document.activeLayerID
-        let selection = destination.map { $0.selection } ?? document.selection
-        let maskTarget = destination.map { $0.target == .mask } ?? (paintTarget == .mask)
         do {
             var result = document
-            if try result.removeClipboardInks(from: id, selection: selection, maskTarget: maskTarget, canvasOnly: true) {
+            if try result.removeClipboardInks(from: document.activeLayerID, selection: document.selection,
+                                              maskTarget: paintTarget == .mask, canvasOnly: true) {
                 performImmediately("Clear", constrainingEdits: false) { $0 = result }
             }
         } catch {

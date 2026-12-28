@@ -50,6 +50,20 @@ public enum SelectionTools {
         (ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool)?.finishReleased(undoing: undoing, ctx)
     }
 
+    /// Whether the pointer is making a selection or dragging selected pixels, or Object Selection is still looking for its
+    /// object. Finishing any of these can leave nothing selected.
+    package static func isWorkingOnSelection(in ctx: any ToolContext) -> Bool {
+        ToolID.allCases.contains { id in
+            switch ctx.pendingTool(for: id) {
+            case let tool as any QueuedSelectionTool: tool.hasLiveSelection
+            case let tool as QuickSelectionTool: tool.isStroking
+            case is ObjectSelectionTool: true
+            case let tool as MoveTool: tool.isDraggingSelection(ctx)
+            default: false
+            }
+        }
+    }
+
     /// Cancels the newest Magic Wand click, Grow or Similar, even while another tool is active.
     @discardableResult
     public static func cancelMatch(in ctx: any ToolContext) -> Bool {

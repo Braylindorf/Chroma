@@ -808,16 +808,10 @@ public extension EditorSession {
         try performImmediately(name) { d in try d.updateLayer(id) { layer in try layer.withPixels { try body(&$0, snapshot) } } }
     }
 
-    func editActiveMask(_ name: String, destination: CanvasGestureInput? = nil,
-                        _ edit: (inout LayerMask, Document) throws -> Bool) {
+    func editActiveMask(_ name: String, _ edit: (inout LayerMask, Document) throws -> Bool) {
         endPreviewIfNeeded()
         endPendingToolEdits()
-        var snapshot = document
-        if let destination {
-            guard destination.isValid(in: snapshot) else { return }
-            snapshot.activeLayerID = destination.layer
-            snapshot.selection = destination.selection
-        }
+        let snapshot = document
         let layer = snapshot.activeLayer
         if let reason = MaskPixelOps.unavailableReason(in: snapshot, layer: layer, selection: snapshot.selection) {
             showMessage(reason)
@@ -862,8 +856,8 @@ public extension EditorSession {
         clearActivePixelRaster()
     }
 
-    func clearSelectedMask(destination: CanvasGestureInput? = nil) {
-        editActiveMask("Clear", destination: destination) { mask, d in
+    private func clearSelectedMask() {
+        editActiveMask("Clear") { mask, d in
             try MaskPixelOps.clear(&mask, canvas: d.size, selection: d.selection)
         }
     }

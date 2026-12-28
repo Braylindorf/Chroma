@@ -1082,8 +1082,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
                 return true
             }
             let input = session.document.inkFormat.map { CanvasGestureInput(tool: tool.id, format: $0, context: session) }
-            let layers = key == .delete ? session.document.selectedLayerIDs : []
-            return applyCanvasKey(key, mods, tool, input: input, layers: layers)
+            return applyCanvasKey(key, mods, tool, input: input)
         }
 
         guard let chars = e.charactersIgnoringModifiers?.lowercased(), let ch = chars.first else { return false }
@@ -1109,8 +1108,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         return false
     }
 
-    private func applyCanvasKey(_ key: ToolKey, _ modifiers: ToolModifiers, _ tool: any Tool,
-                                input: CanvasGestureInput?, layers: Set<LayerID>) -> Bool {
+    private func applyCanvasKey(_ key: ToolKey, _ modifiers: ToolModifiers, _ tool: any Tool, input: CanvasGestureInput?) -> Bool {
         if let input {
             guard input.isValid(in: session.document) else { return false }
         }
@@ -1122,29 +1120,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         switch key {
         case .escape where tool.hasPendingState: tool.cancelPending(session); return true
         case .return where tool.hasPendingState: session.endPendingToolEdits(); return true
-        case .delete:
-            // A marquee or lasso can commit its shape at command entry, before mouse-up.
-            // Decide between clearing pixels and deleting layers only after the selection settles.
-            if tool.hasPendingState, tool.id.group == .marquee || tool.id.group == .lasso {
-                // A held press can overlap an earlier subtraction that clears the selection.
-                // Only a released-only queue may fall through to layer removal.
-                if (tool as? any QueuedSelectionTool)?.hasLiveSelection != false {
-                    session.endPendingToolEdits()
-                    guard session.document.selection != nil else { return true }
-                }
-                return session.deleteSelectedPixelsIfPossible()
-            }
-            guard let input else { return session.deleteSelectedPixelsIfPossible() }
-            if input.selection != nil {
-                session.afterPendingToolEdits {
-                    if input.target == .mask {
-                        self.session.clearSelectedMask(destination: input)
-                    } else {
-                        self.session.clearInks(destination: input)
-                    }
-                }
-            } else { session.deleteLayers(layers.isEmpty ? Set([input.layer].compactMap { $0 }) : layers) }
-            return true
+        case .delete: return session.deleteSelectedPixelsIfPossible()
         default: return false
         }
     }

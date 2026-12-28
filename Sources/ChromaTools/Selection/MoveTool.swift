@@ -40,6 +40,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     func didPresentTransform(_ preview: TransformPreview) -> Bool { transform?.didPresent(preview) ?? false }
 
     var hasPendingState: Bool { transform != nil || submitted != nil || move != nil || boxResize != nil }
+    /// Whether a drag is under way that began with a selection. Its pixels can leave the canvas and take the selection along.
+    func isDraggingSelection(_ ctx: any ToolContext) -> Bool { move?.base.selection != nil && !hasStaleState(ctx) }
     /// Whether an applied transform is still being made.
     var isApplyingTransform: Bool { submitted != nil }
     var snapFeedback: SnapFeedback? { transform?.snapFeedback ?? move?.feedback ?? boxResize?.feedback }

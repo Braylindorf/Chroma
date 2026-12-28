@@ -428,7 +428,8 @@ Rules that follow:
   remembered masks with incompatible dimensions. Modify Selection settles pending edits before
   computing the new mask. In CMYK, Delete, Fill and adjustments finish pending selections before
   choosing the affected pixels. A marquee or freehand lasso can commit its shape before mouse-up.
-  If the unfinished gesture leaves no selection, Delete leaves the layer in place.
+  Pressed while a selection is being made or selected pixels are being dragged (`SelectionTools.isWorkingOnSelection`),
+  Delete is about pixels in every color mode and leaves the layer in place even if finishing leaves no selection.
   Delete finishes a selection that another tool is still making before it chooses between pixels and layers. With no
   selection, a transform or move that Move holds is dropped with its layer, as in the Layers panel.
   Both Layers panel actions pass `.revealSelectionOrAll` to `addMask`, which reveals

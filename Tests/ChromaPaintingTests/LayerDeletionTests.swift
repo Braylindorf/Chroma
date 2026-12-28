@@ -306,6 +306,136 @@ import Testing
         #expect(!s.history.canUndo)
     }
 
+    enum Storage: CaseIterable { case rgb8, rgb16, rgb32, cmyk8, cmyk16 }
+
+    /// A filled layer over an empty one, with a masked option and `selection` on the canvas.
+    private func filled(_ storage: Storage, masked: Bool = false, selection: Selection?) throws -> EditorSession {
+        var d: Document
+        var layer: Layer
+        switch storage {
+        case .rgb8, .rgb16, .rgb32:
+            let format: PixelFormat = storage == .rgb8 ? .rgba8 : storage == .rgb16 ? .rgba16u : .rgba32f
+            layer = .pixels("Paint", buffer: PixelBuffer(width: size.width, height: size.height, fill: .black), at: .zero, format: format)
+            d = Document(size: size, pixelFormat: format, layers: [.pixels("Under", format: format)])
+        case .cmyk8, .cmyk16:
+            let format: CMYKFormat = storage == .cmyk8 ? .cmyk8 : .cmyk16
+            var plates = CMYKRaster(format: format)
+            plates.fill(IntRect(size: size), with: .black(format))
+            layer = Layer(name: "Paint", content: .inks(plates))
+            d = Document(size: size, inkFormat: format, profile: try .generic())
+        }
+        if masked { layer.mask = LayerMask(size: size, fill: 255) }
+        d.layers.append(layer)
+        d.setActiveLayer(layer.id)
+        d.selection = selection
+        let s = session(d)
+        if masked { s.paintTarget = .mask }
+        s.options.selection.autoSelectLayer = false
+        s.options.selection.showTransformControls = false
+        s.setActiveTool(.move)
+        return s
+    }
+
+    private func alpha(_ s: EditorSession, _ x: Int, _ y: Int) -> Float? {
+        let point = IntPoint(x: x, y: y)
+        guard let layer = s.document.activeLayer else { return nil }
+        if let inks = layer.inkRaster { return Float(inks.sample(at: point).alpha) / Float(inks.format.maximum) }
+        return layer.raster?.pixel(atDocument: point).w
+    }
+
+    private func dragMove(_ s: EditorSession, by delta: IntPoint) throws -> ToolEvent {
+        let end = ToolEvent(location: CGPoint(x: 12 + delta.x, y: 12 + delta.y), modifiers: .control)
+        s.activeTool.mouseDown(ToolEvent(location: CGPoint(x: 12, y: 12), modifiers: .control), s)
+        s.activeTool.mouseDragged(end, s)
+        try #require(s.activeTool.hasPendingState)
+        return end
+    }
+
+    /// The drag began with selected pixels, so Delete is about them even after they have left the canvas.
+    @Test(arguments: Storage.allCases, [PaintTarget.pixels, .mask])
+    func canvasDeleteKeepsTheLayerWhoseSelectedPixelsAreDraggedOffCanvas(_ storage: Storage, _ target: PaintTarget) throws {
+        let s = try filled(storage, masked: target == .mask, selection: Selection(rect: IntRect(x: 8, y: 8, width: 8, height: 8), canvas: size))
+        let before = DocPrint(s.document)
+        let end = try dragMove(s, by: IntPoint(x: 90, y: 0))
+        let handled = try pressCanvasDelete(s)
+        #expect(handled && !s.activeTool.hasPendingState)
+        s.activeTool.mouseUp(end, s)
+        #expect(s.document.layers.count == 2 && s.document.selection == nil)
+        #expect(alpha(s, 12, 12) == 0 && alpha(s, 40, 40) == 1, "only the dragged pixels are gone")
+        #expect(s.history.entries.count == 2)
+        #expect(s.statusMessage == "No selection is left on the canvas, so nothing was deleted.")
+        s.undo()
+        #expect(DocPrint(s.document) == before && !s.history.canUndo)
+    }
+
+    /// Delete during the drag clears what it would clear after the release, whatever the depth, mode, target and edge.
+    @Test(arguments: Storage.allCases, [(PaintTarget.pixels, 0.0), (.pixels, 3), (.mask, 0), (.mask, 3)])
+    func canvasDeleteDuringAMoveClearsTheMovedPixels(_ storage: Storage, _ setup: (target: PaintTarget, feather: Double)) throws {
+        func run(released: Bool) throws -> EditorSession {
+            let selection = SelectionOps.rectangle(CGRect(x: 8, y: 8, width: 8, height: 8), canvas: size, feather: setup.feather)
+            let s = try filled(storage, masked: setup.target == .mask, selection: selection)
+            let end = try dragMove(s, by: IntPoint(x: 30, y: 20))
+            if released { s.activeTool.mouseUp(end, s) }
+            let handled = try pressCanvasDelete(s)
+            #expect(handled)
+            if !released { s.activeTool.mouseUp(end, s) }
+            return s
+        }
+        let after = try run(released: true), during = try run(released: false)
+        #expect(during.history.entries.map(\.name) == after.history.entries.map(\.name))
+        #expect(during.history.entries.last?.name == "Clear")
+        for (x, y) in [(12, 12), (42, 32), (9, 9), (39, 29), (6, 12), (36, 32), (60, 60)] {
+            #expect(alpha(during, x, y) == alpha(after, x, y), "\(x), \(y)")
+            let point = IntPoint(x: x, y: y)
+            #expect(during.document.activeLayer?.mask?.coverage(atDocument: point) == after.document.activeLayer?.mask?.coverage(atDocument: point),
+                    "mask at \(x), \(y)")
+        }
+        if setup.feather == 0 {
+            #expect(alpha(during, 12, 12) == 0)
+            if setup.target == .mask { #expect(during.document.activeLayer?.mask?.coverage(atDocument: IntPoint(x: 42, y: 32)) == 0) }
+            else { #expect(alpha(during, 42, 32) == 0) }
+        }
+    }
+
+    enum UnfinishedSelection: CaseIterable { case objectDrag, objectAnalysis, selectSubject, quickSubtraction }
+
+    /// A selection that is still being made is what Delete is for, although stopping it leaves none.
+    @Test(arguments: UnfinishedSelection.allCases, [ColorMode.rgb, .cmyk])
+    func canvasDeleteWhileASelectionIsBeingMadeKeepsTheLayer(_ unfinished: UnfinishedSelection, _ mode: ColorMode) throws {
+        // Quick Selection doesn't work on native plates.
+        if unfinished == .quickSubtraction, mode == .cmyk { return }
+        let selection = unfinished == .quickSubtraction ? Selection(rect: IntRect(x: 8, y: 8, width: 8, height: 8), canvas: size) : nil
+        let s = try filled(mode == .cmyk ? .cmyk8 : .rgb8, selection: selection)
+        let layers = s.document.layers.map(\.id), start = CGPoint(x: 12, y: 12), end = CGPoint(x: 50, y: 50)
+        let tool: any Tool
+        switch unfinished {
+        case .selectSubject:
+            tool = s.tool(for: .objectSelection)
+            s.selectSubject()
+        case .quickSubtraction:
+            s.setActiveTool(.quickSelection)
+            tool = s.activeTool
+            s.options.selection.quickSelectionDiameter = 40
+            tool.mouseDown(ToolEvent(location: start, modifiers: .option), s)
+            try #require(s.document.selection == nil, "the stroke has taken the selection away")
+        case .objectDrag, .objectAnalysis:
+            s.setActiveTool(.objectSelection)
+            tool = s.activeTool
+            tool.mouseDown(ToolEvent(location: start), s)
+            tool.mouseDragged(ToolEvent(location: end), s)
+            if unfinished == .objectAnalysis { tool.mouseUp(ToolEvent(location: end), s) }
+        }
+        try #require(tool.hasPendingState)
+        let handled = try pressCanvasDelete(s)
+        #expect(handled && !tool.hasPendingState)
+        #expect(s.document.layers.map(\.id) == layers && alpha(s, 12, 12) == 1)
+        #expect(!s.history.entries.contains { $0.name == "Delete Layer" || $0.name == "Clear" })
+        #expect(s.statusMessage == "No selection is left on the canvas, so nothing was deleted.")
+        // With nothing under way, the next one means the layer.
+        try pressCanvasDelete(s)
+        #expect(s.document.layers.count == 1)
+    }
+
     /// A guard for the order in which Delete finishes pending tools, which was already right: a released marquee becomes
     /// the selection before Delete looks for one, also with a Move press under way. The canvas doesn't let the two
     /// overlap, so this drives the tools directly.
