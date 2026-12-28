@@ -280,7 +280,7 @@ final class LayerStyleCache {
         if let board = layer.artboard, board.background.color.a > 0 { return board.rect.intersection(documentBounds) }
         var bounds: IntRect?
         var base: IntRect?
-        for child in node.children {
+        for (index, child) in node.children.enumerated() {
             var childBounds: IntRect?
             // Match CompositePass. Fill affects only the content of a styled child.
             // A skipped base must still reset the clipping chain below.
@@ -301,7 +301,8 @@ final class LayerStyleCache {
                     }
                 }
             }
-            if child.clipsToBase {
+            // The first child has no base, even with a clipping flag.
+            if child.clipsToBase && index > 0 {
                 childBounds = childBounds.flatMap { rect in base.map { $0.intersection(rect) } }
             } else {
                 base = childBounds

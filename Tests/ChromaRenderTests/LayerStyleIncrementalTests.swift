@@ -310,3 +310,28 @@ func layerStyleGroupGradientIgnoresChildrenWithNoVisibleFill(withClip: Bool) thr
         #expect(styled.pixel(12, 8) != hidden.pixel(12, 8))
     }
 }
+
+/// The first layer of a group has nothing to clip to, so its flag changes nothing. A layer clipped to it still counts only
+/// where it covers the first one.
+@Test(arguments: [false, true])
+func layerStyleGroupGradientIgnoresAClippingFlagOnTheFirstChild(withClip: Bool) throws {
+    let square = PixelBuffer(width: 12, height: 12, fill: .white)
+    let left = Layer.pixels("Left", buffer: square, at: IntPoint(x: 4, y: 4))
+    var clip = Layer.pixels("Clip", buffer: PixelBuffer(width: 40, height: 12, fill: .white), at: IntPoint(x: 10, y: 4))
+    clip.isClippingMask = true
+    let right = Layer.pixels("Right", buffer: square, at: IntPoint(x: 34, y: 4))
+    var group = Layer.group("Gradient", children: withClip ? [left, clip, right] : [left, right])
+    group.style = LayerStyle()
+    group.style?.gradientOverlay = GradientOverlayEffect()
+    group.style?.gradientOverlay?.angle = 0
+    var doc = Document(size: IntSize(width: 64, height: 20), layers: [group])
+    let compositor = Compositor()
+    let plain = try compositor.sample(doc, in: doc.bounds)
+    #expect(plain.pixel(4, 8).x < 0.05 && plain.pixel(45, 8).x > 0.95)
+    doc.updateLayer(left.id) { $0.isClippingMask = true }
+    #expect(try compositor.sample(doc, in: doc.bounds) == plain)
+    // Without the first layer, its clips go with it. A flag on the next layer in line then doesn't matter either.
+    doc.updateLayer(left.id) { $0.isVisible = false }
+    let hidden = try compositor.sample(doc, in: doc.bounds)
+    #expect(hidden.pixel(12, 8).w == 0 && hidden.pixel(34, 8).x < 0.05)
+}
