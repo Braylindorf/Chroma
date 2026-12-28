@@ -833,10 +833,12 @@ public final class EditorSession: Identifiable, ToolContext {
             }
         }
         let previous = documentRevision
+        let previousStructure = structureRevision
         update(&document)
         update(&committedDocument)
         PaintTools.groupDisclosureDidChange(from: previous, in: self)
         structureDidChange(pixels: false)
+        SelectionTools.groupDisclosureDidChange(from: previousStructure, in: self, update: update)
     }
 
     fileprivate func modifyImmediatelyWithoutHistory(_ body: (inout Document) -> Void) {

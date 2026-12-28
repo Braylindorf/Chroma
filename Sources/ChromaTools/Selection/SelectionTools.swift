@@ -88,6 +88,11 @@ public enum SelectionTools {
         return nil
     }
 
+    /// Disclosure changes the layer list without changing what an open transform acts on.
+    package static func groupDisclosureDidChange(from previous: Int, in ctx: any ToolContext, update: (inout Document) -> Void) {
+        transformHost(ctx)?.groupDisclosureDidChange(from: previous, to: ctx.structureRevision, update: update)
+    }
+
     /// Whether a transform of layers has been applied with Return and its pixels are still being made.
     package static func isApplyingTransform(in ctx: any ToolContext) -> Bool {
         (ctx.pendingTool(for: .move) as? MoveTool)?.isApplyingTransform ?? false

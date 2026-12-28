@@ -668,6 +668,63 @@ import Testing
         #expect(!SelectionTools.didPresentTransform(sample, in: session))
     }
 
+    @Test(arguments: [Mode.move, .scale, .rotate], [false, true])
+    func groupDisclosureKeepsTheOpenTransform(mode: Mode, cancel: Bool) throws {
+        let photo = pixels()
+        let expand = mode == .scale
+        let group = Layer(name: "Group", content: .group(GroupContent(children: [photo], isExpanded: !expand)))
+        let editor = multiSession([group], selected: [photo.id], active: photo.id)
+        let reference = multiSession([group], selected: [photo.id], active: photo.id)
+        let (from, to, modifiers) = mode.drag
+        for session in [editor, reference] {
+            session.beginLayerTransform()
+            drag(session.activeTool, session, from: from, to: to, modifiers: modifiers)
+        }
+        let preview = try #require(editor.transformPreview)
+        #expect(!preview.isIdentity)
+        #expect(SelectionTools.didPresentTransform(preview, in: editor))
+        let handles = BoxHandles.points(preview.quad) + [TransformPreview.rotationHandle(for: preview.quad, zoom: 1)]
+        editor.setGroupExpanded(group.id, expand)
+        #expect(editor.activeTool.overlay(editor).contains {
+            if case .handles(let points) = $0 { points == handles } else { false }
+        })
+        #expect(editor.transformPreview?.quad == preview.quad)
+        #expect(editor.isFreeTransforming && editor.history.entries.count == 1)
+
+        for session in [editor, reference] {
+            if cancel {
+                #expect(session.activeTool.keyDown(.escape, modifiers: [], session))
+                #expect(session.history.entries.count == 1)
+            } else {
+                applyWithReturn(session)
+            }
+            #expect(!session.isFreeTransforming && session.transformPreview == nil)
+        }
+        guard case .group(let content)? = editor.document.layer(group.id)?.content else {
+            Issue.record("Missing group")
+            return
+        }
+        #expect(content.isExpanded == expand)
+        let actual = try read(frame(editor, using: CanvasPreparation(compositor: Compositor())))
+        let expected = try read(frame(reference, using: CanvasPreparation(compositor: Compositor())))
+        compare(actual, expected, tolerance: 0)
+    }
+
+    @Test func groupDisclosureCannotReviveAStaleTransform() {
+        let photo = pixels(), group = Layer.group("Group")
+        let editor = multiSession([group, photo], selected: [photo.id], active: photo.id)
+        editor.beginLayerTransform()
+        let (from, to, modifiers) = Mode.move.drag
+        drag(editor.activeTool, editor, from: from, to: to, modifiers: modifiers)
+        editor.document.updateLayer(photo.id) { $0.opacity = 0.5 }
+        editor.commit("Elsewhere")
+        editor.setGroupExpanded(group.id, false)
+        editor.activeTool.commitPending(editor)
+        #expect(editor.history.current.name == "Elsewhere")
+        #expect(editor.document.layer(photo.id)?.opacity == 0.5)
+        #expect(editor.transformPreview == nil)
+    }
+
     enum MaskMotion: CaseIterable {
         case move, turn, scale, skew, perspective, warp
     }

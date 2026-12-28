@@ -28,8 +28,10 @@ state belongs to one document. The cache is dropped when the document enters or 
 modes use different tool classes.
 
 Expanding or collapsing a group settles released paint, retouch and fill work before the structure revision
-changes. Remove marks waiting for Return stay staged across that change. A held selection gesture
-still protects a layer from Delete while an earlier release is queued.
+changes. Disclosure carries an open layer or path transform and its previews to the new revision only if
+the box was current. A layer transform also copies the disclosure change to the snapshot it will commit.
+Remove marks waiting for Return stay staged across that change. A held selection gesture still protects
+a layer from Delete while an earlier release is queued.
 Path and slice edits settle Grow and Similar first so each command has its own undo step. Empty Curves
 channels use the same identity points for keyboard editing and rendering until the first edit.
 Moving an imported point respects closer neighbors than the usual minimum spacing allows.

@@ -15,8 +15,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     private var move: MoveGesture?
     /// Dragging a paragraph text box's handle with transform controls shown: the box resizes and the text reflows.
     private var boxResize: TextBoxResize?
-    /// `ctx.structureRevision` when the pending state began. Commits, history steps and layer changes made
-    /// outside this tool's own previews change it; then the pending state's document snapshot is stale.
+    /// The structure revision the pending state belongs to. Group disclosure updates an open box's
+    /// snapshot. Other changes outside this tool's own previews leave the snapshot stale.
     private var pendingRevision = 0
     /// Move changes offsets without changing surface storage. Keep the handles tight without
     /// rescanning the selected rasters when their offsets change on a drag.
@@ -381,6 +381,12 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         guard hasStaleState(ctx) else { return }
         clearPending(ctx)
         ctx.invalidateOverlay()
+    }
+
+    func groupDisclosureDidChange(from previous: Int, to revision: Int, update: (inout Document) -> Void) {
+        guard let transform, pendingRevision == previous else { return }
+        update(&transform.base)
+        pendingRevision = revision
     }
 
     func hasStaleState(_ ctx: any ToolContext) -> Bool {

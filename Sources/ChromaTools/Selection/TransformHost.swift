@@ -6,6 +6,8 @@ protocol TransformHost: Tool {
     var openBox: TransformBox? { get }
     /// The open box as the options bar shows it.
     var readout: TransformReadout { get }
+    /// Carry only a current box and its previews across a change to a group's disclosure.
+    func groupDisclosureDidChange(from previous: Int, to revision: Int, update: (inout Document) -> Void)
     /// Ends a box whose document has changed under it.
     func discardIfStale(_ ctx: any ToolContext)
     /// Why the open box can't take a quarter or half turn (nil: it can).
