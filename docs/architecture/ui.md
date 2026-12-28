@@ -190,7 +190,8 @@ commit writes.
   not in `onDisappear`: SwiftUI may not call that for a closed sheet, and calls it only after the closing animation.
   A dialog that edits the document itself (Layer Style, Global Light) gives the session `revertDialogEdits` for this.
 - `openLayerStyle` finishes pending tool edits once nothing refuses the dialog. `LayerStyleEditor` copies the layer's
-  style when it is made and writes the copy back whole, so an edit that lands later would be undone in part.
+  style when it is made and writes the copy back whole, so an edit that lands later would be undone in part. It writes
+  only what was changed in the dialog, so OK leaves the layer's other values as they are by then, and Cancel does too.
   A conversion that is already running can still finish while the dialog is open. The editor's reasons follow the document
   for that. It writes no value the document refuses, and OK records no step for one, so an adjustment layer keeps a style
   that came with a file.

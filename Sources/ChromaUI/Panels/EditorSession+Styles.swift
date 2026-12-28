@@ -337,15 +337,15 @@ extension EditorSession {
     }
 
     /// Live change from the dialog's Blending Options (no history step; the dialog's OK records one). Nil leaves a value alone.
-    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode, opacity: Float, fillOpacity: Float,
+    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode?, opacity: Float?, fillOpacity: Float?,
                               blendsClippedLayersAsGroup: Bool?, blendsInteriorEffectsAsGroup: Bool?,
                               layerMaskHidesEffects: Bool?, vectorMaskHidesEffects: Bool?) {
         endPendingToolEdits()
         let allowsEffects = allows(.layerEffects)
         document.updateLayer(id) { l in
-            l.blendMode = blendMode
-            l.opacity = min(max(opacity, 0), 1)
-            l.fillOpacity = min(max(fillOpacity, 0), 1)
+            if let blendMode { l.blendMode = blendMode }
+            if let opacity { l.opacity = min(max(opacity, 0), 1) }
+            if let fillOpacity { l.fillOpacity = min(max(fillOpacity, 0), 1) }
             if allowsEffects, l.kind != .adjustment {
                 if let blendsClippedLayersAsGroup { l.blendsClippedLayersAsGroup = blendsClippedLayersAsGroup }
                 if let blendsInteriorEffectsAsGroup { l.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup }

@@ -33,7 +33,7 @@ final class LayerStyleEditor {
     }
 
     /// What the dialog edits, as the document holds it.
-    private struct LiveValues {
+    private struct LiveValues: Equatable {
         var style: LayerStyle?
         var blendMode: ChromaCore.BlendMode
         var opacity: Float
@@ -55,7 +55,40 @@ final class LayerStyleEditor {
             vectorMaskHidesEffects = layer?.vectorMaskHidesEffects ?? false
             self.light = light
         }
+
+        func write(to layer: inout Layer) {
+            layer.style = style
+            layer.blendMode = blendMode
+            layer.opacity = opacity
+            layer.fillOpacity = fillOpacity
+            layer.blendsClippedLayersAsGroup = blendsClippedLayersAsGroup
+            layer.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup
+            layer.layerMaskHidesEffects = layerMaskHidesEffects
+            layer.vectorMaskHidesEffects = vectorMaskHidesEffects
+        }
     }
+
+    /// One of the values, and why the document can refuse it.
+    private struct Field {
+        let differs: (LiveValues, LiveValues) -> Bool
+        let copy: (_ from: LiveValues, _ to: inout LiveValues) -> Void
+        let refusal: ((Reasons) -> String?)?
+
+        init(_ value: WritableKeyPath<LiveValues, some Equatable>, refusal: ((Reasons) -> String?)? = nil) {
+            differs = { $0[keyPath: value] != $1[keyPath: value] }
+            copy = { $1[keyPath: value] = $0[keyPath: value] }
+            self.refusal = refusal
+        }
+    }
+    private static let fields = [
+        Field(\.style, refusal: \.effects),
+        Field(\.blendMode), Field(\.opacity), Field(\.fillOpacity),
+        Field(\.blendsClippedLayersAsGroup, refusal: \.clippedLayers),
+        Field(\.blendsInteriorEffectsAsGroup, refusal: \.effects),
+        Field(\.layerMaskHidesEffects, refusal: \.layerMask),
+        Field(\.vectorMaskHidesEffects, refusal: \.vectorMask),
+        Field(\.light),
+    ]
 
     let layerID: LayerID
     let layerName: String
@@ -66,8 +99,12 @@ final class LayerStyleEditor {
     /// OK, Cancel or the dialog's removal ended the edit. A control can still report a value after that (a number
     /// field does as it loses focus), and it must not reach the document.
     @ObservationIgnored private var ended = false
-    /// What the last push left in the document, so cancelling can tell this dialog's edits from newer ones.
-    @ObservationIgnored private var pushed: LiveValues?
+    /// The fields this dialog has written, by their place in `fields`. It leaves every other value to the document.
+    @ObservationIgnored private var written: Set<Int> = []
+    /// What the last push left in the written fields, which tells this dialog's edits from newer ones.
+    @ObservationIgnored private var pushed: LiveValues
+    /// What the written fields held before.
+    @ObservationIgnored private var replaced: LiveValues
 
     /// Where the layer was the last time, so a slider doesn't search a large document at every step.
     @ObservationIgnored private var lastPath: [Int] = []
@@ -83,12 +120,9 @@ final class LayerStyleEditor {
     /// Off shows the layer as it was when the dialog opened (the edits are kept).
     var preview = true { didSet { if preview != oldValue { push() } } }
 
-    private let originalStyle: LayerStyle?
-    private let originalLight: GlobalLight
+    /// What the dialog opened with. Its percentages can round the opacities.
+    private let original: LiveValues
     private let originalBlending: Blending
-    /// The dialog's percentages can round these, so they go back as they were.
-    private let originalOpacity: Float
-    private let originalFillOpacity: Float
     private var pendingRoute: LayerStyleRouting.Route?
     /// The last preset's pixels as the document keeps them. An effect that is absent asks for its defaults on every read.
     @ObservationIgnored private var presetPixels: PatternFillPixels?
@@ -102,16 +136,15 @@ final class LayerStyleEditor {
         self.defaults = defaults
         layerName = layer?.name ?? ""
         layerKind = layer?.kind
-        originalStyle = layer?.style
-        originalLight = doc.globalLight
+        original = LiveValues(layer, light: doc.globalLight)
+        pushed = original
+        replaced = original
         originalBlending = Blending(mode: layer?.blendMode ?? .normal, opacity: Double((layer?.opacity ?? 1) * 100),
                                     fill: Double((layer?.fillOpacity ?? 1) * 100),
                                     blendsClippedLayersAsGroup: layer?.blendsClippedLayersAsGroup ?? true,
                                     blendsInteriorEffectsAsGroup: layer?.blendsInteriorEffectsAsGroup ?? false,
                                     layerMaskHidesEffects: layer?.layerMaskHidesEffects ?? false,
                                     vectorMaskHidesEffects: layer?.vectorMaskHidesEffects ?? false)
-        originalOpacity = layer?.opacity ?? 1
-        originalFillOpacity = layer?.fillOpacity ?? 1
         style = layer?.style ?? LayerStyle()
         light = doc.globalLight
         blending = originalBlending
@@ -184,40 +217,81 @@ final class LayerStyleEditor {
 
     // MARK: Live push
 
+    /// What the dialog shows, as the document would hold it.
+    private var chosen: LiveValues {
+        var values = original
+        if style != original.style ?? LayerStyle() { values.style = style.isEmpty ? nil : style }
+        values.blendMode = blending.mode
+        if blending.opacity != originalBlending.opacity { values.opacity = Float(blending.opacity / 100) }
+        if blending.fill != originalBlending.fill { values.fillOpacity = Float(blending.fill / 100) }
+        values.blendsClippedLayersAsGroup = blending.blendsClippedLayersAsGroup
+        values.blendsInteriorEffectsAsGroup = blending.blendsInteriorEffectsAsGroup
+        values.layerMaskHidesEffects = blending.layerMaskHidesEffects
+        values.vectorMaskHidesEffects = blending.vectorMaskHidesEffects
+        values.light = light
+        return values
+    }
+
+    /// Whether the document still holds what this dialog wrote to a field.
+    private func holds(_ i: Int, _ document: LiveValues) -> Bool {
+        written.contains(i) && !Self.fields[i].differs(document, pushed)
+    }
+
+    /// Writes the values changed here. The others belong to the document, where a command or a conversion can have changed
+    /// them since the dialog opened.
     private func push() {
         guard !ended, let session, layerExists else { return }
         session.revertDialogEdits = { [weak self] in self?.cancel() }
-        let s = preview ? style : (originalStyle ?? LayerStyle())
-        let l = preview ? light : originalLight
-        let b = preview ? blending : originalBlending
+        session.endPendingToolEdits()
+        let document = LiveValues(layer(in: session.document), light: session.document.globalLight)
+        let wanted = preview ? chosen : original, reasons = reasons
         // What is refused here is what `hasChanges` leaves out, so nothing changes without a history step.
-        let reasons = reasons
-        if reasons.effects == nil { session.setLayerStyle(layerID, s, commit: nil) }
-        session.setGlobalLight(l, commit: nil)
-        session.setLayerBlendingLive(layerID, blendMode: b.mode,
-            opacity: b.opacity == originalBlending.opacity ? originalOpacity : Float(b.opacity / 100),
-            fillOpacity: b.fill == originalBlending.fill ? originalFillOpacity : Float(b.fill / 100),
-            blendsClippedLayersAsGroup: reasons.clippedLayers == nil ? b.blendsClippedLayersAsGroup : nil,
-            blendsInteriorEffectsAsGroup: reasons.effects == nil ? b.blendsInteriorEffectsAsGroup : nil,
-            layerMaskHidesEffects: reasons.layerMask == nil ? b.layerMaskHidesEffects : nil,
-            vectorMaskHidesEffects: reasons.vectorMask == nil ? b.vectorMaskHidesEffects : nil)
-        pushed = LiveValues(layer(in: session.document), light: session.document.globalLight)
+        let accepted = Self.fields.indices.filter { Self.fields[$0].refusal?(reasons) == nil }
+        var next = document
+        for i in accepted {
+            let field = Self.fields[i]
+            if field.differs(wanted, original) {
+                if !holds(i, document) { field.copy(document, &replaced) }
+                field.copy(wanted, &next)
+                written.insert(i)
+            } else if holds(i, document) {
+                field.copy(replaced, &next)
+            } else {
+                // Something else has set it since.
+                written.remove(i)
+            }
+        }
+        write(next, over: document, in: session)
+        let now = LiveValues(layer(in: session.document), light: session.document.globalLight)
+        for i in accepted where written.contains(i) { Self.fields[i].copy(now, &pushed) }
     }
 
-    private var normalizedStyle: LayerStyle? { style.isEmpty ? nil : style }
+    private func write(_ next: LiveValues, over document: LiveValues, in session: EditorSession) {
+        func changed<Value: Equatable>(_ value: KeyPath<LiveValues, Value>) -> Value? {
+            next[keyPath: value] == document[keyPath: value] ? nil : next[keyPath: value]
+        }
+        if next.style != document.style { session.setLayerStyle(layerID, next.style, commit: nil) }
+        if let light = changed(\.light) { session.setGlobalLight(light, commit: nil) }
+        var blending = next
+        (blending.style, blending.light) = (document.style, document.light)
+        guard blending != document else { return }
+        session.setLayerBlendingLive(layerID, blendMode: changed(\.blendMode), opacity: changed(\.opacity), fillOpacity: changed(\.fillOpacity),
+                                     blendsClippedLayersAsGroup: changed(\.blendsClippedLayersAsGroup),
+                                     blendsInteriorEffectsAsGroup: changed(\.blendsInteriorEffectsAsGroup),
+                                     layerMaskHidesEffects: changed(\.layerMaskHidesEffects),
+                                     vectorMaskHidesEffects: changed(\.vectorMaskHidesEffects))
+    }
 
-    /// Leaves out the values that the document refuses, so OK records no step for them.
+    /// Whether this dialog's edits differ from the last commit. Leaves out the values that the document refuses, so OK records
+    /// no step for them.
     var hasChanges: Bool {
-        if light != originalLight { return true }
-        let reasons = reasons
-        guard !reasons.layerIsGone else { return false }
-        if reasons.effects == nil, normalizedStyle != originalStyle { return true }
-        var applied = blending
-        if reasons.clippedLayers != nil { applied.blendsClippedLayersAsGroup = originalBlending.blendsClippedLayersAsGroup }
-        if reasons.effects != nil { applied.blendsInteriorEffectsAsGroup = originalBlending.blendsInteriorEffectsAsGroup }
-        if reasons.layerMask != nil { applied.layerMaskHidesEffects = originalBlending.layerMaskHidesEffects }
-        if reasons.vectorMask != nil { applied.vectorMaskHidesEffects = originalBlending.vectorMaskHidesEffects }
-        return applied != originalBlending
+        guard let session, !written.isEmpty else { return false }
+        let reasons = reasons, document = LiveValues(layer(in: session.document), light: session.document.globalLight)
+        let saved = LiveValues(session.committedDocument.layer(layerID), light: session.committedDocument.globalLight)
+        return written.contains { i in
+            let field = Self.fields[i]
+            return field.refusal?(reasons) == nil && holds(i, document) && field.differs(document, saved)
+        }
     }
 
     /// OK: makes sure the document shows the edits and records one history step (none when nothing changed).
@@ -229,8 +303,8 @@ final class LayerStyleEditor {
         if hasChanges { session.commit("Layer Style") }
     }
 
-    /// Cancel, and the dialog going away without a button: the layer's style and blending and the global light go
-    /// back to their committed values without a history step. Does nothing after OK or an earlier cancel.
+    /// Cancel, and the dialog going away without a button: the values changed here go back to their committed ones without
+    /// a history step. Does nothing after OK or an earlier cancel.
     ///
     /// A sheet's content disappears only when its closing animation ends, so something else may have changed these
     /// values by now. Only the ones still as this dialog left them go back, and they go back to the last commit rather
@@ -238,27 +312,12 @@ final class LayerStyleEditor {
     func cancel() {
         guard !ended else { return }
         ended = true
-        guard let session, let pushed else { return }
+        guard let session, !written.isEmpty else { return }
         let saved = LiveValues(session.committedDocument.layer(layerID), light: session.committedDocument.globalLight)
-        session.document.updateLayer(layerID) { layer in
-            if layer.style == pushed.style { layer.style = saved.style }
-            if layer.blendMode == pushed.blendMode { layer.blendMode = saved.blendMode }
-            if layer.opacity == pushed.opacity { layer.opacity = saved.opacity }
-            if layer.fillOpacity == pushed.fillOpacity { layer.fillOpacity = saved.fillOpacity }
-            if layer.blendsClippedLayersAsGroup == pushed.blendsClippedLayersAsGroup {
-                layer.blendsClippedLayersAsGroup = saved.blendsClippedLayersAsGroup
-            }
-            if layer.blendsInteriorEffectsAsGroup == pushed.blendsInteriorEffectsAsGroup {
-                layer.blendsInteriorEffectsAsGroup = saved.blendsInteriorEffectsAsGroup
-            }
-            if layer.layerMaskHidesEffects == pushed.layerMaskHidesEffects {
-                layer.layerMaskHidesEffects = saved.layerMaskHidesEffects
-            }
-            if layer.vectorMaskHidesEffects == pushed.vectorMaskHidesEffects {
-                layer.vectorMaskHidesEffects = saved.vectorMaskHidesEffects
-            }
-        }
-        if session.document.globalLight == pushed.light { session.document.globalLight = saved.light }
+        var next = LiveValues(layer(in: session.document), light: session.document.globalLight)
+        for i in written where holds(i, next) { Self.fields[i].copy(saved, &next) }
+        session.document.updateLayer(layerID) { next.write(to: &$0) }
+        session.document.globalLight = next.light
         session.invalidate(nil)
     }
 

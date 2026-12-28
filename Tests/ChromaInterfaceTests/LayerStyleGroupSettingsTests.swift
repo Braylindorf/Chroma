@@ -543,6 +543,93 @@ import Testing
         }
     }
 
+    // MARK: Values changed elsewhere while the dialog is open
+
+    /// The layer's values that another command can change, in the order `outside` changes them.
+    private func outside(_ s: EditorSession, _ id: LayerID) {
+        s.perform("Outside") { d in
+            if d.colorMode != .cmyk {
+                d.globalLight.angle = 12
+                d.updateLayer(id) { layer in
+                    var style = LayerStyle()
+                    style.dropShadow = DropShadowEffect()
+                    (layer.style, layer.blendMode) = (style, .screen)
+                    (layer.blendsClippedLayersAsGroup, layer.blendsInteriorEffectsAsGroup, layer.layerMaskHidesEffects) = (false, true, true)
+                }
+            }
+            d.updateLayer(id) { ($0.opacity, $0.fillOpacity) = (0.7, 0.3) }
+        }
+    }
+
+    private func masked(_ mode: ColorMode) throws -> (session: EditorSession, id: LayerID) {
+        var document: ChromaCore.Document
+        if mode == .cmyk {
+            document = Document(size: IntSize(width: 8, height: 8), inkFormat: .cmyk8, profile: try .generic())
+        } else {
+            document = Self.small().document
+            document.colorMode = mode
+        }
+        let id = try #require(document.activeLayerID)
+        document.updateLayer(id) { $0.mask = LayerMask(size: IntSize(width: 8, height: 8)) }
+        return (session(document), id)
+    }
+
+    /// OK writes what was changed in the dialog. What a command or a finished conversion changed meanwhile stays.
+    @Test(arguments: [ColorMode.rgb, .grayscale, .lab, .cmyk]) func okLeavesChangesMadeElsewhereAlone(_ mode: ColorMode) throws {
+        // Nothing changed in the dialog, or changed and changed back, before and after the other change.
+        let edits: [(LayerStyleEditor) -> Void] = [
+            { _ in },
+            { editor in
+                let opacity = editor.blending.opacity
+                editor.blending.opacity = 20
+                editor.blending.opacity = opacity
+            },
+            { editor in
+                editor.preview = false
+                editor.preview = true
+            },
+        ]
+        for before in edits {
+            for after in edits {
+                let (s, id) = try masked(mode), editor = open(s, id)
+                before(editor)
+                outside(s, id)
+                let changed = s.document
+                after(editor)
+                #expect(same(s.document, changed, id))
+                editor.commit()
+                #expect(same(s.document, changed, id) && same(s.committedDocument, changed, id))
+                #expect(s.history.entries.map(\.name) == ["Open", "Outside"], "OK records nothing")
+            }
+        }
+
+        let (s, id) = try masked(mode), editor = open(s, id)
+        editor.blending.fill = 90
+        outside(s, id)
+        var expected = s.document
+        editor.blending.opacity = 40
+        expected.updateLayer(id) { ($0.opacity, $0.fillOpacity) = (0.4, 0.9) }
+        editor.commit()
+        #expect(same(s.document, expected, id) && same(s.committedDocument, expected, id))
+        #expect(s.history.entries.map(\.name) == ["Open", "Outside", "Layer Style"])
+        s.undo()
+        #expect(s.document.layer(id)?.opacity == 0.7 && s.document.layer(id)?.fillOpacity == 0.3)
+        s.redo()
+        #expect(same(s.document, expected, id))
+
+        // Cancel, and Preview off, go back to the other command's values.
+        let (other, layer) = try masked(mode), cancelled = open(other, layer)
+        outside(other, layer)
+        let changed = other.document
+        cancelled.blending.opacity = 40
+        cancelled.preview = false
+        #expect(same(other.document, changed, layer))
+        cancelled.preview = true
+        #expect(other.document.layer(layer)?.opacity == 0.4)
+        cancelled.cancel()
+        #expect(same(other.document, changed, layer) && other.history.entries.count == 2)
+    }
+
     // MARK: A conversion that finishes while the dialog is open
 
     /// A masked layer that CMYK can hold.
