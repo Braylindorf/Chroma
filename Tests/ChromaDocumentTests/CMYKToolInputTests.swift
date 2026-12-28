@@ -142,8 +142,10 @@ import Testing
         s.activeTool.mouseUp(last, s)
         s.setActiveTool(.pencil)
         await s.waitForPendingToolEdits()
-        let expected = doc.mergedInks(at: IntPoint(x: 179, y: 55)).quantized(to: .cmyk16)
-        #expect(s.document.backgroundInk == expected)
-        #expect(s.document.foregroundInk == doc.foregroundInk)
+        // Option during the drag starts sampling for the other swatch. The first one keeps its sample.
+        for (x, sampled) in [(55, s.document.foregroundInk), (179, s.document.backgroundInk)] {
+            #expect(sampled == doc.mergedInks(at: IntPoint(x: x, y: 55)).quantized(to: .cmyk16))
+        }
+        #expect(s.document.foregroundInk != doc.foregroundInk)
     }
 }

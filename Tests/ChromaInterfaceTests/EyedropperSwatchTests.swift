@@ -436,6 +436,50 @@ import Testing
 
     // MARK: Escape
 
+    /// Each swatch has its own latest sample in a press, whichever way ⌥ changes and whatever is still on its way.
+    @Test(arguments: [false, true], [false, true])
+    func optionDuringAnInkSampleKeepsBothSamples(startsWithOption: Bool, returns: Bool) throws {
+        let red = CMYKSample(ink: SIMD4(1, 200, 180, 0), alpha: 255), paper = CMYKSample.paper(.cmyk8)
+        let blue = CMYKSample(ink: SIMD4(200, 120, 0, 0), alpha: 255)
+        for ending in ["release", "Escape", "Escape after they arrive"] {
+            let session = try inkSession(red)
+            session.replacePaintInk(blue, background: false)
+            session.replacePaintInk(blue, background: true)
+            let gate = DispatchSemaphore(value: 0)
+            if ending != "Escape after they arrive" {
+                session.replacePaintInk(PaintInk(stored: blue, pending: CMYKSampleJob { gate.wait(); return blue }), background: true)
+            }
+            let first: ToolModifiers = startsWithOption ? .option : [], second: ToolModifiers = startsWithOption ? [] : .option
+            let picker = session.tool(for: .eyedropper)
+            picker.mouseDown(event(sampled, first), session)
+            picker.mouseDragged(event(painted, second), session)
+            if returns { picker.mouseDragged(event(IntPoint(x: 100, y: 20), first), session) }
+            #expect(session.document.foregroundInk == blue && session.document.backgroundInk == blue)
+            // Paint pressed now takes the latest sample of either swatch along.
+            let expected = (first: returns ? paper : red, second: paper)
+            if ending != "Escape after they arrive" {
+                gate.signal()
+                for (background, ink) in [(startsWithOption, expected.first), (!startsWithOption, expected.second)] {
+                    #expect(session.paintInk(format: .cmyk8, background: background).resolved() == ink, "\(ending)")
+                }
+            }
+            if ending == "release" {
+                picker.mouseUp(event(returns ? IntPoint(x: 100, y: 20) : painted, returns ? first : second), session)
+            } else {
+                if ending == "Escape after they arrive" {
+                    try #require(picker as? CMYKEyedropper).finishSamples(session)
+                    #expect((startsWithOption ? session.document.backgroundInk : session.document.foregroundInk) == expected.first)
+                }
+                #expect(picker.keyDown(.escape, modifiers: [], session))
+            }
+            session.endPendingToolEdits()
+            let inks = ending == "release" ? expected : (first: blue, second: blue)
+            #expect((startsWithOption ? session.document.backgroundInk : session.document.foregroundInk) == inks.first, "\(ending)")
+            #expect((startsWithOption ? session.document.foregroundInk : session.document.backgroundInk) == inks.second, "\(ending)")
+            #expect(!picker.hasPendingState)
+        }
+    }
+
     #if DEBUG
     enum Held: CaseIterable { case activeLayer, allLayers, allLayersArrived }
     nonisolated static let drags: [(tool: ToolID, held: Held)] = [ToolID.brush, .eyedropper].flatMap { tool in Held.allCases.map { (tool, $0) } }
