@@ -182,11 +182,30 @@ public extension EditorSession {
             return isFlat ? "The image is already flat." : nil
         }
 
-        /// One Background layer with nothing left to bake. A layer that can move may have transparency, which flattening fills.
+        /// Position lock makes a Background, but its pixels can still let the white matte through.
         private var isFlat: Bool {
-            guard doc.layers.count == 1, let l = doc.layers.first else { return false }
-            return l.kind == .pixels && l.locks.contains(.position) && l.isVisible && l.mask == nil && l.vectorMask?.affectsCoverage != true && l.style == nil
-                && l.opacity == 1 && l.fillOpacity == 1 && l.blendMode == .normal && l.knockout == .none
+            guard doc.layers.count == 1, let layer = doc.layers.first, layer.isBackgroundLayer,
+                  layer.isVisible, layer.mask == nil, layer.vectorMask?.affectsCoverage != true, layer.style == nil,
+                  layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal, layer.knockout == .none,
+                  let key = FlattenRaster(layer.content, size: doc.size) else { return false }
+            if let cached = session.flattenCoverage, cached.key == key { return cached.opaque }
+
+            // Bound the cost of a cold menu query. Flatten itself records opaque output at every size.
+            guard doc.size.area <= 4096 else { return false }
+            func coversCanvas(_ opaque: (IntPoint) -> Bool) -> Bool {
+                for y in 0..<doc.size.height {
+                    for x in 0..<doc.size.width where !opaque(IntPoint(x: x, y: y)) { return false }
+                }
+                return true
+            }
+            let opaque: Bool
+            switch layer.content {
+            case .pixels(let raster): opaque = coversCanvas { raster.pixel(atDocument: $0).w == 1 }
+            case .inks(let raster): opaque = coversCanvas { raster.sample(at: $0).alpha == raster.format.maximum }
+            default: return false
+            }
+            session.flattenCoverage = (key, opaque)
+            return opaque
         }
 
         public var rasterize: String? { rasterize(for: doc.activeLayerID) }
@@ -334,6 +353,22 @@ public extension EditorSession {
 }
 
 extension EditorSession {
+    /// Revisions are unique across native ink and RGB rasters. Translation leaves a revision unchanged.
+    struct FlattenRaster: Equatable {
+        let revision: UInt64
+        let offset: IntPoint
+        let size: IntSize
+
+        init?(_ content: LayerContent, size: IntSize) {
+            switch content {
+            case .pixels(let raster): (revision, offset) = (raster.surface.storageRevision, raster.offset)
+            case .inks(let raster): (revision, offset) = (raster.revision, raster.offset)
+            default: return nil
+            }
+            self.size = size
+        }
+    }
+
     var quickPNGReason: String? { menuFacts.quickPNGReason }
 
     var updateEffectsAndFillsReason: String? {

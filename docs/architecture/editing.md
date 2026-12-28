@@ -450,6 +450,11 @@ Merge Down, Merge Visible, Flatten Image and Apply Layer Mask settle pending too
 history entry per successful command. Merge and Flatten use throwing compositors at every depth.
 A failed render leaves the layers, history and Redo intact.
 
+Flatten Image refuses a lone, unmodified Background only when its pixels cover the canvas opaquely.
+`EditorSession` remembers the opaque result of a white or paper matte by raster revision, offset and
+canvas size. For an unknown raster the menu checks up to 4,096 pixels of native alpha. On larger
+canvases it leaves Flatten available so menu validation never scans a large image.
+
 Merge Visible counts and merges visible top-level layers. A hidden clipping base keeps its whole
 run out of the merge, even if the clipped layers have their eyes on. If merging a visible group
 would discard such a run inside it, the command asks for the base to be shown first.

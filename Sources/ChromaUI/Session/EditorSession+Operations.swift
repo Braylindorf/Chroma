@@ -676,6 +676,7 @@ public extension EditorSession {
             return
         }
         perform("Flatten Image") { d in
+            self.flattenCoverage = FlattenRaster(content, size: d.size).map { ($0, true) }
             var l = Layer(name: "Background", content: content)
             l.locks = [.position]
             d.layers = [l]

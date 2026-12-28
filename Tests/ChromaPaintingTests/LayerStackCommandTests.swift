@@ -216,6 +216,93 @@ import Testing
         #expect(s.statusMessage == "The image is already flat." && s.history.entries.count == steps)
     }
 
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [true, false])
+    func flattenMattesLockedPixels(_ format: PixelFormat, shifted: Bool) throws {
+        var paint = layer("Paint", shifted ? .black : .black.withAlpha(0.5), format: format)
+        if shifted { paint.withPixels { $0.offset.x = size.width / 2 } }
+        paint.locks = .position
+        let s = session([paint], active: paint.id, format: format)
+        let before = s.history.current.id
+        let left = IntPoint(x: 0, y: 0), right = IntPoint(x: size.width - 1, y: 0)
+        #expect(s.availability.flatten == nil)
+        s.flattenImage()
+        let background = try #require(s.document.activeLayer?.raster)
+        for point in [left, right] {
+            let pixel = background.pixel(atDocument: point)
+            let expected: Float = shifted ? (point == left ? 1 : 0) : 0.5
+            #expect(pixel.w == 1 && abs(pixel.x - expected) < 0.01)
+            #expect(pixel.x == pixel.y && pixel.y == pixel.z)
+        }
+        #expect(s.availability.flatten == "The image is already flat.")
+        s.undo()
+        #expect(s.history.current.id == before && s.document.activeLayerID == paint.id)
+        #expect(s.document.activeLayer?.locks == .position)
+        #expect(s.document.activeLayer?.raster?.pixel(atDocument: left) == paint.raster?.pixel(atDocument: left))
+        #expect(s.availability.flatten == nil)
+    }
+
+    @Test func flattenRechecksCoverageAfterEditingTheSameLayer() throws {
+        var paint = layer("Background")
+        paint.locks = .position
+        let s = session([paint], active: paint.id)
+        #expect(s.availability.flatten == "The image is already flat.")
+        let hole = IntPoint(x: 13, y: 22)
+        s.perform("Erase") { document in
+            document.updateLayer(paint.id) { layer in
+                layer.withPixels { $0.write(PixelBuffer(width: 1, height: 1), atDocument: hole) }
+            }
+        }
+        #expect(s.availability.flatten == nil)
+        s.flattenImage()
+        let background = try #require(s.document.activeLayer)
+        #expect(background.raster?.pixel(atDocument: hole) == SIMD4<Float>(repeating: 1))
+        #expect(s.availability.flatten == "The image is already flat.")
+        s.perform("Offset") { document in
+            document.updateLayer(background.id) { $0.withPixels { $0.offset.x += 1 } }
+        }
+        #expect(s.availability.flatten == nil)
+        s.undo()
+        #expect(s.availability.flatten == "The image is already flat.")
+        s.perform("Extend Canvas") { $0.size.width += 1 }
+        #expect(s.availability.flatten == nil)
+    }
+
+    @Test(arguments: CMYKFormat.allCases)
+    func flattenChecksNativeCoverage(_ format: CMYKFormat) throws {
+        var doc = Document(size: size, inkFormat: format, profile: try .generic(), background: .black(format))
+        let id = try #require(doc.activeLayerID)
+        let spot = IntPoint(x: 11, y: 13)
+        doc.updateLayer(id) { layer in
+            layer.locks = .position
+            layer.withInks { $0.fill(IntRect(x: spot.x, y: spot.y, width: 1, height: 1), with: .clear) }
+        }
+        let s = EditorSession(document: doc, name: "Stack", app: AppModel())
+        #expect(s.availability.flatten == nil)
+        s.flattenImage()
+        #expect(s.document.activeLayer?.inkRaster?.sample(at: spot) == .paper(format))
+        #expect(s.availability.flatten == "The image is already flat.")
+        s.undo()
+        #expect(s.document.activeLayer?.inkRaster?.sample(at: spot) == .clear)
+    }
+
+    @Test func flattenRecognizesItsMatteAcrossTiles() throws {
+        let size = IntSize(width: Tile.size + 1, height: Tile.size)
+        let paint = layer("Small")
+        let doc = Document(size: size, layers: [paint])
+        let s = EditorSession(document: doc, name: "Stack", app: AppModel())
+        s.flattenImage()
+        #expect(s.availability.flatten == "The image is already flat.")
+        let id = try #require(s.document.activeLayerID)
+        s.perform("Erase") { document in
+            document.updateLayer(id) { layer in
+                layer.withPixels { $0.write(PixelBuffer(width: 1, height: 1), atDocument: IntPoint(x: Tile.size, y: 0)) }
+            }
+        }
+        #expect(s.availability.flatten == nil)
+        s.undo()
+        #expect(s.availability.flatten == "The image is already flat.")
+    }
+
     // MARK: Delete
 
     /// The layer below the lowest deleted one becomes active, whatever order the selection holds them in.
