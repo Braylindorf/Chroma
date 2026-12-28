@@ -218,6 +218,7 @@ public enum ImageOps {
                     layer.mask = mask
                 }
             }
+            if layer.mask?.featherCanvas != nil { layer.mask?.featherCanvas = bounds.size }
             mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: shift)
         }
         out.guides = mappedGuides(doc.guides, by: shift)
@@ -328,6 +329,7 @@ public enum ImageOps {
                     mask.buffer = ImageResampler.gray(mask.buffer, origin: mask.origin, output: bounds, mapping: mapping,
                                                       interpolation: interpolation, outside: mask.defaultValue, sourcePlane: plane)
                 }
+                if mask.featherCanvas != nil { mask.featherCanvas = size }
                 mask.origin = bounds.isEmpty ? .zero : bounds.origin
                 mask.touch()
                 layer.mask = mask
@@ -583,6 +585,7 @@ public enum ImageOps {
             if let affine = mapping.affine {
                 mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: affine)
             }
+            if layer.mask?.featherCanvas != nil { layer.mask?.featherCanvas = size }
             if rasterizingExactFill { layer.withPixels { $0.surface = $0.surface.converted(to: .rgba16u) } }
         }
         guard mappedAll else { return nil }

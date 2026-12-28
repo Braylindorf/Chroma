@@ -294,6 +294,8 @@ enum PSDReader {
         var vectorMaskHidesEffects: Bool?
         /// Set on a record in a Chroma file without version info.
         var keepsEarlierLook = false
+        enum FeatherBoundary { case inferred, outside, canvas }
+        var featherBoundary = FeatherBoundary.inferred
 
         /// A layer can still display its cached pixels after editable records or planes were dropped.
         func requiresSaveAs(colorCount: Int) -> Bool {
@@ -388,6 +390,7 @@ enum PSDReader {
                     let unicode = try block.unicode()
                     nativeName = settings.hasWriterPrefix && ranges.isEmpty && firstBlock && unicode.last == "\0"
                     keepsEarlierLook = nativeName && !settings.hasVersionInfo
+                    if nativeName { featherBoundary = .outside }
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
                     if effectBlocks.updateValue(block, forKey: key) != nil { skippedFeature = true }
@@ -466,7 +469,9 @@ enum PSDReader {
                 case "tsly":
                     if block.remaining > 0, try block.u8() != 1 { skippedFeature = true }
                 case "shmd":
-                    if (try? PSDDescriptor.holdsOnlyLayerTime(&block)) != true { skippedFeature = true }
+                    if nativeName, block.data[block.offset..<block.end] == PSDMaskParameters.edgeMetadata {
+                        featherBoundary = .canvas
+                    } else if (try? PSDDescriptor.holdsOnlyLayerTime(&block)) != true { skippedFeature = true }
                 default:
                     if PSDAdjustments.keys.contains(key) {
                         do {
@@ -957,6 +962,14 @@ enum PSDReader {
         }
         if !record.usesGeneratedFallback || userMask == nil {
             layer.mask?.adjustments = record.maskParameters.pixel
+            if record.featherBoundary == .canvas {
+                layer.mask?.featherCanvas = header.size
+            } else if record.featherBoundary == .inferred, record.maskParameters.pixel.feather > 0, let mask = layer.mask {
+                let rect = mask.bounds.offset(by: mask.origin)
+                if rect.minX == 0 || rect.minY == 0 || rect.maxX == header.size.width || rect.maxY == header.size.height {
+                    layer.mask?.featherCanvas = header.size
+                }
+            }
         }
         return layer
     }

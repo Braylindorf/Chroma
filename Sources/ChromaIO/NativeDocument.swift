@@ -27,6 +27,7 @@ enum NativeDocument {
     fileprivate static let vectorMasksFeature = "vector-masks"
     fileprivate static let maskEffectClippingFeature = "mask-effect-clipping"
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
+    fileprivate static let featherCanvasFeature = "mask-feather-edges"
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let patternOverlaysFeature = "pattern-overlays"
     fileprivate static let coverageFeature = "layer-effect-drawing"
@@ -59,6 +60,7 @@ enum NativeDocument {
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
                              NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
+                             NativeDocument.featherCanvasFeature,
                              NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
                              NativeDocument.contentFillFeature, NativeDocument.knockoutFeature,
                              NativeDocument.blendingGroupsFeature,
@@ -179,6 +181,7 @@ enum NativeDocument {
         if layers.contains(where: {
             ($0.mask?.adjustments ?? .standard) != .standard || ($0.vectorMask?.adjustments ?? .standard) != .standard
         }) { features.append(maskAdjustmentsFeature) }
+        if layers.contains(where: { $0.mask?.featherCanvas != nil }) { features.append(featherCanvasFeature) }
         if layers.contains(where: { $0.layerMaskHidesEffects || $0.vectorMaskHidesEffects }) {
             features.append(maskEffectClippingFeature)
         }
@@ -765,6 +768,11 @@ private struct StoredLayer: Codable {
                 throw IOError.corrupt("mask settings require the mask-adjustments feature")
             }
         }
+        if let canvas = mask?.featherCanvas {
+            guard features.contains(NativeDocument.featherCanvasFeature), IntRect(size: canvas).fitsTileGrid else {
+                throw IOError.corrupt("invalid mask feather canvas")
+            }
+        }
         layer.mask = try mask?.mask(read: read)
         guard vectorMask == nil || features.contains(NativeDocument.vectorMasksFeature) else {
             throw IOError.corrupt("vector masks require the vector-masks feature")
@@ -955,6 +963,7 @@ private struct StoredMask: Codable {
     let isEnabled: Bool
     let isLinked: Bool
     let psdInverted: Bool?
+    let featherCanvas: IntSize?
     let density: Double?
     let feather: Double?
 
@@ -969,6 +978,7 @@ private struct StoredMask: Codable {
         isEnabled = mask.isEnabled
         isLinked = mask.isLinked
         psdInverted = mask.psdInverted ? true : nil
+        featherCanvas = mask.featherCanvas
         density = mask.adjustments.density == 1 ? nil : mask.adjustments.density
         feather = mask.adjustments.feather == 0 ? nil : mask.adjustments.feather
     }
@@ -993,6 +1003,7 @@ private struct StoredMask: Codable {
         mask.isEnabled = isEnabled
         mask.isLinked = isLinked
         mask.psdInverted = psdInverted ?? false
+        mask.featherCanvas = featherCanvas
         mask.adjustments = MaskAdjustments(density: density ?? 1, feather: feather ?? 0)
         return mask
     }

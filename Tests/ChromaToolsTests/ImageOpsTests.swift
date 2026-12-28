@@ -5,6 +5,26 @@ import Metal
 import Testing
 
 @Suite struct ImageOpsTests {
+    @Test func featherFollowsTheNewCanvasAfterCroppingOrResizing() throws {
+        let size = IntSize(width: 27, height: 23)
+        var mask = LayerMask(size: size, fill: 0)
+        mask.defaultValue = 255
+        mask.adjustments = MaskAdjustments(feather: 6)
+        mask.featherCanvas = size
+        var layer = Layer(name: "Subject", content: .solidColor(.white))
+        layer.mask = mask
+        let doc = Document(size: size, layers: [layer])
+        let frame = IntRect(x: 3, y: 2, width: 19, height: 17)
+        let corner = IntPoint(x: frame.width - 1, y: frame.height - 1)
+        for edited in [ImageOps.crop(doc, to: frame), ImageOps.resizeImage(doc, to: frame.size, interpolation: .nearestNeighbor)] {
+            #expect(edited.size == frame.size)
+            #expect(LayerCoverage(edited.layers[0]).value(at: corner, word: false) == 0)
+        }
+        let larger = ImageOps.resizeCanvas(doc, to: IntSize(width: 45, height: 41), anchor: .topLeft, fill: nil)
+        let edge = IntPoint(x: size.width - 1, y: size.height - 1)
+        #expect(LayerCoverage(larger.layers[0]).value(at: edge, word: false) > 0.5)
+    }
+
     @Test func canvasGrowthStopsAtTheDocumentSideLimit() throws {
         let large = Document(size: IntSize(width: 220_000, height: 220_000), background: nil)
         let turn = CanvasRotation.arbitrary(degrees: 45)

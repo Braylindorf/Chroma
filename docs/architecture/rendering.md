@@ -142,7 +142,9 @@ size of at most one sixteenth of the radius. Pixel masks box-average into those
 cells, while vector masks draw into the same grid. Bilinear reconstruction uses the
 cell centers and remains independent of the crop and display scale. Each crop reads the
 same outside value, so an edge can cross stored mask, composite and export boundaries
-without seams. Brush publications carry the recent document-space edits, and damage
+without seams. A pixel mask with `featherCanvas` repeats its outer samples for the blur where a side
+coincides with that canvas. This includes the part of the last cell beyond the right or bottom edge.
+Moving a side off the edge restores its normal outside coverage. Brush publications carry the recent document-space edits, and damage
 includes the feather and interpolation support. A move damages both mask positions. Expanding a mask
 starts a fresh coverage revision because its local crops can now address different pixels.
 A mask resolves its Boolean boundary before placement or perspective subdivision. For an inverted area,

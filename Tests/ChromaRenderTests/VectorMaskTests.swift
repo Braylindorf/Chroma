@@ -38,6 +38,26 @@ import Testing
         }
     }
 
+    @Test(arguments: frameBackends, [BitDepth.eight, .sixteen, .thirtyTwo])
+    func userMaskRepeatsOnlyTheEdgesOnTheCanvas(backend: String, depth: BitDepth) throws {
+        let size = IntSize(width: 125, height: 91)
+        var layer = Layer(name: "Fill", content: .solidColor(.white))
+        var mask = LayerMask(size: IntSize(width: 80, height: 91), fill: 0)
+        mask.defaultValue = 255
+        mask.featherCanvas = size
+        mask.adjustments = MaskAdjustments(feather: 42)
+        layer.mask = mask
+        var document = Document(size: size, layers: [layer])
+        document.convertColorMode(to: .rgb, depth: depth)
+        let compositor = Compositor(context: try MetalContext(frameBackend: backend))
+        let image = try display(document, compositor: compositor)
+        #expect(image.pixel(0, 0).w == 0)
+        #expect(image.pixel(0, 90).w == 0)
+        #expect(image.pixel(79, 0).w > 0.4)
+        #expect(image.pixel(79, 0).w == image.pixel(79, 45).w)
+        #expect(image.pixel(79, 0).w == image.pixel(79, 90).w)
+    }
+
     @Test(arguments: frameBackends, configurations)
     func featherAcrossStoredEdgesAndDisplayChunks(backend: String, configuration: (ColorMode, BitDepth)) throws {
         let (mode, depth) = configuration
