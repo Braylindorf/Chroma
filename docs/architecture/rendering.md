@@ -182,7 +182,8 @@ coverage to serve as a clipping base. A clipped layer at the bottom of a sibling
 unclipped and can serve as the base for the clips above it.
 [`CPUComposite`](../../Sources/ChromaCore/Blending/CPUComposite.swift) applies the same chain rules to point
 samples for `TrimComposite` and the native PNG preview.
-Pattern Overlay samples its tile in the CPU composite. Effects with geometric masks and native inks use dedicated renderers.
+The CPU samples Pattern Overlay followed by Gradient Overlay, using the placed raster or the canvas
+and any masks that shape the gradient. Effects with geometric masks and native inks use dedicated renderers.
 
 ### Fill
 
@@ -193,10 +194,11 @@ less instead of fading a full-strength result. Where the backdrop is transparent
 coverage. Such layers use the kernel `chroma_composite_fill`, so the others don't check for it at every pixel. The rule covers layers, isolated groups, clipping bases and adjustments in
 [`BlendMath.composite`](../../Sources/ChromaCore/Blending/BlendMath.swift), `CPUComposite` and `chroma_composite_at`.
 
-A Pass Through group at 100% Fill composites its children straight onto the backdrop, and its opacity and mask mix that
-result back. Below 100%, the children composite onto a plane of their own that never includes the backdrop, and the plane is
-drawn as Normal at opacity times Fill. An adjustment in the group then changes only the group's pixels, and one
-alone in it changes nothing. A child in another blend mode still sees the backdrop: `CompositePlane.group` hands it to
+A Pass Through group at 100% Fill with no visible clips composites its children straight onto the backdrop, and its
+opacity and mask mix that result back. Below 100% or with a visible clip, even an empty one, the children composite
+onto a plane of their own. Its alpha supplies the clipping coverage. The stack draws as Normal at opacity times Fill.
+An adjustment inside the group then changes only the group's pixels. A child in another blend mode still sees the
+backdrop. `CompositePlane.group` hands it to
 `chroma_composite_group_backdrop`, which weights it by `(Fill + a) / (1 + a)` for a child of coverage `a`. At 100% Fill
 that is the whole backdrop, so nothing jumps for such children as Fill reaches 100%.
 
@@ -214,9 +216,8 @@ color blends with that backdrop using its Fill. At 0% Fill only the deeper backd
 - `shallow` shows what is below the nearest group, or acts like `deep` outside a group.
 - `deep` shows the Background, which is the bottom layer of the document when it holds pixels and its position is locked, or
   transparency without one.
-- A group that isn't composited with its backdrop ends both, because its children never see past it. `Layer.passesThrough`
-  is that rule for `CompositePass`, `CPUComposite` and `inputOfAdjustment`: a Pass Through group without an artboard, effects
-  that draw something, a knockout of its own or a visible clipped layer above it, even one at 0% opacity or with no pixels.
+- A group drawn on its own plane ends both. Knockouts can reach below a Pass Through group only at full Fill,
+  without an artboard, effects that draw something, a knockout of its own or a visible clipped layer above it.
 - A group can cut too, with its composited children as the shape. A Pass Through group that cuts composites like a Normal one.
 - Adjustments, artboards and layers whose effects draw something ignore it, `Layer.activeKnockout`. So do clipped layers,
   including everything inside a clipped Pass Through group, which still passes through if it has a knockout. A clipping base cuts with the colors of its whole chain. CMYK
@@ -400,7 +401,7 @@ effects across that line.
 [reduced Pass Through group](#fill) bound, and `CompositePass` puts their output in place of the backdrop. In Normal the picture
 is the same when the layer's appearance is drawn on its own and blended once, unless reduced Fill leaves backdrop in what an
 effect with a blend mode sees. Those layers use `chroma_style_composite`, which needs neither texture.
-`Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern Overlay. With
+`Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern and Gradient Overlay. With
 default blending groups, the decision is no for Dissolve, which scatters the whole appearance, and for styles without `usesCoverageDrawing`, so documents
 from earlier versions keep an appearance blended with the layer's mode. Rasterizing the effects of such a layer can change
 the picture, because its pixels only blend as a whole.
@@ -427,7 +428,9 @@ without grouped effects. `CompositePass` then draws the chain as usual. Otherwis
 the base has on the backdrop into a texture, the clipped layers blend into that, and `chroma_composite_stack` or the style
 kernels put the result in place of the backdrop. A clipped adjustment gets those colors as its input too. `inputOfAdjustment`
 sets `Layer.measuredStack` on the base, which puts the colors in place of everything below it with the coverage of its content.
-A clipped Pass Through group with reduced Fill comes after them and gets them with the opacity they have. An ordinary base under a clipped
+A Pass Through base also keeps its backdrop for its children's blend modes. When its clips blend as a group, a clipped
+adjustment measures their colors before the base's Fill.
+A clipped Pass Through group with reduced Fill gets the stack's colors at their own opacity. An ordinary base under a clipped
 group is measured in the same way, so that places where the group's content leaves nothing don't count as black.
 The base stays where it is and keeps its Fill, opacity, masks and knockout, because each of them can decide which colors those are.
 `CPUComposite` follows the same table. Layer signatures record both

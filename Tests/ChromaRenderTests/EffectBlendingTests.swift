@@ -79,7 +79,7 @@ import Testing
                     for (x, coverage) in [(4, Float(0.75)), (12, 0.3), (20, 0)] {
                         let color = expected(mode, fill, effect, 0.8, coverage: coverage), note = "\(effect) \(overlay) on \(mode) at \(fill), column \(x)"
                         check(metal.pixel(x, 2), color, note)
-                        if overlay == .pattern { check(cpu.pixel(at: IntPoint(x: x, y: 2)), color, note + " on the CPU") }
+                        if overlay != .color { check(cpu.pixel(at: IntPoint(x: x, y: 2)), color, note + " on the CPU") }
                     }
                 }
             }

@@ -1,4 +1,4 @@
-/// A prepared, point-sampled RGB composite for CPU consumers. Pattern Overlay is sampled
+/// A prepared, point-sampled RGB composite for CPU consumers. Pattern and Gradient Overlay are sampled
 /// directly. Effects needing neighborhood geometry and native inks have dedicated renderers.
 package struct CPUComposite: Sendable {
     private let stack: [Chain]
@@ -49,7 +49,7 @@ package struct CPUComposite: Sendable {
         /// The composite under the nearest group, for a shallow knockout, and the Background for a deep one.
         var group = SIMD4<Float>.zero
         var background = SIMD4<Float>.zero
-        /// Set inside a Pass Through group with Fill below 100%.
+        /// Set when a Pass Through group needs coverage of its own.
         var passing: BlendMath.GroupBackdrop?
     }
 
@@ -70,11 +70,60 @@ package struct CPUComposite: Sendable {
         }
 
         struct Overlay: Sendable {
-            let sampler: PatternFillSampler
-            let mode: BlendMode
-            let opacity: Float
+            struct Paint: Sendable {
+                enum Source: Sendable {
+                    case pattern(PatternFillSampler)
+                    case gradient(GradientFillSampler)
+                }
+                let source: Source
+                let mode: BlendMode
+                let opacity: Float
+                let seed: UInt32
+
+                func color(at point: IntPoint) -> SIMD4<Float> {
+                    switch source {
+                    case .pattern(let sampler): sampler.pixel(at: point)
+                    case .gradient(let sampler): sampler.color(at: point).premultiplied
+                    }
+                }
+            }
+
+            let paints: [Paint]
             let fill: Float
-            let seed: UInt32
+
+            init?(_ layer: Layer, in canvas: IntRect) {
+                guard layer.kind != .adjustment, let style = layer.style, style.isEnabled else { return nil }
+                var paints: [Paint] = []
+                if style.drawsPattern, let effect = style.patternOverlay {
+                    paints.append(Paint(source: .pattern(effect.fill.sampler()), mode: effect.blendMode, opacity: effect.opacity,
+                                        seed: effect.dissolveSeed(for: layer.id)))
+                }
+                if let effect = style.gradientOverlay, effect.isEnabled {
+                    var gradient = GradientFill(gradient: effect.gradient, style: effect.style, angle: effect.angle,
+                                                scale: max(0.01, effect.scale), reverse: effect.reverse, dither: effect.dither)
+                    gradient.usesCoverageDrawing = style.usesCoverageDrawing
+                    gradient.reflectedAngle = effect.style == .angle && style.usesCoverageDrawing == true
+                    let frame = effect.alignWithLayer ? Self.frame(of: layer, in: canvas) : canvas
+                    let sampler = GradientFillSampler(fill: gradient, bounds: frame, layer: layer.id)
+                    paints.append(Paint(source: .gradient(sampler), mode: effect.blendMode, opacity: effect.opacity,
+                                        seed: gradient.ditherSeed(for: layer.id)))
+                }
+                guard !paints.isEmpty else { return nil }
+                self.paints = paints
+                fill = clamp(layer.fillOpacity, 0, 1)
+            }
+
+            /// Like the style renderer, align to the placed content and the masks that shape the effect.
+            private static func frame(of layer: Layer, in canvas: IntRect) -> IntRect {
+                var bounds = layer.raster?.contentBounds() ?? canvas
+                if !layer.layerMaskHidesEffects, let mask = layer.mask, mask.isEnabled, mask.effectiveOutside == 0 {
+                    bounds = bounds.intersection(mask.effectiveBounds)
+                }
+                if !layer.vectorMaskHidesEffects, let mask = layer.vectorMask, mask.affectsCoverage, mask.effectiveOutside == 0 {
+                    bounds = bounds.intersection(mask.effectiveBounds)
+                }
+                return bounds.isEmpty ? canvas : bounds
+            }
 
             /// The layer's appearance on its own.
             func paint(_ raw: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
@@ -83,8 +132,10 @@ package struct CPUComposite: Sendable {
             }
 
             func paint(over color: SIMD4<Float>, at point: IntPoint) -> SIMD4<Float> {
-                let noise = mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: seed) : 0
-                return BlendMath.composite(src: sampler.pixel(at: point) * opacity, dst: color, mode: mode, opacity: 1, dissolveNoise: noise)
+                paints.reduce(color) { below, paint in
+                    let noise = paint.mode == .dissolve ? BlendMath.dissolveNoise(at: point, seed: paint.seed) : 0
+                    return BlendMath.composite(src: paint.color(at: point) * paint.opacity, dst: below, mode: paint.mode, dissolveNoise: noise)
+                }
             }
         }
 
@@ -103,7 +154,7 @@ package struct CPUComposite: Sendable {
         let isMeasuredClipped: Bool
         /// Whether the content of a group is composited with the backdrop. Its knockouts then reach as far as the group's own.
         let passesThrough: Bool
-        /// Set on such a group with Fill below 100%, which keeps its own pixels and lets in part of the backdrop.
+        /// A clipping base or reduced Fill keeps its own pixels while blending with the backdrop.
         let groupFill: Float?
         /// Below 1 only with a knockout or in a blend mode that scales the source color. `opacity` includes Fill otherwise.
         let fill: Float
@@ -119,18 +170,12 @@ package struct CPUComposite: Sendable {
               depth: BitDepth) {
             measuredStack = layer.measuredStack
             let isMeasured = measuredStack != nil
-            // A measured base counts as one with clipped layers, also when nothing is left on it. A group is isolated then.
+            // A measured base still needs its own coverage when no clips are left on it.
             let hasClips = hasClips || isMeasured
             guard layer.isVisible, layer.opacity > 0 || isMeasured else { return nil }
             isMeasuredClipped = layer.isMeasuredClipped
             let ignoresKnockout = ignoresKnockout || isMeasuredClipped
-            if layer.kind != .adjustment, layer.style?.drawsPattern == true, let effect = layer.style?.patternOverlay {
-                overlay = Overlay(sampler: effect.fill.sampler(), mode: effect.blendMode, opacity: effect.opacity,
-                                  fill: clamp(layer.fillOpacity, 0, 1),
-                                  seed: effect.blendMode == .dissolve ? effect.dissolveSeed(for: layer.id) : 0)
-            } else {
-                overlay = nil
-            }
+            overlay = Overlay(layer, in: bounds)
             knockout = ignoresKnockout ? .none : layer.activeKnockout
             showsOnlyItself = layer.showsOnlyItself
             separatesClips = isMeasured || (hasClips && layer.separatesClippedLayers)
@@ -140,11 +185,11 @@ package struct CPUComposite: Sendable {
             // Other effects take the content after Fill has faded it.
             let hasEffects = !finishes && layer.kind != .adjustment && layer.style?.drawsEffects == true
             let separatesFill = !hasEffects && (finishes || separatesClips || layer.blendMode.fillNeutral != nil || knockout != .none)
-            fill = separatesFill ? clamp(layer.fillOpacity, 0, 1) : 1
+            fill = separatesFill && (!isMeasured || layer.separatesClippedLayers) ? clamp(layer.fillOpacity, 0, 1) : 1
             let opacity = clamp(overlay == nil && !separatesFill ? layer.opacity * layer.fillOpacity : layer.opacity, 0, 1)
             guard opacity > 0 || showsOnlyItself || isMeasured else { return nil }
-            passesThrough = layer.passesThrough(hasClips: hasClips, ignoringKnockout: ignoresKnockout)
-            groupFill = passesThrough && layer.fillOpacity < 1 ? layer.fillOpacity : nil
+            passesThrough = layer.passesThrough(ignoringKnockout: ignoresKnockout)
+            groupFill = passesThrough && (hasClips || showsOnlyItself || layer.fillOpacity < 1) ? layer.fillOpacity : nil
             switch layer.content {
             // A measured base without pixels still leaves nothing of what is below it.
             case .pixels(let raster), .text(_, let raster), .shape(_, let raster):
@@ -174,13 +219,15 @@ package struct CPUComposite: Sendable {
             seed = mode == .dissolve ? BlendMath.dissolveSeed(layer.id) : 0
         }
 
-        func raw(at point: IntPoint) -> SIMD4<Float> {
+        func raw(at point: IntPoint, over backdrop: SIMD4<Float> = .zero) -> SIMD4<Float> {
             switch content {
             case .raster(let raster, let bounds): bounds.contains(point) ? raster.pixel(atDocument: point) : .zero
             case .solid(let color): color
             case .gradient(let fill, let bounds): bounds.contains(point) ? fill.color(at: point).premultiplied : .zero
             case .pattern(let fill, let bounds): bounds.contains(point) ? fill.pixel(at: point) : .zero
-            case .group(let children): CPUComposite.composite(children, at: point, over: .zero)
+            case .group(let children):
+                CPUComposite.composite(children, at: point, over: .zero,
+                                       below: Below(passing: groupFill.map { .init(color: backdrop, fill: $0) }))
             case .artboard(let board, let children):
                 board.rect.contains(point)
                     ? CPUComposite.composite(children, at: point, over: board.background.color.premultiplied) : .zero
@@ -256,9 +303,8 @@ package struct CPUComposite: Sendable {
                 let associated = SIMD4(blended * backdrop.w, backdrop.w)
                 if range == .unbounded { return AdjustmentMath.mixAssociated(backdrop, associated, coverage: mix) }
                 return backdrop + (associated - backdrop) * mix
-            case .group(let children) where groupFill != nil:
-                let own = CPUComposite.composite(children, at: point, over: .zero,
-                                                 below: Below(passing: .init(color: backdrop, fill: groupFill ?? 1)))
+            case .group where groupFill != nil:
+                let own = raw(at: point, over: backdrop)
                 if showsOnlyItself { return own }
                 return BlendMath.composite(src: own, dst: backdrop, mode: .normal, opacity: weight(at: point))
             case .group(let children) where passesThrough:
@@ -300,7 +346,7 @@ package struct CPUComposite: Sendable {
                 result = chain.base.composite(at: point, over: result, below: below)
                 continue
             }
-            let base = chain.base.raw(at: point)
+            let base = chain.base.raw(at: point, over: result)
             if let measured = chain.base.measuredStack {
                 guard base.w > 0 else { result = .zero; continue }
                 let color = chain.base.colors(base, clips: chain.clips, over: result, below: below,

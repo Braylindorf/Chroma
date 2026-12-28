@@ -592,7 +592,8 @@ present, a first Combine or Exclude starts empty and a first Subtract or Interse
 Chroma exports can carry explicit native starting planes. The reader recognizes their resolution
 and light resources, first terminated layer name and final unpadded mask. Layer numbers and effects
 flags are optional. An ambiguous leading continuation on a full foreign mask requires Save As.
-Document paths retain their own initial fill.
+Document paths retain their own initial fill. A shape fill with pixel alignment (`sn2P`) rounds its path’s origin
+and size independently, keeping anchors and handles in proportion. These files still require Save As because Chroma stores only the aligned path.
 
 When a Work Path, saved path, guide list, slice or sampler payload is unreadable,
 [`PSDReader.Resources`](../../Sources/ChromaIO/PSDReader.swift) keeps the file open and requires Save As.
