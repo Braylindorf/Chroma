@@ -81,9 +81,13 @@ enum HDRRaster {
         return Document(size: size, workingProfile: profile, pixelFormat: .rgba32f, layers: [layer])
     }
 
-    static func checkSize(_ size: IntSize) throws {
+    static func checkSize(_ size: IntSize, coded: Bool = false) throws {
         guard !size.isEmpty, size.width <= 300_000, size.height <= 300_000 else {
             throw IOError.corrupt("invalid HDR image dimensions")
+        }
+        if coded {
+            try RasterIO.checkFloatImport(size)
+            return
         }
         let paddedWidth = ((size.width + Tile.size - 1) / Tile.size) * Tile.size
         let paddedHeight = ((size.height + Tile.size - 1) / Tile.size) * Tile.size

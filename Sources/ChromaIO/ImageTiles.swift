@@ -39,7 +39,6 @@ enum ImageTiles {
         let width = image.width
         let height = image.height
         let bpp = format.bytesPerPixel
-        let count = try FileIO.rasterByteCount(width: width, height: height, stride: bpp)
         let opaque = ![.premultipliedFirst, .premultipliedLast, .first, .last, .alphaOnly].contains(image.alphaInfo)
         let size = orientedSize(width: width, height: height, orientation: orientation)
         if image.colorSpace == colorSpace, image.decode == nil,
@@ -48,6 +47,7 @@ enum ImageTiles {
         }
 
         try RasterIO.checkStorage(size, bytesPerPixel: bpp)
+        let count = try FileIO.rasterByteCount(width: width, height: height, stride: bpp)
         let bitmapInfo: UInt32 = switch format {
         case .rgba8:
             (opaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -77,7 +77,11 @@ enum ImageTiles {
                                preserveClipboardPrecision: Bool = false,
                                planarAlpha: Planar16TIFF.Alpha? = nil,
                                associatedProviderSamples: Bool = false) throws -> TiledSurface? {
-        try RasterIO.checkStorage(size, bytesPerPixel: format.bytesPerPixel)
+        if format == .rgba32f && image.bitmapInfo.contains(.floatComponents) {
+            try RasterIO.checkFloatImport(size)
+        } else {
+            try RasterIO.checkStorage(size, bytesPerPixel: format.bytesPerPixel)
+        }
         let colorCount: Int
         switch image.colorSpace?.model {
         case .rgb: colorCount = 3

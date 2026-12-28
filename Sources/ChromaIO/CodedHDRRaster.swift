@@ -14,7 +14,7 @@ struct CodedHDRRaster: Sendable {
 
     func document(from image: CGImage, depth: Int, orientation: Int, resolution: Double) throws -> Document? {
         let size = ImageTiles.orientedSize(width: image.width, height: image.height, orientation: orientation)
-        try HDRRaster.checkSize(size)
+        try HDRRaster.checkSize(size, coded: true)
         guard let samples = try Samples(image, depth: depth, pq: pq, isHEIF: isHEIF) else { return nil }
         let tone = encoding.tone
         let primaries = simd_double3x3(columns: (encoding.red.xyz(), encoding.green.xyz(), encoding.blue.xyz()))

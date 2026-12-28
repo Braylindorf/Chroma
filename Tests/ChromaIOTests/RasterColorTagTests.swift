@@ -7,6 +7,20 @@ import Testing
 import zlib
 
 @Suite struct RasterColorTagTests {
+    @Test func codedHDRCountsWholeFloatTiles() throws {
+        let data = try png(16, 2, Array(repeating: 255, count: 12), tags: [("cICP", Data([9, 16, 0, 1]))])
+        let budget = Tile.size * Tile.size * 8
+        try RasterIO.$maximumRasterBytes.withValue(budget) {
+            let doc = try RasterIO.readTransferImage(data)
+            #expect(doc.pixelFormat == .rgba32f)
+            let pixel = try #require(doc.activeLayer?.raster).pixel(atDocument: .zero)
+            #expect(abs(pixel.x - 10000 / 203) < 0.0001)
+        }
+        RasterIO.$maximumRasterBytes.withValue(budget - 1) {
+            #expect(throws: IOError.self) { try RasterIO.readTransferImage(data) }
+        }
+    }
+
     private let p3: [UInt8] = [12, 13, 0, 1]
 
     @Test(arguments: [8, 16], [2, 6])

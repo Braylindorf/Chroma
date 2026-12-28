@@ -7,6 +7,76 @@ import UniformTypeIdentifiers
 @testable import ChromaIO
 
 @Suite struct RasterIOTests {
+    @Test(arguments: [16, 32])
+    func cancelledTIFFRowsDoNotRestartInImageIO(_ depth: Int) async throws {
+        var fixture = Data()
+        try withIOTestDirectory { directory in
+            let file = directory.appendingPathComponent("cancel.tif")
+            try TIFFStripWriter.write(size: IntSize(width: 2, height: 1), colors: 3, alpha: false, depth: depth,
+                                      photometric: 2, profile: nil, resolution: 72, compression: .none, to: file) { emit in
+                try emit(Data(count: 6 * depth / 8), true)
+            }
+            fixture = try Data(contentsOf: file)
+        }
+        let task = Task { [data = fixture] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            try RasterIO.$maximumRasterBytes.withValue(Tile.size * Tile.size * 8) {
+                _ = try RasterIO.readTransferImage(data)
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func floatImportLimitsIncludePaddedEdges() throws {
+        #expect(try !RasterIO.checkFloatImport(IntSize(width: 9000, height: 7000)))
+        #expect(try RasterIO.checkFloatImport(IntSize(width: 12000, height: 6000)))
+        #expect(try RasterIO.checkFloatImport(IntSize(width: 16384, height: 8192)))
+        for width in [16385, Int.max] {
+            #expect(throws: IOError.self) { try RasterIO.checkFloatImport(IntSize(width: width, height: 8192)) }
+        }
+        let large = IntSize(width: 12000, height: 6000)
+        #expect(throws: IOError.self) { try RasterIO.checkStorage(large, bytesPerPixel: 16, tiled: false) }
+        #expect(throws: IOError.self) { try HDRRaster.checkSize(large) }
+        try HDRRaster.checkSize(large, coded: true)
+    }
+
+    @Test(arguments: TIFFCompression.allCases, [true, false])
+    func largeFloatTIFFKeepsExtendedSamples(_ compression: TIFFCompression, _ alpha: Bool) throws {
+        let size = IntSize(width: Tile.size + 1, height: Tile.size + 2)
+        let budget = 4 * Tile.size * Tile.size * 8
+        try withIOTestDirectory { directory in
+            let file = directory.appendingPathComponent("extended.tif")
+            try TIFFStripWriter.write(size: size, colors: 3, alpha: alpha, depth: 32, photometric: 2,
+                                      profile: nil, resolution: 144, compression: compression, to: file) { emit in
+                for y in 0..<size.height {
+                    var row = Data()
+                    for x in 0..<size.width {
+                        for value in [Float(x), Float(y), -0.1234567] { row.appendBE(value.bitPattern) }
+                        if alpha { row.appendBE(Float(0.5).bitPattern) }
+                    }
+                    try emit(row, !alpha)
+                }
+            }
+            let data = try Data(contentsOf: file)
+            try RasterIO.$maximumRasterBytes.withValue(budget) {
+                #expect(try Exact16TIFF.read(data) != nil)
+                for doc in [try RasterIO.read(file), try RasterIO.readTransferImage(data)] {
+                    #expect(doc.size == size && doc.resolution == 144 && doc.bitDepth == .thirtyTwo)
+                    let raster = try #require(doc.activeLayer?.raster)
+                    #expect(raster.surface.format == .rgba32f)
+                    for point in [IntPoint(x: 1, y: 7), IntPoint(x: 256, y: 257)] {
+                        let expected = SIMD4<Float>(Float(point.x), Float(point.y), -0.1234567, 1)
+                        #expect(raster.pixel(atDocument: point) == expected * (alpha ? 0.5 : 1))
+                    }
+                    #expect(raster.pixel(atDocument: IntPoint(x: 0, y: size.height)) == .zero)
+                }
+            }
+            RasterIO.$maximumRasterBytes.withValue(budget - 1) {
+                #expect(throws: IOError.self) { try RasterIO.read(file) }
+            }
+        }
+    }
+
     @Test func largeFrameFitsOnlyAtEightBits() throws {
         let frame = IntSize(width: 14_204, height: 10_652)
         try RasterIO.checkStorage(frame, bytesPerPixel: PixelFormat.rgba8.bytesPerPixel)

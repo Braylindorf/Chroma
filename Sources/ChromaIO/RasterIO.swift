@@ -50,6 +50,9 @@ enum RasterIO {
             return try Exact16PNG.read(data) ?? Exact16TIFF.read(data, page: page)
         } catch let damage as Exact16TIFF.DamagedBlock {
             throw damage.reason
+        } catch is CancellationError {
+            // A cancelled row read must not restart as a full ImageIO decode.
+            throw CancellationError()
         } catch {
             return nil
         }
@@ -352,6 +355,20 @@ enum RasterIO {
         let rows = (size.height - 1) / side + 1
         let bytes = try FileIO.rasterByteCount(width: columns, height: rows, stride: side * side * bytesPerPixel)
         guard bytes <= maximumRasterBytes else { throw IOError.tooLarge }
+    }
+
+    /// Keep the deep source's pixel budget for native floating-point and coded HDR images.
+    /// Their Float32 tiles use 16 bytes per pixel. Count padded edges and keep the ordinary
+    /// limit for bitmap contexts and lower-depth images promoted for Place.
+    /// Returns whether the ordinary one-buffer limit would be exceeded.
+    @discardableResult
+    static func checkFloatImport(_ size: IntSize) throws -> Bool {
+        guard !size.isEmpty else { throw IOError.corrupt("invalid raster dimensions") }
+        let columns = (size.width - 1) / Tile.size + 1, rows = (size.height - 1) / Tile.size + 1
+        let limit = min(maximumRasterBytes, FileIO.maximumRasterBytes)
+        let tileBytes = Tile.size * Tile.size * PixelFormat.rgba32f.bytesPerPixel
+        guard columns <= 2 * limit / tileBytes / rows else { throw IOError.tooLarge }
+        return columns * rows * tileBytes > limit
     }
 
     /// Estimate from metadata before decoding. The tile decoder checks the actual format, including promotions for Place.

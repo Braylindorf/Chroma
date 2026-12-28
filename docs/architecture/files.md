@@ -731,6 +731,17 @@ This allows integer rounding. Larger differences or an unavailable reverse trans
 On the ImageIO path, [`RasterIO.read`](../../Sources/ChromaIO/RasterIO.swift) decodes the primary image, applies
 orientation and chooses storage from the source model and depth. It recognizes fax-compressed bilevel TIFF even when
 ImageIO expands it to Gray. Non-CMYK flat images become one position-locked Background raster.
+
+For native floating-point and coded HDR imports, `RasterIO.checkFloatImport` allows up to
+2 GiB of Float32 tiles, counting padding on the right and bottom. This keeps the same pixel budget
+as a 16-bit image. Bitmap contexts and ordinary images promoted to Float32 for Place retain their
+1 GiB limit. OpenEXR and Radiance keep their separate size checks.
+
+Above 1 GiB of tiles, the direct TIFF reader imports contiguous Float32 RGB with optional unassociated
+alpha in bands of up to 256 rows. It handles raw, LZW and Deflate strips and tiles without a predictor.
+Other layouts, including rotations and planar channels, use ImageIO, which may materialize the full
+source in its provider. Canceling a row read stops the import before any fallback.
+
 Native CMYK flat import supports [TIFF and JPEG](#cmyk-interchange). Open and Place both accept JPEG XL and
 JPEG 2000. [`JPEG2000Header`](../../Sources/ChromaIO/JPEG2000Header.swift) handles boxed files and raw
 codestreams. It reads display or capture resolution from JP2 when present. JPEG XL and JPEG 2000 are
