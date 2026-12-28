@@ -68,6 +68,47 @@ func patternOverlayDisplayBackendsMatchPatternFill(configuration: (ColorMode, Pi
     }
 }
 
+@Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+func aBakedOverlayReachesBeyondThePaintWhenOnlyMasksShapeIt(format: PixelFormat) throws {
+    let pattern = Pattern(name: "Red", width: 1, height: 1, rgba8: Data([255, 0, 0, 255]))
+    let size = IntSize(width: 1024, height: 4)
+    let compositor = Compositor()
+    for empty in [false, true] {
+        var layer = empty ? Layer.pixels("Empty", format: format)
+            : .pixels("Dot", buffer: PixelBuffer(width: 1, height: 1, fill: .white), format: format)
+        layer.transparencyShapesLayer = false
+        layer.style = LayerStyle()
+        layer.style?.patternOverlay = PatternOverlayEffect(pattern: pattern)
+        if empty {
+            var mask = LayerMask(size: IntSize(width: 8, height: 4), fill: 128, origin: IntPoint(x: 1016, y: 0))
+            mask.defaultValue = 0
+            layer.mask = mask
+        }
+        let document = Document(size: size, pixelFormat: format, layers: [layer])
+        let live = try compositor.samplePrecise(document, in: document.bounds).colors
+        let baked = try compositor.bakingPatternStyle(for: layer, in: document)
+        for x in [0, 512, 1015, 1016, 1023] {
+            let point = IntPoint(x: x, y: 2)
+            let expected = live[point.y * size.width + x]
+            #expect((expected.w > 0) == (!empty || x >= 1016))
+            expectPixel(baked.pixel(atDocument: point), expected, tolerance: 0.001)
+        }
+    }
+}
+
+@Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+func aCanvasShapedBakeCannotDiscardPaintBeyondTheCanvas(format: PixelFormat) throws {
+    let pattern = Pattern(name: "Red", width: 1, height: 1, rgba8: Data([255, 0, 0, 255]))
+    var layer = Layer.pixels("Dot", buffer: PixelBuffer(width: 1, height: 1, fill: .white), at: IntPoint(x: -4, y: 0), format: format)
+    layer.transparencyShapesLayer = false
+    layer.style = LayerStyle()
+    layer.style?.patternOverlay = PatternOverlayEffect(pattern: pattern)
+    let document = Document(size: IntSize(width: 10, height: 4), pixelFormat: format, layers: [layer])
+    #expect { try Compositor().bakingPatternStyle(for: layer, in: document) } throws: {
+        $0.localizedDescription.contains("Dot") && $0.localizedDescription.contains("outside the canvas")
+    }
+}
+
 @Test func patternOverlayIncrementalDamageAndViewportWork() throws {
     let pattern = Pattern(name: "Cells", width: 2, height: 1, rgba8: Data([255, 0, 0, 255, 0, 0, 255, 255]))
     var layer = Layer(name: "Overlay", content: .solidColor(.white))

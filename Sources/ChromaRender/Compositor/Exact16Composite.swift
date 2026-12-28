@@ -93,6 +93,24 @@ extension Compositor {
         return nil
     }
 
+    private struct OffCanvasPaint: LocalizedError {
+        let name: String
+        var errorDescription: String? {
+            "Rasterizing “\(name)” would discard pixels outside the canvas. Enlarge the canvas first."
+        }
+    }
+
+    /// With Transparency Shapes Layer off, even an empty source can paint the whole canvas.
+    /// The canvas edge then ends the shape, so replacing an off-canvas source would discard its paint.
+    private static func canvasStyleBakeRegion(_ layer: Layer, in document: Document) throws -> IntRect? {
+        guard !layer.transparencyShapesLayer, let raster = layer.raster, let style = layer.style else { return nil }
+        if let paint = raster.contentBounds(), !document.bounds.contains(paint) {
+            throw OffCanvasPaint(name: layer.name)
+        }
+        let pad = LayerStyleParameters.extent(style)
+        return document.bounds.insetBy(dx: -pad, dy: -pad)
+    }
+
     private static func exactStyleBakeRegion(_ layer: Layer, style: LayerStyle) -> IntRect? {
         guard let raster = layer.raster, let plane = raster.planeBounds() else { return nil }
         let pad = LayerStyleParameters.extent(style)
@@ -103,7 +121,7 @@ extension Compositor {
     package func bakingExactStyle(for layer: Layer, in document: Document) throws -> RasterContent {
         if let reason = Self.exactStyleBakeReason(layer) { throw RenderError.commandFailure(reason) }
         guard let raster = layer.raster, let style = layer.style,
-              let region = Self.exactStyleBakeRegion(layer, style: style) else {
+              let region = try Self.canvasStyleBakeRegion(layer, in: document) ?? Self.exactStyleBakeRegion(layer, style: style) else {
             throw RenderError.commandFailure("The styled layer has no samples to rasterize.")
         }
         return try rasterizingExact16(Self.isolatingStyle(layer, in: document), retaining: raster, region: region,
@@ -120,7 +138,7 @@ extension Compositor {
         if let reason = InkOperation.layerEffects.reason(mode: document.colorMode, depth: document.bitDepth) { return reason }
         guard canBakePatternStyle(layer) else { return "Select a layer with an active Pattern Overlay." }
         if layer.locks.contains(.pixels) || layer.locks.contains(.transparency) { return "Unlock pixels and transparency first." }
-        if layer.raster?.surface.isEmpty == true { return "“\(layer.name)” has no pixels to rasterize." }
+        if layer.transparencyShapesLayer, layer.raster?.surface.isEmpty == true { return "“\(layer.name)” has no pixels to rasterize." }
         return nil
     }
 
@@ -133,7 +151,7 @@ extension Compositor {
             let extent = layer.style.map(LayerStyleParameters.extent) ?? 0
             return bounds.insetBy(dx: -extent, dy: -extent)
         }
-        let region = padded ?? document.bounds
+        let region = try Self.canvasStyleBakeRegion(layer, in: document) ?? padded ?? document.bounds
         let isolated = Self.isolatingStyle(layer, in: document)
         let source = try MetalCompositeBands(isolated, context: context, region: region,
                                              exactOutput: true,

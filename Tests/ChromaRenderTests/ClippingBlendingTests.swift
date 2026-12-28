@@ -140,7 +140,7 @@ import Testing
                     if !grouped { result = mix(result, Self.over, 0.7) }
                     if styled { result = mix(result, BlendMath.blendColor(result, Self.cover, .screen), 0.6) }
                     let expected = mix(Self.ground, result, 0.75 * 128 / 255)
-                    let note = "grouped \\(grouped), styled \\(styled), column \\(x)"
+                    let note = "grouped \(grouped), styled \(styled), column \(x)"
                     check(image.pixel(x, 2), expected, note)
                     check(cpu.pixel(at: IntPoint(x: x, y: 2)), expected, note + " on the CPU")
                 }
