@@ -714,7 +714,11 @@ final class PathEditingTool: Tool, SnapFeedbackProviding {
     }
 
     func overlay(_ ctx: any ToolContext) -> [OverlayItem] {
-        if let transform, transform.revision == ctx.structureRevision { return transformOverlay(transform, ctx) }
+        if let transform {
+            if isCurrent(transform, ctx) { return transformOverlay(transform, ctx) }
+            // SwiftUI may be updating the canvas, and the options bar observes the box, so the box closes once that is over.
+            Task { [weak self, weak ctx] in if let ctx { self?.discardIfStale(ctx) } }
+        }
         if let g = magneticGesture, magneticTrace.matches(ctx) {
             return [.pathGeometry(g.original, selected: [])] + magneticTrace.overlay()
         }

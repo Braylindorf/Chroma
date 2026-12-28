@@ -6,8 +6,10 @@ import ChromaIO
 @testable import ChromaUI
 import CoreGraphics
 import Foundation
+import Observation
 import simd
 import SwiftUI
+import Synchronization
 import Testing
 
 /// The transform commands while a path tool is active, through the session's commands and real canvas events. Every expected
@@ -843,6 +845,34 @@ import Testing
         s.commit("Elsewhere")
         f.tool.commitPending(s)
         #expect(scene.outline == [B.square(70, 70, 20)] && scene.steps == ["Elsewhere"] && scene.quad == nil)
+    }
+
+    /// Nothing is known to change the document under an open box without closing it first, so this commits directly.
+    /// Drawing finds the box stale, and SwiftUI may be the one drawing, so what the options bar reads changes after that.
+    @Test(arguments: Subject.allCases) func drawingAStaleBoxTurnsFreeTransformOffAfterwards(_ subject: Subject) async throws {
+        let scene = try Scene(subject), f = scene.f, s = scene.s, outline = scene.outline
+        let box = try scene.open()
+        f.dragged(box[2], CGPoint(x: box[2].x + 20, y: box[2].y + 20))
+        let onLayer = subject != .path && subject != .savedPath
+        if onLayer { #expect(await eventually { scene.outline != outline }) }
+        let readout = try #require(SelectionTools.transformReadout(s)), shown = scene.outline
+        func isStale() -> Bool { f.tool.hasStaleState(s) }
+        try #require(s.isFreeTransforming && readout.box != nil && !isStale())
+        s.document.layers[0].opacity = 0.5
+        s.commit("Elsewhere")
+
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = (s.isFreeTransforming, s.freeTransformMode, s.overlayRevision, readout.box, readout.numbers)
+        } onChange: { changed.withLock { $0 = true } }
+        #expect(scene.quad == nil && isStale(), "a stale box isn't drawn")
+        expect(scene.drawn, shown, "\(subject.rawValue): the canvas")
+        #expect(!changed.withLock { $0 }, "drawing changed what a view observes")
+
+        #expect(await eventually { !s.isFreeTransforming })
+        #expect(s.freeTransformMode == nil && readout.box == nil && !isStale())
+        #expect(scene.steps == ["Elsewhere"] && scene.outline == shown)
+        f.checkSettled(subject.rawValue)
     }
 
     /// Coordinates too large to store are refused, and what the box had stays.

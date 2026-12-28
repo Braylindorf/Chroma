@@ -419,8 +419,8 @@ Rules that follow:
   `ctx.structureRevision` with the snapshot and treat a different value as stale.
 - `Tool.overlay` can run inside a SwiftUI update, so it must not change observed state. A tool says
   that its pending state is stale with `Tool.hasStaleState`, and the canvas then leaves out its box, preview, guides and
-  labels and shows the vector mask outline that a move hides. Move drops a stale box after the update, which refreshes
-  `isFreeTransforming`.
+  labels and shows the vector mask outline that a move hides. Move and the path tools drop a stale box after the update,
+  which refreshes `isFreeTransforming`.
 - A new command goes through `perform` or one of the no-history helpers. A session operation that must
   commit by hand (as several in `Panels/EditorSession+*.swift` do) calls `endPendingToolEdits()` first.
 - Finish pending edits before reading the selection for a command. Reselect reads the remembered
