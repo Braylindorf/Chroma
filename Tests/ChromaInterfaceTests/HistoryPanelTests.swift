@@ -395,6 +395,54 @@ import Testing
         }
     }
 
+    // MARK: Presses beside a row, or that haven't ended
+
+    /// Delete during a press goes to the canvas, as it does after one.
+    @Test func deleteDuringAPressDeletesNoSnapshot() throws {
+        try withFirstRestored { s, panel, canvas in
+            let row = try #require(panel.button("Snapshot 2")).frame, point = NSPoint(x: row.midX, y: row.midY)
+            panel.press(at: point)
+            #expect(panel.window.firstResponder === canvas, "\(String(describing: panel.window.firstResponder))")
+            panel.key(.delete)
+            #expect(s.snapshots.all.map(\.name) == ["Snapshot 1", "Snapshot 2"])
+            panel.release(at: point)
+            return true
+        }
+    }
+
+    /// The list's edges and the space below its rows.
+    @Test func deleteAfterAClickBesideTheRowsDeletesNoSnapshot() throws {
+        try withFirstRestored { s, panel, canvas in
+            let first = try #require(panel.button("Snapshot 1")).frame, last = try #require(panel.button("Snapshot 2")).frame
+            for y in [first.maxY + Theme.space1 / 2, last.minY - Theme.space1 / 2] {
+                panel.click(at: NSPoint(x: last.midX, y: y))
+                #expect(panel.window.firstResponder === canvas, "\(String(describing: panel.window.firstResponder))")
+                panel.key(.delete)
+                #expect(s.snapshots.all.map(\.name) == ["Snapshot 1", "Snapshot 2"])
+            }
+            passTheDoubleClick(in: panel)
+            #expect(s.history.current.name == "Restore Snapshot 1" && trash(panel) == "Delete “Snapshot 1”")
+            return true
+        }
+    }
+
+    /// The icon of the row being renamed ends the name and is no way to the list's keys.
+    @Test func deleteAfterAClickOnTheIconOfANameBeingTypedDeletesNoSnapshot() throws {
+        try withFirstRestored { s, panel, canvas in
+            #expect(panel.perform("Rename", on: "Snapshot 1"))
+            try #require(panel.wait { panel.focused?.label == "Snapshot name" })
+            let editor = try #require(panel.window.firstResponder as? NSTextView)
+            editor.insertText("Sketch", replacementRange: editor.selectedRange())
+            let field = try #require(panel.field("Snapshot name")).frame
+            panel.click(at: NSPoint(x: field.minX - 16, y: field.midY))
+            #expect(panel.wait { s.snapshots.all.map(\.name) == ["Sketch", "Snapshot 2"] })
+            #expect(panel.wait { panel.window.firstResponder === canvas }, "\(String(describing: panel.window.firstResponder))")
+            panel.key(.delete)
+            #expect(s.snapshots.all.map(\.name) == ["Sketch", "Snapshot 2"])
+            return true
+        }
+    }
+
     @Test func aDoubleClickNeverRestores() throws {
         try withFirstRestored { s, panel, _ in
             guard try click("Snapshot 2", count: 2, in: panel) else { return false }

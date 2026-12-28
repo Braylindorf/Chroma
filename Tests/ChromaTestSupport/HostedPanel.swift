@@ -207,6 +207,15 @@ final class HostedPanel {
         settle()
     }
 
+    /// The parts of a click or drag at points on the screen, for what happens before it ends.
+    func press(at screen: NSPoint) { send(.leftMouseDown, at: screen) }
+    func move(to screen: NSPoint) { send(.leftMouseDragged, at: screen) }
+    func release(at screen: NSPoint) { send(.leftMouseUp, at: screen) }
+    private func send(_ type: NSEvent.EventType, at screen: NSPoint) {
+        mouse(type, at: screen, count: 1).map(window.sendEvent)
+        settle()
+    }
+
     /// Drags between two points of the content, measured from its top left corner.
     func drag(from start: CGPoint, to end: CGPoint, settling: Bool = true) {
         func screen(_ p: CGPoint) -> NSPoint {

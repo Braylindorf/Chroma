@@ -56,6 +56,7 @@ private struct SnapshotsSection: View {
                     }
                     .padding(.vertical, Theme.space1)
                 }
+                .modifier(ReturnsKeyboard(session: session, isFocused: focused))
                 .frame(maxHeight: CGFloat(rows.count) * Theme.rowHeight + 2 * Theme.space1)
                 .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
             }
@@ -82,6 +83,28 @@ private struct SnapshotsSection: View {
         case .return: if let i { renaming = rows[i].id }
         default: if let i { session.deleteSnapshot(rows[i].id) }
         }
+    }
+}
+
+/// A press in a list gives the list the keyboard, whose keys would then act on the list instead of the canvas. The canvas
+/// gets it back at once, and again when the press ends. A name being typed keeps it.
+private struct ReturnsKeyboard: ViewModifier {
+    let session: EditorSession
+    /// Whether the list has the keyboard.
+    let isFocused: Bool
+    @GestureState private var isPressed = false
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($isPressed) { _, pressed, _ in pressed = true }
+                .onEnded { _ in giveBack() })
+            // The list takes the keyboard some time after the press begins.
+            .onChange(of: isPressed && isFocused) { _, taken in if taken { giveBack() } }
+    }
+
+    private func giveBack() {
+        guard !TextResponder.isText((session.canvasHost as? CanvasNSView)?.window?.firstResponder) else { return }
+        CanvasFocus.restore(in: session)
     }
 }
 
@@ -271,8 +294,7 @@ private struct HistorySteps: View {
                 }
                 .padding(.vertical, Theme.space1)
             }
-            // A click gives the list the keyboard. The arrows would then change the step instead of acting on the canvas.
-            .simultaneousGesture(TapGesture().onEnded { CanvasFocus.restore(in: session) })
+            .modifier(ReturnsKeyboard(session: session, isFocused: focused))
             .onChange(of: current) { _, i in
                 if let e = history.entries[safe: i] { proxy.scrollTo(e.id) }
             }
