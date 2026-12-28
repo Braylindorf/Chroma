@@ -105,7 +105,13 @@ import Testing
         await pump(0.1)
     }
 
-    /// The window a click at `p` opens. Beside the other suites SwiftUI sometimes drops a press, so it may take another.
+    /// A press on a text field and its release. Until the release, AppKit keeps every `mouseDown` in the process from its view,
+    /// which other suites' windows would be missing.
+    private func clickField(at p: NSPoint, in w: NSWindow) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { NSApp.sendEvent(press(type, at: p, in: w)) }
+    }
+
+    /// The window a click at `p` opens.
     private func open(at p: NSPoint, in w: NSWindow) async throws -> NSWindow {
         for _ in 0..<6 where w.childWindows?.isEmpty != false {
             await click(at: p, in: w)
@@ -460,10 +466,10 @@ import Testing
 
     /// Presses the panel's Size field, which takes the keyboard, and types a size.
     private func type(_ size: String, into field: NSTextField, _ ws: Workspace) async throws -> NSTextView {
-        NSApp.sendEvent(press(.leftMouseDown, at: center(field), in: ws.window))
+        clickField(at: center(field), in: ws.window)
         await pump(0.1)
-        // An inactive test app's window keeps the press for itself, and the field would wait for a real mouse-up.
-        // On a busy machine the press can land after that and take the keyboard away again.
+        // An inactive test app's window keeps the press for itself. On a busy machine it can land after the field has the
+        // keyboard and take it away again.
         for _ in 0..<20 where field.currentEditor() == nil {
             ws.window.makeFirstResponder(field)
             await pump(0.1)
@@ -650,7 +656,7 @@ import Testing
             panel.widthField.scrollToVisible(panel.widthField.bounds)
             await pump(0.1)
             #expect(s.textEditingLayerID == id)
-            NSApp.sendEvent(press(.leftMouseDown, at: center(panel.widthField), in: w))
+            clickField(at: center(panel.widthField), in: w)
             await pump(0.1)
             #expect(s.textEditingLayerID == nil, "the Canvas section isn't part of the Type editor")
             #expect(s.history.entries.map(\.name) == ["Open", "Type Layer"])

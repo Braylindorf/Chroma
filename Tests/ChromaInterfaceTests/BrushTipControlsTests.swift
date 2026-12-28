@@ -103,9 +103,11 @@ import Testing
         }
     }
 
-    @Test func draggingTheTipTurnsItAndFlattensIt() async throws {
+    @Test func draggingTheTipTurnsItAndFlattensIt() throws {
         let session = Self.session(.brush)
-        func drag(_ from: CGPoint, _ points: [CGPoint], until done: (() -> Bool)? = nil) async throws {
+        /// SwiftUI follows one mouse for the whole process. A drag that gave way to another suite with the button down would
+        /// take that suite's clicks, so this one never waits for the main actor.
+        func drag(_ from: CGPoint, _ points: [CGPoint], until done: (() -> Bool)? = nil) throws {
             let window = NSWindow(contentRect: CGRect(x: -4000, y: 0, width: 320, height: 270), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             let options = BrushTipOptions(kp: try #require(EditorSession.brushKeyPath(for: session.activeToolID)), showsHardness: true)
@@ -113,39 +115,36 @@ import Testing
             window.contentView = host
             window.orderFrontRegardless()
             defer { window.close() }
-            func wait() async throws {
-                settleHost(host, sleep: 0.002)
-                try await Task.sleep(for: .milliseconds(3))
-            }
+            func settle() { settleHost(host) }
             settleHost(host, sleep: 0)
-            for _ in 0..<20 where host.bounds.height <= 0 { try await wait() }
-            try await wait()
+            settleView(settle, upTo: 20) { host.bounds.height > 0 }
+            settle()
             let height = host.bounds.height
-            func send(_ type: NSEvent.EventType, _ p: CGPoint) async throws {
+            func send(_ type: NSEvent.EventType, _ p: CGPoint) throws {
                 // The dial is at the top left, inside the popover's margin.
                 let place = CGPoint(x: Theme.space3 + p.x, y: height - Theme.space3 - p.y)
                 window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: place, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                     eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
-                try await wait()
+                settle()
             }
-            try await send(.leftMouseDown, from)
-            for p in points { try await send(.leftMouseDragged, p) }
+            try send(.leftMouseDown, from)
+            for p in points { try send(.leftMouseDragged, p) }
             // A busy machine delivers the last drag late, and closing the window would lose it.
             if let done {
-                for _ in 0..<600 where !done() { try await wait() }
+                settleView(settle, upTo: 600, until: done)
             } else {
-                for _ in 0..<3 { try await wait() }
+                for _ in 0..<3 { settle() }
             }
-            try await send(.leftMouseUp, points.last ?? from)
+            try send(.leftMouseUp, points.last ?? from)
         }
         let center = BrushTipDialGeometry.center
-        try await drag(center + CGPoint(x: 30, y: 0), [center + CGPoint(x: 30, y: -30)]) { session.options.paint.brush.angle == -45 }
+        try drag(center + CGPoint(x: 30, y: 0), [center + CGPoint(x: 30, y: -30)]) { session.options.paint.brush.angle == -45 }
         #expect(session.options.paint.brush.angle == -45)
         #expect(session.options.paint.brush.roundness == 1)
         // The short axis runs from the top left to the bottom right.
         let handle = try #require(BrushTipDialGeometry(angle: 45, roundness: 1).handles.first)
-        try await drag(handle, [center + (handle - center) * 0.8, center + (handle - center) * 0.4]) { session.options.paint.brush.roundness == 0.4 }
+        try drag(handle, [center + (handle - center) * 0.8, center + (handle - center) * 0.4]) { session.options.paint.brush.roundness == 0.4 }
         #expect(session.options.paint.brush.roundness == 0.4)
         #expect(session.options.paint.brush.angle == -45)
 
@@ -153,7 +152,7 @@ import Testing
         session.options.paint.eraserMode = .block
         session.setActiveTool(.eraser)
         let before = session.options
-        try await drag(center + CGPoint(x: 30, y: 0), [center + CGPoint(x: 0, y: -50)])
+        try drag(center + CGPoint(x: 30, y: 0), [center + CGPoint(x: 0, y: -50)])
         let unchanged = session.options == before
         #expect(unchanged)
     }
