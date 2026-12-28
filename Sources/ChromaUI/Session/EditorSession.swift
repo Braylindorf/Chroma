@@ -218,6 +218,8 @@ public final class EditorSession: Identifiable, ToolContext {
     }
     /// The active text layer's text and what its letters allow, so a commit elsewhere doesn't lay it out again.
     @ObservationIgnored var convertibleLetters: (text: TextContent, letters: TypeConversion.Letters)?
+    /// One verified result for Flatten Image. Pixel edits, placement and canvas changes all change the key.
+    @ObservationIgnored var flattenCoverage: (key: FlattenRaster, opaque: Bool)?
     /// What the menu bar shows about the document (see `MenuFacts`); written only when it changes.
     public private(set) var menuFacts = MenuFacts()
     private(set) var pathPaintAvailability: PathOps.PaintAvailability
