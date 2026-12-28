@@ -118,7 +118,14 @@ final class LayerStyleEditor {
     var light: GlobalLight { didSet { if light != oldValue { push() } } }
     var blending: Blending { didSet { if blending != oldValue { push() } } }
     /// Off shows the layer as it was when the dialog opened (the edits are kept).
-    var preview = true { didSet { if preview != oldValue { push() } } }
+    var preview = true {
+        didSet {
+            if preview != oldValue {
+                push()
+                session?.finishPatternPreview()
+            }
+        }
+    }
 
     /// What the dialog opened with. Its percentages can round the opacities.
     private let original: LiveValues

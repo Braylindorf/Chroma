@@ -134,8 +134,11 @@ public struct PatternFill: Hashable, Sendable {
     /// A display-only draft for placement controls. The pyramid stays reusable across scale
     /// changes and gives one filtered sample per display cell even at a distant zoom.
     package func placementPreview(zoom: Double) -> Self {
-        guard placement.usesPixelGrid == true,
-              zoom < 2.0 / 3 || (angle != 0 && (scale > 1 || pattern.size.area >= 512 * 512)) else { return self }
+        guard placement.usesPixelGrid == true else { return self }
+        if zoom >= 2.0 / 3 {
+            guard let grid = PatternFillGrid(self), case .turned = grid.method,
+                  grid.scale > 1 || pattern.size.area >= 512 * 512 else { return self }
+        }
         var draft = self
         draft.placement.usesPixelGrid = nil
         return draft
@@ -541,15 +544,19 @@ package struct PatternFillSampler: Sendable {
         let lanes = block >= 4 && size.area >= 1024 ? min(4, size.height) : 1
         result.withUnsafeMutableBufferPointer { output in
             nonisolated(unsafe) let output = output
-            @Sendable func draw(_ lane: Int) {
-                for y in stride(from: lane, to: size.height, by: lanes) {
-                    for x in 0..<size.width {
-                        let center = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * step
-                        output[y * size.width + x] = pixel(at: center)
+            for start in stride(from: 0, to: size.height, by: 8) {
+                if Task.isCancelled { return }
+                let end = min(start + 8, size.height)
+                @Sendable func draw(_ lane: Int) {
+                    for y in stride(from: start + lane, to: end, by: lanes) {
+                        for x in 0..<size.width {
+                            let center = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * step
+                            output[y * size.width + x] = pixel(at: center)
+                        }
                     }
                 }
+                if lanes == 1 { draw(0) } else { DispatchQueue.concurrentPerform(iterations: lanes, execute: draw) }
             }
-            if lanes == 1 { draw(0) } else { DispatchQueue.concurrentPerform(iterations: lanes, execute: draw) }
         }
         return result
     }
