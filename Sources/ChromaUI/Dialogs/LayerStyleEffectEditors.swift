@@ -109,7 +109,6 @@ struct BlendingOptionsEditor: View {
             }
             StyleSlider(label: "Opacity", value: $editor.blending.opacity, range: 0...100, unit: "%")
             StyleSlider(label: "Fill opacity", value: $editor.blending.fill, range: 0...100, unit: "%")
-                .disabled(because: editor.fillProblem)
             Check(label: "Blend Clipped Layers as Group", isOn: $editor.blending.blendsClippedLayersAsGroup)
                 .help("Apply this layer's blend mode and fill opacity to the layers clipped to it too. When off, they blend on their own.")
                 .disabled(because: reasons.clippedLayers)

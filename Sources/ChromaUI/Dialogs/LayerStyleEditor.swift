@@ -173,11 +173,6 @@ final class LayerStyleEditor {
         reasons.effects == nil || (layerExists && reasons.layerIsGone) ? chosenPage : .blending
     }
 
-    /// Fill opacity applies to layers with content of their own.
-    var fillProblem: String? {
-        layerKind == .group || layerKind == .adjustment ? "Fill applies to layers with content." : nil
-    }
-
     /// Called once when the dialog appears: switches on the effect the dialog was opened for.
     func start() {
         guard !started else { return }

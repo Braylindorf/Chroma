@@ -82,9 +82,8 @@ final class LayersHeaderController {
         if old?.opacity != s.opacity || old?.hasLayer != s.hasLayer {
             v.percent(.opacity).show(s.hasLayer ? Self.percentage(s.opacity) : 100, enabled: s.hasLayer, reason: reason)
         }
-        if old?.fillOpacity != s.fillOpacity || old?.hasLayer != s.hasLayer || old?.fillUnavailable != s.fillUnavailable {
-            v.percent(.fill).show(s.hasLayer ? Self.percentage(s.fillOpacity) : 100, enabled: s.hasLayer && s.fillUnavailable == nil,
-                                  reason: reason ?? s.fillUnavailable)
+        if old?.fillOpacity != s.fillOpacity || old?.hasLayer != s.hasLayer {
+            v.percent(.fill).show(s.hasLayer ? Self.percentage(s.fillOpacity) : 100, enabled: s.hasLayer, reason: reason)
         }
         if old?.locks != s.locks || old?.hasLayer != s.hasLayer {
             for b in v.locks {

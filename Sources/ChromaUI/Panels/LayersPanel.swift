@@ -41,7 +41,6 @@ struct LayersHeaderState: Equatable {
     var isGroup = false
     var opacity: Float = 1
     var fillOpacity: Float = 1
-    var fillUnavailable: String?
     var locks: LayerLocks = []
 
     init(_ a: ActiveLayerSummary?, inkMode: Bool = false) {
@@ -52,7 +51,6 @@ struct LayersHeaderState: Equatable {
         isGroup = a.isGroup
         opacity = a.opacity
         fillOpacity = a.fillOpacity
-        fillUnavailable = a.isGroup || a.kind == .adjustment ? "Fill applies to layers with content." : nil
         locks = a.locks
     }
 }

@@ -503,6 +503,46 @@ import Testing
         }
     }
 
+    // MARK: Fill on groups and adjustment layers
+
+    enum Holder: CaseIterable, Sendable { case group, passThrough, artboard, adjustment }
+
+    /// The compositor draws Fill on them, so the dialog and its live edits change it too.
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], Holder.allCases)
+    func fillChangesGroupsAndAdjustments(_ format: PixelFormat, _ holder: Holder) throws {
+        for mode in format == .rgba32f ? [ColorMode.rgb] : [.rgb, .grayscale, .lab] {
+            let size = IntSize(width: 8, height: 8), rect = IntRect(size: size)
+            let child = Self.fill("Child", RGBA(r: 0.1, g: 0.1, b: 0.1), rect, format)
+            var layer: Layer = switch holder {
+            case .group, .passThrough: .group("Holder", children: [child])
+            case .artboard: .artboard("Holder", Artboard(rect: rect, background: .transparent), children: [child])
+            case .adjustment: Layer(name: "Holder", content: .adjustment(.invert))
+            }
+            if holder != .artboard, holder != .adjustment { layer.blendMode = holder == .passThrough ? .passThrough : .normal }
+            var document = Document(size: size, pixelFormat: format,
+                                    layers: [Self.fill("Ground", RGBA(r: 0.8, g: 0.8, b: 0.8), rect, format), layer])
+            document.colorMode = mode
+            let s = session(document), id = layer.id, before = color(s.document)
+
+            let editor = open(s, id)
+            let panel = HostedPanel(BlendingOptionsEditor(editor: editor).environment(s).environment(s.app), size: CGSize(width: 500, height: 400))
+            #expect(panel.wait { panel.slider("Fill opacity") != nil })
+            #expect(panel.slider("Fill opacity")?.isEnabled == true, "\(mode)")
+            panel.close()
+
+            editor.blending.fill = 25
+            #expect(s.document.layer(id)?.fillOpacity == 0.25 && s.history.entries.count == 1)
+            let after = color(s.document)
+            #expect(simd_distance(after, before) > 0.1, "\(mode): the picture changes at once")
+            editor.commit()
+            #expect(s.history.entries.map(\.name) == ["Open", "Layer Style"] && color(s.document) == after)
+            s.undo()
+            #expect(s.document.layer(id)?.fillOpacity == 1 && color(s.document) == before)
+            s.redo()
+            #expect(s.document.layer(id)?.fillOpacity == 0.25 && color(s.document) == after)
+        }
+    }
+
     // MARK: A conversion that finishes while the dialog is open
 
     /// A masked layer that CMYK can hold.

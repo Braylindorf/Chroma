@@ -149,6 +149,42 @@ import Testing
         #expect(s.document.layer(ids[0])?.opacity == 1)
     }
 
+    /// Fill works on every kind of layer, because all of them draw with it.
+    @Test(arguments: [ColorMode.rgb, .grayscale, .lab, .cmyk]) func fillIsAvailableOnEveryKindOfLayer(_ mode: ColorMode) throws {
+        let size = IntSize(width: 8, height: 8)
+        var document = mode == .cmyk ? Document(size: size, inkFormat: .cmyk8, profile: try .generic()) : Document(size: size, background: .white)
+        if mode != .cmyk { document.colorMode = mode }
+        let content = try #require(document.layers.first)
+        func copy() -> Layer {
+            var layer = content
+            layer.id = LayerID()
+            return layer
+        }
+        var passThrough = Layer.group("Pass Through", children: [copy()])
+        passThrough.blendMode = .passThrough
+        document.layers += [.group("Group", children: [copy()]), passThrough]
+        if mode != .cmyk {
+            document.layers += [.artboard("Board", Artboard(rect: IntRect(size: size), background: .color(.white)), children: [copy()]),
+                                Layer(name: "Invert", content: .adjustment(.invert))]
+        }
+        let s = EditorSession(document: document, name: "Fill", app: AppModel()), c = LayersHeaderController(session: s), view = c.makeView()
+        defer { c.detach() }
+        for layer in document.layers {
+            s.selectLayer(layer.id)
+            let fill = view.percent(.fill)
+            func field(_ v: NSView) -> NSTextField? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+            #expect(field(fill)?.isEnabled == true && field(fill)?.toolTip == nil, "\(layer.name)")
+            let steps = s.history.entries.count
+            c.live(.fill, 40)
+            c.commit(.fill, 40)
+            #expect(s.document.layer(layer.id)?.fillOpacity == 0.4 && s.history.entries.count == steps + 1, "\(layer.name)")
+            s.undo()
+            #expect(s.document.layer(layer.id)?.fillOpacity == 1)
+            s.redo()
+            #expect(s.document.layer(layer.id)?.fillOpacity == 0.4)
+        }
+    }
+
     @Test func lockButtonsToggle() throws {
         let (c, s, ids) = make()
         let v = try #require(c.view)
