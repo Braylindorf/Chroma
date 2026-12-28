@@ -4,6 +4,42 @@ import Foundation
 import Testing
 
 @Suite struct WideMaskFeatherTests {
+    /// A coarse cell can straddle one or both edges. Compare against an explicitly
+    /// extended plane, with different values along each side and a live brush edit.
+    @Test(arguments: [6.0, 70.0])
+    func canvasEdgeFeatherMatchesRepeatedRowsAndColumns(radius: Double) throws {
+        let size = IntSize(width: 29, height: 21)
+        var mask = LayerMask(size: size, fill: 67)
+        mask.featherCanvas = size
+        mask.adjustments = MaskAdjustments(feather: radius)
+        mask.buffer.data = (0..<size.area).map { UInt8(truncatingIfNeeded: $0 * 37) }
+        mask.promoteTo16Bit()
+        _ = mask.editPaintTile(TileCoord(x: 0, y: 0)) {
+            $0[(size.height - 1) * Tile.size + size.width - 1] = 407
+            return true
+        }
+        mask.touch()
+        let rect = IntRect(size: size), padded = mask.adjustments.expanded(rect)
+        var reference = LayerMask(size: .zero, fill: 67, origin: padded.origin)
+        var samples = GrayMask16(size: padded.size, value: 0)
+        for y in padded.minY..<padded.maxY {
+            for x in padded.minX..<padded.maxX {
+                let p = IntPoint(x: clamp(x, 0, size.width - 1), y: clamp(y, 0, size.height - 1))
+                samples.data[(y - padded.y) * padded.width + x - padded.x] = mask.code(atDocument: p)
+            }
+        }
+        reference.setWordBuffer(samples)
+        reference.adjustments = mask.adjustments
+        func codes(_ layerMask: LayerMask) throws -> [UInt16] {
+            try LayerCoverage(pixel: layerMask, vector: nil).adjustedCodes(in: rect, factor: 1, word: true)
+        }
+        #expect(try codes(mask) == codes(reference))
+        mask.origin = IntPoint(x: 2, y: 2)
+        let moved = try codes(mask)
+        mask.featherCanvas = nil
+        #expect(try moved == codes(mask))
+    }
+
     @Test func featheredDabOutsideCropChangesItsCoverageRevision() throws {
         let crop = IntRect(x: 40, y: 12, width: 4, height: 8)
         let dab = IntRect(x: 34, y: 8, width: 6, height: 16)

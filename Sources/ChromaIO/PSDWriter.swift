@@ -498,6 +498,9 @@ enum PSDWriter {
             data.appendBE(number)
             try PSDStructure.appendTaggedBlock("lyid", data, to: &extra)
         }
+        if let mask = layer.mask, mask.featherCanvas != nil, mask.adjustments.feather > 0 {
+            try PSDStructure.appendTaggedBlock("shmd", PSDMaskParameters.edgeMetadata, to: &extra)
+        }
         let fill = PSDStructure.alphaByte(layer.fillOpacity)
         if fill != 255 {
             try PSDStructure.appendTaggedBlock("iOpa", Data([fill, 0, 0, 0]), to: &extra)

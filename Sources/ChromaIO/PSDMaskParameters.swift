@@ -7,6 +7,19 @@ struct PSDMaskParameters: Sendable {
     var vector = MaskAdjustments()
     var requiresSaveAs = false
 
+    /// PSD has no switch for a mask's feather boundary. In a Chroma export the usual
+    /// rule is the mask's outside code. Mark the layers that keep PSD edge sampling.
+    static let edgeMetadata: Data = {
+        let entry = PSDDescriptor(type: "metadata", entries: [("chromaFeatherAtCanvas", .boolean(true))]).versionedBytes()
+        var data = Data()
+        data.appendBE(UInt32(1))
+        data.appendTag("8BIMcust")
+        data.appendBE(UInt32(0))
+        data.appendBE(UInt32(entry.count))
+        data.append(entry)
+        return data
+    }()
+
     // PSD feather describes Gaussian sigma. The native blur takes twice that value.
     private static let radiusPerSigma = 2.0
 

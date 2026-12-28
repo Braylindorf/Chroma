@@ -192,7 +192,9 @@ and `verticalScale` and a text's `spaceBefore` and `spaceAfter` require `text-ca
 requires `vector-masks`. Its path uses the cubic outline limits and the loader checks its affine or
 projective mapping. A pixel or vector mask with nondefault `density` or `feather` requires
 `mask-adjustments`. These optional fields are omitted at 100% and 0 px, leaving files that
-use the default settings in their normal base version and byte layout. Layer effect clipping uses optional
+use the default settings in their normal base version and byte layout. A pixel mask that repeats the
+edge of an imported canvas for feathering stores its size in `featherCanvas` and declares `mask-feather-edges`.
+Without that field, the feather uses the mask's outside code at every edge. Layer effect clipping uses optional
 `layerMaskHidesEffects` and `vectorMaskHidesEffects` fields and requires `mask-effect-clipping` when stored.
 The writer omits false values. Missing fields decode as false. A layer whose [Fill](rendering.md#fill) isn't plain opacity
 declares `content-fill`. In a file without that declaration, Fill on such a layer means opacity, so the reader multiplies it
@@ -518,7 +520,10 @@ The reader also recognizes a repeated primary header after the settings in legac
 Unknown trailing mask data requires Save As. These settings apply separately to user and vector masks. `PSDMaskParameters`
 maps PSD feather (Gaussian sigma) to twice that value in native radius units, except for
 legacy repeated-header records which store native radius directly. PSD export divides by two.
-A radius outside 0–1000 px is clamped and requires Save As. The mask samples stay unchanged.
+A radius outside 0–1000 px is clamped and requires Save As. A feathered user mask that ends at a canvas edge
+[repeats that edge](rendering.md#damage-and-reusable-pixels) for the blur. Chroma exports use the mask’s outside code unless the layer carries
+the `chromaFeatherAtCanvas` flag in its `shmd` metadata, so each kind of mask keeps its appearance on reopening.
+The mask samples and outside code stay unchanged.
 
 [`PSDStructure`](../../Sources/ChromaIO/PSDStructure.swift) sets group and raster limits for both the writer and the reader, so
 a file that saves also opens. Change the limits there only.

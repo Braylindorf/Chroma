@@ -170,6 +170,10 @@ public struct LayerMask: Sendable {
     public var isLinked: Bool
     /// The PSD this mask came from stores the complement of its effective coverage. Export writes it back that way.
     package var psdInverted = false
+    /// A PSD user mask repeats its boundary samples where it meets the canvas. This affects only the feather input.
+    package var featherCanvas: IntSize? {
+        didSet { if oldValue != featherCanvas { touch() } }
+    }
     /// Controls effective coverage without changing the stored samples.
     public var adjustments = MaskAdjustments() {
         didSet {
@@ -266,6 +270,7 @@ public struct LayerMask: Sendable {
                 }
             }
         }
+        if let featherCanvas { extendEdges(of: featherCanvas, in: input, step: 1, values: &values) }
         return values
     }
 
@@ -328,6 +333,7 @@ public struct LayerMask: Sendable {
                 copy(block, entry)
             }
         }
+        if let featherCanvas { extendEdges(of: featherCanvas, in: rect, step: step, values: &values) }
         return values
     }
 
