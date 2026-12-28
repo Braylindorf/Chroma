@@ -400,7 +400,8 @@ public enum ImageOps {
               !doc.size.isEmpty else { return doc }
         let deep = try LayerTreeStack.needsWorker(doc)
         let needsRender = renderedBounds != nil && doc.inkFormat == nil && doc.layerTree.contains {
-            $0.layer.isVisible && $0.layer.style?.drawsEffects == true
+            $0.layer.isVisible && ($0.layer.style?.drawsEffects == true
+                || (!$0.layer.transparencyShapesLayer && $0.layer.separatesClippedLayers))
         }
         let rendered = needsRender ? try renderedBounds?(doc, transparent) : nil
         // Both sampling and cropping recurse through the layer tree. Deep trees

@@ -61,6 +61,26 @@ import Testing
         #expect(trimmed.size == IntSize(width: canvas.width - 10, height: canvas.height))
     }
 
+    @Test func effectsDefinedByTheMaskCanReachBeyondTheStoredTiles() throws {
+        var ground = Layer.pixels("Ground", format: .rgba16u)
+        ground.transparencyShapesLayer = false
+        ground.style = LayerStyle()
+        ground.style?.colorOverlay = ColorOverlayEffect()
+        ground.style?.colorOverlay?.color = .black
+        let blank = Layer.pixels("Blank", format: .rgba16u)
+        let merge = session([ground, blank, shadowLayer(.rgba16u, mode: .multiply)], format: .rgba16u)
+        #expect(merge.availability.mergeDown != nil)
+        ground.mask = LayerMask(size: canvas, origin: IntPoint(x: 510, y: 5))
+        ground.mask?.defaultValue = 0
+        let s = session([ground], format: .rgba16u, size: IntSize(width: 1024, height: 64))
+        s.trimTransparent()
+        #expect(s.document.size == canvas)
+        #expect(EditorSession.rasterizeReason(ground, in: s.document) == nil)
+        s.rasterizeLayer(ground.id)
+        #expect(s.document.activeLayer?.style == nil)
+        #expect(Compositor().flatten(s.document).pixel(4, 4) == RGBA.black.premultiplied)
+    }
+
     @Test func trimKeepsTheOffCanvasSourceOfAnOffsetShadow() throws {
         var ink = Layer.pixels("Ink", buffer: PixelBuffer(width: 4, height: 4, fill: .white),
                                at: IntPoint(x: 1010, y: 10), format: .rgba8)

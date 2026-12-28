@@ -65,7 +65,8 @@ extension Document {
     /// Whether the list has anything but hidden layers, layers at 0% opacity, pixel layers without pixels, and groups of those.
     private static func mayShow(_ list: ArraySlice<Layer>) -> Bool {
         contains(in: list) { layer in
-            switch layer.content {
+            if !layer.transparencyShapesLayer && layer.style?.drawsEffects == true { return true }
+            return switch layer.content {
             case .group(let group): group.artboard.map { $0.background.color.a > 0 } ?? false
             case .pixels(let raster): !raster.surface.tiles.isEmpty
             default: true

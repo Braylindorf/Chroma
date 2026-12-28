@@ -221,11 +221,12 @@ or target raster’s format.
   remain over moved pixels. Straighten Layer retains the ruler and Redo on refusal. A dense selection
   may grow to 1 GiB, including intermediate crops. Larger existing selections can shrink or turn in place.
   Trim can reduce an oversized import even when the result exceeds the size allowed in the crop dialog.
-  Without effects, Trim samples the CPU composite inward from each edge without flattening the canvas.
+  Without effects or independently clipped layers shaped by masks alone, Trim samples the CPU composite inward from each edge without flattening the canvas.
   It compares Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
-  Deep groups use a serial scan on a dedicated stack. For layer effects the session passes
+  Deep groups use a serial scan on a dedicated stack. For effects or clips that can extend beyond the base, the session passes
   `Compositor.trimBounds` to `ImageOps.trim`. It reads the rendered composite in bounded regions at
-  sampling precision, expanding occupied tiles by the effect reach up through the groups. The crop
+  sampling precision, expanding occupied tiles by the effect reach up through the groups. When only
+  masks shape an effect or an independent clip, even an empty tile can have coverage. The crop
   keeps off-canvas pixels and masks in this case because they can still cast a visible shadow.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and

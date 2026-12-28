@@ -743,6 +743,7 @@ public extension EditorSession {
                 if keepsBaseAppearance { return }
                 // Reset baked properties before the result is composited again.
                 l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil
+                l.transparencyShapesLayer = true
                 l.blendsClippedLayersAsGroup = true; l.blendsInteriorEffectsAsGroup = false
                 l.isClippingMask = keepsClippingMask
                 l.style = nil

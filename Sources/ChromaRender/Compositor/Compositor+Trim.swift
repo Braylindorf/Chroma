@@ -55,6 +55,9 @@ extension Compositor {
             for (index, layer) in layers.enumerated() where layer.isVisible && layer.opacity > 0 {
                 // A clip cannot add coverage outside its base.
                 if index > 0 && layer.isClippingMask { continue }
+                if !layer.transparencyShapesLayer && (layer.style?.drawsEffects == true || layer.separatesClippedLayers) {
+                    return nil
+                }
                 var padding = inherited
                 if let style = layer.style, style.drawsEffects {
                     padding += LayerStyleParameters(style, light: document.globalLight, factor: 1).padding

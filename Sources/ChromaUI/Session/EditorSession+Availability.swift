@@ -359,6 +359,7 @@ extension EditorSession {
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
         if let raster = layer.raster, raster.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {
             if let reason = document.exactCompositeReason ?? Compositor.exactStyleBakeReason(layer) { return reason }
+            if !layer.transparencyShapesLayer { return nil }
             // Menu facts ask after every commit, so this stops at the first stored sample instead of measuring the plane.
             let hasSamples = raster.declaredExtent != nil || raster.surface.tiles.values.contains { tile in
                 tile.uniformPixelBits.map { $0 != 0 } ?? tile.withUnsafeBytes { bytes in bytes.contains { $0 != 0 } }
