@@ -1,6 +1,9 @@
 /// An 8-bit single-channel image used for selections and byte layer masks. Row-major, top row first.
 /// 0 = unselected / hidden, 255 = selected / revealed.
 public struct GrayBuffer: Sendable, Equatable {
+    /// Dense selections and layer masks must fit in a single native plane, at their stored depth.
+    @TaskLocal package static var maximumMaskBytes = 1 << 30
+
     public private(set) var width: Int
     public private(set) var height: Int
     public var data: [UInt8]

@@ -1136,7 +1136,8 @@ placement, and keeps its ID, name, link and enabled state. A drag submits each o
 builds the mask (combining contours can take longer than a pointer event) and puts it in the live document. Release
 writes one history step and cancelling puts the original mask back. Pixel and transparency locks refuse, as for
 every vector mask command. Hidden layers and masks that are off can be edited. Merge bounds a mask that starts
-filled by the canvas. A mask with no contour left reveals everything.
+filled by the canvas. Adding the first contour clears an empty mask's explicit fill so the
+new contour determines its coverage. Removing the last contour resets the mask to reveal everything.
 
 ### Transforming a path
 

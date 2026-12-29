@@ -297,8 +297,9 @@ when the tool factory cannot edit plates or a command can still invoke an RGB-on
 ## Vector mask coverage
 
 A layer can carry a pixel mask and a separate editable vector mask. The vector mask
-fills its contours using nonzero winding. Open contours close for filling, a path with
-no anchors reveals everything, and a nonempty path with no filled area reveals nothing.
+fills its contours using nonzero winding. Open contours close for filling. An empty mask
+reveals everything unless it has no contours and explicitly starts with zero coverage.
+A nonempty path with no filled area reveals nothing.
 `LayerCoverage` multiplies the two enabled masks. Raster crops use byte coverage at 8-bit
 depth and word coverage at 16 and 32 bits. At reduced zoom, a sample where both masks
 vary averages their combined document-pixel coverage. Native CMYK composites apply that

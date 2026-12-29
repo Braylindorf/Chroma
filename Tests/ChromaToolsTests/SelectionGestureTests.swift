@@ -12,7 +12,7 @@ import Testing
     func oversizedCanvasRefusesDenseToolSelections(_ id: ToolID) {
         let ctx = SelectionTestContext(Document(size: canvas, background: nil))
         let tool = ctx.tool(for: id)
-        ImageOps.$selectionByteLimit.withValue(1024) {
+        GrayBuffer.$maximumMaskBytes.withValue(1024) {
             tool.mouseDown(pointer(2, 2), ctx)
             tool.mouseDragged(pointer(8, 2), ctx)
             tool.mouseDragged(pointer(8, 8), ctx)

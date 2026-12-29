@@ -156,14 +156,23 @@ codes before preview color conversion. The preview is at most 256 pixels on a si
 The native writer validates path identity, geometry and tile positions before file replacement.
 [LayerTreeStack](../../Sources/ChromaCore/Model/LayerTreeStack.swift) reserves stack space for deep render
 and encoding passes and for native decoding, where the depth is unknown. Deep CPU previews sample their
-rows on that same stack. Each group adds four JSON containers. A manifest beyond the codec’s nesting
-limit fails before replacement, even if the tree would fit in PSD.
+rows on that same stack. Each group adds four JSON containers. Save As, the PSD warning and the
+native writer use `DocumentIO.nativeGroupDepthReason` to leave room for the layer payload within
+the codec's 512 containers. Native saves allow 125 nested groups, or 124 around a cubic shape
+because its anchors require extra nesting. Save As explains the limit and disables Chroma Document
+for deeper trees. If that was the initial choice, the panel selects PSB and the usual loss warnings apply.
+
+The editor and native writer use `GrayBuffer.maximumMaskBytes` to limit each dense selection and
+pixel mask to 1 GiB. A word mask uses two bytes per sample. The writer checks the stored depth after
+compacting eligible 32-bit document masks. An oversized plane stops the save before replacement
+and the error identifies the selection or the layer carrying the mask.
 
 The writer’s extended-format predicate is separate from validity. [`Manifest.document`](../../Sources/ChromaIO/NativeDocument.swift)
 rejects an unsupported mode/depth or a document pixel format inconsistent with the declared depth.
 Each RGB raster records its own format, so a valid document can include mixed layer storage.
 [`StoredLayer.Content`](../../Sources/ChromaIO/NativeDocument.swift) stores text and shape parameters alongside their rendered rasters,
 group children and expansion, adjustment and fill content, and separate RGB and ink raster alternatives.
+Black & White stores its optional disabled swatch in `inactiveTint`. Only `tint` affects pixels.
 Hue/Saturation stores its named range records under the optional `ranges` key. Each record holds three
 shifts and four boundary angles in degrees. Master-only settings omit the key.
 The default Reds boundaries are 315°, 345°, 15° and 45°. Each following range advances them by
@@ -216,6 +225,9 @@ separately from the shared tile. Each tile stores its RGBA8 plane and any exact 
 Float32 plane in separately sized chunks. The loader checks dimensions, plane lengths, finite Float32 samples
 and affine placement. Operations, even-odd components and
 initial fill overrides on document paths, cubic shapes and vector masks require `path-operations`.
+An empty vector or effect shape mask with an explicit zero fill also declares `empty-mask-coverage`.
+Without that feature an empty mask reveals the layer, including when the last contour left a starting
+plane behind.
 Boolean document paths use the same limits as cubic outlines. Shapes created from initially filled paths
 store the local canvas in `initialPathFillBounds`. Documents with no declared features use the corresponding
 base version and omit the feature fields. PSD exports editable text through its rendered layer pixels. Vector
@@ -389,7 +401,9 @@ Without an ID, a first channel name (1045 or 1006) other than `Transparency` ide
 Display settings alone leave the first extra plane as opacity in a flat RGB, Gray or Lab image.
 Unmarked extra planes, additional layer channels and
 skipped layer descriptors require Save As so an ordinary Save cannot silently discard them.
-An enabled Black & White tint requires a readable RGB color. Version 2 Photo Filter colors in D50 Lab
+Black & White keeps an RGB `tintColor` even when `useTint` is off. An unreadable enabled tint prevents
+import of the adjustment. An unreadable disabled swatch keeps the channel mix and requires Save As.
+Version 2 Photo Filter colors in D50 Lab
 use signed hundredths for a and b. Import converts the swatch to the working profile and requires
 Save As because the editable filter writes device RGB and cannot preserve the original Lab coordinates.
 Levels and Curves map the Gray record to one shared transfer and write it in channel one. A lone master is
@@ -428,7 +442,7 @@ nondefault stroke scale, reversal, alignment or dithering, unsupported glow pain
 outside the preset tables require Save As. Gaussian accepts the stored and legacy point lists
 exactly and writes the stored list. Other presets require matching endpoints and point counts,
 with up to two units of variation per interior coordinate. Corner flags rule out a preset match. Gray descriptor paint uses percent black ink. Its device gray code is one minus that fraction,
-with no extra transfer curve. Solid fills, gradient stops, effects and enabled monochrome tints
+with no extra transfer curve. Solid fills, gradient stops, effects and monochrome tints
 use this rule. Gray paint requires Save As because export replaces the original color space.
 A gray solid vector shape prefers its existing cached pixels.
 Normalized float RGB reads in unit coordinates. Unreadable or clipped colors require Save As.
@@ -615,7 +629,8 @@ supplies even-odd (1) or nonzero winding (2). Unknown values use continuation an
 while retaining the contour. A conventional leading Combine in a single winding component is implicit.
 
 The zero-filled legacy length record uses even-odd. Selector 8 specifies the initial fill with 0 for
-empty and 1 for full coverage. For layer masks this flag describes an empty mask. When contours are
+empty and 1 for full coverage. With no contours, the writer keeps either explicit value as a separate
+vector mask even on pixel and adjustment layers. With no valid flag, coverage is unknown. When contours are
 present, a first Combine or Exclude starts empty and a first Subtract or Intersect starts full.
 Chroma exports can carry explicit native starting planes. The reader recognizes their resolution
 and light resources, first terminated layer name and final unpadded mask. Layer numbers and effects

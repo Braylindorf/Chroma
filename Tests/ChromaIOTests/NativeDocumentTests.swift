@@ -16,6 +16,106 @@ func expectPixel(_ actual: SIMD4<Float>, _ expected: SIMD4<Float>, tolerance: Fl
 }
 
 @Suite struct NativeDocumentTests {
+    enum Plane: CaseIterable { case selection, byteMask, wordMask }
+
+    @Test(arguments: Plane.allCases)
+    func nativeSaveIdentifiesOversizedCoverage(_ plane: Plane) throws {
+        let word = plane == .wordMask
+        let size = IntSize(width: 17, height: 8)
+        let bytes = size.area * (word ? 2 : 1)
+        let format: PixelFormat = word ? .rgba16u : .rgba8
+        let leaf = Layer.pixels("Highlights", format: format)
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Poster.chroma")
+            let plain = Document(size: size, pixelFormat: format, layers: [leaf])
+            try DocumentIO.writeNative(plain, to: url)
+            var edited = plain
+            if plane == .selection {
+                edited.selection = .all(size)
+            } else {
+                var mask = LayerMask(size: size)
+                if word { mask.setWordBuffer(GrayMask16(size: size, value: 41_234)) }
+                edited.layers[0].mask = mask
+                for _ in 0..<6 { edited.layers = [.group("Folder", children: edited.layers)] }
+            }
+            for limit in [bytes + 1, bytes, bytes - 1] {
+                try GrayBuffer.$maximumMaskBytes.withValue(limit) {
+                    if limit < bytes {
+                        let previous = try Data(contentsOf: url)
+                        do {
+                            try DocumentIO.writeNative(edited, to: url)
+                            Issue.record("Saved an oversized \(plane)")
+                        } catch IOError.writeFailed(let reason) {
+                            if plane == .selection {
+                                #expect(reason.contains("selection") && reason.contains("Deselect"))
+                            } else {
+                                #expect(reason.contains("Highlights") && reason.contains("mask") && reason.contains("Remove"))
+                                #expect(reason.contains("16-bit") == word)
+                            }
+                        }
+                        #expect(try Data(contentsOf: url) == previous)
+                        try DocumentIO.writeNative(plain, to: url)
+                        let recovered = try DocumentIO.read(from: url)
+                        #expect(recovered.selection == nil && recovered.layers.first?.mask == nil)
+                    } else {
+                        try DocumentIO.writeNative(edited, to: url)
+                        let opened = try DocumentIO.read(from: url)
+                        #expect(opened.selection?.mask == edited.selection?.mask)
+                        let mask = opened.layer(leaf.id)?.mask
+                        #expect(mask?.buffer == edited.layer(leaf.id)?.mask?.buffer)
+                        #expect(mask?.wordBuffer == edited.layer(leaf.id)?.mask?.wordBuffer)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func nativeSaveChecksTheDepthOfReopenedPSDGroups() throws {
+        try withIOTestDirectory { directory in
+            let psd = directory.appending(path: "Groups.psd")
+            let native = directory.appending(path: "Groups.chroma")
+            let pixels = PixelBuffer(width: 32, height: 32, fill: .white)
+            for depth in [125, 126, 127, 128, 255] {
+                var layer = Layer.pixels("Top", buffer: pixels, format: .rgba8)
+                for _ in 0..<depth { layer = .group("Group", children: [layer]) }
+                let source = Document(size: pixels.size, pixelFormat: .rgba8, layers: [layer])
+                try DocumentIO.writePSD(source, flattened: pixels, to: psd)
+                var document = try DocumentIO.read(from: psd)
+                let id = try #require(document.allLayers.last?.id)
+                for styled in [false, true] {
+                    if styled {
+                        let original = document
+                        document = try LayerTreeStack.run {
+                            var copy = original
+                            copy.updateLayer(id) { $0.style = configuredStyle() }
+                            return copy
+                        }
+                    }
+                    #expect(DocumentIO.fitsNativeGroupDepth(document) == (depth <= 125))
+                    if depth <= 125 {
+                        try DocumentIO.writeNative(document, to: native)
+                        let opened = try DocumentIO.read(from: native)
+                        #expect(opened.layerTree.map(\.depth) == Array(0...depth))
+                        let leaf = try #require(opened.allLayers.last)
+                        #expect(leaf.id == id && leaf.name == "Top")
+                        #expect(leaf.raster?.pixel(atDocument: .zero).w == 1)
+                        #expect((leaf.style != nil) == styled)
+                    } else {
+                        let previous = try Data(contentsOf: native)
+                        do {
+                            try DocumentIO.writeNative(document, to: native)
+                            Issue.record("Saved past the group limit at \(depth)")
+                        } catch IOError.writeFailed(let reason) {
+                            #expect(reason.contains("125 nested groups") && reason.contains("PSB"), "\(depth) groups: \(reason)")
+                        }
+                        #expect(try Data(contentsOf: native) == previous)
+                        #expect(try DocumentIO.read(from: native).allLayers.last?.name == "Top")
+                    }
+                }
+            }
+        }
+    }
+
     @Test func roundTrip() throws {
         let size = IntSize(width: 13, height: 11)
         var surface = TiledSurface()

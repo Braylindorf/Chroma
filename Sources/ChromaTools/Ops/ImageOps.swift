@@ -28,12 +28,11 @@ public enum CanvasRotation: Sendable, Equatable {
 
 public enum ImageOps {
     package static let maximumSide = 300_000
-    @TaskLocal static var selectionByteLimit = 1_073_741_824
 
     /// A sparse canvas can be much larger than a new selection or layer mask. Check the
     /// final storage depth before sampling, queuing work or allocating its first buffer.
     package static func newMaskReason(_ size: IntSize, word: Bool = false) -> String? {
-        guard !size.isEmpty, size.width <= selectionByteLimit / (word ? 2 : 1) / size.height else {
+        guard !size.isEmpty, size.width <= GrayBuffer.maximumMaskBytes / (word ? 2 : 1) / size.height else {
             return word
                 ? "This canvas is too large for a 16-bit layer mask. Reduce the canvas size first."
                 : "This canvas is too large for a selection or layer mask. Reduce the canvas size first."
@@ -45,7 +44,7 @@ public enum ImageOps {
     /// selection to shrink or turn in place, but cap growth like a byte layer mask.
     package static func fitsSelection(_ size: IntSize, in doc: Document) -> Bool {
         guard let selection = doc.selection else { return true }
-        return !size.isEmpty && size.width <= max(selection.mask.data.count, selectionByteLimit) / size.height
+        return !size.isEmpty && size.width <= max(selection.mask.data.count, GrayBuffer.maximumMaskBytes) / size.height
     }
 
     /// A resize may keep or shrink a side that was already over the limit when the file opened.

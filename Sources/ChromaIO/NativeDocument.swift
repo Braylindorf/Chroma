@@ -2,11 +2,23 @@ import ChromaCore
 import Foundation
 
 extension DocumentIO {
-    /// Leave room in the manifest for layer content below the last group. The encoder can
-    /// sometimes fit a deeper tree of empty groups, but a pixel layer there may not fit.
     package static func fitsNativeGroupDepth(_ document: Document) -> Bool {
-        let limit = NativeDocument.manifestGroupLimit - 2
-        return !document.layerTree.contains { $0.depth >= limit && $0.layer.children != nil }
+        nativeGroupDepthReason(document) == nil
+    }
+
+    /// Each group consumes four of the encoder's 512 containers. Reserve twelve for the
+    /// manifest and layer payload. Cubic shape anchors need one more level of headroom.
+    package static func nativeGroupDepthReason(_ document: Document) -> String? {
+        let limit = 125
+        for (layer, depth) in document.layerTree where depth >= limit {
+            if layer.children != nil {
+                return "A Chroma document can hold up to \(limit) nested groups. Reduce the nesting or save a PSB copy."
+            }
+            if case .shape(let shape, _) = layer.content, shape.kind.isCubicPath {
+                return "To save “\(layer.name)” as an editable shape in a Chroma document, move it out of at least one group."
+            }
+        }
+        return nil
     }
 }
 
@@ -19,12 +31,12 @@ extension DocumentIO {
 enum NativeDocument {
     static let magic = Data([0x43, 0x48, 0x52, 0x4f, 0x4d, 0x41, 0x0d, 0x0a])
     private static let headerSize = 36
-    fileprivate static let manifestGroupLimit = 127
 
     fileprivate static let deepMasksFeature = "deep-document-word-masks"
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let emptyMaskCoverageFeature = "empty-mask-coverage"
     fileprivate static let effectShapeMasksFeature = "effect-shape-masks"
     fileprivate static let maskEffectClippingFeature = "mask-effect-clipping"
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
@@ -59,6 +71,7 @@ enum NativeDocument {
         func validate() throws {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
                              NativeDocument.vectorMasksFeature, NativeDocument.effectShapeMasksFeature,
+                             NativeDocument.emptyMaskCoverageFeature,
                              NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
@@ -107,18 +120,19 @@ enum NativeDocument {
     private static func prepare(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
                                 includePreview: Bool = true) throws -> PreparedDocument {
         let deep = try LayerTreeStack.needsWorker(document)
-        // Each stored group adds four JSON containers. Foundation permits 512 in total.
-        guard !deep || !document.layerTree.contains(where: { $0.depth >= manifestGroupLimit && $0.layer.children != nil }) else {
-            throw IOError.writeFailed("Too many nested groups for a Chroma document.")
+        if deep, let reason = DocumentIO.nativeGroupDepthReason(document) {
+            throw IOError.writeFailed(reason)
         }
+        // The large-stack worker doesn't inherit task-local limits.
+        let maskByteLimit = min(GrayBuffer.maximumMaskBytes, FileIO.maximumRasterBytes)
         return try LayerTreeStack.run(ifNeeded: deep) {
             try prepareManifest(document, flattened: flattened, workingPreview: workingPreview,
-                                includePreview: includePreview, deep: deep)
+                                includePreview: includePreview, deep: deep, maskByteLimit: maskByteLimit)
         }
     }
 
     private static func prepareManifest(_ document: Document, flattened: PixelBuffer?, workingPreview: PixelBuffer?,
-                                        includePreview: Bool, deep: Bool) throws -> PreparedDocument {
+                                        includePreview: Bool, deep: Bool, maskByteLimit: Int) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
         guard holds(document.size) else { throw IOError.writeFailed("the canvas is larger than a Chroma document can be") }
         try validateLayerTree(document.layers)
@@ -139,6 +153,15 @@ enum NativeDocument {
             compactMasks(&document.layers)
         }
         let layers = document.allLayers
+        if let selection = document.selection, selection.size == document.size, selection.mask.data.count > maskByteLimit {
+            throw IOError.writeFailed("The selection is too large for a Chroma document. Choose Select ▸ Deselect and save again.")
+        }
+        for layer in layers {
+            guard let mask = layer.mask, mask.size.area > maskByteLimit / (mask.is16Bit ? 2 : 1) else { continue }
+            let kind = mask.is16Bit ? "16-bit mask" : "mask"
+            throw IOError.writeFailed("The \(kind) on “\(layer.name)” is too large for a Chroma document. "
+                                      + "Remove the mask or reduce the image size and save again.")
+        }
         guard layers.allSatisfy({ layer in
             if case .gradientFill(let fill) = layer.content { return fill.isValid }
             return true
@@ -182,6 +205,9 @@ enum NativeDocument {
         }) { features.append(textCapsScaleSpacingFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
         if layers.contains(where: { $0.effectShapeMask != nil }) { features.append(effectShapeMasksFeature) }
+        if layers.contains(where: { $0.vectorMask?.hidesAllWhenEmpty == true || $0.effectShapeMask?.hidesAllWhenEmpty == true }) {
+            features.append(emptyMaskCoverageFeature)
+        }
         if layers.contains(where: {
             ($0.mask?.adjustments ?? .standard) != .standard
                 || ($0.vectorMask?.adjustments ?? .standard) != .standard
@@ -823,8 +849,17 @@ private struct StoredLayer: Codable {
         try NativeDocument.requirePathOperations(
             vectorMask?.path.usesBooleanGeometry == true || effectShapeMask?.path.usesBooleanGeometry == true,
             in: features)
-        layer.vectorMask = vectorMask
-        layer.effectShapeMask = effectShapeMask
+        // Earlier files could retain the starting plane after deleting the last contour.
+        // Those masks revealed the whole layer, even with an explicit false initial fill.
+        func restored(_ mask: VectorMask?) throws -> VectorMask? {
+            guard let mask, mask.hidesAllWhenEmpty, !features.contains(NativeDocument.emptyMaskCoverageFeature) else { return mask }
+            var path = mask.path
+            path.initialFill = nil
+            guard let restored = mask.replacingOutline(with: path) else { throw IOError.corrupt("invalid empty mask") }
+            return restored
+        }
+        layer.vectorMask = try restored(vectorMask)
+        layer.effectShapeMask = try restored(effectShapeMask)
         if layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil {
             guard features.contains(NativeDocument.maskEffectClippingFeature) else {
                 throw IOError.corrupt("mask effect clipping requires the mask-effect-clipping feature")

@@ -7,6 +7,26 @@ import SwiftUI
 import Testing
 
 @MainActor @Suite(.serialized) struct PSBPanelTests {
+    @Test(arguments: [125, 126], [SaveFormat.chroma, .psd, .psb])
+    func saveAsOffersOnlyWritableGroupDepths(depth: Int, initial: SaveFormat) throws {
+        _ = NSApplication.shared
+        var layer = Layer.pixels("Paint")
+        for _ in 0..<depth { layer = .group("Group", children: [layer]) }
+        let document = Document(size: .init(width: 2, height: 2), layers: [layer])
+        let panel = NSSavePanel()
+        panel.message = "Save a copy."
+        panel.allowedContentTypes = [initial.type]
+        let picker = FormatPicker(panel: panel, selected: initial, document: document)
+        let popup = try #require(picker.view.subviews.compactMap { $0 as? NSPopUpButton }.first)
+        let expected = initial == .chroma && depth > 125 ? SaveFormat.psb : initial
+        #expect(picker.selected == expected)
+        #expect(popup.titleOfSelectedItem == expected.title)
+        #expect(panel.allowedContentTypes == [expected.type])
+        #expect(popup.item(withTitle: SaveFormat.chroma.title)?.isEnabled == (depth <= 125))
+        #expect(panel.message.contains("Save a copy."))
+        #expect(panel.message.contains("125 nested groups") == (depth > 125))
+    }
+
     @Test(arguments: [125, 126], [false, true])
     func nativeAlternativeDependsOnDepth(depth: Int, exporting: Bool) {
         _ = NSApplication.shared
@@ -75,7 +95,7 @@ import Testing
         guard let directory = ProcessInfo.processInfo.environment["CHROMA_PANEL_SNAPSHOTS"] else { return }
         let app = AppModel(swatchDefaults: TestDefaults.make(#function))
         let session = EditorSession(document: Document(size: .init(width: 800, height: 600)), name: "Poster", app: app)
-        let picker = FormatPicker(panel: NSSavePanel(), selected: .psb)
+        let picker = FormatPicker(panel: NSSavePanel(), selected: .psb, document: session.document)
         let psdWarning = PSDSaveWarning(url: url, exporting: false, canSaveNative: true).warning(losses: [.layerCount, .groupDepth])
         let exportPSD = PSDSaveWarning(url: url, exporting: true, canSaveNative: true).warning(losses: [.groupDepth])
         let exportPSB = PSDSaveWarning(url: psb, exporting: true, canSaveNative: false).warning(losses: [.groupDepth])

@@ -16,7 +16,7 @@ import Testing
         session.undo()
         try #require(session.history.canRedo && !session.isDirty)
         let view = session.viewport
-        ImageOps.$selectionByteLimit.withValue(1024) {
+        GrayBuffer.$maximumMaskBytes.withValue(1024) {
             session.rotateCanvas(.arbitrary(degrees: 45))
             #expect(session.statusMessage?.contains("mask dimensions") == true)
             #expect(session.viewport == view)
@@ -36,7 +36,7 @@ import Testing
 
     @Test func rotationWithoutSelectionStillBudgetsLaterSelectionsAndLayerMasks() throws {
         let session = makeSession(Document(size: IntSize(width: 300, height: 1), background: nil))
-        try ImageOps.$selectionByteLimit.withValue(1024) {
+        try GrayBuffer.$maximumMaskBytes.withValue(1024) {
             session.rotateCanvas(.arbitrary(degrees: 45))
             try #require(session.document.size == IntSize(width: 213, height: 213))
             let id = try #require(session.document.activeLayerID)
@@ -77,7 +77,7 @@ import Testing
     @Test func freshLayerMaskBudgetCountsBytesAtTheTargetDepth() throws {
         let session = makeSession(Document(size: IntSize(width: 32, height: 32), pixelFormat: .rgba16u, background: nil))
         let id = try #require(session.document.activeLayerID)
-        ImageOps.$selectionByteLimit.withValue(1024) {
+        GrayBuffer.$maximumMaskBytes.withValue(1024) {
             session.selectAll()
             #expect(session.document.selection?.mask.data.count == 1024)
             #expect(session.availability.canAddMask != nil)
@@ -88,10 +88,40 @@ import Testing
             #expect(session.document.layer(id)?.mask == nil)
             #expect(session.statusMessage?.contains("too large for a 16-bit layer mask") == true)
         }
-        ImageOps.$selectionByteLimit.withValue(2048) {
+        GrayBuffer.$maximumMaskBytes.withValue(2048) {
             #expect(session.availability.canAddMask == nil)
             session.addMask(id, .revealSelection)
             #expect(session.document.layer(id)?.mask != nil)
+        }
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u])
+    func coverageCreationKeepsTheDocumentSaveable(format: PixelFormat) throws {
+        let size = IntSize(width: 32, height: 16)
+        let word = format == .rgba16u
+        let bytes = size.area * (word ? 2 : 1)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = makeSession(Document(size: size, pixelFormat: format, background: nil))
+        let revision = session.historyRevision
+        try GrayBuffer.$maximumMaskBytes.withValue(bytes - 1) {
+            if word { session.addGradientFillLayer() } else { session.selectAll() }
+            #expect(session.historyRevision == revision)
+            #expect(session.statusMessage?.contains("Reduce the canvas size") == true)
+            try DocumentIO.writeNative(session.committedDocument, to: url)
+            let opened = try DocumentIO.read(from: url)
+            #expect(opened.layers.count == 1 && opened.selection == nil)
+        }
+        try GrayBuffer.$maximumMaskBytes.withValue(bytes) {
+            if word { session.addGradientFillLayer() } else { session.selectAll() }
+            try DocumentIO.writeNative(session.committedDocument, to: url)
+            let opened = try DocumentIO.read(from: url)
+            if word {
+                #expect(opened.activeLayer?.kind == .gradientFill)
+                #expect(opened.activeLayer?.mask?.wordBuffer?.data == [UInt16](repeating: .max, count: size.area))
+            } else {
+                #expect(opened.selection?.bounds == opened.bounds)
+            }
         }
     }
 
@@ -104,7 +134,7 @@ import Testing
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".chroma")
         defer { try? FileManager.default.removeItem(at: url) }
         try DocumentIO.writeNative(original, to: url)
-        try ImageOps.$selectionByteLimit.withValue(1024) {
+        try GrayBuffer.$maximumMaskBytes.withValue(1024) {
             let session = try makeSession(DocumentIO.read(from: url))
             let id = try #require(session.document.activeLayerID)
             #expect(session.availability.loadSelection != nil)
@@ -128,7 +158,7 @@ import Testing
         doc.selection = Selection(rect: doc.bounds, canvas: doc.size)
         var output = CropOutput()
         output.width = 8
-        ImageOps.$selectionByteLimit.withValue(100) {
+        GrayBuffer.$maximumMaskBytes.withValue(100) {
             #expect(throws: (any Error).self) {
                 try ImageOps.commitCrop(doc, rotation: (.identity, doc.size, true),
                                         rect: IntRect(x: 0, y: 0, width: 30, height: 30), aspect: 1,

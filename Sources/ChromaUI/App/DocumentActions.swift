@@ -523,7 +523,6 @@ public enum DocumentActions {
 
     private static func saveAs(_ s: EditorSession, format initial: SaveFormat, completion: ((Bool) -> Void)?) {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [initial.type]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.nameFieldStringValue = s.displayName
@@ -531,7 +530,7 @@ public enum DocumentActions {
         if let omitted = s.omittedPSDData {
             panel.message = "Chroma couldn’t import \(omitted). Save a copy to keep the original file intact."
         }
-        let picker = FormatPicker(panel: panel, selected: initial)
+        let picker = FormatPicker(panel: panel, selected: initial, document: s.committedDocument)
         panel.accessoryView = picker.view
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
@@ -1106,11 +1105,18 @@ final class FormatPicker: NSObject {
     private weak var panel: NSSavePanel?
     private(set) var selected: SaveFormat
 
-    init(panel: NSSavePanel, selected: SaveFormat) {
+    init(panel: NSSavePanel, selected initial: SaveFormat, document: Document) {
         self.panel = panel
-        self.selected = selected
+        let reason = DocumentIO.nativeGroupDepthReason(document)
+        selected = reason != nil && initial == .chroma ? .psb : initial
+        panel.allowedContentTypes = [selected.type]
         popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.addItems(withTitles: SaveFormat.allCases.map(\.title))
+        if let reason {
+            popup.autoenablesItems = false
+            popup.item(withTitle: SaveFormat.chroma.title)?.isEnabled = false
+            panel.message = [panel.message, reason].filter { !$0.isEmpty }.joined(separator: " ")
+        }
         popup.selectItem(at: SaveFormat.allCases.firstIndex(of: selected) ?? 0)
         popup.setAccessibilityLabel("Format")
         popup.toolTip = "Choose PSB for files larger than 2 GiB. Use Export for JPEG or TIFF."
