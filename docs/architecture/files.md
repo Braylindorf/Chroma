@@ -52,6 +52,8 @@ leaves the patch for the next request.
 
 Open All as Layers checks a memory estimate for the stored layers and decode scratch before loading any of them.
 It uses the first picture's precision and color settings, with the same conversion as Place for other pictures.
+For TIFF, the estimate checks all channels of the first page's BitsPerSample and SampleFormat fields.
+Floating-point or uncertain sample layouts use the Float32 storage cost. Opening a single page skips this stack check.
 The canvas uses the largest width and height in the set. All layers start at the canvas origin, with the first
 on top and visible. This stack is the session's initial history entry. Place and file drops use the first
 picture, and raster exports write one picture.

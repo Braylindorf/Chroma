@@ -55,6 +55,34 @@ struct TIFFDirectory {
         return value(field + 4 + width, 2)
     }
 
+    /// Estimate the first page's layer precision without decoding it. Floating samples expand to
+    /// Float32. Budget the same worst case for missing, malformed or mixed channel descriptions.
+    func layerDepth(in data: Data) -> Int {
+        let samples: Int
+        if let count = short(277, in: data) {
+            samples = count
+        } else if let photo = short(262, in: data), photo == 0 || photo == 1 {
+            samples = 1
+        } else {
+            return 32
+        }
+        guard (1...64).contains(samples) else { return 32 }
+        func value(_ start: Int, _ count: Int) -> Int { RasterICC.number(data, start, count, little: little) }
+        func uniformShort(_ tag: Int, default fallback: Int? = nil) -> Int? {
+            guard let field = fields.first(where: { value($0, 2) == tag }) else { return fallback }
+            guard value(field + 2, 2) == 3, value(field + 4, width) == samples else { return nil }
+            let inline = field + 4 + width
+            let start = samples * 2 <= width ? inline : value(inline, width)
+            guard start >= width * 2, start <= data.count - samples * 2 else { return nil }
+            let first = value(start, 2)
+            for i in 1..<samples where value(start + i * 2, 2) != first { return nil }
+            return first
+        }
+        guard let bits = uniformShort(258), (1...16).contains(bits),
+              uniformShort(339, default: 1) == 1 else { return 32 }
+        return bits
+    }
+
     func scalar(_ tag: Int, in data: Data) throws -> Int? {
         func value(_ start: Int, _ count: Int) -> Int { RasterICC.number(data, start, count, little: little) }
         guard let field = fields.first(where: { value($0, 2) == tag }) else { return nil }
