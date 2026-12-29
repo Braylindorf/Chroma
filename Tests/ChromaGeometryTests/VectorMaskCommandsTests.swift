@@ -262,6 +262,27 @@ import Testing
         }
     }
 
+    @Test func emptyMaskWithZeroInitialFillHidesTheLayer() throws {
+        var path = VectorPath(name: "Vector Mask")
+        path.initialFill = false
+        let vector = try F.vectorMask(path)
+        var layer = F.pixels("Paint")
+        layer.vectorMask = vector
+        let s = try F.session([layer])
+        #expect(try F.alpha(s, .zero) == 0)
+        let picture = try #require(ImageSampling.thumbnail(of: vector, canvas: F.size, maxSide: F.size.width))
+        let bytes = try #require(picture.dataProvider?.data as Data?)
+        #expect(abs(Int(bytes[0]) - 128) <= 1)
+        s.selectVectorMask(layer.id)
+        #expect(s.document.selection == nil)
+        #expect(s.statusMessage == "The vector mask shows nothing on the canvas.")
+        try F.choose("Disable Vector Mask", s, layer.id)
+        #expect(try F.alpha(s, .zero) == 1)
+        try F.choose("Enable Vector Mask", s, layer.id)
+        try F.choose("Rasterize Vector Mask", s, layer.id)
+        #expect(try F.alpha(s, .zero) == 0)
+    }
+
     /// A path that subtracts from the whole canvas hides only its own area. The canvas, the thumbnail, the mask loaded
     /// as a selection and the layer mask it becomes all agree, with and without a layer mask beside it.
     @Test(arguments: [false, true]) func aMaskThatStartsFullHidesOnlyItsArea(withLayerMask: Bool) throws {

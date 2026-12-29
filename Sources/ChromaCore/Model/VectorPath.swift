@@ -72,7 +72,7 @@ public struct VectorPath: Codable, Sendable, Hashable, Identifiable {
     public var id: UUID
     public var name: String
     public var subpaths: [Subpath]
-    /// The imported initial fill, when it differs from the default inferred from the first operation.
+    /// The imported fill when it overrides the first operation, or the explicit fill of a mask without contours.
     public var initialFill: Bool?
 
     package var startsFilled: Bool { initialFill ?? (subpaths.first?.operation == .subtract) }

@@ -441,7 +441,8 @@ enum PSDWriter {
     /// Keep the vector path and painted channel independent whenever either mask is disabled.
     static func vectorMaskBlock(for layer: Layer, keepsPattern: Bool, size: IntSize) -> Data? {
         guard let vector = layer.vectorMask else { return nil }
-        if needsSeparateMasks(layer) {
+        // An empty mask has only an initial fill. Keep that flag even on plain layers.
+        if needsSeparateMasks(layer) || vector.path.subpaths.isEmpty {
             return try? PSDPathResources.writeVectorMask(vector, size: size, allowingProjectedOutline: true)
         }
         guard layer.kind == .solidColor || layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard

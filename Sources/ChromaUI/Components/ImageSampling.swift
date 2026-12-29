@@ -102,7 +102,7 @@ nonisolated enum ImageSampling {
     /// Canvas-sized thumbnail of a vector mask: white inside the outline, gray outside. Drawn from the outline at this
     /// size, so the canvas size costs nothing.
     static func thumbnail(of mask: VectorMask, canvas: IntSize, maxSide: Int) -> CGImage? {
-        if mask.adjustments != .standard, !mask.path.isEmpty {
+        if mask.adjustments != .standard, !mask.revealsAllWhenEmpty {
             return maskThumbnail(LayerCoverage(pixel: nil, vector: mask), canvas: canvas, maxSide: maxSide, grayOutside: true)
         }
         let t = fitted(canvas, maxSide: maxSide)
@@ -110,7 +110,7 @@ nonisolated enum ImageSampling {
                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: t.width, height: t.height)
         let inside: CGFloat = mask.isInverted ? 0.5 : 1
-        ctx.setFillColor(gray: mask.path.isEmpty ? 1 : 1.5 - inside, alpha: 1)
+        ctx.setFillColor(gray: mask.revealsAllWhenEmpty ? 1 : 1.5 - inside, alpha: 1)
         ctx.fill(bounds)
         ctx.translateBy(x: 0, y: bounds.height)
         ctx.scaleBy(x: bounds.width / CGFloat(max(canvas.width, 1)), y: -bounds.height / CGFloat(max(canvas.height, 1)))

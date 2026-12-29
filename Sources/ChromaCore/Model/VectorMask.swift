@@ -3,8 +3,8 @@ import Foundation
 import simd
 import Synchronization
 
-/// A path-area clip, filled with implicit closure of open contours. A path with
-/// no anchors reveals everything. A nonempty path with no area reveals nothing.
+/// A path-area clip, filled with implicit closure of open contours. An empty mask reveals
+/// everything unless it explicitly starts empty. A nonempty path with no area reveals nothing.
 public struct VectorMask: Codable, Sendable, Equatable {
     /// The editable path before its affine or projective document-space mapping.
     public let path: VectorPath
@@ -75,7 +75,10 @@ public struct VectorMask: Codable, Sendable, Equatable {
         self.drawingBounds = drawingBounds
     }
 
-    package var affectsCoverage: Bool { isEnabled && !path.isEmpty }
+    /// Selector 8 in a PSD can explicitly hide the layer before the first contour is drawn.
+    package var hidesAllWhenEmpty: Bool { path.subpaths.isEmpty && path.initialFill == false }
+    package var revealsAllWhenEmpty: Bool { path.isEmpty && !hidesAllWhenEmpty }
+    package var affectsCoverage: Bool { isEnabled && !revealsAllWhenEmpty }
 
     /// The editable path in document coordinates when its placement is affine.
     package var affinePath: VectorPath? { projection == nil ? outline : nil }
@@ -99,6 +102,8 @@ public struct VectorMask: Codable, Sendable, Equatable {
         var path = outline
         path.id = self.path.id
         path.name = self.path.name
+        // The empty mask's fill and a contour's starting plane have different meanings.
+        if self.path.subpaths.isEmpty != path.subpaths.isEmpty { path.initialFill = nil }
         var replaced = Self(path: path, isEnabled: isEnabled, isLinked: isLinked)
         replaced?.adjustments = adjustments
         return replaced
