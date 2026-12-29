@@ -227,7 +227,8 @@ or target raster’s format.
   It compares Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
   Deep groups use a serial scan on a dedicated stack. For effects or clips that can extend beyond the base, the session passes
   `Compositor.trimBounds` to `ImageOps.trim`. It reads the rendered composite in bounded regions at
-  sampling precision, expanding occupied tiles by the effect reach up through the groups. When only
+  sampling precision, expanding occupied tiles and cached shape outlines by the effect reach up through
+  the groups. A mask with coverage outside its bounds calls for a full scan. When only
   masks shape an effect or an independent clip, even an empty tile can have coverage. The crop
   keeps off-canvas pixels and masks in this case because they can still cast a visible shadow.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
@@ -471,7 +472,8 @@ visible layers of both runs against their original bases. Hidden siblings stay i
 When grouped clips merge into a pixel base with effects or a blend mode, only their colors are
 baked. The base keeps its mode, Fill, opacity, masks and effects to blend with the layers below.
 When the effects themselves must be baked, Merge Down refuses if an effect can blend with layers
-outside the merge. Merge Visible can include the backdrop in the same composite.
+outside the merge. Effects drawn from a cached shape outline can supply a backdrop even when the
+layer has no painted tiles. Merge Visible can include the backdrop in the same composite.
 Native CMYK edits the plates directly in either depth. See the
 [native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
 
@@ -1180,11 +1182,13 @@ Width and height specify output pixels. Together they set the frame ratio. A sin
 the other from the frame, and zero resolution keeps the document’s value. Clear resets the output
 fields. Return applies one history step when the output changes. Raster pixels, masks and the selection
 use the combined inverse transform for a sized rotation, while guides, slices, samplers, artboards,
-paths and editable layers follow the geometry of rotation, crop and Image Size. Turning off Delete
+paths and editable layers follow the geometry of rotation, crop and Image Size. Pixel mask feather
+radii scale with the image and canvas-edge feathering follows the output bounds. Turning off Delete
 Cropped Pixels keeps off-canvas raster pixels and masks. Rotation and sizing require resampling support.
 
-Return checks dimensions before submitting a large crop to the worker. Commands, including Save, group
-disclosure changes and tool switches, finish a submitted crop first. Escape and history changes cancel
+Return finishes pending selection matches and checks dimensions before submitting a large crop to
+the worker. Save, group disclosure changes and tool switches finish a submitted crop first.
+Escape and history changes cancel
 one still on the worker. A submitted crop moves the current viewport center and publishes one history
 step only if the document still matches its snapshot. An ordinary layer command leaves an unsubmitted
 frame in place. Clipping rasters in their native format keeps their tile grid and shares whole retained

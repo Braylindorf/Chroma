@@ -149,7 +149,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 | 1.8 | A 16-bit document contains a word layer mask. Each word mask uses `wordBuffer` in place of `buffer`, with little-endian UInt16 data in the existing gray bands. Byte masks and selections retain their existing fields. |
 | 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents, including the retained plane of a destructively cropped vector cache. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
-| 1.5 | RGB with any working profile, including named system spaces, or another non-ink mode with a custom RGB profile. `workingICC` stores the bytes, origin and optional intentionally untagged flag. |
+| 1.5 | RGB with any working profile, another non-ink mode with a custom RGB profile, or 32-bit Grayscale with an assumed or intentionally untagged RGB profile, including named spaces. `workingICC` stores the bytes, origin and optional intentionally untagged flag. |
 | 1.4 | Native CMYK carries its `inkICC`, origin, optional `inkIntentionallyUntagged`, swatches and process rasters. Optional `prefersExactInkProof` preserves the direct-proof preference for conversion to RGB or Grayscale. |
 | 1.3 | The extended legacy layout records mode, depth and pixel aspect for modes using a legacy RGB space, such as 32-bit Grayscale, Bitmap and Lab. |
 
@@ -474,8 +474,10 @@ A methodless 4096 ramp uses zero smoothness and starting-stop midpoints only wit
 Unicode layer name, empty blending ranges, terminated ramp name, ordered fields and paired RGB and opacity stops.
 The writer marks imported smooth ramps with an explicit method to distinguish them from this layout.
 
-An enabled Smooth fill uses cached pixels and requires Save As if the combined ramp has fewer
-or more than two stops, its first midpoint differs from 50% or its opacity varies. The raster
+Chroma writes unmasked gradient pixels and a separate vector mask. It reopens its own Smooth fills
+with the editable ramp and mask. For other writers, an enabled Smooth fill uses cached pixels and
+requires Save As if the combined ramp has fewer or more than two stops, its first midpoint differs
+from 50% or its opacity varies. The raster
 replaces the editable gradient in that case. Without a usable cache the fill retains the method
 and draws an approximation, as effects do. A partially decoded fill without a vector mask also
 prefers its raster, including unsupported methods, unreadable stops, gray paint and nonlinear
@@ -489,8 +491,9 @@ Pattern Fill and Pattern Overlay use the layer's reference point (`fxrp`, x then
 plus the descriptor's `phase` when linked. An omitted `Algn` means linked. Unlinked patterns use only
 the phase. Chroma keeps the pivot separately in the optional native field `psdReferencePoint`. Export
 subtracts it from the document position of each linked pattern so opening a copy applies it only once.
-The pivot follows the layer's geometry, including moves with an unlinked mask. Warp moves only pivots
-within the reachable part of its surface.
+The pivot follows the layer's geometry, including moves with an unlinked mask. A selected group's
+pivot moves with its children but gives an empty group no bounds of its own. Warp moves only
+pivots within the reachable part of its surface.
 
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
 number, version, name source and change time. A color label and Transparency
@@ -559,8 +562,9 @@ the new density. Pixel aspect is independent.
 only for a .psb destination. It checks a matching composite, dimensions up
 to 300,000 per side and a representable signed layer-record count. PSD uses 32-bit section lengths
 and limits of 30,000 pixels per side and 2 GiB per file. PSB uses 64-bit layer and channel lengths.
-Save As disables PSD for an oversized canvas and switches an initial PSD choice to PSB. Export checks
-the same limit before asking for a filename. Channel writers check the PSD ceiling as they stream,
+Save As finishes any submitted crop before checking dimensions. It disables PSD for an oversized
+canvas and switches an initial PSD choice to PSB. Export checks the same limit before asking
+for a filename. Channel writers check the PSD ceiling as they stream,
 allowing for the shorter of ZIP and PackBits. `PSDMergedChannels` unlinks its temporary planes before
 writing any samples, so the operating system releases them even if the process exits during a save.
 A `PSDSizeLimit` cancels atomic replacement. Save and Export offer a new PSB panel through
@@ -630,7 +634,9 @@ paths (`PSDPathResources`).
 such a file, with the choice of a Chroma document, the PSD or neither. Converting a vector mask and merging
 two enabled masks are distinct losses. Agreement covers each kind until the document closes
 (`EditorSession.acceptedPSDLosses`), except when a path cannot be stored and the PSD would omit it, omit a vector
-mask or overwrite a disabled pixel mask. Those losses require approval on every save.
+mask or overwrite a disabled pixel mask. A cached shape's separate effect outline also requires
+approval because PSD and PSB saves discard it, which can change strokes and other effects.
+Those losses require approval on every save.
 `DocumentIO.writePSD` refuses a distant document path and names it. After approval `DocumentActions` takes those paths out
 of the snapshot with `DocumentIO.withoutDistantPSDPaths`, so the `pths` names and active path still match and the open
 document keeps every path. Paths with nonfinite coordinates are refused, never offered as an omission.
@@ -649,7 +655,7 @@ When the writer starts or stops keeping a kind of layer, update `psdSaveLosses` 
 | Gradient Fill | `GdFl` stores the editable ramp, style, angle, scale, alignment, offset, reverse and dither. `PSDEffects` shares the descriptor fields with Gradient Overlay. `PSDWriter` streams cached pixel channels. An empty (0, 0, −1, 0) Gradient Fill cache with only compression words opens with Save As. Unsupported descriptors, including noise gradients, use cached channels when present. A supported nonzero-winding vector mask stays editable. Inverted or Boolean vector masks on import can use cached coverage. Projective Chroma vector masks export as pixel coverage. |
 | Pattern Fill | `PtFl` references a pattern in a global `Patt`, `Pat2` or `Pat3` block. `PSDPatterns` resolves the pattern before reading the layer. Eight-bit indexed pattern resources expand their RGB triples and transparent index before sampling, for overlays too. The writer stores the colors but drops the palette, so these files need Save As. The writer uses this descriptor for editable 8-bit RGB or Grayscale fills. Writers also stream cached pixel channels. Missing or unreadable patterns use those channels. The descriptor holds the angle and scale. The writer decodes them again, and if they would draw other pixels than the fill, it adds the exact placement in the descriptor extension that Pattern Overlay uses. A turned fill on the pixel grid always has it, since its canvas turns are kept apart from its angle. Deeper pattern planes and geometry that needs a finite domain, reflection or nonuniform scale export through cached pixels. |
 | Pattern Overlay | The `patternFill` effect in `lfx2` or `lmfx` references a global pattern through `Ptrn`. PSD stores it with single effects and PSB uses the multi-effect container. Group styles use `lfxs`. Pattern planes can carry byte, word or Float32 samples. An unreadable pattern skips its overlay and leaves the other effects intact. Chroma records the exact placement in a descriptor extension after canvas edits, and whenever the decoded standard angle and scale would draw other pixels. |
-| Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. Effect lengths use document pixels. Physical lengths convert at the document resolution. The master percentage includes the print scale (ppi / 72), with 100% also accepted as neutral. The writer emits pixel lengths and the print scale. |
+| Layer effects | [`PSDEffects.write`](../../Sources/ChromaIO/PSDEffects.swift) encodes the supported style model. Layers and groups use different effect tags. [`PSDReader.Record`](../../Sources/ChromaIO/PSDReader.swift) reads recognized modern or legacy effects and can skip unreadable effects. Unknown legacy effects, versions and blend modes require Save As when reading legacy effects. Effect lengths use document pixels. Physical lengths convert at the document resolution. The master percentage includes the print scale (ppi / 72), with 100% also accepted as neutral. The writer emits pixel lengths and the print scale. |
 | Type and vector shapes | [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) exports their rendered raster channels. Editable Chroma text and path parameters live in the native format. Supported solid, gradient and pattern shapes keep their live fill and outline even with a bounded cache or a disabled stroke. Enabled strokes and unsupported fills use cached pixels without a second clip. Unreadable color or opacity stops require Save As even when a fill or effect remains editable. For padded paths and wrapped fills, the reader keeps the cache and requires Save As for missing stops, unsupported gradient interpolation, unknown or fractional linked pattern origins and fractional phases. Unpadded editable fills keep their descriptors. The writer limits fill channels to the enabled outline and its feather when outside coverage is zero. The sampler stays in document coordinates. If that cache is unreadable or absent, the reader can recover the path and any enabled, supported fill. A disabled fill stays transparent. Independent pixel-layer masks accept aligned or unpadded paths and fall back to generated coverage for unsupported outlines. |
 | Bitmap | [`PSDColorLayout.storesAlpha`](../../Sources/ChromaIO/PSDColorLayout.swift) excludes layer records and alpha. The writer packs a single merged bilevel image and composites transparency over white. |
 | Document paths | [`PSDPathResources`](../../Sources/ChromaIO/PSDPathResources.swift) reads and writes the Work Path (resource 1025) and saved paths (2000–2997). Open and closed subpaths retain linked or unlinked Bézier knots. Coordinates and handles, including those outside the canvas, are rounded to signed 8.24 fixed-point fractions of the canvas dimensions, which reach from −128 up to just under 128 times each side. Cropping keeps paths outside the canvas, so a narrow crop can put one [out of range](#what-a-psd-save-asks-about). A Pascal resource name has a 255-byte fallback and the `pths` document block carries the full Unicode name. Resource 1088 maps a Work Path or an unambiguously named saved path to the active path. Chroma assigns fresh path identities and retains component operations and fill rules. Clipping, symmetry and shape origination are outside document-path exchange. |
