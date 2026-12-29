@@ -265,8 +265,7 @@ private struct BlackWhiteEditor: View {
                              track: [RGBA.black.opaqueColor, HSBA(h: row.2, s: 0.8, b: 0.9).rgba.opaqueColor], onCommit: onCommit)
         }
         HStack {
-            Toggle("Tint", isOn: Binding(get: { p.tint != nil },
-                                         set: { p.tint = $0 ? RGBA(r: 0.88, g: 0.75, b: 0.55) : nil; onCommit() }))
+            Toggle("Tint", isOn: Binding(get: { p.tintEnabled }, set: { p.tintEnabled = $0; onCommit() }))
                 .toggleStyle(.chroma)
             Spacer()
             if p.tint != nil {

@@ -337,6 +337,23 @@ import Testing
         #expect(extreme.x.isFinite && extreme.x == extreme.y && extreme.x == extreme.z && extreme.w == 1)
     }
 
+    @Test func disabledTintFollowsColorConversionWithoutTintingPixels() {
+        var p = BlackWhiteParams()
+        p.tintEnabled = true
+        #expect(p.tint == RGBA(r: 0.88, g: 0.75, b: 0.55))
+        p.tint = RGBA(r: 1, g: 0, b: 0)
+        p.tintEnabled = false
+        let mapped = Adjustment.blackAndWhite(p).mappingColors { RGBA(r: $0.g, g: $0.b, b: $0.r) }
+        check(mapped, SIMD3(1, 0, 0), SIMD3(repeating: 0.4))
+        guard case .blackAndWhite(var restored) = mapped else {
+            Issue.record("Missing Black & White adjustment")
+            return
+        }
+        restored.tintEnabled = true
+        #expect(restored.tint == RGBA(r: 0, g: 0, b: 1))
+        #expect(restored.inactiveTint == nil)
+    }
+
     @Test func channelMixerBlackAndWhitePhotoAndSelectiveColor() {
         let mono = BlackWhiteParams()
         let hueWeights: [(SIMD3<Float>, Float)] = [

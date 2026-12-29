@@ -152,8 +152,25 @@ public struct ColorBalanceParams: Codable, Sendable, Equatable {
 public struct BlackWhiteParams: Codable, Sendable, Equatable {
     public var reds: Float = 40, yellows: Float = 60, greens: Float = 40
     public var cyans: Float = 60, blues: Float = 20, magentas: Float = 80   // −200…300 (%)
-    public var tint: RGBA? = nil
+    /// The color applied to the image. A nil tint always renders neutral gray.
+    public var tint: RGBA?
+    /// The swatch retained while Tint is off. Older documents have only the active tint.
+    package var inactiveTint: RGBA?
     public init() {}
+
+    package var tintEnabled: Bool {
+        get { tint != nil }
+        set {
+            guard newValue != tintEnabled else { return }
+            if newValue {
+                tint = inactiveTint ?? RGBA(r: 0.88, g: 0.75, b: 0.55)
+                inactiveTint = nil
+            } else {
+                inactiveTint = tint
+                tint = nil
+            }
+        }
+    }
 }
 
 public struct PhotoFilterParams: Codable, Sendable, Equatable {
@@ -352,6 +369,7 @@ extension Adjustment {
         switch self {
         case .blackAndWhite(var value):
             value.tint = try value.tint.map(color)
+            value.inactiveTint = try value.inactiveTint.map(color)
             return .blackAndWhite(value)
         case .photoFilter(var value):
             value.color = try color(value.color)

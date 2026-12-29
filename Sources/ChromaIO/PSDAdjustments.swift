@@ -137,20 +137,16 @@ enum PSDAdjustments {
             p.cyans = d.number("Cyn ") ?? p.cyans
             p.blues = d.number("Bl  ") ?? p.blues
             p.magentas = d.number("Mgnt") ?? p.magentas
-            if d.itemCounts["useTint"] != nil {
-                guard d.itemCounts["useTint"] == 1, let enabled = d.boolean("useTint") else { return nil }
-                if enabled {
-                    guard d.itemCounts["tintColor"] == 1, let color = d.object("tintColor") else { return nil }
-                    if let gray = color.grayColor {
-                        onLoss()
-                        p.tint = gray
-                    } else {
-                        guard ["Rd  ", "Grn ", "Bl  "].allSatisfy({ key in
-                            color.itemCounts[key] == 1 && (0...255).contains(color.scalar(key) ?? -1)
-                        }), let tint = rgb(color) else { return nil }
-                        p.tint = tint
-                    }
-                }
+            let counts = d.itemCounts
+            let enabled = d.boolean("useTint")
+            if let count = counts["useTint"], count != 1 || enabled == nil { return nil }
+            if let tint = blackWhiteTint(d, onLoss: onLoss) {
+                if enabled == true { p.tint = tint } else { p.inactiveTint = tint }
+            } else if enabled == true {
+                return nil
+            } else if counts["tintColor"] != nil {
+                // Keep the editable channel mix, but protect an unreadable swatch from in-place Save.
+                onLoss()
             }
             adjustment = .blackAndWhite(p)
         case "phfl":
@@ -310,13 +306,13 @@ enum PSDAdjustments {
             body.append(p.preserveLuminosity ? 1 : 0)
             body.append(0)
         case .blackAndWhite(let p):
-            if let tint = p.tint, !canWriteColor(tint) { return [] }
-            let tint = p.tint ?? RGBA(r: 0.89, g: 0.82, b: 0.68)
+            let tint = p.tint ?? p.inactiveTint ?? RGBA(r: 0.89, g: 0.82, b: 0.68)
+            guard canWriteColor(tint) else { return [] }
             let values = zip(["Rd  ", "Yllw", "Grn ", "Cyn ", "Bl  ", "Mgnt"],
                              [p.reds, p.yellows, p.greens, p.cyans, p.blues, p.magentas])
             let entries: [(String, PSDDescriptor.Value)] = values.map { ($0, .number(Double(integer($1)))) }
             return [descriptorBlock("blwh", PSDDescriptor(type: "null", entries: entries + [
-                ("useTint", .boolean(p.tint != nil)), ("tintColor", .object(rgbDescriptor(tint)))
+                ("useTint", .boolean(p.tintEnabled)), ("tintColor", .object(rgbDescriptor(tint)))
             ]))]
         case .photoFilter(let p):
             guard canWriteColor(p.color), (0...100).contains(p.density) else { return [] }
@@ -460,6 +456,19 @@ enum PSDAdjustments {
     private static func integer(_ value: Float) -> Int16 {
         guard value.isFinite else { return 0 }
         return Int16(clamp(value.rounded(), Float(Int16.min), Float(Int16.max)))
+    }
+
+    private static func blackWhiteTint(_ descriptor: PSDDescriptor, onLoss: () -> Void) -> RGBA? {
+        guard descriptor.itemCounts["tintColor"] == 1, let color = descriptor.object("tintColor") else { return nil }
+        if let gray = color.grayColor {
+            onLoss() // The writer stores device RGB.
+            return gray
+        }
+        let counts = color.itemCounts
+        guard ["Rd  ", "Grn ", "Bl  "].allSatisfy({ key in
+            counts[key] == 1 && (0...255).contains(color.scalar(key) ?? -1)
+        }) else { return nil }
+        return rgb(color)
     }
 
     private static func canWriteColor(_ color: RGBA) -> Bool {

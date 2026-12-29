@@ -102,6 +102,13 @@ import Testing
 
         var mono = BlackWhiteParams()
         mono.tint = .white
+        let tinted = blackWhiteRecord(enabled: true, rgb: [255, 255, 255])
+        return [("expA", .exposure(exposure), exp, 16), ("blnc", .colorBalance(balance), colors, 20),
+                ("vibA", .vibrance(vibrance), vivid, 60), ("blwh", .blackAndWhite(mono), tinted, 244)]
+    }
+
+    private func blackWhiteRecord(enabled: Bool, rgb: [Double]) -> Data {
+        let header = Data([0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) + Data("null".utf8)
         var tinted = header + Data([0, 0, 0, 8])
         for (key, value) in [("Rd  doub", 40), ("Yllwlong", 60), ("Grn doub", 40),
                              ("Cyn long", 60), ("Bl  doub", 20), ("Mgntlong", 80)] {
@@ -112,18 +119,46 @@ import Testing
         }
         tinted.appendBE(UInt32(7))
         tinted.append(contentsOf: "useTintbool".utf8)
-        tinted.append(contentsOf: [1, 0, 0, 0, 9])
+        tinted.append(contentsOf: [enabled ? 1 : 0, 0, 0, 0, 9])
         tinted.append(contentsOf: "tintColorObjc".utf8)
         tinted.append(contentsOf: [0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
         tinted.append(contentsOf: "RGBC".utf8)
         tinted.appendBE(UInt32(3))
-        for key in ["Rd  doub", "Grn doub", "Bl  doub"] {
+        for (key, component) in zip(["Rd  doub", "Grn doub", "Bl  doub"], rgb) {
             tinted.appendBE(UInt32(0))
             tinted.append(contentsOf: key.utf8)
-            tinted.appendBE(Double(255).bitPattern)
+            tinted.appendBE(component.bitPattern)
         }
-        return [("expA", .exposure(exposure), exp, 16), ("blnc", .colorBalance(balance), colors, 20),
-                ("vibA", .vibrance(vibrance), vivid, 60), ("blwh", .blackAndWhite(mono), tinted, 244)]
+        return tinted
+    }
+
+    @Test func inactiveBlackWhiteTintSurvivesNativeAndPSDSaves() throws {
+        let block = blackWhiteRecord(enabled: false, rgb: [63.75, 127.5, 191.25]) + Data(count: 3)
+        let input = try open("blwh", block)
+        #expect(input.canSave)
+        let adjustment = try #require(input.adjustment)
+        guard case .blackAndWhite(let p) = adjustment else {
+            Issue.record("Missing Black & White")
+            return
+        }
+        #expect(p.tint == nil)
+        #expect(try PSDAdjustments.write(adjustment).first?.1 == block)
+
+        let layer = Layer(name: "Renamed", content: .adjustment(adjustment))
+        let document = Document(size: IntSize(width: 4, height: 4), layers: [layer])
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("tint.chroma")
+            try DocumentIO.writeNative(document, to: url)
+            let reopened = try DocumentIO.read(from: url)
+            guard case .adjustment(.blackAndWhite(var settings)) = reopened.layers.first?.content else {
+                Issue.record("Missing Black & White after native save")
+                return
+            }
+            #expect(settings == p)
+            try checkWrite(.blackAndWhite(settings), "blwh", block)
+            settings.tintEnabled = true
+            #expect(settings.tint == RGBA(r: 0.25, g: 0.5, b: 0.75))
+        }
     }
 
     @Test func photoFilterLength() throws {
@@ -180,14 +215,22 @@ import Testing
             }
             return body
         }
-        for type in [nil, "Grsc"] {
-            #expect(try !open("blwh", tint(true, type), depth: 16).canSave)
-        }
+        #expect(try !open("blwh", tint(true, nil), depth: 16).canSave)
+        #expect(try open("blwh", tint(false, nil), depth: 16).canSave)
+        #expect(try !open("blwh", tint(false, "Lab "), depth: 16).canSave)
         for enabled in [true, false] {
-            let input = try open("blwh", tint(enabled, enabled ? "RGBC" : "Grsc"), depth: 16)
+            let gray = try open("blwh", tint(enabled, "Grsc"), depth: 16)
+            #expect(!gray.canSave)
+            var swatch = BlackWhiteParams()
+            swatch.tint = RGBA(white: 0.5)
+            swatch.tintEnabled = enabled
+            #expect(gray.adjustment == .blackAndWhite(swatch))
+
+            let input = try open("blwh", tint(enabled, "RGBC"), depth: 16)
             #expect(input.canSave)
             var p = BlackWhiteParams()
-            if enabled { p.tint = .white }
+            p.tint = .white
+            p.tintEnabled = enabled
             #expect(input.adjustment == .blackAndWhite(p))
             let body = try #require(PSDAdjustments.write(.blackAndWhite(p)).first?.1)
             let flag = try #require(body.range(of: Data("useTintbool".utf8)))
@@ -199,9 +242,12 @@ import Testing
     @Test func translucentTintRequiresConsent() {
         var p = BlackWhiteParams()
         p.tint = RGBA(white: 1, a: 0.5)
-        let layer = Layer(name: "Tint", content: .adjustment(.blackAndWhite(p)))
-        let document = Document(size: IntSize(width: 1, height: 1), layers: [layer])
-        #expect(DocumentIO.psdSaveLosses(in: document) == [.adjustment(.blackAndWhite)])
+        for enabled in [true, false] {
+            p.tintEnabled = enabled
+            let layer = Layer(name: "Tint", content: .adjustment(.blackAndWhite(p)))
+            let document = Document(size: IntSize(width: 1, height: 1), layers: [layer])
+            #expect(DocumentIO.psdSaveLosses(in: document) == [.adjustment(.blackAndWhite)])
+        }
     }
 
     @Test func labPhotoFilter() throws {

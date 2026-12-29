@@ -211,7 +211,13 @@ import Testing
                 Issue.record("Missing adjustment \(adjustment.kind)")
                 continue
             }
-            #expect(actual == adjustment)
+            if case .blackAndWhite(var p) = adjustment {
+                // A new layer without a swatch acquires the PSD writer’s default inactive color.
+                p.inactiveTint = RGBA(r: 0.89, g: 0.82, b: 0.68)
+                #expect(actual == .blackAndWhite(p))
+            } else {
+                #expect(actual == adjustment)
+            }
         }
         var filter = PhotoFilterParams()
         filter.color = .white
