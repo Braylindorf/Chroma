@@ -24,6 +24,13 @@ enum PSDEffects {
     // Only that exception needs a field, and only our own records use it.
     enum Drawing {
         static let key = "chromaEarlierDrawing"
+        static let lineKey = "chromaPixelLine"
+
+        // A Chroma-authored linear gradient spans the frame's projection. Remember which
+        // gradients came from another writer when they pass through a Chroma save.
+        static func pixelLine(_ descriptor: PSDDescriptor, style: GradientStyle, nativeWriter: Bool) -> Bool? {
+            style == .linear && (!nativeWriter || descriptor.boolean(lineKey) == true) ? true : nil
+        }
 
         static func current(_ descriptor: PSDDescriptor, nativeWriter: Bool, keepsEarlierLook: Bool) -> Bool? {
             keepsEarlierLook || (nativeWriter && descriptor.boolean(key) == true) ? nil : true
@@ -164,6 +171,7 @@ enum PSDEffects {
             if !d.hasCenteredGradient { onLoss() }
             fx.reverse = d.boolean("Rvrs") ?? fx.reverse
             fx.style = choice(d.enumeration("Type"), from: gradientStyles) ?? fx.style
+            fx.usesPixelLine = Drawing.pixelLine(d, style: fx.style, nativeWriter: nativeWriter)
             fx.alignWithLayer = d.boolean("Algn") ?? fx.alignWithLayer
             fx.angle = d.angle("Angl") ?? fx.angle
             fx.scale = d.scalar("Scl ").map { clamp($0 / 100, 0.01, 100) } ?? fx.scale
@@ -245,7 +253,8 @@ enum PSDEffects {
         if let fx = style.gradientOverlay {
             append("GrFl", paintFields(fx) + gradientFields(fx.gradient, style: fx.style, angle: fx.angle,
                                                             align: fx.alignWithLayer, scale: fx.scale,
-                                                            reverse: fx.reverse, dither: fx.dither, overlay: true))
+                                                            reverse: fx.reverse, dither: fx.dither, overlay: true,
+                                                            pixelLine: fx.usesPixelLine == true))
         }
         if let fx = style.patternOverlay, let patternFields {
             append("patternFill", paintFields(fx) + patternFields)
@@ -361,6 +370,7 @@ enum PSDEffects {
                                 offset: SIMD2(offset?.scalar("Hrzn") ?? 0, offset?.scalar("Vrtc") ?? 0) / 100,
                                 alignWithLayer: descriptor.boolean("Algn") ?? true)
         fill.usesCoverageDrawing = Drawing.current(descriptor, nativeWriter: nativeWriter, keepsEarlierLook: keepsEarlierLook)
+        fill.usesPixelLine = Drawing.pixelLine(descriptor, style: style, nativeWriter: nativeWriter)
         fill.reflectedAngle = style == .angle && (reflected == keepsEarlierLook)
         return fill.isValid ? fill : nil
     }
@@ -369,7 +379,7 @@ enum PSDEffects {
         let reflected = fill.style == .angle && !fill.reflectedAngle
         var fields = gradientFields(fill.gradient, style: fill.style, angle: fill.angle, align: fill.alignWithLayer,
                                     scale: fill.scale, reverse: fill.reverse != reflected, dither: fill.dither,
-                                    displacement: fill.offset)
+                                    displacement: fill.offset, pixelLine: fill.usesPixelLine == true)
         fields += Drawing.fields(fill.usesCoverageDrawing)
         if reflected { fields.append(("chromaReflectedAngle", .boolean(true))) }
         return PSDDescriptor(type: "null", entries: fields).versionedBytes()
@@ -378,11 +388,13 @@ enum PSDEffects {
     private static func gradientFields(_ gradient: Gradient, style: GradientStyle, angle degrees: Double,
                                        align: Bool = true, scale: Double = 1, reverse: Bool = false,
                                        dither: Bool = false, displacement: SIMD2<Double> = .zero,
-                                       overlay: Bool = false) -> [Entry] {
+                                       overlay: Bool = false, pixelLine: Bool = false) -> [Entry] {
         let offset = PSDDescriptor(type: "Pnt ", entries: [percent("Hrzn", displacement.x), percent("Vrtc", displacement.y)])
-        return [("Grad", gradient.descriptorValue), ("Type", .enumeration("GrdT", gradientStyles[style] ?? "Lnr ")),
-                angle("Angl", degrees), percent("Scl ", scale), ("Algn", .boolean(align)),
-                ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))] + gradient.methodFields(overlay: overlay)
+        var fields: [Entry] = [("Grad", gradient.descriptorValue), ("Type", .enumeration("GrdT", gradientStyles[style] ?? "Lnr ")),
+                               angle("Angl", degrees), percent("Scl ", scale), ("Algn", .boolean(align)),
+                               ("Rvrs", .boolean(reverse)), ("Dthr", .boolean(dither)), ("Ofst", .object(offset))]
+        if style == .linear, pixelLine { fields.append((Drawing.lineKey, .boolean(true))) }
+        return fields + gradient.methodFields(overlay: overlay)
     }
 }
 

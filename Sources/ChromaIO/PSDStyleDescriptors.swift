@@ -106,7 +106,7 @@ extension PSDDescriptor {
                 }
             }
             let fields = ["Grad", "Type", "Angl", "Scl ", "Algn", "Rvrs", "Dthr", "Ofst", "chromaReflectedAngle", "chromaEarlierDrawing",
-                          "gradientsInterpolationMethod", "gs99"]
+                          "gradientsInterpolationMethod", "gs99", PSDEffects.Drawing.lineKey]
             return entries.allSatisfy { fields.contains($0.0) }
                 && gradient.entries.allSatisfy { ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"].contains($0.0) }
                 && gradient.objects("Clrs").allSatisfy { ($0.enumeration("Type") ?? "UsrS") == "UsrS" }

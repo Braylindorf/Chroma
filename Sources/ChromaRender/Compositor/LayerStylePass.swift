@@ -133,16 +133,21 @@ final class LayerStylePass {
         }
         let scale = Float(max(0.000001, fill.value.scale))
         let size = SIMD2(Float(fill.bounds.width), Float(fill.bounds.height))
-        let direction = fill.value.usesPixelAxis
-            ? GradientFill.pixelAxis(size: size, direction: fill.value.direction, scale: scale)
-            : fill.value.direction
+        let direction = fill.value.direction
+        var gradient = SIMD4(direction.x, direction.y, scale, 0)
+        var flags: UInt32 = (fill.value.reverse ? 16 : 0) | (fill.value.dither ? 64 : 0) | (fill.value.reflectedAngle ? 128 : 0)
+        if fill.value.usesPixelAxis {
+            let linear = fill.value.style == .linear
+            let geometry = GradientFill.pixelGeometry(size: size, direction: direction, scale: scale, linear: linear)
+            gradient = SIMD4(lowHalf: geometry.axis, highHalf: linear ? geometry.center : SIMD2(1, 0))
+            flags |= linear ? StyleEffect.pixelLine : 256
+        }
         var args = GradientFillArguments(
             bounds: Self.vector(fill.bounds), canvas: Self.vector(canvas),
-            gradient: SIMD4(direction.x, direction.y, fill.value.usesPixelAxis ? 1 : scale, 0),
+            gradient: gradient,
             offset: SIMD2(Float(fill.value.offset.x), Float(fill.value.offset.y)),
             origin: Self.vector(region.origin), style: fill.value.styleIndex,
-            flags: (fill.value.reverse ? 16 : 0) | (fill.value.dither ? 64 : 0) | (fill.value.reflectedAngle ? 128 : 0)
-                | (fill.value.usesPixelAxis ? 256 : 0),
+            flags: flags,
             seed: fill.value.ditherSeed(for: id), factor: UInt32(grid.factor))
         try run("chroma_gradient_fill", compute, size: region.size, textures: [texture]) {
             try $0.setBytes(&args, length: MemoryLayout<GradientFillArguments>.stride, index: 0)

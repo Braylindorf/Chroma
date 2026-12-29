@@ -104,6 +104,7 @@ package struct CPUComposite: Sendable {
                     var gradient = GradientFill(gradient: effect.gradient, style: effect.style, angle: effect.angle,
                                                 scale: max(0.01, effect.scale), reverse: effect.reverse, dither: effect.dither)
                     gradient.usesCoverageDrawing = style.usesCoverageDrawing
+                    gradient.usesPixelLine = effect.usesPixelLine
                     gradient.reflectedAngle = effect.style == .angle && style.usesCoverageDrawing == true
                     let frame = effect.alignWithLayer ? Self.frame(of: layer, in: canvas) : canvas
                     let sampler = GradientFillSampler(fill: gradient, bounds: frame, layer: layer.id)

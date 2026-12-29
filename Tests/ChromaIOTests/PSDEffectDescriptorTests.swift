@@ -34,6 +34,65 @@ extension PSDLayerRecordTests {
         }
     }
 
+    @Test func linearGradientsUseTheLineBetweenTheFirstEdges() throws {
+        let cases: [(Int, Int, Double, Double, Int, Int, Float)] = [
+            // The 135° line runs from (96,64) to (32,0). At 60%, the 19 × 13
+            // frame has a five-pixel horizontal and two-pixel vertical half-axis.
+            (128, 64, 135, 100, 96, 32, 0.25),
+            (19, 13, -27, 60, 14, 8, 1)
+        ]
+        for (width, height, angle, scale, x, y, expected) in cases {
+            let fields: [PSDEffects.Entry] = [("Grad", Gradient.blackWhite.descriptorValue),
+                                               ("Angl", .unit("#Ang", angle)), ("Scl ", .unit("#Prc", scale))]
+            let (style, save) = try readEffect("GrFl", fields)
+            #expect(save)
+            var overlay = Layer(name: "Overlay", content: .solidColor(.white))
+            overlay.style = style
+            let descriptor = PSDDescriptor(type: "null", entries: fields)
+            let fill = try #require(PSDEffects.gradientFill(descriptor) { Issue.record("Unexpected loss") })
+            for layer in [overlay, Layer(name: "Fill", content: .gradientFill(fill))] {
+                let document = Document(size: IntSize(width: width, height: height), layers: [layer])
+                let value = CPUComposite(document).pixel(at: IntPoint(x: x, y: y)).x
+                #expect(abs(value - expected) < 0.00001, "\(layer.name) at \(angle)°")
+            }
+        }
+    }
+
+    @Test(arguments: ["chroma", "psd", "psb"])
+    func linearGradientDrawingSurvivesSave(_ format: String) throws {
+        let fields: [PSDEffects.Entry] = [("Grad", Gradient.blackWhite.descriptorValue), ("Angl", .unit("#Ang", 135))]
+        let (style, _) = try readEffect("GrFl", fields)
+        let descriptor = PSDDescriptor(type: "null", entries: fields)
+        let fill = try #require(PSDEffects.gradientFill(descriptor) { Issue.record("Unexpected loss") })
+        var imported = Layer(name: "Imported", content: .gradientFill(fill))
+        imported.style = style
+        var native = Layer(name: "Native", content: .gradientFill(GradientFill(angle: 135)))
+        native.style = LayerStyle()
+        native.style?.gradientOverlay = GradientOverlayEffect()
+        native.style?.gradientOverlay?.angle = 135
+        let doc = Document(size: IntSize(width: 128, height: 64), layers: [imported, native])
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("lines." + format)
+            if format == "chroma" {
+                try DocumentIO.writeNative(doc, to: url)
+                let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String]
+                #expect(features?.contains("layer-effect-drawing") == true)
+            } else {
+                try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: doc.size), to: url)
+            }
+            let copy = try DocumentIO.read(from: url)
+            try #require(copy.layers.count == 2)
+            for (layer, expected) in zip(copy.layers, [Float(0.25), 0.328125]) {
+                try #require(layer.kind == .gradientFill && layer.style?.gradientOverlay != nil)
+                let point = IntPoint(x: 96, y: 32)
+                var one = Document(size: doc.size, layers: [layer])
+                #expect(abs(CPUComposite(one).pixel(at: point).x - expected) < 0.00001)
+                one.layers[0].style = nil
+                #expect(abs(CPUComposite(one).pixel(at: point).x - expected) < 0.00001)
+            }
+        }
+    }
+
     @Test func gradientStrokePlacement() throws {
         let paint: [PSDEffects.Entry] = [("PntT", .enumeration("FrFl", "GrFl")), ("Grad", Gradient.blackWhite.descriptorValue)]
         let options: [PSDEffects.Entry] = [("Algn", .boolean(false)), ("Rvrs", .boolean(true)),

@@ -10,22 +10,18 @@ extension GradientFill {
         guard !old.isEmpty, !new.isEmpty, !transform.isIdentity || old != new else { return self }
         var result = self
         let from = old.cgRect, to = new.cgRect
-        let origin = usesPixelAxis ? CGPoint(x: floor(from.midX) + 0.5, y: floor(from.midY) + 0.5)
-                                   : CGPoint(x: from.midX, y: from.midY)
+        func handles(_ fill: Self, in rect: CGRect) -> (axis: SIMD2<Double>, center: CGPoint) {
+            let geometry = Self.pixelGeometry(size: SIMD2(Float(rect.width), Float(rect.height)),
+                                              direction: fill.direction, scale: Float(fill.scale), linear: style == .linear)
+            return (SIMD2<Double>(geometry.axis), CGPoint(x: rect.minX + Double(geometry.center.x),
+                                                         y: rect.minY + Double(geometry.center.y)))
+        }
+        let source = usesPixelAxis ? handles(self, in: from) : nil
+        let origin = source?.center ?? CGPoint(x: from.midX, y: from.midY)
         let center = CGPoint(x: origin.x + offset.x * from.width,
                              y: origin.y + offset.y * from.height).applying(transform)
-        let target = usesPixelAxis ? CGPoint(x: floor(to.midX) + 0.5, y: floor(to.midY) + 0.5)
-                                   : CGPoint(x: to.midX, y: to.midY)
-        result.offset = SIMD2((center.x - target.x) / to.width, (center.y - target.y) / to.height)
-        // Transform the resolved handles, including the displacement from the center pixel.
-        var axis = SIMD2<Double>(direction)
-        var radius: Double = 0
-        if usesPixelAxis {
-            let size = SIMD2(Float(old.width), Float(old.height))
-            let vector = SIMD2<Double>(Self.pixelAxis(size: size, direction: direction, scale: Float(scale)))
-            radius = simd_length(vector)
-            axis = simd_normalize(vector)
-        }
+        result.offset = SIMD2((center.x - to.midX) / to.width, (center.y - to.midY) / to.height)
+        let axis = source.map { simd_normalize($0.axis) } ?? SIMD2<Double>(direction)
         let determinant = transform.a * transform.d - transform.b * transform.c
         let forwards = SIMD2(transform.a * axis.x + transform.c * axis.y,
                              transform.b * axis.x + transform.d * axis.y)
@@ -42,17 +38,26 @@ extension GradientFill {
         }
         let next = simd_normalize(along)
         if style == .angle && determinant < 0 { result.reflectedAngle.toggle() }
-        if usesPixelAxis {
+        if let source {
             // Invert the first-edge construction. A snapped displacement is
             // reachable at the larger of the two axis fractions.
             let size = SIMD2(Double(new.width), Double(new.height))
-            let moved = next * (radius * stretch)
+            let moved = next * (simd_length(source.axis) * stretch)
             let rounded = moved.rounded(.toNearestOrAwayFromZero)
-            let vector = simd_abs(moved).max() < 1 ? moved : rounded
-            let original = Self.pixelAxis(size: SIMD2<Float>(size), direction: direction, scale: Float(scale))
-            if original != SIMD2<Float>(vector) {
+            let vector = style == .linear || simd_abs(moved).max() < 1 ? moved : rounded
+            var target = handles(result, in: to)
+            if SIMD2<Float>(target.axis) != SIMD2<Float>(vector) {
                 result.angle = -atan2(vector.y, vector.x) * 180 / .pi
                 result.scale = clamp((2 * simd_abs(vector) / size).max(), 0.000001, 1_000_000)
+                target = handles(result, in: to)
+            }
+            if style == .linear, SIMD2<Float>(target.axis) != SIMD2<Float>(vector) {
+                // A rotated or scaled line may no longer land on pixels. Express it
+                // as a continuous native ramp so the projection stays exact.
+                result.usesPixelLine = nil
+                result.scale = clamp(2 * simd_length(moved) / simd_dot(simd_abs(next), size), 0.000001, 1_000_000)
+            } else {
+                result.offset = SIMD2((center.x - target.center.x) / to.width, (center.y - target.center.y) / to.height)
             }
             return result
         }

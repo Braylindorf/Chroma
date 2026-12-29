@@ -139,7 +139,11 @@ public struct GradientOverlayEffect: Codable, Sendable, Equatable {
     public var opacity: Float = 1
     public var gradient = Gradient.blackWhite
     public var reverse = false
-    public var style: GradientStyle = .linear
+    public var style: GradientStyle = .linear {
+        didSet { if style != .linear { usesPixelLine = nil } }
+    }
+    /// Match the pixel endpoints of a linear gradient imported from PSD.
+    package var usesPixelLine: Bool?
     public var alignWithLayer = true
     public var angle: Double = 90
     /// 0.1…1.5 ("Scale" 10…150 %).

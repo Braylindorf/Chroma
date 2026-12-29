@@ -346,6 +346,12 @@ binary silhouette, Gaussian blur, continuous axes, layer-sized stroke gradient a
 mode. If the file doesn't declare it, the reader removes the field where only the blending needs the declaration, and refuses the
 file where a shape does.
 
+Linear Gradient Fills and Gradient Overlays imported from other PSD writers carry `usesPixelLine`
+and require the same feature. This keeps [the two pixel endpoints](rendering.md#gradient-fill-layers)
+when saved with native gradients, which omit the field and span the projected frame. On a PSD round
+trip, `PSDEffects` preserves the choice with `chromaPixelLine` on the imported gradients. Only a
+recognized Chroma writer can select the native projection.
+
 Pattern Fill and Pattern Overlay placements carry the optional `usesPixelGrid` field, which places scaled and
 turned tiles on whole pixels. A placement that draws differently for it requires the same feature. A missing
 field keeps smooth sampling at pixel centers.

@@ -579,6 +579,7 @@ private extension Layer {
     /// Whether the fill or an effect has another shape with the declaration, however the layer blends.
     var requiresCoverageGeometry: Bool {
         if case .gradientFill(let fill) = content, fill.usesPixelAxis { return true }
+        if let overlay = style?.gradientOverlay, overlay.style == .linear, overlay.usesPixelLine == true { return true }
         if case .patternFill(let fill) = content, fill.drawsOnPixelGrid { return true }
         if style?.patternOverlay?.fill.drawsOnPixelGrid == true { return true }
         guard let style, style.usesCoverageDrawing == true else { return false }

@@ -4,6 +4,31 @@ import simd
 import Testing
 @testable import ChromaTools
 
+@Test(arguments: [0.0, 30, 45, 90, 135])
+func gradientFillTransformsTheTwoLinearPixelEndpoints(angle: Double) {
+    let old = IntRect(x: 0, y: 0, width: 128, height: 64)
+    var fill = GradientFill(angle: angle)
+    fill.usesPixelLine = true
+    let layer = Layer(name: "Gradient", content: .gradientFill(fill))
+    let before = fill.sampler(in: old, for: layer)
+    // Rotate 45° and scale by √2, rotate a quarter turn, and scale nonuniformly.
+    // Each mapping takes pixel centers to pixel centers.
+    let cases: [(IntRect, CGAffineTransform)] = [
+        (.init(x: 0, y: 0, width: 193, height: 193), .init(a: 1, b: 1, c: -1, d: 1, tx: 64.5, ty: 0.5)),
+        (.init(x: 0, y: 0, width: 64, height: 128), .init(a: 0, b: 1, c: -1, d: 0, tx: 64, ty: 0)),
+        (.init(x: 0, y: 0, width: 256, height: 192), .init(a: 2, b: 0, c: 0, d: 3, tx: 0.5, ty: 0))
+    ]
+    for (new, transform) in cases {
+        let output = fill.applying(transform, from: old, to: new)
+        let after = output.sampler(in: new, for: layer)
+        for p in [IntPoint(x: 32, y: 16), IntPoint(x: 64, y: 32), IntPoint(x: 96, y: 48)] {
+            let q = CGPoint(x: Double(p.x) + 0.5, y: Double(p.y) + 0.5).applying(transform)
+            let target = IntPoint(x: Int(q.x), y: Int(q.y))
+            #expect(abs(before.color(at: p).r - after.color(at: target).r) < 0.00001)
+        }
+    }
+}
+
 @Test(arguments: GradientStyle.allCases)
 func gradientFillCanvasGeometry(style: GradientStyle) throws {
     let size = IntSize(width: 32, height: 20)

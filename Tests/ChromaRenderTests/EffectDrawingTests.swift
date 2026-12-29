@@ -66,6 +66,40 @@ private func sample(_ layer: Layer, width: Int = 160, height: Int = 160) -> Pixe
     }
 }
 
+@Test func linearGradientPixelEndpoints() throws {
+    // Gray codes in stored PSD composites, sampled at (3w/4, h/2).
+    let cases: [(Int, Int, Double, Double, Float)] = [
+        (65, 33, 0, 1, 188), (128, 64, 30, 1, 184), (128, 64, 45, 1, 191),
+        (96, 32, 90, 1, 128), (63, 17, 90, 1, 135), (128, 64, 135, 1, 64), (31, 11, 123, 0.75, 26),
+        (19, 13, -27, 0.6, 237), (27, 21, -71, 0.75, 161), (39, 27, -117, 0.6, 64)
+    ]
+    let compositor = Compositor()
+    for (width, height, angle, scale, code) in cases {
+        var fill = GradientFill(angle: angle, scale: scale)
+        fill.usesPixelLine = true
+        var overlay = GradientOverlayEffect()
+        overlay.angle = angle
+        overlay.scale = scale
+        overlay.usesPixelLine = true
+        let origin = IntPoint(x: 19, y: 7)
+        let size = IntSize(width: width, height: height)
+        var shape = Layer.pixels("Overlay", buffer: PixelBuffer(width: width, height: height, fill: .white), at: origin)
+        shape.style = LayerStyle()
+        shape.style?.gradientOverlay = overlay
+        var live = Layer(name: "Fill", content: .gradientFill(fill))
+        live.mask = LayerMask(size: size, fill: 255, origin: origin)
+        live.mask?.defaultValue = 0
+        let p = origin + IntPoint(x: 3 * width / 4, y: height / 2)
+        for layer in [shape, live] {
+            let doc = Document(size: IntSize(width: 160, height: 80), layers: [layer])
+            let cpu = CPUComposite(doc).pixel(at: p)
+            let gpu = try compositor.samplePrecise(doc, in: IntRect(origin: p, size: .init(width: 1, height: 1)))
+            #expect(abs(cpu.x * 255 - code) < 1, "\(layer.name) at \(angle)°")
+            expectPixel(gpu.colors[0], cpu, tolerance: 0.0006)
+        }
+    }
+}
+
 @Test func effectDrawingScaledAngle() {
     var layer = Layer.pixels("Overlay", buffer: PixelBuffer(width: 17, height: 17, fill: .white), at: .init(x: 87, y: 111))
     layer.style = LayerStyle()

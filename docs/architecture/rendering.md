@@ -285,7 +285,15 @@ data. Their inputs are the fill settings, alignment, layer ID and display grid. 
 the raw tiles through the normal layer path, so a sibling stroke and a mask edit that leaves alignment
 unchanged reuse the source. The CPU composite and explicit raster bakes sample the same Float32 table.
 
-For nonlinear fills and effects, `GradientFill.pixelAxis` projects the direction from the frame
+Linear gradients created in Chroma span the projection of the whole frame. A linear Gradient Fill
+or Gradient Overlay imported from PSD uses a line through the center ending at the first pair of
+edges it meets. At unit scale, `GradientFill.pixelGeometry` floors each endpoint to a pixel index
+and uses their midpoint, which can fall between pixel centers. At other scales, it truncates each
+scaled half-axis component toward zero about the center pixel. The CPU and Metal use the same
+half-axis and midpoint. A transform maps both, switching to a continuous native line if the
+transformed endpoints cannot be represented on the pixel grid.
+
+For nonlinear fills and effects, `GradientFill.pixelGeometry` projects the direction from the frame
 center to the first edge. At unit scale it floors the endpoint and center separately. At other
 scales it truncates each scaled component toward zero. A zero-length result uses the continuous
 vector. The center sample is at pixel index floor(size / 2), plus the fill displacement.

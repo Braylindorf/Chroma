@@ -9,12 +9,14 @@ enum StyleEffectKind: Int32 {
 
 /// Matches StyleEffect in Metal. Fields shared by several kinds have the same units.
 struct StyleEffect {
+    static let pixelLine: UInt32 = 2048
+
     var color: SIMD4<Float>
     var shade: SIMD4<Float> = .zero
     var offset: SIMD2<Float> = .zero
     var light: SIMD2<Float> = .zero
     var geometry: SIMD4<Float> = .zero // size, spread/choke or bevel soften, range or altitude, jitter or depth
-    var gradient: SIMD4<Float> = .zero // direction x/y, scale, gradient stroke outset
+    var gradient: SIMD4<Float> = .zero // direction x/y, scale, stroke outset (pixelLine: half-axis and midpoint)
     var opacity: Float
     var shadeOpacity: Float = 0
     var noise: Float = 0
@@ -107,6 +109,7 @@ struct LayerStyleParameters {
         if let g = style.gradientOverlay, g.isEnabled {
             var fx = StyleEffect(.gradientOverlay, .clear, g.blendMode, g.opacity)
             fx.flags = (g.reverse ? 16 : 0) | (g.alignWithLayer ? 32 : 0) | (g.dither ? 64 : 0)
+            if g.style == .linear, g.usesPixelLine == true { fx.flags |= StyleEffect.pixelLine }
             fx.gradientStyle = Self.index(g.style, in: GradientStyle.allCases)
             let direction = Self.direction(g.angle)
             fx.gradient = SIMD4(direction.x, direction.y, max(0.01, Self.pixels(g.scale)), 0)
@@ -184,12 +187,14 @@ struct LayerStyleParameters {
 
     func alignedEffects(canvas: IntRect, layer: IntRect) -> [StyleEffect] {
         var result = effects
-        for (i, effect) in effects.enumerated() where effect.usesCoverage && effect.gradientIndex >= 0 && effect.gradientStyle != 0 {
+        for (i, effect) in effects.enumerated() where effect.gradientIndex >= 0 {
+            let linear = effect.flags & StyleEffect.pixelLine != 0
+            guard linear || (effect.usesCoverage && effect.gradientStyle != 0) else { continue }
             let frame = effect.flags & 32 != 0 ? layer : canvas
             let size = SIMD2(Float(frame.width), Float(frame.height)) + 2 * effect.gradient.w
             let direction = SIMD2(effect.gradient.x, effect.gradient.y)
-            let axis = GradientFill.pixelAxis(size: size, direction: direction, scale: effect.gradient.z)
-            result[i].gradient = SIMD4(axis.x, axis.y, 1, effect.gradient.w)
+            let geometry = GradientFill.pixelGeometry(size: size, direction: direction, scale: effect.gradient.z, linear: linear)
+            result[i].gradient = SIMD4(lowHalf: geometry.axis, highHalf: linear ? geometry.center : SIMD2(1, effect.gradient.w))
         }
         return result
     }

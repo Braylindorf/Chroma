@@ -314,6 +314,12 @@ extension ShaderSources {
     }
 
     inline float style_gradient_coordinate(float2 p, float4 bounds, float4 gradient, int style, uint flags, float2 offset) {
+        if (flags & 2048) {
+            // Linear PSD gradients have two snapped endpoints. Their midpoint can lie between pixels.
+            float2 delta = p - (bounds.xy + gradient.zw + bounds.zw * offset);
+            float t = 0.5 + 0.5 * dot(delta, gradient.xy) / dot(gradient.xy, gradient.xy);
+            return flags & 16 ? 1.0 - t : t;
+        }
         float2 halfSize = max(bounds.zw * 0.5, 0.5);
         float2 d = p - (bounds.xy + bounds.zw * (0.5 + offset));
         bool pixelAxis = (flags & 256) && style != 0;
@@ -742,7 +748,7 @@ extension ShaderSources {
                 }
             } else if (e.gradientIndex >= 0) {
                 float4 bounds = e.flags & 32 ? u.layerBounds : u.bounds;
-                bounds += float4(-1, -1, 2, 2) * e.gradient.w;
+                if (e.kind == stroke) bounds += float4(-1, -1, 2, 2) * e.gradient.w;
                 float2 position = style_gradient_position(p, u.factor, u.bounds);
                 float t = style_gradient_coordinate(position, bounds, e.gradient, e.gradientStyle, e.flags, float2(0.0));
                 t = style_gradient_dither(t, position, e.flags, u.seed ^ (uint(e.kind) * 0x9e3779b9u));

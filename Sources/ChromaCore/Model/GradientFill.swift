@@ -8,6 +8,7 @@ public struct GradientFill: Codable, Hashable, Sendable {
     public var style: GradientStyle {
         didSet {
             if oldValue != style, usesCoverageDrawing == true { reflectedAngle = style == .angle }
+            if style != .linear { usesPixelLine = nil }
         }
     }
     /// Degrees counterclockwise from the right in document space.
@@ -23,21 +24,40 @@ public struct GradientFill: Codable, Hashable, Sendable {
     /// Reflection changes the winding of an angle gradient.
     package var reflectedAngle = false
     package var usesCoverageDrawing: Bool? = true
+    /// A PSD linear gradient has two pixel endpoints. Native gradients span the projected frame.
+    package var usesPixelLine: Bool?
 
-    package var usesPixelAxis: Bool { usesCoverageDrawing == true && style != .linear }
+    package var usesPixelAxis: Bool { style == .linear ? usesPixelLine == true : usesCoverageDrawing == true }
 
     /// The axis meets the first edge of the frame. At full size its two pixel
     /// indices are snapped separately. Scaling quantizes the displacement.
     package static func pixelAxis(size: SIMD2<Float>, direction: SIMD2<Float>, scale: Float) -> SIMD2<Float> {
+        pixelGeometry(size: size, direction: direction, scale: scale, linear: false).axis
+    }
+
+    /// Resolve the handles in frame coordinates before either sampler draws the ramp.
+    package static func pixelGeometry(size: SIMD2<Float>, direction: SIMD2<Float>, scale: Float,
+                                      linear: Bool) -> (axis: SIMD2<Float>, center: SIMD2<Float>) {
         let half = simd_max(size * 0.5, SIMD2(repeating: 0.5))
         let extent = half / simd_max(simd_abs(direction), SIMD2(repeating: 1e-12))
         let vector = direction * (min(extent.x, extent.y) * scale)
-        let raw = scale == 1 ? half + vector : vector
-        // Suppress trigonometric roundoff at an exact pixel boundary.
-        let nearest = raw.rounded(.toNearestOrAwayFromZero)
-        let snapped = raw.replacing(with: nearest, where: simd_abs(raw - nearest) .<= half * (scale * 2 * Float.ulpOfOne))
-        let result = scale == 1 ? snapped.rounded(.down) - half.rounded(.down) : snapped.rounded(.towardZero)
-        return result == .zero ? vector : result
+        func snapped(_ raw: SIMD2<Float>) -> SIMD2<Float> {
+            // Suppress trigonometric roundoff at an exact pixel boundary.
+            let nearest = raw.rounded(.toNearestOrAwayFromZero)
+            return raw.replacing(with: nearest, where: simd_abs(raw - nearest) .<= half * (scale * 2 * Float.ulpOfOne))
+        }
+        let center = half.rounded(.down)
+        if scale == 1 {
+            let end = snapped(half + vector).rounded(.down)
+            if linear {
+                // Snapping opposite ends independently can shift the midpoint by half a pixel.
+                let start = snapped(half - vector).rounded(.down)
+                return ((end - start) * 0.5, (end + start) * 0.5 + 0.5)
+            }
+            return (end == center ? vector : end - center, center + 0.5)
+        }
+        let axis = snapped(vector).rounded(.towardZero)
+        return (axis == .zero ? vector : axis, center + 0.5)
     }
 
     public init(gradient: Gradient = .blackWhite, style: GradientStyle = .linear, angle: Double = 90,
@@ -55,7 +75,7 @@ public struct GradientFill: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case gradient, style, angle, scale, reverse, dither, offset, alignWithLayer, reflectedAngle, usesCoverageDrawing
+        case gradient, style, angle, scale, reverse, dither, offset, alignWithLayer, reflectedAngle, usesCoverageDrawing, usesPixelLine
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,6 +90,7 @@ public struct GradientFill: Codable, Hashable, Sendable {
                   alignWithLayer: try fields.decode(Bool.self, forKey: .alignWithLayer))
         reflectedAngle = try fields.decodeIfPresent(Bool.self, forKey: .reflectedAngle) ?? false
         usesCoverageDrawing = try fields.decodeIfPresent(Bool.self, forKey: .usesCoverageDrawing)
+        usesPixelLine = try fields.decodeIfPresent(Bool.self, forKey: .usesPixelLine)
         guard isValid else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
                                                     debugDescription: "Invalid gradient fill"))
@@ -189,8 +210,10 @@ private struct GradientFillCoordinate: Sendable {
         let halfSize = simd_max(size * 0.5, SIMD2(repeating: 0.5))
         pixelAxis = fill.usesPixelAxis
         if pixelAxis {
-            center = origin + halfSize.rounded(.down) + 0.5 + size * offset
-            axis = GradientFill.pixelAxis(size: size, direction: fill.direction, scale: Float(max(0.000001, fill.scale)))
+            let geometry = GradientFill.pixelGeometry(size: size, direction: fill.direction,
+                                                     scale: Float(max(0.000001, fill.scale)), linear: fill.style == .linear)
+            center = origin + geometry.center + size * offset
+            axis = geometry.axis
             radius = SIMD2(repeating: simd_length_squared(axis))
             radialRadius = simd_length(axis)
             scale = 1
