@@ -162,6 +162,34 @@ func patternOverlayUsesCanvasPhaseWhenUnlinkedAndScalesWithImageSize(linked: Boo
     #expect(board.children?.first?.style?.patternOverlay?.offset == SIMD2(10, -2))
 }
 
+@Test func tiltedResizedCropMapsVectorPivotsAndOverlaysOnce() throws {
+    let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 10, y: 8, width: 12, height: 10))
+    let text = TextContent(string: "A", fontSize: 10, origin: CGPoint(x: 12, y: 10))
+    var layers = [Layer(name: "Shape", content: .shape(shape, rendered: RasterContent())),
+                  Layer(name: "Type", content: .text(text, rendered: RasterContent()))]
+    let overlay = PatternOverlayEffect(pattern: cells, scale: 4, offset: SIMD2(3, 2))
+    let pivot = CGPoint(x: 16.25, y: 13.5)
+    for index in layers.indices {
+        layers[index].psdReferencePoint = SIMD2(pivot.x, pivot.y)
+        layers[index].style = LayerStyle()
+        layers[index].style?.patternOverlay = overlay
+    }
+    let doc = Document(size: IntSize(width: 60, height: 40), layers: layers)
+    var output = CropOutput()
+    output.width = 90
+    let tilt = try #require(ImageOps.rotationGeometry(doc.size, .arbitrary(degrees: 12)))
+    let (cropped, transform) = try #require(try ImageOps.commitCrop(
+        doc, rotation: tilt, rect: IntRect(x: 10, y: 8, width: 30, height: 20), aspect: 1.5, output: output,
+        deletePixels: true, interpolation: .bilinear))
+    let expected = pivot.applying(transform)
+    for original in layers {
+        let layer = try #require(cropped.layer(original.id))
+        #expect(layer.kind == original.kind)
+        #expect(layer.psdReferencePoint == SIMD2(expected.x, expected.y))
+        #expect(layer.style?.patternOverlay?.fill == overlay.fill.applying(transform))
+    }
+}
+
 private let stripes = Pattern(name: "Stripes", width: 4, height: 1, rgba8: Data([
     0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255
 ]))

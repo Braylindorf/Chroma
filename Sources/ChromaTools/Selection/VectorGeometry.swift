@@ -3,12 +3,24 @@ import CoreGraphics
 
 enum VectorGeometry {
     static func translate(_ layer: inout Layer, by delta: IntPoint, colorSpace: CGColorSpace, format: PixelFormat,
-                          linkedMasksOnly: Bool = false, renderCache: Bool = true) {
+                          linkedMasksOnly: Bool = false) {
         guard delta != .zero else { return }
         let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
         _ = layer.mapPatternFill(by: shift, linkedOnly: linkedMasksOnly)
         _ = layer.mapPatternOverlay(by: shift, linkedOnly: linkedMasksOnly)
         VectorMaskGeometry.translate(&layer, by: delta, linkedOnly: linkedMasksOnly)
+        translateContent(&layer, by: delta, colorSpace: colorSpace, format: format, renderCache: true)
+        if var mask = layer.mask, !linkedMasksOnly || mask.isLinked {
+            mask.origin = mask.origin + delta
+            mask.touch()
+            layer.mask = mask
+        }
+    }
+
+    /// A compound crop moves editable content in stages but maps masks, pivots and patterns only once.
+    static func translateContent(_ layer: inout Layer, by delta: IntPoint, colorSpace: CGColorSpace, format: PixelFormat,
+                                 renderCache: Bool) {
+        guard delta != .zero else { return }
         layer.withPixels { $0.offset = $0.offset + delta }
         layer.withInks { $0.offset = $0.offset + delta }
         switch layer.content {
@@ -20,6 +32,7 @@ enum VectorGeometry {
             }
             layer.content = .text(text, rendered: rendered)
         case .shape(var shape, var rendered):
+            let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
             if shape.kind.isCubicPath {
                 shape.transform = shape.transform.concatenating(shift)
                 if renderCache { rendered.offset = rendered.offset + delta }
@@ -37,11 +50,6 @@ enum VectorGeometry {
             layer.content = .shape(shape, rendered: rendered)
         default:
             break
-        }
-        if var mask = layer.mask, !linkedMasksOnly || mask.isLinked {
-            mask.origin = mask.origin + delta
-            mask.touch()
-            layer.mask = mask
         }
     }
 

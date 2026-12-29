@@ -121,15 +121,12 @@ extension ImageOps {
             }
             // Update the vector before rendering. An authoritative cache uses the combined mapping
             // so it is sampled only once.
-            let originalMask = layer.mask
-            let originalVectorMask = layer.vectorMask
-            layer.mask = nil
-            layer.vectorMask = nil
             if layer.kind == .text || layer.kind == .shape {
                 if plane == rect.cgRect {
                     _ = VectorGeometry.apply(&layer, affine: rotation.transform, colorSpace: colorSpace,
                                              format: format, renderCache: false)
-                    VectorGeometry.translate(&layer, by: .zero - rect.origin, colorSpace: colorSpace, format: format, renderCache: false)
+                    VectorGeometry.translateContent(&layer, by: .zero - rect.origin, colorSpace: colorSpace,
+                                                    format: format, renderCache: false)
                 } else {
                     _ = VectorGeometry.apply(&layer, affine: rotation.transform.concatenating(shift),
                                              colorSpace: colorSpace, format: format, renderCache: false)
@@ -150,9 +147,8 @@ extension ImageOps {
                     if exactFill { raster.surface = raster.surface.converted(to: .rgba16u) }
                 }
             }
-            layer.vectorMask = originalVectorMask
             guard VectorMaskGeometry.apply(&layer, mapping: mapping) else { success = false; return }
-            if var mask = originalMask {
+            if var mask = layer.mask {
                 let source = mask.bounds.offset(by: mask.origin)
                 // Match the intermediate mask extent, including the crop's clipping rule.
                 guard let stored = rotationMap.bounds(of: source) else { success = false; return }
