@@ -32,8 +32,12 @@ struct PSDCorpusTests {
            let planes = try PSDPlanes.read(Data(contentsOf: url)) {
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(url.pathExtension)")
             defer { try? FileManager.default.removeItem(at: output) }
-            try DocumentActions.exportDocument(document, format: .psd, options: .init(), to: output)
-            let written = try #require(try PSDPlanes.read(Data(contentsOf: output)))
+            let format: ExportFormat = url.pathExtension == "psb" ? .psb : .psd
+            try DocumentActions.exportDocument(document, format: format, options: .init(), to: output)
+            let data = try Data(contentsOf: output)
+            let version = data.dropFirst(4).prefix(2)
+            #expect(version == Data([0, format == .psb ? 2 : 1]))
+            let written = try #require(try PSDPlanes.read(data))
             #expect(written.count == planes.count)
             for (i, pair) in zip(planes, written).enumerated() {
                 #expect(pair.0 == pair.1, "PSD record \(i) changed in \(url.lastPathComponent)")

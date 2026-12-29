@@ -224,11 +224,16 @@ extension SemanticCanvasInputTests {
         let p = IntPoint(x: 360, y: 200)
         s.setViewport(Viewport(zoom: 1, center: point(p)), animated: false)
         canvas.mouseDown(with: try mouse(.leftMouseDown, at: p, canvas: canvas, session: s))
+        // Add Layer Mask protects an existing mask. Replace it through the two layer commands.
+        s.deleteMask(id)
         s.addMask(id, .revealAll)
+        let replacement = try #require(s.document.layer(id)?.mask?.identity)
+        #expect(replacement != oldMask)
         canvas.mouseUp(with: try mouse(.leftMouseUp, at: p, canvas: canvas, session: s))
         await s.waitForPendingToolEdits()
         let mask = try #require(s.document.layer(id)?.mask)
-        #expect(mask.identity != oldMask && mask.value(atDocument: p) == 255)
+        #expect(mask.identity == replacement)
+        #expect(mask.value(atDocument: p) == 255)
         #expect(s.document.layer(id)?.inkRaster?.sample(at: p) == .clear)
     }
 
