@@ -173,6 +173,8 @@ extension ImageOps {
                                                       interpolation: interpolation, outside: mask.defaultValue)
                 }
                 mask.origin = output.isEmpty ? .zero : output.origin
+                mask.adjustments = mask.adjustments.scaled(by: transform)
+                if mask.featherCanvas != nil { mask.featherCanvas = size }
                 mask.touch()
                 layer.mask = mask
             }

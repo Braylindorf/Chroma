@@ -43,6 +43,17 @@ import Testing
         let larger = ImageOps.resizeCanvas(doc, to: IntSize(width: 45, height: 41), anchor: .topLeft, fill: nil)
         let edge = IntPoint(x: size.width - 1, y: size.height - 1)
         #expect(LayerCoverage(larger.layers[0]).value(at: edge, word: false) > 0.5)
+
+        let turn = try #require(ImageOps.rotationGeometry(size, .clockwise90))
+        var output = CropOutput()
+        output.width = 30
+        output.height = 26
+        let (edited, _) = try #require(try ImageOps.commitCrop(
+            doc, rotation: turn, rect: IntRect(x: 3, y: 3, width: 15, height: 13), aspect: 15.0 / 13,
+            output: output, deletePixels: true, interpolation: .nearestNeighbor))
+        #expect(edited.layers[0].mask?.featherCanvas == edited.size)
+        #expect(edited.layers[0].mask?.adjustments.feather == 12)
+        #expect(LayerCoverage(edited.layers[0]).value(at: IntPoint(x: 29, y: 25), word: false) == 0)
     }
 
     @Test func canvasGrowthStopsAtTheDocumentSideLimit() throws {
