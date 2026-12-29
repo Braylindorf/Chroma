@@ -29,8 +29,15 @@ public final class EditorSession: Identifiable, ToolContext {
     /// The file at `fileURL` as this window last read or wrote it. Without one, Save can't tell whether it changed.
     @ObservationIgnored var fileRecord: FileRecord? {
         // Nobody compares with the contents of a file that was replaced.
-        didSet { if let fileRecord, fileRecord.contents != oldValue?.contents { oldValue?.contents?.cancel() } }
+        didSet {
+            fileRevision += 1
+            fileIsMissing = false
+            if let fileRecord, fileRecord.contents != oldValue?.contents { oldValue?.contents?.cancel() }
+        }
     }
+    /// A save can replace the file at the same URL while Close is looking for it.
+    @ObservationIgnored private(set) var fileRevision = 0
+    @ObservationIgnored private(set) var fileIsMissing = false
     /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
     var requiresSaveAs = false
     /// Source-only data is absent from the document and cannot be recovered from a save snapshot.
@@ -1039,8 +1046,14 @@ public final class EditorSession: Identifiable, ToolContext {
 
     /// Marks a document that exists in no file, so closing it asks to save even before its first edit.
     func markNeverSaved() { savedHistoryEntryID = nil }
+    /// Keep the original destination and its replacement checks if the person chooses Save.
+    func markFileMissing() {
+        fileIsMissing = true
+        markNeverSaved()
+    }
     /// Marks a specific history entry as the saved state (saves that started before later edits).
     func setSavedEntry(_ id: UUID, pixelAspectRatio: PixelAspectRatio) {
+        fileIsMissing = false
         savedPixelAspectRatio = pixelAspectRatio
         savedHistoryEntryID = id
     }

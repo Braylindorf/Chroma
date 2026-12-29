@@ -47,6 +47,111 @@ import Testing
 
     // MARK: Moved, missing, replaced and changed files
 
+    enum BeforeClose: CaseIterable { case deleted, renamed, unchanged }
+
+    @Test(arguments: BeforeClose.allCases, [false, true])
+    func closingAnUneditedDocument(_ change: BeforeClose, quits: Bool) async throws {
+        try await withSaveFolder { folder in
+            let file = folder.appending(path: "Picture.chroma")
+            try write(layers: 2, to: file)
+            let app = AppModel(), session = try app.open(file), window = DocumentWindow(session)
+            defer { window.close() }
+            switch change {
+            case .deleted: try files.removeItem(at: file)
+            case .renamed: try files.moveItem(at: file, to: folder.appending(path: "Renamed.chroma"))
+            case .unchanged: break
+            }
+            try #require(!session.isDirty)
+            if quits {
+                let quit = QuitRequest()
+                let decision = quit.ask(app)
+                if decision == .terminateLater { try #require(await eventually { !quit.replies.isEmpty }) }
+                let allowsQuit = decision == .terminateLater ? quit.replies == [true] : decision == .terminateNow
+                #expect(allowsQuit == (change != .deleted))
+                #expect(quit.reviewed == (change == .deleted ? [[session.id]] : []))
+            } else {
+                window.window.performClose(nil)
+                try #require(await eventually { window.question != nil || window.closes > 0 })
+                if change == .deleted {
+                    try #require(window.asksToSave && window.closes == 0)
+                    #expect(window.question?.contains("moved or deleted") == true)
+                    window.answer(.alertSecondButtonReturn)
+                    #expect(await eventually { window.question == nil })
+                    #expect(window.closes == 0 && !files.fileExists(atPath: file.path))
+                } else {
+                    #expect(window.closes == 1 && window.question == nil)
+                }
+            }
+            #expect(session.isDirty == (change == .deleted))
+        }
+    }
+
+    @Test func saveWhileClosingRecreatesTheMissingFileWithApproval() async throws {
+        try await withSaveFolder { folder in
+            let file = folder.appending(path: "Picture.psd")
+            try write(layers: 2, to: file)
+            let session = try AppModel().open(file), window = DocumentWindow(session)
+            defer { window.close() }
+            try files.removeItem(at: file)
+            window.window.performClose(nil)
+            try #require(await eventually { window.asksToSave })
+            window.answer(.alertFirstButtonReturn)
+            try #require(await eventually { window.question?.contains("is no longer in") == true })
+            #expect(!files.fileExists(atPath: file.path))
+            window.answer(.alertSecondButtonReturn)
+            try #require(await eventually { window.closes == 1 })
+            #expect(!session.isDirty && !session.fileIsMissing)
+            #expect(try layerCount(file) == 2)
+        }
+    }
+
+    @Test func quitWarnsAboutAMissingFileAlongsideAnotherDocumentsEdits() async throws {
+        try await withSaveFolder { folder in
+            let app = AppModel(), file = folder.appending(path: "Missing.chroma")
+            try write(layers: 2, to: file)
+            let missing = try app.open(file), edited = app.createDocument(.init(size: .init(width: 8, height: 8)))
+            edited.newLayer()
+            try files.removeItem(at: file)
+            let quit = QuitRequest()
+            quit.steps = [{ dirty, reply in
+                let alert = ChromaAppDelegate.reviewAlert(dirty)
+                #expect(alert.informativeText.contains("“Missing” was moved or deleted"))
+                reply(true)
+            }]
+            #expect(quit.ask(app) == .terminateLater)
+            #expect(await eventually { quit.replies == [true] })
+            #expect(quit.reviewed == [[missing.id, edited.id]])
+        }
+    }
+
+    @Test func aStalledLookupCannotHoldUpOtherWindowsOrReportADeletionLater() async throws {
+        try await withSaveFolder { folder in
+            let app = AppModel(), gate = WorkerGate()
+            let release = Task {
+                try await Task.sleep(for: .seconds(5))
+                gate.open()
+            }
+            defer { release.cancel(); gate.open() }
+            let slow = folder.appending(path: "Slow.chroma"), deleted = folder.appending(path: "Deleted.chroma")
+            try write(layers: 1, to: slow)
+            try write(layers: 1, to: deleted)
+            let first = try app.open(slow), second = try app.open(deleted)
+            let saved = folder.appending(path: "Saved.chroma")
+            try write(layers: 1, to: saved)
+            let third = try app.open(saved)
+            let checks = app.sessions.compactMap { DocumentActions.ClosingFile($0) }
+            third.markSaved(to: saved)
+            await DocumentActions.ClosingFile.check(checks) { url, _ in
+                if url == slow { return gate.hold { true } }
+                return true
+            }
+            #expect(!gate.hasEnded && !first.isDirty && second.isDirty && !third.isDirty)
+            gate.open()
+            #expect(await eventually { gate.hasEnded })
+            #expect(!first.isDirty)
+        }
+    }
+
     @Test(arguments: ["chroma", "psd"], [false, true])
     func saveFollowsAFileThatWasRenamed(ext: String, folderMoves: Bool) async throws {
         try await withSaveFolder { folder in

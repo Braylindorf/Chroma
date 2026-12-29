@@ -941,6 +941,13 @@ window dirty. [`DocumentActions.confirmClose`](../../Sources/ChromaUI/App/Docume
 [running edit](editing.md#pending-state-and-the-command-boundary), all its outstanding saves and any export over its own
 file before it decides, then asks only about what they left unsaved. Other exports don't hold it up. Requests to close
 the same session share one question and its answer.
+
+Before releasing a clean document, Close and Quit check that its file is still there, including under a new name
+that `FileRecord.moved` can identify. If the file is missing, the window marks the document unsaved and explains
+why it asks to save. Save keeps its usual checks before recreating the file. The lookups run off the main thread
+with one half-second deadline for all windows. A timeout or a permissions error doesn't establish a deletion.
+Answers that arrive after the deadline or a new save are ignored.
+
 [`ChromaAppDelegate.terminationDecision`](../../Sources/ChromaUI/App/ChromaAppDelegate.swift) resolves pending edits and defers quit while
 edits are on a worker and while saves or exports are outstanding, then reevaluates dirty sessions before review.
 After each answer it starts over, because a document can become edited while Quit asks about another one. A document that
@@ -972,7 +979,7 @@ then the windows that save there count as unsaved. No local write waits for a se
 | [BandedExportTests.swift](../../Tests/ChromaIOTests/BandedExportTests.swift) | `failedReadPreservesDestination` guards atomic replacement on provider failure. |
 | [DocumentPrintingTests.swift](../../Tests/ChromaDocumentTests/DocumentPrintingTests.swift) | Placement and page count at both scales, colors and profiles in each mode read back from the PDF, averaging, the settled snapshot, refusal, cancelling and remembered settings. |
 | [DocumentSaveOrderingTests.swift](../../Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift) | `newDestinationCaseAliasesSerializeAcrossWindows` and `quitAwaitsSaveThenReviewsUndoState` guard save order and quit. `closeWaitsForTheSaveThatCoversTheEdits` and `closeAsksOnceAboutWhatASaveLeaves` guard closing during a save. |
-| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, what a panel approved, volumes without stable file numbers, and two windows saving or exporting to one file. |
+| [SaveDestinationTests.swift](../../Tests/ChromaDocumentTests/SaveDestinationTests.swift), [FileRecordTests.swift](../../Tests/ChromaDocumentTests/FileRecordTests.swift) | Close and Quit after a rename or deletion, including a stalled lookup. Save after its file was renamed, deleted, replaced or edited outside, native and PSD, with each answer. Own saves and tags that must not ask, what a panel approved, volumes without stable file numbers, and two windows saving or exporting to one file. |
 | [QuitReviewTests.swift](../../Tests/ChromaDocumentTests/QuitReviewTests.swift) | Documents that become edited while Quit or Close asks, and discarded ones that aren't asked about twice. Saves, exports and edits that never end, with a free, a closed and a busy window, and what counts as saved after they were stopped. A stopped save that still replaces its file, two saves of which one is stopped, and an export over the window's own file. Exports that fail during Quit. |
 | [RunningEditTests.swift](../../Tests/ChromaDocumentTests/RunningEditTests.swift) | Closing and quitting during Place, Paste, profile and mode conversion and a CMYK Cut, with a pending save, a failure, and a worker that never returns. |
 | [ExportOrderingTests.swift](../../Tests/ChromaDocumentTests/ExportOrderingTests.swift) | Saves, exports and batches to one file in both orders, after a failure and through a link, unrelated files and a stuck server that nobody waits for, and quitting during an export. |

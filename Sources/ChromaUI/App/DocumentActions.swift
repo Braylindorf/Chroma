@@ -885,6 +885,48 @@ public enum DocumentActions {
 
     // MARK: Close
 
+    /// Check only clean documents, after edits and writes have settled. Keep the result for one pass
+    /// through Close or Quit, and ignore it if a save or rename changed the window's file meanwhile.
+    struct ClosingFile {
+        let session: EditorSession
+        private let url: URL
+        private let record: FileRecord?
+        private let revision: Int
+
+        init?(_ session: EditorSession, after checked: ClosingFile? = nil) {
+            guard !session.isDirty, let url = session.fileURL, checked?.isCurrent != true else { return nil }
+            self.session = session
+            self.url = url
+            record = session.fileRecord
+            revision = session.fileRevision
+        }
+
+        private var isCurrent: Bool { session.fileURL == url && session.fileRevision == revision }
+
+        /// One deadline for every volume. A server that doesn't answer isn't evidence of a deletion.
+        /// The workers only send answers, so one that returns late can't change a window.
+        static func check(_ files: [ClosingFile], missing: @escaping @Sendable (URL, FileRecord?) -> Bool = { url, record in
+            var info = stat()
+            return lstat(url.path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR) && record?.moved(from: url) == nil
+        }) async {
+            let (answers, sender) = AsyncStream<(Int, Bool)>.makeStream()
+            let deadline = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                sender.finish()
+            }
+            defer { deadline.cancel() }
+            for (index, file) in files.enumerated() {
+                DispatchQueue.global(qos: .userInitiated).async { [url = file.url, record = file.record] in
+                    sender.yield((index, missing(url, record)))
+                }
+            }
+            for await (index, missing) in answers.prefix(files.count) {
+                let file = files[index]
+                if missing && file.isCurrent { file.session.markFileMissing() }
+            }
+        }
+    }
+
     /// What Close and Quit are waiting for, by the session of an edit or by the write, so both share one question.
     private static var waits: [UUID: Task<Bool, Never>] = [:]
 
@@ -994,7 +1036,7 @@ public enum DocumentActions {
         closeRequests.removeValue(forKey: s.id)?.replies.forEach { $0(ok) }
     }
 
-    private static func reviewClose(_ s: EditorSession, in window: NSWindow, _ attempt: UUID) {
+    private static func reviewClose(_ s: EditorSession, in window: NSWindow, _ attempt: UUID, checked: ClosingFile? = nil) {
         guard let request = closeRequests[s.id], request.attempt == attempt else { return }
         func proceed(_ ok: Bool) { settleClose(s, attempt, ok) }
         guard !s.app.psbQuestions.values.contains(s.id) else { proceed(false); return }
@@ -1013,12 +1055,24 @@ public enum DocumentActions {
             }
             return
         }
+        if let file = ClosingFile(s, after: checked) {
+            Task {
+                await ClosingFile.check([file])
+                reviewClose(s, in: window, attempt, checked: file)
+            }
+            return
+        }
         guard s.isDirty else { proceed(true); return }
         // The window can close while a save runs, and a sheet on a closed window is never answered.
         guard SessionWindows.shared.contains(window) else { proceed(false); return }
         let alert = NSAlert()
-        alert.messageText = "Do you want to save the changes made to “\(s.displayName)”?"
-        alert.informativeText = "Your changes will be lost if you don't save them."
+        if s.fileIsMissing {
+            alert.messageText = "Do you want to save “\(s.displayName)” before closing?"
+            alert.informativeText = "The file was moved or deleted. This window may hold the only copy."
+        } else {
+            alert.messageText = "Do you want to save the changes made to “\(s.displayName)”?"
+            alert.informativeText = "Your changes will be lost if you don't save them."
+        }
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let dontSave = alert.addButton(withTitle: "Don't Save")
@@ -1105,9 +1159,12 @@ final class WindowCloseGuard: NSObject, NSWindowDelegate {
         if confirmed { return original?.windowShouldClose?(sender) ?? true }
         // A pending transform commits first, so closing asks to save it instead of dropping it silently.
         session?.endPendingToolEdits()
-        guard let s = session, s.isDirty || DocumentActions.isWriting(s) || s.runningEdit != nil else { return original?.windowShouldClose?(sender) ?? true }
+        guard let s = session, s.isDirty || s.fileURL != nil || DocumentActions.isWriting(s) || s.runningEdit != nil else {
+            return original?.windowShouldClose?(sender) ?? true
+        }
         DocumentActions.confirmClose(s, in: sender) { [weak self, weak sender] ok in
             guard ok, let self, let sender else { return }
+            if !s.isDirty, original?.windowShouldClose?(sender) == false { return }
             confirmed = true
             sender.close()
         }

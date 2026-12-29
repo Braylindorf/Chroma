@@ -57,26 +57,29 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
     func terminationDecision(for app: AppModel,
                              review: @escaping ([EditorSession], @escaping (Bool) -> Void) -> NSApplication.TerminateReply,
                              discarded: [UUID: EditorSession.EditState] = [:], failures: Int? = nil,
+                             checked: [UUID: DocumentActions.ClosingFile] = [:],
                              reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         if isWaiting { return .terminateLater }
         let failures = failures ?? app.failedWrites
         // A PSD can end without writing while its owner chooses a PSB destination.
         // A Quit waiting on that PSD must leave the question on screen, even for a clean document.
         guard failures == app.failedWrites, app.psbQuestions.isEmpty else { return .terminateCancel }
-        func goOn(discarding more: [UUID: EditorSession.EditState] = [:]) -> NSApplication.TerminateReply {
-            terminationDecision(for: app, review: review, discarded: discarded.merging(more) { $1 }, failures: failures, reply: reply)
+        func goOn(discarding more: [UUID: EditorSession.EditState] = [:],
+                  checked: [UUID: DocumentActions.ClosingFile] = [:]) -> NSApplication.TerminateReply {
+            terminationDecision(for: app, review: review, discarded: discarded.merging(more) { $1 }, failures: failures,
+                                checked: checked, reply: reply)
         }
         func finish(_ decision: NSApplication.TerminateReply) {
             if decision != .terminateLater { reply(decision == .terminateNow) }
         }
         /// Finishes `work` without holding the main thread, then looks at the sessions again. False from `work` calls the quit off.
-        func wait(for work: @escaping () async -> Bool) -> NSApplication.TerminateReply {
+        func wait(checked: [UUID: DocumentActions.ClosingFile] = [:], for work: @escaping () async -> Bool) -> NSApplication.TerminateReply {
             isWaiting = true
             Task {
                 let goesOn = await work()
                 isWaiting = false
                 // Finishing a saved snapshot can make a session dirty again after Undo, and a finished edit always does.
-                finish(goesOn ? goOn() : .terminateCancel)
+                finish(goesOn ? goOn(checked: checked) : .terminateCancel)
             }
             return .terminateLater
         }
@@ -95,6 +98,15 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
         if DocumentActions.hasPendingWrites(in: app) {
             return wait { await DocumentActions.finishWrites(in: app) }
         }
+        let files = app.sessions.compactMap { DocumentActions.ClosingFile($0, after: checked[$0.id]) }
+        if !files.isEmpty {
+            var next = checked
+            for file in files { next[file.session.id] = file }
+            return wait(checked: next) {
+                await DocumentActions.ClosingFile.check(files)
+                return true
+            }
+        }
         let dirty = app.sessions.filter { $0.isDirty && discarded[$0.id] != $0.editState }
         guard !dirty.isEmpty else { return .terminateNow }
         /// What the person leaves unsaved. A document they saved isn't among them.
@@ -111,13 +123,7 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
             DocumentActions.confirmClose(s, in: w, proceed: reply)
             return .terminateLater
         }
-        let alert = NSAlert()
-        alert.messageText = "You have \(dirty.count) Chroma documents with unsaved changes. Do you want to review these changes before quitting?"
-        alert.informativeText = "If you don't review your documents, all your changes will be lost."
-        alert.addButton(withTitle: "Review Changes…")
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Discard Changes")
-        switch alert.runModal() {
+        switch reviewAlert(dirty).runModal() {
         case .alertFirstButtonReturn:
             // Each window asks in turn; quitting resumes when the user chooses Quit again.
             for s in dirty { SessionWindows.shared.window(for: s)?.performClose(nil) }
@@ -125,6 +131,22 @@ public final class ChromaAppDelegate: NSObject, NSApplicationDelegate {
         case .alertThirdButtonReturn: return .terminateNow
         default: return .terminateCancel
         }
+    }
+
+    static func reviewAlert(_ dirty: [EditorSession]) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "You have \(dirty.count) Chroma documents with unsaved changes. Do you want to review these changes before quitting?"
+        let missing = dirty.filter(\.fileIsMissing)
+        if let first = missing.first {
+            let warning = missing.count == 1 ? "“\(first.displayName)” was moved or deleted." : "\(missing.count) files were moved or deleted."
+            alert.informativeText = warning + " Review your documents before quitting to avoid losing the only copy."
+        } else {
+            alert.informativeText = "If you don't review your documents, all your changes will be lost."
+        }
+        alert.addButton(withTitle: "Review Changes…")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard Changes")
+        return alert
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

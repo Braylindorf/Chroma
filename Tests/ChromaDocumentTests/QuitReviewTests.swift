@@ -422,7 +422,11 @@ import Testing
             session.undo()
             try #require(!session.isDirty)
             window.window.performClose(nil)
-            #expect(window.closes == (exportsElsewhere ? 1 : 0))
+            if exportsElsewhere {
+                #expect(await eventually { window.closes == 1 }, "waited for an unrelated export")
+            } else {
+                #expect(window.closes == 0)
+            }
             gate.open()
             #expect(await eventually { !DocumentActions.hasPendingWrites(in: app) })
             #expect(await eventually { window.asksToSave != exportsElsewhere })

@@ -29,7 +29,7 @@ import Foundation
         return window.attachedSheet?.contentView.map { labels($0).joined(separator: "\n") }
     }
 
-    package var asksToSave: Bool { question?.contains("Do you want to save the changes") == true }
+    package var asksToSave: Bool { question?.contains("Do you want to save ") == true }
 
     package func answer(_ response: NSApplication.ModalResponse) {
         if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: response) }

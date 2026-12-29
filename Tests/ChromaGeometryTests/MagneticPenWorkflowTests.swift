@@ -334,7 +334,7 @@ import Testing
         }
         #expect(saveResult == true)
         #expect(try DocumentIO.read(from: url).workPath == nil)
-        #expect(mayClose)
+        #expect(await eventually { mayClose })
         #expect(tool.overlay(session).isEmpty)
     }
 
