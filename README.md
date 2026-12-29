@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS 26 or later · Apple silicon · 18 MB</sub>
+  <sub>macOS 26 or later · Apple silicon · 19 MB</sub>
 </p>
 
 <p align="center">
