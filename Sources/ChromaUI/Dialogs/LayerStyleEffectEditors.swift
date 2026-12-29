@@ -107,6 +107,7 @@ struct BlendingOptionsEditor: View {
             StyleRow(label: "Blend mode") {
                 BlendModePicker(mode: $editor.blending.mode, includesPassThrough: editor.layerKind == .group)
                     .fixedSize().frame(width: 160, alignment: .leading)
+                    .disabled(because: reasons.blendMode)
             }
             StyleSlider(label: "Opacity", value: $editor.blending.opacity, range: 0...100, unit: "%")
             StyleSlider(label: "Fill opacity", value: $editor.blending.fill, range: 0...100, unit: "%")

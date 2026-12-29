@@ -177,11 +177,15 @@ import Testing
             // The edit and the session refuse them too.
             let editor = open(s, id)
             for setting in Setting.allCases { editor[keyPath: setting.dialog] = !setting.usual }
+            if document.colorMode == .cmyk { editor.blending.mode = .multiply }
             #expect(settings(s.document.layer(id)) == [true, false])
+            if document.colorMode == .cmyk { #expect(s.document.layer(id)?.blendMode == .normal) }
             editor.cancel()
-            s.setLayerBlendingLive(id, blendMode: .normal, opacity: 1, fillOpacity: 1, blendsClippedLayersAsGroup: false,
-                                   blendsInteriorEffectsAsGroup: true, layerMaskHidesEffects: nil, vectorMaskHidesEffects: nil)
+            s.setLayerBlendingLive(id, blendMode: document.colorMode == .cmyk ? .multiply : .normal, opacity: 1, fillOpacity: 1,
+                                   blendsClippedLayersAsGroup: false, blendsInteriorEffectsAsGroup: true,
+                                   layerMaskHidesEffects: nil, vectorMaskHidesEffects: nil)
             #expect(settings(s.document.layer(id)) == [true, false] && s.history.entries.count == 1)
+            if document.colorMode == .cmyk { #expect(s.document.layer(id)?.blendMode == .normal) }
         }
     }
 
@@ -661,8 +665,11 @@ import Testing
         try #require(panel.wait { elements(boxes).count == boxes.count })
         #expect(s.document.colorMode == .cmyk && s.activeDialog == .layerStyle(id))
         let reason = try #require(s.availability.layerStyleDialog)
-        #expect(panel.wait { (elements(boxes) + elements(effects)).allSatisfy { !$0.isEnabled } })
+        let blendReason = "CMYK layers support Normal blending. Groups also support Pass Through."
+        func blend() -> HostedPanel.Element? { panel.elements.first { $0.label == "Blend mode" } }
+        #expect(panel.wait { (elements(boxes) + elements(effects)).allSatisfy { !$0.isEnabled } && blend()?.isEnabled == false })
         for box in elements(boxes) { #expect(box.help.contains(reason), "\(box.label): \(box.help)") }
+        #expect(blend()?.help.contains(blendReason) == true, "Blend mode: \(blend()?.help ?? "missing")")
         #expect(panel.shows(reason))
         #expect(panel.press("OK") && panel.wait { s.activeDialog == nil })
         #expect(s.history.entries.map(\.name) == ["Open", "Convert Mode"] && !s.isPreviewing)
@@ -680,15 +687,19 @@ import Testing
             try #require(s.document.colorMode == .cmyk)
             let reason = s.availability.layerStyleDialog
             #expect(reason != nil && [editor.reasons.effects, editor.reasons.clippedLayers, editor.reasons.layerMask, editor.reasons.vectorMask].allSatisfy { $0 == reason })
+            #expect(editor.reasons.blendMode == "CMYK layers support Normal blending. Groups also support Pass Through.")
             #expect(editor.page == .blending && editor.pages == [.blending])
 
             for setting in Setting.allCases { editor[keyPath: setting.dialog] = !setting.usual }
+            editor.blending.mode = .multiply
             editor.blending.layerMaskHidesEffects = true
             editor.setEnabled(.stroke, true)
             editor.effect(\.dropShadow, DropShadowEffect()).wrappedValue.distance = 30
             if let opacity { editor.blending.opacity = opacity }
+            s.statusMessage = nil
             editor.commit()
             let layer = try #require(s.document.layer(id))
+            #expect(layer.blendMode == .normal && s.statusMessage == nil)
             #expect(settings(layer) == [true, false] && !layer.layerMaskHidesEffects && layer.style == nil)
             #expect(s.history.entries.map(\.name) == ["Open", "Convert Mode"] + (opacity == nil ? [] : ["Layer Style"]))
             #expect(layer.opacity == Float((opacity ?? 100) / 100) && s.committedDocument.layer(id)?.opacity == layer.opacity)
@@ -701,9 +712,10 @@ import Testing
         s.convertMode(to: .cmyk, depth: .eight)
         let editor = open(s, id)
         try await waitForDocumentConversion(s)
-        #expect(editor.reasons.effects != nil)
+        #expect(editor.reasons.effects != nil && editor.reasons.blendMode != nil)
         s.undo()
-        #expect(s.document.colorMode == .rgb && editor.reasons.effects == nil && editor.reasons.clippedLayers == nil && editor.reasons.layerMask == nil)
+        #expect(s.document.colorMode == .rgb && editor.reasons.effects == nil && editor.reasons.blendMode == nil
+            && editor.reasons.clippedLayers == nil && editor.reasons.layerMask == nil)
         editor.blending.blendsClippedLayersAsGroup = false
         editor.commit()
         #expect(settings(s.document.layer(id)) == [false, false] && s.history.current.name == "Layer Style")

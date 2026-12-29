@@ -82,7 +82,7 @@ final class LayerStyleEditor {
     }
     private static let fields = [
         Field(\.style, refusal: \.effects),
-        Field(\.blendMode), Field(\.opacity), Field(\.fillOpacity),
+        Field(\.blendMode, refusal: \.blendMode), Field(\.opacity), Field(\.fillOpacity),
         Field(\.blendsClippedLayersAsGroup, refusal: \.clippedLayers),
         Field(\.blendsInteriorEffectsAsGroup, refusal: \.effects),
         Field(\.layerMaskHidesEffects, refusal: \.layerMask),
@@ -182,6 +182,7 @@ final class LayerStyleEditor {
         let layerIsGone: Bool
         /// Adjustment layers and CMYK documents take no effects.
         let effects: String?
+        let blendMode: String?
         let clippedLayers: String?
         let layerMask: String?
         let vectorMask: String?
@@ -199,10 +200,11 @@ final class LayerStyleEditor {
     var reasons: Reasons {
         guard let session, case let document = session.snapshot, let layer = layer(in: document) else {
             let gone = "That layer no longer exists."
-            return Reasons(layerIsGone: true, effects: gone, clippedLayers: gone, layerMask: gone, vectorMask: gone)
+            return Reasons(layerIsGone: true, effects: gone, blendMode: gone, clippedLayers: gone, layerMask: gone, vectorMask: gone)
         }
         let effects = InkOperation.layerEffects.reason(mode: document.colorMode, depth: document.bitDepth) ?? session.styleProblem(layer)
-        return Reasons(layerIsGone: false, effects: effects,
+        let blendMode = document.colorMode == .cmyk ? "CMYK layers support Normal blending. Groups also support Pass Through." : nil
+        return Reasons(layerIsGone: false, effects: effects, blendMode: blendMode,
                        clippedLayers: layer.kind == .adjustment ? "Layers can't be clipped to an adjustment layer." : effects,
                        layerMask: effects ?? (layer.mask == nil ? "This layer has no layer mask." : nil),
                        vectorMask: effects ?? (layer.vectorMask == nil ? "This layer has no vector mask." : nil))

@@ -342,8 +342,11 @@ extension EditorSession {
                               layerMaskHidesEffects: Bool?, vectorMaskHidesEffects: Bool?) {
         endPendingToolEdits()
         let allowsEffects = allows(.layerEffects)
+        let isCMYK = document.colorMode == .cmyk
         document.updateLayer(id) { l in
-            if let blendMode { l.blendMode = blendMode }
+            if let blendMode, !isCMYK || blendMode == .normal || (blendMode == .passThrough && l.isGroup) {
+                l.blendMode = blendMode
+            }
             if let opacity { l.opacity = min(max(opacity, 0), 1) }
             if let fillOpacity { l.fillOpacity = min(max(fillOpacity, 0), 1) }
             if allowsEffects, l.kind != .adjustment {
