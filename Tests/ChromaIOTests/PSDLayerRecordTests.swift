@@ -6,11 +6,29 @@ import Testing
 @Suite struct PSDLayerRecordTests {
     let size = IntSize(width: 16, height: 16)
 
+    @Test(arguments: [false, true])
+    func unknownLegacyEffectsProtectTheOriginal(large: Bool) throws {
+        for (key, version, blend) in [("sofi", 0, "norm"), ("sofi", 0, "????"), ("sofi", 1, "norm"), ("????", 0, "norm")] {
+            var effect = Data()
+            effect.appendBE(UInt32(version))
+            effect.appendTag("8BIM" + blend)
+            effect.append(Data(count: 10))
+            effect.append(contentsOf: [255, 1])
+            var block = Data([0, 0, 0, 1])
+            block.appendTag("8BIM" + key)
+            try block.appendSized(effect)
+            let input = try open(large: large, bottom: 16, channels: [(0, Data(count: 258))],
+                                 blocks: [("lrFX", block)], largeDocument: large)
+            #expect(input.document.layers.first?.kind == .pixels)
+            #expect(input.canSaveInPlace == (key == "sofi" && version == 0 && blend == "norm"))
+        }
+    }
+
     /// Independent layer and channel lengths, including the eight-byte PSB fields.
     func open(large: Bool = false, depth: UInt16 = 8, mode: UInt16 = 3, bottom: Int32 = 0,
               mask: Data = Data(), channels: [(Int16, Data)] = [], blocks: [(String, Data)] = [],
               resources: Data = Data(), copies: Int = 1, annotations: Bool = false,
-              patterns: Data = Data(), flags: UInt8 = 8) throws -> (document: Document, canSaveInPlace: Bool) {
+              patterns: Data = Data(), flags: UInt8 = 8, largeDocument: Bool = false) throws -> (document: Document, canSaveInPlace: Bool) {
         func length(_ count: Int, to data: inout Data) {
             if large { data.appendBE(UInt64(count)) } else { data.appendBE(UInt32(count)) }
         }
@@ -56,7 +74,7 @@ import Testing
         length(section.count, to: &file)
         file.append(section)
         file.append(Data(count: 2 + 256 * Int(planes * depth / 8)))
-        return try PSDReader.readForEditing(file, labProfile: { _ in .sRGB }, labConversion: .init())
+        return try PSDReader.readForEditing(file, largeDocument: largeDocument, labProfile: { _ in .sRGB }, labConversion: .init())
     }
 
     @Test(arguments: [false, true], [false, true])

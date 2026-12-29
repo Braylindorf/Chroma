@@ -7,12 +7,18 @@ enum PSDLegacyEffects {
         guard try source.u16() == 0 else { throw IOError.corrupt("unsupported PSD legacy effects version") }
         let count = try source.u16()
         var style = LayerStyle()
+        func mode(_ source: inout ByteReader) throws -> BlendMode? {
+            guard try source.tag() == "8BIM" else { throw IOError.corrupt("invalid PSD legacy effect blend signature") }
+            guard let mode = try PSDStructure.blendModes[source.tag()] else { onLoss(); return nil }
+            return mode
+        }
+
         for _ in 0..<count {
             guard try source.tag() == "8BIM" else { throw IOError.corrupt("invalid PSD legacy effect signature") }
             let key = try source.tag()
             var effect = try source.section(source.u32())
             let version = try effect.u32()
-            guard version == 0 || version == 2 else { continue }
+            guard version == 0 || version == 2 else { onLoss(); continue }
 
             // Version 2 appends native colors after the effect settings. Use the
             // compatibility color for display if the native space is unsupported.
@@ -101,7 +107,7 @@ enum PSDLegacyEffects {
                 fx.opacity = try percent(&effect)
                 fx.isEnabled = try effect.u8() != 0
                 style.colorOverlay = fx
-            default: break
+            default: onLoss()
             }
         }
         return style
@@ -109,9 +115,4 @@ enum PSDLegacyEffects {
 
     private static func fixed(_ source: inout ByteReader) throws -> Double { Double(try source.i32()) / 65_536 }
     private static func percent(_ source: inout ByteReader) throws -> Float { Float(try source.u8()) / 255 }
-
-    private static func mode(_ source: inout ByteReader) throws -> BlendMode? {
-        guard try source.tag() == "8BIM" else { throw IOError.corrupt("invalid PSD legacy effect blend signature") }
-        return try PSDStructure.blendModes[source.tag()]
-    }
 }
