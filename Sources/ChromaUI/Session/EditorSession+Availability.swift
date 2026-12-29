@@ -244,8 +244,10 @@ public extension EditorSession {
                 return "Keep the layers grouped to retain the group’s vector mask."
             }
             if group.mask != nil {
-                guard children.count == 1, let child = children.first, child.mask == nil else {
-                    return "The group’s mask needs a single layer with no layer mask of its own."
+                // Two masks on the same layer are multiplied before downsampling, unlike
+                // masks on separate layers. Even a child with only a vector mask needs its group.
+                guard children.count == 1, let child = children.first, child.mask == nil, child.vectorMask == nil else {
+                    return "The group’s mask needs a single layer with no mask of its own."
                 }
                 // A group mask clips the finished composite. A child mask can instead shape effects,
                 // change a clipping stack or act before the child blends with its backdrop.
@@ -259,6 +261,9 @@ public extension EditorSession {
                 }
                 if child.isBackgroundLayer, doc.layers.first?.id == id, Layer.revealsBackground(doc.layers) {
                     return "Keep the group so a knockout won’t reveal the masked layer as the Background."
+                }
+                if case .gradientFill(let fill) = child.content, fill.bounds(in: doc.bounds, for: group) != doc.bounds {
+                    return "Moving the group mask would change the gradient. Turn off “Align with layer” first."
                 }
             }
             return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [id]) : nil

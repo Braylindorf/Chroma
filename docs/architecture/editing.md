@@ -1045,8 +1045,8 @@ Affine transforms update placement. Perspective transforms retain the original B
 and their projective mapping.
 
 Ungroup Layers can move a group’s vector mask to its sole child if the child has no vector mask.
-For a pixel mask, `Availability.ungroup(for:)` also requires an empty layer mask slot and checks that
-masking the child preserves the group’s appearance. For example, a shadow could change shape if
+For a pixel mask, `Availability.ungroup(for:)` requires a child without either mask and checks that
+the gradient frame and group appearance stay the same. For example, a shadow could change shape if
 the mask moved from the finished group to the layer casting it. In that case the group stays intact.
 Eligible masks move together in document coordinates, with their stored samples and adjustments.
 

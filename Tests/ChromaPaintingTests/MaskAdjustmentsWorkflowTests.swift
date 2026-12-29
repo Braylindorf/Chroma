@@ -109,6 +109,41 @@ import Testing
         #expect(s.document.layer(group.id)?.mask?.identity == group.mask?.identity)
     }
 
+    @Test func ungroupKeepsSeparateMaskEdgesAtHalfSize() throws {
+        // The masks cover opposite halves of one preview sample. Combining them on one
+        // layer would multiply their coverage before reducing the image.
+        let size = IntSize(width: 1024, height: 32)
+        var child = Layer(name: "White", content: .solidColor(.white))
+        child.vectorMask = try F.vectorMask(VectorPath(name: "Left", subpaths: [
+            F.contour(CGRect(x: 0, y: 0, width: 9, height: 32))
+        ]))
+        var group = Layer.group("Right", children: [child])
+        group.mask = LayerMask(size: size, origin: IntPoint(x: 9, y: 0))
+        group.mask?.defaultValue = 0
+        let s = F.session(ChromaCore.Document(size: size, layers: [group]))
+        func edge() throws -> Float {
+            try s.compositor.displayPreview(s.document, maxDimension: 512).pixels.pixel(4, 4).w
+        }
+        let before = try edge()
+        s.ungroup(group.id)
+        #expect(try edge() == before)
+        #expect(s.document.layer(group.id)?.mask?.identity == group.mask?.identity)
+    }
+
+    @Test(arguments: [false, true])
+    func ungroupKeepsTheGradientFrame(alignWithLayer: Bool) throws {
+        let fill = GradientFill(angle: 0, alignWithLayer: alignWithLayer)
+        let child = Layer(name: "Gradient", content: .gradientFill(fill))
+        var group = Layer.group("Left", children: [child])
+        group.mask = LayerMask(size: IntSize(width: 32, height: 48))
+        group.mask?.defaultValue = 0
+        let s = try F.session([group])
+        let before = try F.canvas(s).pixel(16, 8)
+        s.ungroup(group.id)
+        #expect(try F.canvas(s).pixel(16, 8) == before)
+        #expect(s.document.activeLayerID == (alignWithLayer ? group.id : child.id))
+    }
+
     @Test(arguments: F.Mode.all)
     private func liveAdjustmentSelectionAndApply(mode: F.Mode) throws {
         var layer = F.pixels("Subject", mode)
